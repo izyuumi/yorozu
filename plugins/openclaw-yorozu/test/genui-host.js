@@ -24,6 +24,9 @@ export const host = {
   skillCommands: undefined,
   pluginMatch: undefined,
   claimThrows: false,
+  runStart: undefined,
+  skillCalls: [],
+  skillPrepare: undefined,
 };
 
 const openKeyedStore = ({ namespace, maxEntries }) => {
@@ -81,6 +84,11 @@ export const patchSessionEntry = async ({ sessionKey, update }) => {
   const patch = entry && update(entry);
   if (patch) host.sessions.set(sessionKey, { ...entry, ...patch });
 };
+export const getSessionEntryAsync = async (params) => getSessionEntry(params);
+export const listSessionEntriesAsync = async (params) => listSessionEntries(params);
+export const loadTranscriptEvents = async (params) => loadTranscriptEventsSync(params);
+export const readTranscriptStatsAsync = async ({ sessionId }) => ({ maxSeq: (host.transcripts.get(sessionId) ?? []).length });
+export const prepareSessionEntryPatch = ({ prepare, ...params }) => patchSessionEntry({ ...params, update: prepare });
 export const deleteSessionEntry = async ({ sessionKey }) => void host.sessions.delete(sessionKey);
 export const generateConversationLabel = async () => null;
 export const buildChannelInboundEventContext = (context) => context;
@@ -90,7 +98,14 @@ export const createTypingCallbacks = () => ({});
 export const runChannelInboundEvent = async ({ adapter }) => {
   const turn = adapter.resolveTurn();
   host.calls?.push({ kind: "dispatch", messageId: turn.ctxPayload.messageId });
-  const start = () => turn.replyOptions?.onAgentRunStart?.("run");
+  const options = turn.replyOptions ?? {};
+  const prepared = () => options.onPreparedAgentRunStart?.({ runId: "run", transcriptStart: null });
+  const legacy = () => options.onAgentRunStart?.("run");
+  const contract = host.runStart ?? (options.onPreparedAgentRunStart ? "prepared" : "legacy");
+  const start = () => {
+    if (contract !== "legacy") prepared();
+    if (contract !== "prepared") legacy();
+  };
   if (!host.queued) start();
   const dispatchResult = await host.run?.(turn.delivery.deliver, start, turn.ctxPayload);
   return { dispatched: true, dispatchResult };
@@ -135,8 +150,19 @@ const claimCheck = () => {
   if (host.claimThrows) throw Object.assign(new Error("claim check down"), { code: "CLAIM_DOWN" });
 };
 export const listSkillCommandsForAgents = () => {
+  host.skillCalls.push("list");
   claimCheck();
   return host.skillCommands ?? [];
+};
+const prepareSkillCommands = async () => {
+  host.skillCalls.push("prepare");
+  if (host.skillPrepare === "hang") await new Promise(() => {});
+  claimCheck();
+  return host.skillCommands ?? [];
+};
+export let prepareSkillCommandsForAgents = prepareSkillCommands;
+export const offerPrepareSkillCommands = (offered) => {
+  prepareSkillCommandsForAgents = offered ? prepareSkillCommands : undefined;
 };
 export const listChatCommands = ({ skillCommands = [] } = {}) => {
   claimCheck();
@@ -162,8 +188,8 @@ export const notifyReply = async () => {};
 export const noteFirstMessage = async () => {};
 export const isTemporary = () => false;
 export const park = async () => false;
-export const messageTime = (_convId, _rev, read, fallback) => read() ?? fallback;
-export const revOf = (_agent, _sessionKey, sessionId) => (host.transcripts.get(sessionId) ?? []).length;
+export const messageTime = async (_convId, _rev, read, fallback) => (await read()) ?? fallback;
+export const revOf = async (_agent, _sessionKey, sessionId) => (host.transcripts.get(sessionId) ?? []).length;
 export const stageOutbound = async (urls) => host.stage?.(urls) ?? { attachments: [], failures: [] };
 export const uploadedFiles = async () => [];
 export const attachmentAt = () => undefined;

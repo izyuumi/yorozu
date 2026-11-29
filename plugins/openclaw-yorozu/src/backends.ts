@@ -58,14 +58,16 @@ export function resolveHermesBackend(cfg: OpenClawConfig, log?: Log, keyFile = K
 
 type ClaimCommand = { key: string; nativeName?: string; textAliases?: string[] };
 
-export async function warnBackendClaims(cfg: OpenClawConfig, log?: Log): Promise<void> {
+export async function warnBackendClaims(cfg: OpenClawConfig, log?: Log, signal?: AbortSignal): Promise<void> {
   try {
-    const [{ listChatCommands }, { listSkillCommandsForAgents }, { matchPluginCommand }] = await Promise.all([
+    const [{ listChatCommands }, skills, { matchPluginCommand }] = await Promise.all([
       import("openclaw/plugin-sdk/command-auth-native"),
       import("openclaw/plugin-sdk/skill-commands-runtime"),
       import("openclaw/plugin-sdk/plugin-runtime"),
     ]);
-    const commands: ClaimCommand[] = listChatCommands({ skillCommands: listSkillCommandsForAgents({ cfg }) });
+    const { prepareSkillCommandsForAgents: prepare }: Partial<typeof skills> = skills;
+    const skillCommands = prepare ? await prepare({ cfg, signal }) : skills.listSkillCommandsForAgents({ cfg });
+    const commands: ClaimCommand[] = listChatCommands({ skillCommands });
     const labels = commands
       .filter((command) => command.nativeName?.toLowerCase() === "backend"
         || command.textAliases?.some((alias) => alias.toLowerCase() === "/backend"))

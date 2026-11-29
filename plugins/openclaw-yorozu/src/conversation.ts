@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import path from "node:path";
 import type { ChannelGatewayContext } from "openclaw/plugin-sdk/channel-contract";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/channel-core";
 import {
@@ -81,10 +82,16 @@ function payloadCard(payload: { text?: string; presentation?: unknown }, sdk: Pr
 const NOT_KEPT = "yorozu: a card went out without being stored; history will not show it";
 const runningTurns = new Map<string, { messageId: string; agentId: string; sessionKey: string }>();
 
-export function replyTarget(cfg: OpenClawConfig, agent: string, convId: string, id?: string | null, current?: Message): ReplyTo | undefined {
+export async function replyTarget(
+  cfg: OpenClawConfig,
+  agent: string,
+  convId: string,
+  id?: string | null,
+  current?: Message,
+): Promise<ReplyTo | undefined> {
   const messageId = id?.trim().toLowerCase();
   if (!isId(messageId)) return undefined;
-  const text = messageId === current?.messageId ? current.text : itemText(cfg, agent, convId, messageId);
+  const text = messageId === current?.messageId ? current.text : await itemText(cfg, agent, convId, messageId);
   return { messageId, ...(text ? { text } : {}) };
 }
 
@@ -224,6 +231,15 @@ export async function handleMessage(ctx: ConversationContext, message: Message, 
     const turn = { messageId, agentId: route.agentId, sessionKey };
     let ownStart = false;
     let afterReturn = false;
+    const onRunStart = () => {
+      if (!ownStart) {
+        ownStart = true;
+        ledger?.runStarted(messageId, attempt, afterReturn);
+      }
+      runningTurns.set(convId, turn);
+      runStarted();
+      return undefined;
+    };
     try {
       if (ledger) await ledger.handing(messageId, convId);
       const result = await runChannelInboundEvent({
@@ -249,11 +265,11 @@ export async function handleMessage(ctx: ConversationContext, message: Message, 
                 if (!card.text.trim() && !urls.length && !card.presentation) return;
                 runStarted();
                 const ids = !card.presentation
-                  ? payload.text?.trim() || urls.length ? liveReplyIds(route.agentId, sessionKey, messageId, usedReplies) : undefined
-                  : payload.text?.trim() ? liveReplyIds(route.agentId, sessionKey, messageId, usedReplies, payload.text) : undefined;
+                  ? payload.text?.trim() || urls.length ? await liveReplyIds(route.agentId, sessionKey, messageId, usedReplies) : undefined
+                  : payload.text?.trim() ? await liveReplyIds(route.agentId, sessionKey, messageId, usedReplies, payload.text) : undefined;
                 const { attachments, failures } = await stageOutbound(urls, ctx.mediaMaxBytes, access, ids?.id(0));
                 const body = [card.text, ...failures].filter((line) => line.trim()).join("\n\n");
-                const replyTo = replyTarget(cfg, ctx.agent, convId, payload.replyToId, message);
+                const replyTo = await replyTarget(cfg, ctx.agent, convId, payload.replyToId, message);
                 const replies = replyEvents(cfg, convId, body, route.accountId, ids, attachments, replyTo, card.presentation);
                 const first = replies[0];
                 if (!firstReply && first?.kind === "reply") firstReply = { messageId: first.data.messageId, text: body || "📎" };
@@ -261,7 +277,7 @@ export async function handleMessage(ctx: ConversationContext, message: Message, 
                 const carrier = replies.at(-1);
                 if (card.presentation && carrier?.kind === "reply") {
                   const { presentation } = card;
-                  const sessionId = ids?.sessionId ?? liveSessionId(route.agentId, sessionKey);
+                  const sessionId = ids?.sessionId ?? (await liveSessionId(route.agentId, sessionKey));
                   const key = ids ? cardKey(ids.sessionId, ids.eventId) : sessionId && turnCardKey(sessionId, messageId, carrier.data.messageId);
                   if (!key) log?.warn(NOT_KEPT);
                   else {
@@ -279,15 +295,8 @@ export async function handleMessage(ctx: ConversationContext, message: Message, 
               disableBlockStreaming: true,
               allowToolLifecycleWhenProgressHidden: true,
               suppressDefaultToolProgressMessages: true,
-              onAgentRunStart: () => {
-                if (!ownStart) {
-                  ownStart = true;
-                  ledger?.runStarted(messageId, attempt, afterReturn);
-                }
-                runningTurns.set(convId, turn);
-                runStarted();
-                return undefined;
-              },
+              onPreparedAgentRunStart: onRunStart,
+              onAgentRunStart: onRunStart,
               onToolStart: ({ toolCallId, name, phase }) => {
                 if (!phase || phase === "start") tool(toolCallId, name, "running");
               },
@@ -434,6 +443,32 @@ export function sendConversationText(params: { threadId?: string | number | null
   return messageId;
 }
 
+function extractFileNameFromMediaUrl(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const cleaned = trimmed.split(/[?#]/u, 1)[0] ?? trimmed;
+  const parsed = URL.parse(cleaned);
+  if (!parsed) {
+    const base = path.basename(cleaned);
+    return base && base !== "/" && base !== "." ? base : null;
+  }
+  const base = parsed.protocol === "data:" ? "" : path.basename(parsed.pathname);
+  if (!base) return null;
+  try {
+    return decodeURIComponent(base);
+  } catch {
+    return base;
+  }
+}
+
+function mediaMirrorText(text: string | undefined, urls: string[]): string {
+  const caption = text?.trim() ?? "";
+  if (!urls.length) return caption;
+  const names = urls.map(extractFileNameFromMediaUrl).filter((name) => name && name.trim());
+  const mediaText = names.join(", ") || "media";
+  return caption ? `${caption}\n${mediaText}` : mediaText;
+}
+
 export async function sendConversationMedia(params: {
   threadId?: string | number | null;
   text?: string;
@@ -441,9 +476,12 @@ export async function sendConversationMedia(params: {
   maxBytes: number;
   access: MediaAccess;
   replyTo?: ReplyTo;
+  log?: ChannelGatewayContext["log"];
 }): Promise<string> {
   const convId = deliveryConv(params.threadId);
-  const { attachments, failures } = await stageOutbound(mediaUrls(params.mediaUrl), params.maxBytes, params.access);
+  const urls = mediaUrls(params.mediaUrl);
+  const mirrorText = mediaMirrorText(params.text, urls);
+  const { attachments, failures } = await stageOutbound(urls, params.maxBytes, params.access);
   const text = [params.text ?? "", ...failures].filter((line) => line.trim()).join("\n\n");
   const messageId = randomUUID();
   const reply: Event = {
@@ -451,6 +489,13 @@ export async function sendConversationMedia(params: {
     data: { convId, messageId, text, ts: Date.now(), ...(attachments.length ? { attachments } : {}), ...quoted(messageId, params.replyTo) },
   };
   broadcast([reply]);
+  const turn = runningTurns.get(convId);
+  const sessionId = turn && (await liveSessionId(turn.agentId, turn.sessionKey));
+  if (turn && sessionId) {
+    void storeCard(convId, turnCardKey(sessionId, turn.messageId, messageId), {
+      reply: replyChunks([reply]), attachments, mirrorText,
+    }).catch((error: unknown) => params.log?.warn(`yorozu: a media reply was not stored (${errorTag(error)}); history will not show it`));
+  }
   return messageId;
 }
 
@@ -474,7 +519,7 @@ export async function sendConversationPayload(params: {
     const text = params.text ?? "";
     const sent: string[] = [];
     for (const [k, mediaUrl] of params.mediaUrls.entries()) {
-      sent.push(await sendConversationMedia({ threadId, text: k === 0 ? text : "", mediaUrl, maxBytes: params.maxBytes, access: params.access, replyTo }));
+      sent.push(await sendConversationMedia({ threadId, text: k === 0 ? text : "", mediaUrl, maxBytes: params.maxBytes, access: params.access, replyTo, log: params.log }));
     }
     if (!params.mediaUrls.length) {
       const limit = resolveTextChunkLimit(params.cfg, CHANNEL_ID, params.accountId, { fallbackLimit: DEFAULT_CHUNK_LIMIT });
@@ -492,7 +537,7 @@ export async function sendConversationPayload(params: {
   const replies = replyEvents(params.cfg, convId, text, params.accountId, undefined, attachments, replyTo, card.presentation);
   broadcast(replies);
   const turn = runningTurns.get(convId);
-  const sessionId = turn && liveSessionId(turn.agentId, turn.sessionKey);
+  const sessionId = turn && (await liveSessionId(turn.agentId, turn.sessionKey));
   const carrier = replies.at(-1);
   if (turn && sessionId && carrier?.kind === "reply") {
     void storeCard(convId, turnCardKey(sessionId, turn.messageId, carrier.data.messageId), {
