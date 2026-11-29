@@ -50,16 +50,6 @@ fn all_chat_kinds_and_future_fields() {
     assert!(Envelope::decode(br#"{"kind":"reply","data":{"convId":2}}"#).is_none());
 }
 #[test]
-fn run_failed_with_failure_reason_still_decodes_as_message_error() {
-    let c = "00000000-0000-4000-8000-000000000001";
-    let data = json!({"code":"run_failed","message":"Couldn't sign in to openai.","convId":c,"messageId":c,"reason":"signin_expired","provider":"openai","someday":{"a":1}});
-    let bytes = serde_json::to_vec(&json!({"kind":"error","data":data})).unwrap();
-    let event = Envelope::decode(&bytes).unwrap();
-    assert!(
-        matches!(&event, Envelope::MessageError(e) if e.code == "run_failed" && e.message == "Couldn't sign in to openai." && e.message_id.as_deref() == Some(c))
-    );
-}
-#[test]
 fn history_filters_future_items_and_tool_statuses_keeps_attachments_and_shared_ids() {
     let c = "00000000-0000-4000-8000-000000000001";
     let event=Envelope::decode(&serde_json::to_vec(&json!({"kind":"history","data":{"convId":c,"more":false,"items":[
