@@ -132,7 +132,6 @@ struct PairingMigrationTests {
         let nextLaunch = PairingMigration.State()
         PairingMigration.run(storage: storage, state: nextLaunch)
         #expect(try Pairing.load(storage: storage, state: nextLaunch) == pairing)
-        // A later legitimate legacy-only pairing must be eligible for migration again.
         storage.items["pairing"] = nil
         storage.items["pairing-v3"] = try JSONEncoder().encode(pairing)
         PairingMigration.run(storage: storage, state: nextLaunch)

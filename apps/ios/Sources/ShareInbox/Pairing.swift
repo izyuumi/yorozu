@@ -34,7 +34,6 @@ struct Pairing: Codable, Equatable {
     }
 
     static func remove(storage: any PairingStorage = KeychainPairingStorage()) throws {
-        // Persist unpair intent before a crash can leave only the legacy item.
         var failure: (any Error)?
         do { try storage.save(Data([1]), account: unpairedAccount) }
         catch { failure = error }
