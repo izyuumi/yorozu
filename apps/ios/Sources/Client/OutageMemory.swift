@@ -8,8 +8,8 @@ struct OutageMemory: Equatable {
     private var absorbStop = false
 
     mutating func appStops() {
+        if link == .running { absorbStop = true }
         link = .stoppedByApp
-        absorbStop = true
     }
 
     mutating func appRuns() { link = .running }
@@ -22,7 +22,7 @@ struct OutageMemory: Equatable {
             if absorbStop { absorbStop = false }
             else if link == .running { outage = state }
         case .connecting, .handshaking:
-            absorbStop = false
+            break
         default:
             outage = nil
             absorbStop = false
