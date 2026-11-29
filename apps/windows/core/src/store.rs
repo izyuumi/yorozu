@@ -257,6 +257,7 @@ mod keychain {
     const VERSION: u8 = 1;
     const NONCE_LEN: usize = 12;
 
+    #[derive(Debug)]
     pub struct KeychainProtector {
         service: String,
     }
@@ -274,9 +275,7 @@ mod keychain {
             let (password, _) = match find() {
                 Err(err) if create && err.code() == ITEM_NOT_FOUND => {
                     let mut key = [0; 32];
-                    OsRng
-                        .try_fill_bytes(&mut key)
-                        .map_err(|e| io::Error::other(e.to_string()))?;
+                    OsRng.try_fill_bytes(&mut key).map_err(io::Error::other)?;
                     match keychain.add_generic_password(&self.service, ACCOUNT, &key) {
                         Ok(()) => return Ok(ChaCha20Poly1305::new((&key).into())),
                         Err(err) if err.code() == DUPLICATE_ITEM => find(),
@@ -295,9 +294,7 @@ mod keychain {
         fn protect(&self, data: &[u8]) -> io::Result<Vec<u8>> {
             let cipher = self.cipher(true)?;
             let mut nonce = [0; NONCE_LEN];
-            OsRng
-                .try_fill_bytes(&mut nonce)
-                .map_err(|e| io::Error::other(e.to_string()))?;
+            OsRng.try_fill_bytes(&mut nonce).map_err(io::Error::other)?;
             let encrypted = cipher
                 .encrypt(
                     (&nonce).into(),
