@@ -58,4 +58,4 @@ export async function noteFirstMessage(convId: string, text: string): Promise<vo
 }
 
 export const pushTitle = async (convId: string): Promise<string | undefined> =>
-  conversationTitle(convId) ?? (await titles().lookup(convId))?.title;
+  (await conversationTitle(convId)) ?? (await titles().lookup(convId))?.title;

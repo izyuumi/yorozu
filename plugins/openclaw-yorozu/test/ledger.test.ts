@@ -124,7 +124,7 @@ test("degraded ledger dedupes from the transcript and remembers reads in memory"
   const status = await ledger.load();
   host.entries = undefined;
   const reloaded = await ledger.load();
-  const claims = ["found", "found", "unreadable", "unreadable", "missing"].map((id) => ledger.claim(message(id)));
+  const claims = await Promise.all(["found", "found", "unreadable", "unreadable", "missing"].map((id) => ledger.claim(message(id))));
   await ledger.idle();
   assert.deepEqual([status, reloaded, ...claims], [
     "degraded", "degraded", "duplicate", "duplicate", "fresh", "duplicate", "fresh",
@@ -184,11 +184,11 @@ test("degraded runtime checks user transport ids in the currently bound conversa
   const binding = await import(new URL("../src/runs.ts?degraded", import.meta.url).href);
   const ledger = await binding.openLedger({ cfg: {}, agent: "main", log: log(first) });
   await binding.openLedger({ cfg: {}, agent: "other", log: log(later) });
-  const replay = ledger.claim(message(id));
+  const replay = await ledger.claim(message(id));
   get.mock.mockImplementation(() => { throw new Error("transcript down"); });
-  const fresh = ledger.claim(message(unreadable));
+  const fresh = await ledger.claim(message(unreadable));
   const reads = get.mock.callCount();
-  const duplicate = ledger.claim(message(unreadable));
+  const duplicate = await ledger.claim(message(unreadable));
   await ledger.idle();
 
   assert.deepEqual([replay, fresh, duplicate], ["duplicate", "fresh", "duplicate"], "the degraded binding uses the reloaded agent's transcript");
