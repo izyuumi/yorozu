@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# Fail if the desktop tree names the Swift Keychain service or a Sparkle feed.
-# ci/attach-beta.test.sh is excluded: it mentions the Sparkle feed name only to
-# prove Windows attach never uploads Mac update assets. Character classes keep
-# this file from matching the pattern.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 code=0
