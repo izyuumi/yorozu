@@ -4,11 +4,11 @@ fn main() {
     let build = sha.get(..7).unwrap_or("dev");
     println!("cargo:rustc-env=YOROZU_BUILD_SHA={build}");
 
-    // Declaring the app's commands makes each one need an `allow-<command>` permission
-    // in capabilities/default.json (spec section 9).
     let manifest = tauri_build::AppManifest::new().commands(&[
         "snapshot",
         "submit_link",
+        "start_device_code",
+        "stop_device_code",
         "confirm_pairing",
         "cancel_pairing",
         "forget_pairing",
