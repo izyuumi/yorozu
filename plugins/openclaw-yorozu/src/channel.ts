@@ -115,7 +115,7 @@ async function startAccount(ctx: ChannelGatewayContext<YorozuAccount>): Promise<
   const turn = { cfg: ctx.cfg, accountId: account.accountId, log: ctx.log, agent, mediaMaxBytes: maxBytes, presentationSdk };
   const hermesCfg = hermesSection(ctx.cfg);
   const hermes = resolveHermesBackend(ctx.cfg, ctx.log);
-  if (hermesCfg) await warnBackendClaims(ctx.cfg, ctx.log, abortSignal);
+  if (hermesCfg) void warnBackendClaims(ctx.cfg, ctx.log, abortSignal);
   const hermesKeyStore = hermesCfg ? hermesKeys() : undefined;
   const state = hermes && (await openHermesState(ctx.log));
   const deps: HermesDeps | undefined = hermes && hermesKeyStore && state

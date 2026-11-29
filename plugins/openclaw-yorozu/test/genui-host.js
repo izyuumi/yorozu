@@ -26,6 +26,7 @@ export const host = {
   claimThrows: false,
   runStart: undefined,
   skillCalls: [],
+  skillPrepare: undefined,
 };
 
 const openKeyedStore = ({ namespace, maxEntries }) => {
@@ -155,6 +156,7 @@ export const listSkillCommandsForAgents = () => {
 };
 const prepareSkillCommands = async () => {
   host.skillCalls.push("prepare");
+  if (host.skillPrepare === "hang") await new Promise(() => {});
   claimCheck();
   return host.skillCommands ?? [];
 };

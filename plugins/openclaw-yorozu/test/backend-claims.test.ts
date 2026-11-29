@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
+import { setImmediate } from "node:timers/promises";
 import "./genui-hooks.ts";
 import { host, offerPrepareSkillCommands } from "./genui-host.js";
 const { warnBackendClaims } = await import("../src/backends.ts");
@@ -11,6 +12,8 @@ afterEach(() => {
   host.skillCommands = undefined;
   host.skillCalls.length = 0;
   host.claimThrows = false;
+  host.skillPrepare = undefined;
+  host.relay = undefined;
 });
 
 async function claims(): Promise<string[]> {
@@ -35,4 +38,23 @@ test("a failing prepareSkillCommandsForAgents is logged and does not throw", asy
   host.claimThrows = true;
   assert.deepEqual(await claims(), ["yorozu: /backend claim check skipped: CLAIM_DOWN"]);
   assert.deepEqual(host.skillCalls, ["prepare"]);
+});
+
+test("a hanging prepareSkillCommandsForAgents does not block the relay host from starting", { timeout: 2000 }, async () => {
+  host.skillPrepare = "hang";
+  const { yorozuPlugin } = await import("../src/channel.ts");
+  const plugin = yorozuPlugin as unknown as { base: { gateway: { startAccount(ctx: unknown): Promise<void> } } };
+  const account = { accountId: "default", agent: "main", relayUrl: "wss://relay.invalid", directPort: null, directBonjour: false };
+  const controller = new AbortController();
+  const cfg = { channels: { yorozu: { backends: { hermes: { enabled: false } } } } };
+  try {
+    await plugin.base.gateway.startAccount({
+      account, abortSignal: controller.signal, cfg, log: { info() {}, warn() {} }, setStatus() {},
+    } as never);
+    assert.ok(host.relay, "startAccount reached runRelayHost");
+    for (let i = 0; i < 50 && !host.skillCalls.includes("prepare"); i++) await setImmediate();
+    assert.ok(host.skillCalls.includes("prepare"), "prepare was started");
+  } finally {
+    controller.abort();
+  }
 });
