@@ -32,6 +32,7 @@ import YorozuWire
     @Test func theClientListsTheCapability() async throws {
         _ = try await opened()
         #expect(harness.transports.local?.capabilities.contains(AuthHealth.capability) == true)
+        #expect(harness.transports.local?.capabilities.contains(ErrorInfo.reasonCapability) == true)
     }
 
     @Test func theBannerShowsTheProviderAndTheCommand() async throws {
@@ -67,6 +68,39 @@ import YorozuWire
         harness.clock += 120
         model.setActive(true)
         #expect(model.signInBanner.map(\.id) == ["openai"])
+    }
+
+    @MainActor private final class Gate {
+        var delays: [TimeInterval] = []
+        private var pending: [CheckedContinuation<Void, Never>] = []
+        var waiting: Bool { !pending.isEmpty }
+
+        func wait(_ delay: TimeInterval) async {
+            delays.append(delay)
+            await withCheckedContinuation { pending.append($0) }
+        }
+
+        func fire() {
+            let resumed = pending
+            pending = []
+            for continuation in resumed { continuation.resume() }
+        }
+    }
+
+    @Test func anExpiredDismissShowsAgainWhileTheAppStaysInFront() async throws {
+        let (model, transport) = try await opened()
+        let gate = Gate()
+        model.signInAfter = { await gate.wait($0) }
+        await transport.emit(health("openai"))
+        #expect(await shows(model, ["openai"]))
+        model.dismissSignIn()
+        #expect(model.signInBanner.isEmpty)
+        #expect(await harness.settled { gate.waiting })
+        #expect(gate.delays == [SignInHealth.dismissFor])
+        harness.clock += SignInHealth.dismissFor + 1
+        gate.fire()
+        #expect(await shows(model, ["openai"]))
+        #expect(gate.delays.count == 1)
     }
 
     @Test func aDismissedSetStaysHiddenAfterAClearAndAcrossARelaunch() async throws {

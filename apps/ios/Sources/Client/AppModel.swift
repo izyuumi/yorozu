@@ -74,6 +74,8 @@ final class AppModel {
     private(set) var signInBanner: [AuthHealth.Provider] = []
     @ObservationIgnored private var signIn: SignInHealth
     @ObservationIgnored private let dateNow: @MainActor () -> Date
+    @ObservationIgnored private var signInRecheck: Task<Void, Never>?
+    @ObservationIgnored var signInAfter: @MainActor @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) }
     private(set) var route: DirectRoute?
     private(set) var routeChangedAt: Date?
     private(set) var localNetworkAllowed = LocalNetwork.allowed
@@ -332,8 +334,19 @@ final class AppModel {
     }
 
     private func refreshSignIn() {
-        let next = state == .ready && hostInfo?.capabilities.contains(AuthHealth.capability) == true ? signIn.visible(now: dateNow()) : []
+        signInRecheck?.cancel()
+        signInRecheck = nil
+        let capable = state == .ready && hostInfo?.capabilities.contains(AuthHealth.capability) == true
+        let now = dateNow()
+        let next = capable ? signIn.visible(now: now) : []
         if next != signInBanner { signInBanner = next }
+        guard capable, let until = signIn.hiddenUntil(now: now) else { return }
+        let after = signInAfter
+        signInRecheck = Task { [weak self] in
+            await after(until.timeIntervalSince(now))
+            guard !Task.isCancelled else { return }
+            self?.refreshSignIn()
+        }
     }
 
     private func forgetDirectPath(room: String) {

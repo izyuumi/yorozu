@@ -98,9 +98,11 @@ export function watchAuthHealth<Store>(opts: {
   const check = async () => {
     if (stopped || running) return;
     running = true;
+    const load = projectAuthHealth(opts.source);
+    load.then(() => { running = false; }, () => { running = false; });
     let timer: NodeJS.Timeout | undefined;
     try {
-      const health = await Promise.race([projectAuthHealth(opts.source), new Promise<never>((_, reject) => {
+      const health = await Promise.race([load, new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(Object.assign(new Error("deadline"), { name: "Timeout" })), opts.deadlineMs ?? AUTH_HEALTH_DEADLINE_MS);
         timer.unref();
       })]);
@@ -117,7 +119,6 @@ export function watchAuthHealth<Store>(opts: {
       if (failures === AUTH_HEALTH_FAILURES) opts.log?.warn("yorozu: auth health checks keep failing; the sign-in banner may be stale");
     } finally {
       clearTimeout(timer);
-      running = false;
     }
   };
   void check();
@@ -154,6 +155,7 @@ export function modelChain(cfg: ChainConfig, entry: AgentEntry): string[] {
 
 export type OfficialAuthSdk<Cfg, Store> = {
   agentRuntime: {
+    DEFAULT_PROVIDER: string;
     loadAuthProfileStoreForRuntimeAsync: (agentDir: string, options: { config?: Cfg; readOnly: true; allowKeychainPrompt: false }) => Promise<Store>;
     listProfilesForProvider: (store: Store, provider: string) => string[];
     resolveAuthProfileEligibility: (params: { cfg?: Cfg; store: Store; provider: string; profileId: string }) => Eligibility;
@@ -181,6 +183,7 @@ export function officialAuthSource<Cfg, Store>(
     if (!mod || names.some((name) => typeof mod[name] !== "function")) return undefined;
   }
   const { agentRuntime: rt, providerAuth } = sdk;
+  if (typeof rt.DEFAULT_PROVIDER !== "string") return undefined;
   let cfg = config();
   return {
     chain: () => {
@@ -188,7 +191,7 @@ export function officialAuthSource<Cfg, Store>(
       return modelChain(cfg as ChainConfig, rt.resolveAgentConfig(cfg, agent));
     },
     loginId: (ref) => {
-      const provider = rt.parseModelRef(ref, "")?.provider;
+      const provider = rt.parseModelRef(ref, rt.DEFAULT_PROVIDER)?.provider;
       return provider ? rt.resolveProviderIdForAuth(provider, { config: cfg }) : undefined;
     },
     load: () => rt.loadAuthProfileStoreForRuntimeAsync(rt.resolveAgentDir(cfg, agent), { config: cfg, readOnly: true, allowKeychainPrompt: false }),

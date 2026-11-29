@@ -117,21 +117,37 @@ test("an aliased model-ref prefix uses the login id", async () => {
   assert.deepEqual(ids(health), ["openai"]);
   const seen: unknown[] = [];
   const cfg = { agents: { defaults: { model: { primary: "openai-pool/gpt-6-sol" } } }, models: { providers: { "openai-pool": {} } } };
-  const sdk = {
+  const source = officialAuthSource(officialSdk(store, cfg, seen), () => cfg, "main")!;
+  assert.deepEqual(ids(await projectAuthHealth(source)), ["openai"]);
+  assert.deepEqual(seen, [{ config: cfg, readOnly: true, allowKeychainPrompt: false }]);
+});
+
+function officialSdk<Cfg>(store: Store, cfg: Cfg, seen: unknown[] = []) {
+  return {
     agentRuntime: {
+      DEFAULT_PROVIDER: "openai",
       loadAuthProfileStoreForRuntimeAsync: async (_dir: string, options: unknown) => { seen.push(options); return store; },
       listProfilesForProvider: (s: Store, provider: string) => Object.keys(s.profiles).filter((id) => s.profiles[id]!.provider === provider),
       resolveAuthProfileEligibility: ({ store: s, profileId }: { store: Store; profileId: string }) => eligibility(s.profiles[profileId]),
-      parseModelRef: (raw: string) => raw.includes("/") ? { provider: raw.split("/")[0]! } : null,
+      parseModelRef: (raw: string, defaultProvider: string) =>
+        raw.includes("/") ? { provider: raw.split("/")[0]! } : defaultProvider ? { provider: defaultProvider } : null,
       resolveProviderIdForAuth: (provider: string, params?: { config?: unknown }) => params?.config === cfg && provider === "openai-pool" ? "openai" : provider,
       resolveAgentDir: () => "/synthetic/agent",
       resolveAgentConfig: () => undefined,
     },
     providerAuth: { isProviderApiKeyConfiguredAsync: async () => false },
-  } as unknown as OfficialAuthSdk<typeof cfg, Store>;
-  const source = officialAuthSource(sdk, () => cfg, "main")!;
+  } as unknown as OfficialAuthSdk<Cfg, Store>;
+}
+
+test("a provider-less model ref uses OpenClaw's default provider instead of being skipped", async () => {
+  const store: Store = { profiles: { "openai:a": cred("openai", { fence: "failed" }) } };
+  const cfg = { agents: { defaults: { model: { primary: "gpt-6" } } } };
+  const source = officialAuthSource(officialSdk(store, cfg), () => cfg, "main")!;
+  assert.equal(source.loginId("gpt-6"), "openai");
   assert.deepEqual(ids(await projectAuthHealth(source)), ["openai"]);
-  assert.deepEqual(seen, [{ config: cfg, readOnly: true, allowKeychainPrompt: false }]);
+  const sdk = officialSdk(store, cfg);
+  delete (sdk.agentRuntime as { DEFAULT_PROVIDER?: string }).DEFAULT_PROVIDER;
+  assert.equal(officialAuthSource(sdk, () => cfg, "main"), undefined);
 });
 
 test("the chain is primary, failover and utility, from the agent first", () => {
@@ -247,10 +263,12 @@ test("a failed first check sends nothing until a later success; a later failure 
   } finally { stop(); }
 });
 
-test("a hung loader does not block abort or later checks; past its deadline a check has failed", async () => {
+test("past its deadline a check has failed, but no second load starts until the hung one settles; stop does not wait", async () => {
   let hang = true;
+  let release: (store: Store) => void = () => {};
   const store: Store = { profiles: {} };
-  const state = { chain: ["openai/gpt-6"], store, load: () => hang ? new Promise<Store>(() => {}) : Promise.resolve(store) };
+  const state = { chain: ["openai/gpt-6"], store,
+    load: () => hang ? new Promise<Store>((resolve) => { release = resolve; }) : Promise.resolve(store) };
   const source = fake(state);
   const h = harness(source);
   await h.open("new", [AUTH_HEALTH]);
@@ -260,7 +278,12 @@ test("a hung loader does not block abort or later checks; past its deadline a ch
     assert.equal(h.logs[0], "yorozu: auth health check failed (Timeout)");
     assert.deepEqual(h.events("new"), []);
     hang = false;
+    await settle();
+    assert.equal(source.loads, 1, "timeout does not start a second load while the first is still pending");
+    assert.deepEqual(h.logs, ["yorozu: auth health check failed (Timeout)"]);
+    release(store);
     await until(() => h.events("new").length === 1);
+    assert.ok(source.loads >= 2);
     assert.deepEqual(h.events("new"), [{ providers: [] }]);
   } finally { stop(); }
   hang = true;
@@ -274,7 +297,7 @@ test("a hung loader does not block abort or later checks; past its deadline a ch
   assert.equal(stuck.loads, 1, "no further checks after stop");
 });
 
-test("a check starts no child process; the 50 ms blocking budget is a later isolated measurement, never on the owner's Gateway", async () => {
+test("a check starts no child process", async () => {
   const spawned: unknown[] = [];
   const listener = (message: unknown) => spawned.push(message);
   subscribe("child_process", listener);

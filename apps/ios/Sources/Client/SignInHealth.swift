@@ -35,9 +35,12 @@ struct SignInHealth {
     }
 
     func visible(now: Date) -> [AuthHealth.Provider] {
-        guard let providers, !providers.isEmpty else { return [] }
-        if let dismissed, Set(dismissed.set) == Set(providers), dismissed.until > now { return [] }
-        return providers
+        hiddenUntil(now: now) == nil ? providers ?? [] : []
+    }
+
+    func hiddenUntil(now: Date) -> Date? {
+        guard let providers, !providers.isEmpty, let dismissed, Set(dismissed.set) == Set(providers), dismissed.until > now else { return nil }
+        return dismissed.until
     }
 
     mutating func dismiss(now: Date) {
