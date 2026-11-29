@@ -27,4 +27,7 @@ apps/relay/dist/
 .wrangler/
 dist/
 .egm/
+.claude/skills/verify-yorozu/runner/*.xcworkspace/
+.claude/skills/verify-yorozu/runner/*.xcodeproj/
+.claude/skills/verify-yorozu/runner/Derived/
 /.claude/skills/verify-yorozu-*/.cache/
