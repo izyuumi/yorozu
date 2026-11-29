@@ -13,19 +13,20 @@ import { resolveAgentRoute, resolveThreadSessionKeys } from "openclaw/plugin-sdk
 import { stageOutbound, uploadedFiles, type MediaAccess } from "./attachments.js";
 import { CARD_GUIDANCE, cardFor, cardKey, DROPPED, errorTag, replyChunks, turnCardKey, withCard } from "./cards.js";
 import { isId, type Attachment, type Event, type Message, type ReplyTo, type ToolStatus } from "./envelope.js";
-import { itemText, liveReplyIds, liveSessionId } from "./history.js";
+import { DEFAULT_CHUNK_LIMIT, itemText, liveReplyIds, liveSessionId } from "./history.js";
 import type { Presentation, PresentationSdk } from "./presentation.js";
 import { storeCard } from "./presentations.js";
 import { noteReply } from "./replies.js";
 import { noteFirstMessage } from "./push.js";
 import { activityTurn, broadcast, notifyReply } from "./relay.js";
 import { isTemporary, park } from "./retry.js";
+import { currentLedger } from "./runs.js";
 import { yorozuRuntime } from "./runtime.js";
 import { maybeTitle } from "./sessions.js";
 import { PEER } from "./target.js";
 
 const CHANNEL_ID = "yorozu";
-export const DEFAULT_CHUNK_LIMIT = 4000;
+export { DEFAULT_CHUNK_LIMIT };
 const TYPING_KEEPALIVE_MS = 8_000;
 const TYPING_MAX_MS = 30 * 60 * 1000;
 
@@ -70,7 +71,6 @@ export function replyEvents(
   return withCard(events, presentation);
 }
 
-/** A payload's text and card as sent (`cardFor`), with one content-free line for a card that was dropped. */
 function payloadCard(payload: { text?: string; presentation?: unknown }, sdk: PresentationSdk, log?: ChannelGatewayContext["log"]) {
   const card = cardFor(payload.presentation, payload.text, sdk);
   if (card.dropped) log?.warn(DROPPED);
@@ -91,7 +91,7 @@ export function mediaUrls(...urls: (string | null | undefined)[]): string[] {
   return [...new Set(urls.map((url) => url?.trim()).filter((url): url is string => !!url))];
 }
 
-type TurnContext = Pick<ChannelGatewayContext, "cfg" | "accountId" | "log"> & {
+export type ConversationContext = Pick<ChannelGatewayContext, "cfg" | "accountId" | "log"> & {
   agent: string;
   mediaMaxBytes: number;
   presentationSdk: PresentationSdk;
@@ -121,9 +121,11 @@ export function liveTurn(convId: string): Readonly<LiveTurn> | undefined {
   return newest ? { ...newest } : undefined;
 }
 
-export async function handleMessage(ctx: TurnContext, message: Message, attempt = 0): Promise<void> {
+export async function handleMessage(ctx: ConversationContext, message: Message, attempt = 0): Promise<void> {
+  const ledger = currentLedger();
   const owner = registerTurn(message);
   let ended: "failed" | "retrying" | undefined;
+  let queued = false;
   let terminalEmitted = false;
   const { convId, messageId } = message;
   const send = (...events: Event[]) => void broadcast(events);
@@ -218,10 +220,12 @@ export async function handleMessage(ctx: TurnContext, message: Message, attempt 
       access: { commands: { authorized: true } },
     });
 
-    // As the app reads a turn's end: a reply is done, a reported failure failed, a retry still running, nothing gone.
     const turn = { messageId, agentId: route.agentId, sessionKey };
+    let ownStart = false;
+    let afterReturn = false;
     try {
-      await runChannelInboundEvent({
+      if (ledger) await ledger.handing(messageId, convId);
+      const result = await runChannelInboundEvent({
         channel: CHANNEL_ID,
         accountId: route.accountId,
         raw: message,
@@ -240,14 +244,9 @@ export async function handleMessage(ctx: TurnContext, message: Message, attempt 
               deliver: async (payload, info) => {
                 const urls = mediaUrls(payload.mediaUrl, ...(payload.mediaUrls ?? []));
                 if (info.kind === "tool") return;
-                // OpenClaw hands a message-tool card here as it came; this is the only place it is checked.
                 const card = payloadCard(payload, ctx.presentationSdk, log);
                 if (!card.text.trim() && !urls.length && !card.presentation) return;
                 runStarted();
-                // A transcript message's ids only for a payload with text or a file of its own. With a card, only a
-                // message saying the payload's text: a card-only payload (a `message` tool send, whose transcript
-                // message holds a tool call and no text) or one whose text no message says must not take the ids of
-                // some other reply's text, and leaves that message to it.
                 const ids = !card.presentation
                   ? payload.text?.trim() || urls.length ? liveReplyIds(route.agentId, sessionKey, messageId, usedReplies) : undefined
                   : payload.text?.trim() ? liveReplyIds(route.agentId, sessionKey, messageId, usedReplies, payload.text) : undefined;
@@ -258,12 +257,9 @@ export async function handleMessage(ctx: TurnContext, message: Message, attempt 
                 const first = replies[0];
                 if (!firstReply && first?.kind === "reply") firstReply = { messageId: first.data.messageId, text: body || "📎" };
                 send(...replies);
-                // After the reply and not awaited: a slow or failing store costs the history card, never the reply.
                 const carrier = replies.at(-1);
                 if (card.presentation && carrier?.kind === "reply") {
                   const { presentation } = card;
-                  // With a transcript message's ids, history puts the card on that message. Without, the card is kept
-                  // by its turn with the reply that carried it, which history shows again under the same ids.
                   const sessionId = ids?.sessionId ?? liveSessionId(route.agentId, sessionKey);
                   const key = ids ? cardKey(ids.sessionId, ids.eventId) : sessionId && turnCardKey(sessionId, messageId, carrier.data.messageId);
                   if (!key) log?.warn(NOT_KEPT);
@@ -283,8 +279,10 @@ export async function handleMessage(ctx: TurnContext, message: Message, attempt 
               allowToolLifecycleWhenProgressHidden: true,
               suppressDefaultToolProgressMessages: true,
               onAgentRunStart: () => {
-                // The turn sendPayload stores cards under: from its agent run's start, so a message that waits in
-                // OpenClaw's queue behind a running turn does not take that turn's cards. One run per session at a time.
+                if (!ownStart) {
+                  ownStart = true;
+                  ledger?.runStarted(messageId, attempt, afterReturn);
+                }
                 runningTurns.set(convId, turn);
                 runStarted();
                 return undefined;
@@ -299,6 +297,10 @@ export async function handleMessage(ctx: TurnContext, message: Message, attempt 
           }),
         },
       });
+      afterReturn = true;
+      const deferred = result?.dispatched ? result.dispatchResult?.deferredToActiveRun : undefined;
+      queued = deferred === "followup" && !ownStart;
+      ledger?.dispatchReturned(messageId, deferred, ownStart);
     } catch (error) {
       const retrying = !firstReply && !toolRan && isTemporary(error) && (await park(message, attempt).catch(() => false));
       log?.warn(`yorozu: run failed${retrying ? ` (retry ${attempt + 1} queued)` : ""}: ${String(error)}`);
@@ -320,12 +322,12 @@ export async function handleMessage(ctx: TurnContext, message: Message, attempt 
     }
     void maybeTitle(cfg, route.agentId, convId, log);
   } catch (error) {
-    // Before the run (route, attachments, media): nothing else reports it, and onMessage doesn't await this.
     ctx.log?.warn(`yorozu: run failed before start: ${String(error)}`);
     if (terminalEmitted) return;
     ended = "failed";
     send({ kind: "error", data: { code: "run_failed", message: String(error).slice(0, 500), convId, messageId } });
   } finally {
+    ledger?.turnEnded(messageId, convId, { parked: ended === "retrying", queued });
     if (ended !== "retrying") {
       removeTurn(message, owner);
       if (!terminalEmitted) activityTurn(convId, { kind: ended === "failed" ? "failed" : "settled" });
@@ -333,8 +335,87 @@ export async function handleMessage(ctx: TurnContext, message: Message, attempt 
   }
 }
 
-// "no conversation reference found" is one of OpenClaw's permanent delivery errors
-// (src/infra/outbound/delivery-queue-recovery-policy.ts), so a send without a conversation is not queued for retries.
+export type ExternalTurn = {
+  handing(): Promise<void>;
+  started(): void;
+  tool(callId: string, name: string, status: ToolStatus): void;
+  fail(text: string): boolean;
+  parked(): void;
+  done(): boolean;
+};
+
+export function externalTurn(_ctx: ConversationContext, message: Message, attempt: number): ExternalTurn {
+  const ledger = currentLedger();
+  const owner = registerTurn(message);
+  const { convId, messageId } = message;
+  const send = (...events: Event[]) => void broadcast(events);
+  const calls = new Set<string>();
+  let ended = false;
+  let started = false;
+  let typing = false;
+  let keepalive: ReturnType<typeof setInterval> | undefined;
+  let cap: ReturnType<typeof setTimeout> | undefined;
+  const typingOff = () => {
+    if (keepalive) clearInterval(keepalive);
+    if (cap) clearTimeout(cap);
+    keepalive = cap = undefined;
+    if (!typing) return;
+    typing = false;
+    send({ kind: "typing", data: { convId, active: false } });
+  };
+  const finish = (kind: "done" | "failed") => {
+    ended = true;
+    typingOff();
+    removeTurn(message, owner);
+    activityTurn(convId, { kind });
+    ledger?.turnEnded(messageId, convId, { parked: false, queued: false });
+  };
+  return {
+    handing: async () => {
+      if (ledger) await ledger.handing(messageId, convId);
+    },
+    started() {
+      if (ended || started) return;
+      started = true;
+      send({ kind: "run_started", data: { convId, messageId } });
+      typing = true;
+      send({ kind: "typing", data: { convId, active: true } });
+      keepalive = setInterval(() => send({ kind: "typing", data: { convId, active: true } }), TYPING_KEEPALIVE_MS);
+      cap = setTimeout(() => {
+        cap = undefined;
+        typingOff();
+      }, TYPING_MAX_MS);
+      ledger?.runStarted(messageId, attempt, false);
+    },
+    tool(callId, name, status) {
+      const n = name.trim();
+      if (ended || !callId || !n) return;
+      send({ kind: "tool", data: { convId, messageId, callId: callId.slice(0, 128), name: n.slice(0, 128), status } });
+      if (calls.has(callId)) return;
+      calls.add(callId);
+      owner.steps = calls.size;
+      activityTurn(convId, { kind: "step", steps: calls.size });
+    },
+    fail(text) {
+      if (ended) return false;
+      send({ kind: "error", data: { code: "run_failed", message: text, convId, messageId } });
+      finish("failed");
+      return true;
+    },
+    parked() {
+      if (ended) return;
+      ended = true;
+      typingOff();
+      ledger?.turnEnded(messageId, convId, { parked: true, queued: false });
+    },
+    done() {
+      if (ended) return false;
+      finish("done");
+      return true;
+    },
+  };
+}
+
 export const NO_CONVERSATION = "yorozu: no conversation reference found; a delivery needs the conversation id as threadId";
 
 const deliveryConv = (threadId: string | number | null | undefined): string => {
@@ -372,13 +453,6 @@ export async function sendConversationMedia(params: {
   return messageId;
 }
 
-/** An explicit-target payload OpenClaw hands to `sendPayload`: the id of its first reply, or "" when nothing was sent.
- * - With the card `renderPresentation` put in `channelData.yorozu`: chunked text, files and the card on the last
- *   chunk. During that conversation's running turn, the card is stored under the turn for history.
- * - Without a card (some other `channelData`, a location, or a card that was dropped): exactly what OpenClaw does
- *   for a channel with no `sendPayload` (`src/infra/outbound/deliver-core.ts:342-397`, `message-plan.ts`): one
- *   `sendText` per text chunk, or one `sendMedia` per file with the text on the first. Nothing sendable sends
- *   nothing and does not throw; OpenClaw records a result without an id as not delivered. */
 export async function sendConversationPayload(params: {
   cfg: OpenClawConfig;
   accountId?: string | null;
@@ -402,7 +476,6 @@ export async function sendConversationPayload(params: {
       sent.push(await sendConversationMedia({ threadId, text: k === 0 ? text : "", mediaUrl, maxBytes: params.maxBytes, access: params.access, replyTo }));
     }
     if (!params.mediaUrls.length) {
-      // `planOutboundTextMessageUnits`, with the channel's chunker and limit as the outbound adapter declares them.
       const limit = resolveTextChunkLimit(params.cfg, CHANNEL_ID, params.accountId, { fallbackLimit: DEFAULT_CHUNK_LIMIT });
       const blocks = resolveChunkMode(params.cfg, CHANNEL_ID, params.accountId) === "newline" ? chunkMarkdownTextWithMode(text, limit, "newline") : [text];
       if (!blocks.length && text) blocks.push(text);
@@ -421,7 +494,6 @@ export async function sendConversationPayload(params: {
   const sessionId = turn && liveSessionId(turn.agentId, turn.sessionKey);
   const carrier = replies.at(-1);
   if (turn && sessionId && carrier?.kind === "reply") {
-    // Core mirrors text before attachment-failure lines; history replaces its chunks with the live reply's.
     void storeCard(convId, turnCardKey(sessionId, turn.messageId, carrier.data.messageId), {
       presentation: card.presentation, reply: replyChunks(replies), ...(failures.length && { mirrorText: card.text }),
     }).catch((error: unknown) => params.log?.warn(`yorozu: a card was not stored (${errorTag(error)}); history will not show it`));

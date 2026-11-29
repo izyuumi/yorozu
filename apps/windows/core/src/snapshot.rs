@@ -1,11 +1,11 @@
-//! What the web view renders (spec section 3). The core owns the state; the UI only draws it.
-
 use serde::Serialize;
 
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     pub pairing: PairingView,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_code: Option<DeviceCodeView>,
     pub status: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_close: Option<String>,
@@ -14,10 +14,15 @@ pub struct Snapshot {
     pub notice: Option<Notice>,
     pub list: Vec<ConvSummary>,
     pub open: Option<OpenConv>,
-    /// Not in the spec's Snapshot: the footer shows the version and the build sha.
     pub version: String,
-    /// The first 7 characters of the commit CI built, or `dev` for a local build.
     pub build: String,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceCodeView {
+    pub link: String,
+    pub expires_at: u64,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -36,8 +41,6 @@ pub enum PairingView {
     },
 }
 
-/// The last notice, kept here so one sent before the web view listens isn't lost.
-/// `seq` tells a new notice from the one before it.
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Notice {
@@ -74,10 +77,10 @@ pub struct Item {
 }
 
 impl Snapshot {
-    /// The state before any pairing: nothing paired, nothing listed, nothing open.
     pub fn initial(version: &str, build: &str) -> Self {
         Self {
             pairing: PairingView::Unpaired,
+            device_code: None,
             status: None,
             last_close: None,
             update_required: false,

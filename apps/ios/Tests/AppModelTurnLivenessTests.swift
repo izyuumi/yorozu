@@ -2,8 +2,6 @@ import Foundation
 import Testing
 import YorozuWire
 
-/// A turn stays one turn from the owner's send to an observed end: connection gaps don't end it (PR 1.13).
-/// The model's timers are set too long to fire; tests set `now` and call the timers' fired paths.
 @MainActor
 @Suite struct AppModelTurnLivenessTests {
     private let harness: ModelHarness
@@ -17,7 +15,6 @@ import YorozuWire
 
     private var convId: String { harness.convId }
 
-    /// A ready model at `start` whose conversation's last item is the owner's message, `age` old, at `status`.
     private func opened(age: Int64 = 11 * 60 * 1000, status: SendStatus = .delivered) async throws -> (AppModel, ScriptedTransport) {
         var conversation = Conversation(id: convId, createdAt: 1, updatedAt: 1)
         conversation.items = [ChatItem(id: messageId, kind: .user, text: "Hello", ts: start - age, status: status)]
@@ -35,7 +32,6 @@ import YorozuWire
         try #require(await harness.settled { model.typing.contains(convId) })
     }
 
-    /// `opened()` with the turn started and the session then lost.
     private func startedThenLost() async throws -> (AppModel, ScriptedTransport) {
         let (model, transport) = try await opened()
         try await started(model, transport)
@@ -51,7 +47,6 @@ import YorozuWire
         try #require(await harness.settled { model.sessionsOpened > before })
     }
 
-    /// A late timeout after the turns were cleared must bring back neither typing nor the stall banner.
     private func expectNoTurns(_ model: AppModel) {
         #expect(model.typing.isEmpty)
         #expect(model.stalled.isEmpty)
@@ -110,7 +105,6 @@ import YorozuWire
         #expect(model.typingTimers[convId] == nil)
     }
 
-    /// The cap counts the gap, not the turn: a long turn isn't dropped at its first short gap.
     @Test func aLongTurnSurvivesAShortGap() async throws {
         let (model, transport) = try await opened()
         try await started(model, transport)
@@ -123,11 +117,9 @@ import YorozuWire
         #expect(model.awaitingReply.contains(convId))
     }
 
-    /// Replies come in chunks and several blocks per run; none of them ends the turn's row.
     @Test func replyChunksKeepOneTurn() async throws {
         let (model, transport) = try await opened()
         try await started(model, transport)
-        // Keep the chat in view so a Mac test doesn't post a user notification for the reply.
         model.setActive(true)
         model.setOnScreen(convId, true)
         let first = WireEvent.newId(), second = WireEvent.newId()
@@ -182,7 +174,6 @@ import YorozuWire
         model.confirm(payload)
         expectNoTurns(model)
         #expect(harness.stored()?.pairing.roomId == "room-new")
-        // A new pairing ends turns, not the rest of the transient state.
         #expect(model.notice != nil)
     }
 
