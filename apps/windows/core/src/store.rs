@@ -236,3 +236,101 @@ fn dpapi(data: &[u8], protect: bool) -> io::Result<Vec<u8>> {
         Ok(result)
     }
 }
+
+#[cfg(target_os = "macos")]
+pub use keychain::{KeychainProtector, DESKTOP_KEYCHAIN_SERVICE};
+#[cfg(target_os = "macos")]
+mod keychain {
+    use super::{io, Protector};
+    use chacha20poly1305::{
+        aead::{Aead, Payload},
+        ChaCha20Poly1305, KeyInit,
+    };
+    use rand_core::{OsRng, RngCore};
+    use security_framework::os::macos::keychain::SecKeychain;
+
+    pub const DESKTOP_KEYCHAIN_SERVICE: &str = "to.yumi.yorozu.desktop";
+    const ACCOUNT: &str = "pairing-key-v1";
+    const ITEM_NOT_FOUND: i32 = -25300;
+    const DUPLICATE_ITEM: i32 = -25299;
+    const AAD: &[u8] = b"yorozu-desktop-pairing-v1";
+    const VERSION: u8 = 1;
+    const NONCE_LEN: usize = 12;
+
+    pub struct KeychainProtector {
+        service: String,
+    }
+    impl KeychainProtector {
+        #[must_use]
+        pub fn new(service: &str) -> Self {
+            Self {
+                service: service.to_owned(),
+            }
+        }
+
+        fn cipher(&self, create: bool) -> io::Result<ChaCha20Poly1305> {
+            let keychain = SecKeychain::default().map_err(io::Error::other)?;
+            let find = || keychain.find_generic_password(&self.service, ACCOUNT);
+            let (password, _) = match find() {
+                Err(err) if create && err.code() == ITEM_NOT_FOUND => {
+                    let mut key = [0; 32];
+                    OsRng
+                        .try_fill_bytes(&mut key)
+                        .map_err(|e| io::Error::other(e.to_string()))?;
+                    match keychain.add_generic_password(&self.service, ACCOUNT, &key) {
+                        Ok(()) => return Ok(ChaCha20Poly1305::new((&key).into())),
+                        Err(err) if err.code() == DUPLICATE_ITEM => find(),
+                        Err(err) => Err(err),
+                    }
+                }
+                result => result,
+            }
+            .map_err(io::Error::other)?;
+            ChaCha20Poly1305::new_from_slice(password.as_ref()).map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidData, "invalid wrapping key length")
+            })
+        }
+    }
+    impl Protector for KeychainProtector {
+        fn protect(&self, data: &[u8]) -> io::Result<Vec<u8>> {
+            let cipher = self.cipher(true)?;
+            let mut nonce = [0; NONCE_LEN];
+            OsRng
+                .try_fill_bytes(&mut nonce)
+                .map_err(|e| io::Error::other(e.to_string()))?;
+            let encrypted = cipher
+                .encrypt(
+                    (&nonce).into(),
+                    Payload {
+                        msg: data,
+                        aad: AAD,
+                    },
+                )
+                .map_err(|_| io::Error::other("pairing encryption failed"))?;
+            Ok([&[VERSION], nonce.as_slice(), &encrypted].concat())
+        }
+
+        fn unprotect(&self, data: &[u8]) -> io::Result<Vec<u8>> {
+            let Some((nonce, encrypted)) = data
+                .strip_prefix(&[VERSION])
+                .and_then(<[u8]>::split_first_chunk::<NONCE_LEN>)
+            else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid pairing header",
+                ));
+            };
+            self.cipher(false)?
+                .decrypt(
+                    nonce.into(),
+                    Payload {
+                        msg: encrypted,
+                        aad: AAD,
+                    },
+                )
+                .map_err(|_| {
+                    io::Error::new(io::ErrorKind::InvalidData, "pairing authentication failed")
+                })
+        }
+    }
+}
