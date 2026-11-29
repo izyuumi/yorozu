@@ -1,25 +1,36 @@
 ---------------------------- MODULE RunLedger ----------------------------
-(* Restart-interrupted-turns ledger after the #790 review (items 2, 5, 6).
+(* Restart-interrupted-turns ledger after the #790 re-review.
 
    OpenClaw records the user message in the transcript on
    onPreparedAgentRunStart (openclaw agent-run-start.ts:6) before the
    agent run starts; PrepareRun then AgentRunStart model that order.
 
-   HostClaimsLate is a claim after the 10-minute awaiting window. It
-   still checks the transcript for a no-record claim (item 2). A
-   found message is settled, not rerun, so RunsAtMostOnce holds.
+   HostClaims covers every no-record claim, including a late one; there
+   is no separate HostClaimsLate. A no-record claim whose transcript is
+   already found is settled, not rerun, so RunsAtMostOnce holds.
+
+   For an earlier-boot accepted or handed record whose transcript is
+   found (the user message was written in PrepareRun, but the run may
+   never have started), the host owes Interrupted instead of settling
+   silently. report() still settles quietly if a reply already exists.
 
    Delivered is offered only after the accepted write lands, or when
-   the ~2 s accept deadline fires (item 5), the same shape as handing.
+   the ~2 s accept deadline fires, the same shape as handing. A failed
+   accepted write resolves that wait immediately (persist() swallows
+   the error); that case is the same residual family as a slow store
+   plus restart before the write lands. See COVERAGE.md.
 
    Requeue (copy into the retry store, then persist requeued) is not
    atomic. The persisted flag makes it idempotent: a second restart
    sees requeued and owes Interrupted instead of running again.
 
-   The official F2 gate is NotLostAfterDelivered. That invariant is
-   too strong as a state property (it fails in the gap after a
-   restart, before the sweep requeues a durable accepted record).
-   not-lost-after-delivered.cfg is committed as known-failing.
+   The official F2 gate is OfficialF2. NotLostAfterDelivered is the
+   original-strength property and is too strong in the gap after a
+   restart and before the start-up sweep. OfficialF2 excludes that
+   unreachable-in-product window via a swept flag (equivalent to
+   Earlier \/ NotLostAfterDelivered while an earlier-boot accepted,
+   handed or started record is still in mem) and treats an owed
+   Interrupted as recovery, not silent loss.
 
    The model does not reintroduce withdrawn wire fields (turn_state,
    resendOf). Transcript is OpenClaw history and survives a restart. *)
@@ -44,10 +55,11 @@ VARIABLES
   ackInFlight, \* a delivered event in flight host -> client
   acked,       \* the client holds delivered for m and stops resending
   transcript,  \* OpenClaw history for this user message
-  afterReturn  \* start came after dispatch returned (persisted; ticket 01)
+  afterReturn, \* start came after dispatch returned (persisted; ticket 01)
+  swept        \* TRUE after this boot's start-up sweep has run
 
 vars == <<boot, mem, disk, queue, turn, runs, session, copies, sends,
-          ackInFlight, acked, transcript, afterReturn>>
+          ackInFlight, acked, transcript, afterReturn, swept>>
 
 \* rq is the persisted requeued flag.
 Rec(st, b, rq) == [st |-> st, boot |-> b, rq |-> rq]
@@ -67,6 +79,7 @@ Init ==
   /\ acked = FALSE
   /\ transcript = "missing"
   /\ afterReturn = FALSE
+  /\ swept = TRUE
 
 Write(st, rq) ==
   /\ mem' = Rec(st, boot, rq)
@@ -76,25 +89,29 @@ ClientSends ==
   /\ session = "up" /\ ~acked /\ sends < MaxSends
   /\ copies' = copies + 1 /\ sends' = sends + 1
   /\ UNCHANGED <<boot, mem, disk, queue, turn, runs, session, ackInFlight,
-                 acked, transcript, afterReturn>>
+                 acked, transcript, afterReturn, swept>>
 
 Earlier == mem.st \in {"accepted", "handed", "started"} /\ mem.boot # boot
 
 \* Auto-run after restart only when the transcript is missing and we have
-\* not already requeued this id. found → settle (F1). Already requeued → interrupt.
+\* not already requeued this id. found on earlier-boot accepted/handed
+\* owes Interrupted (not a silent settle). Already requeued → interrupt.
 CanRequeue == Earlier /\ transcript = "missing" /\ ~mem.rq
   /\ mem.st \in {"accepted", "handed"}
 
-CanSettleFound == Earlier /\ transcript = "found"
+CanOweFound == Earlier /\ transcript = "found"
   /\ mem.st \in {"accepted", "handed"}
 
 CanInterrupt ==
+  \/ CanOweFound
   \/ (Earlier /\ mem.st \in {"accepted", "handed"} /\ mem.rq)
   \/ (Earlier /\ mem.st = "started" /\ ~afterReturn)
 
 CanSettleStarted == Earlier /\ mem.st = "started" /\ afterReturn
 
 \* claim + decide, then broadcast delivered.
+\* Every no-record claim checks the transcript (including a late one;
+\* HostClaimsLate is folded into this action).
 \* fresh: no record and the transcript is missing, or a never-held earlier-boot
 \* record whose transcript is missing and which has not already been requeued.
 \* A missing record whose transcript is already found is settled, not rerun
@@ -117,7 +134,7 @@ HostClaims ==
        [] CanRequeue ->
             /\ Write("accepted", TRUE) /\ runs' = runs + 1
             /\ UNCHANGED <<turn, transcript, afterReturn>>
-       [] CanSettleFound \/ CanSettleStarted ->
+       [] CanSettleStarted ->
             /\ Write("settled", mem.rq)
             /\ UNCHANGED <<turn, runs, transcript, afterReturn>>
        [] CanInterrupt ->
@@ -125,46 +142,20 @@ HostClaims ==
             /\ UNCHANGED <<turn, runs, transcript, afterReturn>>
        [] OTHER ->
             UNCHANGED <<mem, queue, turn, runs, transcript, afterReturn>>
-  /\ UNCHANGED <<boot, disk, session, sends, acked, ackInFlight>>
-
-\* A claim after the 10-minute awaiting window still checks the transcript.
-HostClaimsLate ==
-  /\ copies > 0
-  /\ copies' = copies - 1
-  /\ CASE mem.st = None /\ transcript = "found" ->
-            /\ Write("settled", FALSE)
-            /\ UNCHANGED <<turn, runs, transcript, afterReturn>>
-       [] mem.st = None /\ turn = "idle" ->
-            /\ Write("accepted", FALSE) /\ turn' = "handing"
-            /\ UNCHANGED <<runs, transcript, afterReturn>>
-       [] mem.st = None ->
-            /\ Write("accepted", FALSE) /\ runs' = runs + 1
-            /\ UNCHANGED <<turn, transcript, afterReturn>>
-       [] CanRequeue /\ turn = "idle" ->
-            /\ Write("accepted", TRUE) /\ turn' = "handing"
-            /\ UNCHANGED <<runs, transcript, afterReturn>>
-       [] CanRequeue ->
-            /\ Write("accepted", TRUE) /\ runs' = runs + 1
-            /\ UNCHANGED <<turn, transcript, afterReturn>>
-       [] CanSettleFound \/ CanSettleStarted ->
-            /\ Write("settled", mem.rq)
-            /\ UNCHANGED <<turn, runs, transcript, afterReturn>>
-       [] CanInterrupt ->
-            /\ Write("interrupted", mem.rq)
-            /\ UNCHANGED <<turn, runs, transcript, afterReturn>>
-       [] OTHER ->
-            UNCHANGED <<mem, queue, turn, runs, transcript, afterReturn>>
-  /\ UNCHANGED <<boot, disk, session, sends, acked, ackInFlight>>
+  /\ UNCHANGED <<boot, disk, session, sends, acked, ackInFlight, swept>>
 
 \* Start-up sweep: same decisions as claim, but does not need a client resend.
-\* This is what recovers F2 when the client already holds delivered.
+\* Also fires when there is no earlier-boot record, so swept is set on every boot.
 StartUpSweep ==
+  /\ ~swept
   /\ turn = "idle"
-  /\ Earlier
-  /\ CASE CanRequeue ->
+  /\ swept' = TRUE
+  /\ CASE ~Earlier ->
+            UNCHANGED <<mem, queue, turn, runs, transcript, afterReturn>>
+       [] CanRequeue ->
             /\ Write("accepted", TRUE) /\ turn' = "handing"
             /\ UNCHANGED <<runs, transcript, afterReturn>>
-       [] CanSettleFound \/ CanSettleStarted ->
+       [] CanSettleStarted ->
             /\ Write("settled", mem.rq)
             /\ UNCHANGED <<turn, runs, transcript, afterReturn>>
        [] CanInterrupt ->
@@ -178,7 +169,7 @@ StartHanding ==
   /\ turn = "handing" /\ mem.st = "accepted"
   /\ Write("handed", mem.rq)
   /\ UNCHANGED <<boot, disk, turn, runs, session, copies, sends, ackInFlight,
-                 acked, transcript, afterReturn>>
+                 acked, transcript, afterReturn, swept>>
 
 HandedLanded == disk.st \in {"handed", "started", "settled", "interrupted"} /\ disk.boot = boot
 
@@ -191,7 +182,7 @@ PrepareRun ==
   /\ turn' = "prepared"
   /\ transcript' = "found"
   /\ UNCHANGED <<boot, mem, disk, queue, runs, session, copies, sends,
-                 ackInFlight, acked, afterReturn>>
+                 ackInFlight, acked, afterReturn, swept>>
 
 AgentRunStart ==
   /\ turn = "prepared" /\ transcript = "found"
@@ -199,7 +190,7 @@ AgentRunStart ==
   /\ runs' = runs + 1
   /\ Write("started", mem.rq)
   /\ UNCHANGED <<boot, disk, session, copies, sends, ackInFlight, acked,
-                 transcript, afterReturn>>
+                 transcript, afterReturn, swept>>
 
 \* Delivered goes out only after the accepted write lands, or when the
 \* ~2 s accept deadline fires (hub waits the same way handing does).
@@ -210,7 +201,7 @@ OfferDelivered ==
      \/ AcceptDeadlineCanFire
   /\ ackInFlight' = TRUE
   /\ UNCHANGED <<boot, mem, disk, queue, turn, runs, session, copies, sends,
-                 acked, transcript, afterReturn>>
+                 acked, transcript, afterReturn, swept>>
 
 \* Persist the "start came after dispatch returned" flag (ticket 01).
 DispatchReturned ==
@@ -218,50 +209,48 @@ DispatchReturned ==
   /\ afterReturn' = TRUE
   /\ Write("started", mem.rq)
   /\ UNCHANGED <<boot, disk, turn, runs, session, copies, sends, ackInFlight,
-                 acked, transcript>>
+                 acked, transcript, swept>>
 
 TurnEnds ==
   /\ turn = "running"
   /\ turn' = "done"
   /\ Write("settled", mem.rq)
   /\ UNCHANGED <<boot, disk, runs, session, copies, sends, ackInFlight,
-                 acked, transcript, afterReturn>>
+                 acked, transcript, afterReturn, swept>>
 
 WriteLands ==
   /\ queue # <<>>
   /\ disk' = Head(queue) /\ queue' = Tail(queue)
   /\ UNCHANGED <<boot, mem, turn, runs, session, copies, sends, ackInFlight,
-                 acked, transcript, afterReturn>>
+                 acked, transcript, afterReturn, swept>>
 
 WriteFails ==
   /\ WritesCanFail /\ queue # <<>>
   /\ queue' = Tail(queue)
   /\ UNCHANGED <<boot, mem, disk, turn, runs, session, copies, sends,
-                 ackInFlight, acked, transcript, afterReturn>>
+                 ackInFlight, acked, transcript, afterReturn, swept>>
 
 ClientGetsDelivered ==
   /\ ackInFlight /\ session = "up"
   /\ acked' = TRUE /\ ackInFlight' = FALSE
   /\ UNCHANGED <<boot, mem, disk, queue, turn, runs, session, copies, sends,
-                 transcript, afterReturn>>
+                 transcript, afterReturn, swept>>
 
 SessionDrops ==
   /\ session = "up"
   /\ session' = "down" /\ copies' = 0 /\ ackInFlight' = FALSE
-  /\ UNCHANGED <<boot, mem, disk, queue, turn, runs, sends, acked, transcript, afterReturn>>
+  /\ UNCHANGED <<boot, mem, disk, queue, turn, runs, sends, acked, transcript, afterReturn, swept>>
 
 SessionOpens ==
   /\ session = "down"
   /\ session' = "up"
   /\ UNCHANGED <<boot, mem, disk, queue, turn, runs, copies, sends, ackInFlight,
-                 acked, transcript, afterReturn>>
+                 acked, transcript, afterReturn, swept>>
 
 \* Gateway restart: in-flight writes and the turn die; load() reads the store.
-\* transcript (OpenClaw history) and afterReturn (persisted on the record when
-\* the started write had landed; here afterReturn is kept if disk says started)
-\* — afterReturn is process state we restore from the loaded record only when
-\* the started write had included it. Approximate by leaving afterReturn as
-\* it was when disk.st = "started", otherwise clearing it.
+\* swept is cleared so the start-up sweep must run before OfficialF2 applies.
+\* transcript (OpenClaw history) survives. afterReturn is kept only when
+\* the started write had landed.
 GatewayRestarts ==
   /\ boot < MaxBoots
   /\ \/ ~RestartRequiresFlush
@@ -272,6 +261,7 @@ GatewayRestarts ==
   /\ turn' = "idle"
   /\ session' = "down" /\ copies' = 0 /\ ackInFlight' = FALSE
   /\ afterReturn' = (disk.st = "started" /\ afterReturn)
+  /\ swept' = FALSE
   /\ UNCHANGED <<disk, runs, sends, acked, transcript>>
 
 Done ==
@@ -279,10 +269,11 @@ Done ==
   /\ (acked \/ sends = MaxSends \/ mem.st \in {"settled", "interrupted"})
   /\ turn \in {"idle", "done"}
   /\ ~Earlier
+  /\ swept
   /\ UNCHANGED vars
 
 Next ==
-  \/ ClientSends \/ HostClaims \/ HostClaimsLate \/ StartUpSweep \/ StartHanding
+  \/ ClientSends \/ HostClaims \/ StartUpSweep \/ StartHanding
   \/ PrepareRun \/ AgentRunStart \/ OfferDelivered \/ DispatchReturned \/ TurnEnds
   \/ WriteLands \/ WriteFails \/ ClientGetsDelivered
   \/ SessionDrops \/ SessionOpens \/ GatewayRestarts \/ Done
@@ -293,10 +284,16 @@ Spec == Init /\ [][Next]_vars
 \* a restart where the handed write was lost.
 RunsAtMostOnce == runs <= 1
 
-\* Official F2 gate. Too strong as a state invariant: it fails after a
-\* restart, before the sweep requeues a durable accepted record.
-\* not-lost-after-delivered.cfg is known-failing. See COVERAGE.md.
+\* Original-strength F2. Too strong as a state invariant: it fails after a
+\* restart, before the sweep, and also after the sweep owes Interrupted
+\* (turn stays idle, runs stays 0). Not the official gate.
 NotLostAfterDelivered == ~(acked /\ runs = 0 /\ turn = "idle")
+
+\* Official F2 gate. After this boot's start-up sweep, a delivered message
+\* is not silently lost. An owed Interrupted is recovery. The pre-sweep
+\* gap is excluded by ~swept (while Earlier still holds, this is the same
+\* as Earlier \/ NotLostAfterDelivered, plus Interrupted).
+OfficialF2 == ~swept \/ mem.st = "interrupted" \/ NotLostAfterDelivered
 
 \* Recovery witness, not the official gate.
 NotSilentlyLost ==
@@ -315,4 +312,5 @@ TypeOK ==
   /\ transcript \in Transcripts
   /\ mem.rq \in BOOLEAN /\ disk.rq \in BOOLEAN
   /\ afterReturn \in BOOLEAN
+  /\ swept \in BOOLEAN
 =============================================================================

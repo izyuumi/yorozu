@@ -92,21 +92,54 @@ test("F1: a lost handed write plus a transcript hit is not run again by the swee
   await failedHanded(await claimed());
   const second = await restart("B", { seen: "found" });
   assert.deepEqual(retryRows(), [], "the sweep did not requeue it");
-  assert.equal(await state(), "settled");
-  assert.ok(second.lines.includes(`yorozu: turn not reported ${messageId} already in transcript`));
+  assert.equal(await state(), "interrupted");
+  assert.ok(second.lines.includes(`yorozu: turn interrupted ${messageId} already in transcript`));
 
   const device = await second.connect(phone);
   await device.send(capable);
   await device.send(sent);
-  assert.deepEqual(device.drain(), [delivered], "no report and no second run");
+  assert.deepEqual(device.drain(), [interrupted, delivered], "reported once and no second run");
   assert.deepEqual(second.messages, []);
+  await second.ledger.idle();
+  assert.equal(await state(), "settled");
+});
+
+test("F2: a user message in the transcript with no reply is reported as Interrupted after a restart", async () => {
+  const cases: [string, (first: Awaited<ReturnType<typeof claimed>>) => Promise<void>][] = [
+    ["accepted", failedHanded],
+    ["handed", async (first) => { await first.ledger.handing(messageId, convId); await first.ledger.idle(); }],
+  ];
+  for (const [label, act] of cases) {
+    storeHost.stores.clear();
+    await act(await claimed());
+    assert.equal(await state(), label, label);
+    const second = await restart("B", { seen: "found", status: "open" });
+    assert.deepEqual(retryRows(), [], label);
+    assert.equal(await state(), "interrupted", label);
+    const device = await second.connect(phone);
+    await device.send(capable);
+    assert.deepEqual(device.drain(), [interrupted], label);
+    assert.deepEqual(second.messages, [], label);
+    await second.ledger.idle();
+    assert.equal(await state(), "settled", label);
+  }
+
+  storeHost.stores.clear();
+  await failedHanded(await claimed());
+  const replied = await restart("B", { seen: "found", status: "replied" });
+  const device = await replied.connect(phone);
+  await device.send(capable);
+  assert.deepEqual(device.drain(), [], "a reply in the transcript settles it quietly");
+  assert.ok(replied.lines.includes(`yorozu: turn not reported ${messageId} reply arrived`));
+  await replied.ledger.idle();
+  assert.equal(await state(), "settled");
 });
 
 test("F1: claim checks the transcript for an earlier-boot accepted record even when the ledger loaded", async () => {
   await failedHanded(await claimed());
   const earlier = (await runs().lookup(messageId))!;
   for (const [seen, age, expected, after] of [
-    ["found", 0, "duplicate", "settled"], ["unreadable", 0, "duplicate", "interrupted"],
+    ["found", 0, "duplicate", "interrupted"], ["unreadable", 0, "duplicate", "interrupted"],
     ["missing", 10 * minute + 1, "duplicate", "interrupted"], ["missing", 10 * minute, "fresh", "accepted"],
   ] as const) {
     await runs().register(messageId, earlier);
@@ -121,8 +154,10 @@ test("F1: claim checks the transcript for an earlier-boot accepted record even w
   }
 });
 
-test("F1: an unreadable or too-old earlier-boot accepted claim is owed and reported at session open", async () => {
-  for (const [seen, age, why] of [["unreadable", 0, "transcript unreadable"], ["missing", 10 * minute + 1, "too old"]] as const) {
+test("F1: an unreadable, too-old or already-in-transcript earlier-boot accepted claim is owed and reported at session open", async () => {
+  for (const [seen, age, why] of [
+    ["unreadable", 0, "transcript unreadable"], ["missing", 10 * minute + 1, "too old"], ["found", 0, "already in transcript"],
+  ] as const) {
     storeHost.stores.clear();
     await failedHanded(await claimed());
     clock += age;
@@ -166,14 +201,14 @@ test("F1: a claim with no ledger record checks the transcript with or without th
   }
 });
 
-test("F1: a handed record already in the transcript is not requeued", async () => {
+test("F1: a handed record already in the transcript is not requeued and is owed", async () => {
   const first = await claimed();
   await first.ledger.handing(messageId, convId);
   await first.ledger.idle();
   const second = await restart("B", { seen: "found" });
   assert.deepEqual(retryRows(), []);
-  assert.equal(await state(), "settled");
-  assert.ok(second.lines.includes(`yorozu: turn not reported ${messageId} already in transcript`));
+  assert.equal(await state(), "interrupted");
+  assert.ok(second.lines.includes(`yorozu: turn interrupted ${messageId} already in transcript`));
 });
 
 test("F1: a transcript miss within the awaiting window requeues once, runs once and reports nothing", async (t) => {
@@ -213,8 +248,10 @@ test("F1: a second restart of a requeued but not-yet-started entry reports it in
   assert.ok(third.lines.includes(`yorozu: turn interrupted ${messageId} requeued before`));
 });
 
-test("F1: an unreadable transcript or an entry older than the awaiting window is owed, not auto-run", async () => {
-  for (const [seen, age, why] of [["unreadable", 0, "transcript unreadable"], ["missing", 10 * minute + 1, "too old"]] as const) {
+test("F1: an unreadable transcript, a transcript hit or an entry older than the awaiting window is owed, not auto-run", async () => {
+  for (const [seen, age, why] of [
+    ["unreadable", 0, "transcript unreadable"], ["missing", 10 * minute + 1, "too old"], ["found", 0, "already in transcript"],
+  ] as const) {
     storeHost.stores.clear();
     await failedHanded(await claimed());
     clock += age;

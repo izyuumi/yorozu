@@ -24,6 +24,7 @@ export type LedgerDeps = {
   inTranscript: (convId: string, messageId: string) => Seen | Promise<Seen>;
   turnStatus?: (convId: string, messageId: string, since: number) => TurnStatus | Promise<TurnStatus>;
   handDeadlineMs?: number;
+  transcriptTimeoutMs?: number;
 };
 export type Ledger = {
   load(): Promise<"loaded" | "degraded">;
@@ -45,7 +46,7 @@ export const AWAITING_WINDOW_MS = 10 * 60 * 1000;
 export const INTERRUPTED = "interrupted by a host restart";
 const KEEPS_BODY: RunState[] = ["accepted", "handed", "parked"];
 
-export function createLedger({ runs, now, bootId, log, inTranscript, turnStatus, handDeadlineMs = 2000 }: LedgerDeps): Ledger {
+export function createLedger({ runs, now, bootId, log, inTranscript, turnStatus, handDeadlineMs = 2000, transcriptTimeoutMs = 1500 }: LedgerDeps): Ledger {
   const records = new Map<string, RunRecord>();
   const pending = new Map<string, Promise<void>>();
   const checks = new Map<string, Promise<Seen>>();
@@ -141,10 +142,21 @@ export function createLedger({ runs, now, bootId, log, inTranscript, turnStatus,
   function transcript(convId: string, messageId: string): Promise<Seen> {
     let check = checks.get(messageId);
     if (!check) {
-      check = Promise.resolve()
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<Seen>((resolve) => {
+        timer = setTimeout(() => {
+          log.warn(`yorozu: run ledger transcript check slow ${messageId}`);
+          resolve("unreadable");
+        }, transcriptTimeoutMs).unref();
+      });
+      const read = Promise.resolve()
         .then(() => inTranscript(convId, messageId))
-        .catch((): Seen => "unreadable")
-        .finally(() => checks.delete(messageId));
+        .catch((): Seen => "unreadable");
+      check = Promise.race([read, timeout])
+        .finally(() => {
+          clearTimeout(timer);
+          checks.delete(messageId);
+        });
       checks.set(messageId, check);
     }
     return check;
@@ -172,13 +184,9 @@ export function createLedger({ runs, now, bootId, log, inTranscript, turnStatus,
   function decide(message: Message, at: number, deviceKey?: string, seen?: Seen): Claim | Promise<Claim> {
     const { messageId, convId } = message;
     const previous = records.get(messageId);
-    if (earlierAccepted(previous) && seen === "found") {
-      log.info(`yorozu: duplicate message skipped ${messageId} accepted boot earlier already in transcript`);
-      void write(messageId, convId, "settled");
-      return "duplicate";
-    }
     if (earlierAccepted(previous) && (seen !== "missing" || at - previous!.at > AWAITING_WINDOW_MS)) {
-      log.info(`yorozu: duplicate message skipped ${messageId} accepted boot earlier ${seen === "missing" ? "too old" : "transcript unreadable"}`);
+      const why = seen === "found" ? "already in transcript" : seen === "missing" ? "too old" : "transcript unreadable";
+      log.info(`yorozu: duplicate message skipped ${messageId} accepted boot earlier ${why}`);
       void write(messageId, convId, "interrupted", undefined, deviceKey && !previous!.deviceKey ? { deviceKey } : {});
       return "duplicate";
     }
@@ -219,7 +227,7 @@ export function createLedger({ runs, now, bootId, log, inTranscript, turnStatus,
     if (record.requeued) return owe("requeued before");
     const seen = await transcript(convId, messageId);
     if (records.get(messageId) !== record) return;
-    if (seen === "found") return settle("already in transcript");
+    if (seen === "found") return owe("already in transcript");
     if (seen === "unreadable") return owe("transcript unreadable");
     if (now() - record.at > AWAITING_WINDOW_MS) return owe("too old");
     if (!record.body) return settle("no body");

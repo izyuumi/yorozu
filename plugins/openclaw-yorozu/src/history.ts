@@ -253,6 +253,37 @@ async function itemsOf(cfg: OpenClawConfig, agent: string, convId: string) {
   return built;
 }
 
+type Turns = { sent: Set<string>; replied: Map<string, number> };
+const turnsCache = new Map<string, Turns & { sessionId: string; rev: number }>();
+
+async function turnsOf(agent: string, convId: string): Promise<Turns | undefined> {
+  const scope = await transcriptScope(agent, convId);
+  if (!scope) return undefined;
+  const { sessionKey, sessionId } = scope;
+  const rev = await revOf(agent, sessionKey, sessionId);
+  const kept = turnsCache.get(sessionKey);
+  if (kept && kept.sessionId === sessionId && kept.rev === rev && rev > 0) return kept;
+  const sent = new Set<string>();
+  const replied = new Map<string, number>();
+  let turn: string | undefined;
+  for (const raw of await transcriptEvents(scope)) {
+    const event = obj(raw);
+    const message = obj(event?.message);
+    if (event?.type !== "message" || !message) continue;
+    if (message.role === "user") {
+      turn = transportMessageId(message);
+      if (turn && externalUser(message)) sent.add(turn);
+    } else if (turn && message.role === "assistant" && textOf(message.content).trim()) {
+      replied.set(turn, Math.max(replied.get(turn) ?? -Infinity, timeOf(event, message)));
+    }
+  }
+  const built = { sessionId, rev, sent, replied };
+  turnsCache.delete(sessionKey);
+  turnsCache.set(sessionKey, built);
+  for (const key of turnsCache.keys()) if (turnsCache.size > CACHE_MAX) turnsCache.delete(key);
+  return built;
+}
+
 export async function findUserMessage(
   _cfg: OpenClawConfig,
   agent: string,
@@ -260,30 +291,16 @@ export async function findUserMessage(
   messageId: string,
 ): Promise<"found" | "missing" | "unreadable"> {
   try {
-    const scope = await transcriptScope(agent, convId);
-    if (!scope) return "missing";
-    return (await transcriptEvents(scope)).some((raw) => {
-      const event = obj(raw);
-      const message = obj(event?.message);
-      return event?.type === "message" && message?.role === "user" && externalUser(message) && transportMessageId(message) === messageId;
-    }) ? "found" : "missing";
+    return (await turnsOf(agent, convId))?.sent.has(messageId) ? "found" : "missing";
   } catch {
     return "unreadable";
   }
 }
 
 export async function turnStatus(agent: string, convId: string, messageId: string, since: number): Promise<"gone" | "replied" | "open"> {
-  const scope = await transcriptScope(agent, convId);
-  if (!scope) return "gone";
-  let inTurn = false;
-  for (const raw of await transcriptEvents(scope)) {
-    const event = obj(raw);
-    const message = obj(event?.message);
-    if (event?.type !== "message" || !message) continue;
-    if (message.role === "user") inTurn = transportMessageId(message) === messageId;
-    else if (inTurn && message.role === "assistant" && textOf(message.content).trim() && timeOf(event, message) >= since) return "replied";
-  }
-  return "open";
+  const turns = await turnsOf(agent, convId);
+  if (!turns) return "gone";
+  return (turns.replied.get(messageId) ?? -Infinity) >= since ? "replied" : "open";
 }
 
 export async function itemText(cfg: OpenClawConfig, agent: string, convId: string, id: string): Promise<string | undefined> {

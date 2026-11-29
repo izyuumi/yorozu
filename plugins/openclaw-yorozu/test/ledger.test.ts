@@ -221,6 +221,27 @@ test("a slow accepted write cannot land after handed, started or settled", async
   assert.deepEqual(await runs().lookup("m"), record("A", "settled"));
 });
 
+test("a hung transcript read is unreadable at its timeout and a claim with no record runs", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { ledger, lines } = fixture("A", { inTranscript: () => new Promise(() => {}), transcriptTimeoutMs: 20 });
+  await ledger.load();
+  let claimed: string | undefined;
+  void Promise.resolve(ledger.claim(message("m"))).then((claim) => { claimed = claim; });
+
+  t.mock.timers.tick(19);
+  await immediate();
+  assert.equal(claimed, undefined, "still waiting before the timeout");
+  t.mock.timers.tick(1);
+  for (let i = 0; i < 10 && !claimed; i++) await immediate();
+  assert.equal(claimed, "fresh");
+  assert.deepEqual(lines, [
+    "yorozu: run ledger transcript check slow m",
+    "yorozu: run ledger transcript check failed: unreadable",
+  ]);
+  await ledger.idle();
+  assert.equal((await runs().lookup("m"))?.state, "accepted");
+});
+
 test("handing resolves at its deadline and later writes wait for handed to land", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { ledger, lines } = fixture("A", { handDeadlineMs: 20 });

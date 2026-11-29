@@ -125,3 +125,28 @@ test("delivered goes out at the deadline when the accepted write is slow", async
   await h.ledger.idle();
   assert.equal((await runs().lookup(messageId))?.state, "accepted");
 });
+
+test("residual: a slow accepted write can be delivered, then lost across a restart before it lands", async (t) => {
+  const release = Promise.withResolvers<void>();
+  t.after(() => release.resolve());
+  storeHost.register = (_namespace: string, _key: string, value: RunRecord) => value.state === "accepted" ? release.promise : undefined;
+  const first = await open("A", 20);
+  const device = await first.connect();
+  await device.send(hello);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const sending = device.send(message);
+  for (let i = 0; i < 10; i++) await setImmediate();
+  t.mock.timers.tick(20);
+  await sending;
+  t.mock.timers.reset();
+  assert.deepEqual(device.drain(), [delivered], "delivered went out at the deadline");
+  assert.equal(await runs().lookup(messageId), undefined, "the accepted write is still in flight");
+
+  const restart = await open("B");
+  await restart.ledger.sweep(async () => {});
+  const b = await restart.connect();
+  await b.send(hello);
+  assert.deepEqual(b.drain(), [], "the new boot has no record, so it cannot report Interrupted");
+  assert.deepEqual(restart.messages, []);
+  assert.equal(await runs().lookup(messageId), undefined);
+});

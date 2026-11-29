@@ -27,6 +27,7 @@ import {
   type PeerInfo,
 } from "./envelope.js";
 import { Hub, type HubOptions, type Link, type Request } from "./hub.js";
+import { inOrderAcks, keyedQueue } from "./keyed-queue.js";
 import type { HostKeys } from "./keys.js";
 import { ActivityStore } from "./activitystore.js";
 import { ActivityWatch } from "./activitywatch.js";
@@ -283,6 +284,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
     }
   }
 
+  const perDevice = keyedQueue((error) => log?.warn(`yorozu: relay message failed: ${String(error)}`));
   const hub: Hub = new Hub({
     keys,
     log,
@@ -417,6 +419,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
       let registered = false;
       let pongDue = false;
       let queue = Promise.resolve();
+      const acks = inOrderAcks((seq) => send(JSON.stringify({ type: "ack", seq })));
       const minting: { resolve: (t: { token: string; expiresAt: number }) => void; reject: (e: Error) => void }[] = [];
 
       const send = (raw: string): void => {
@@ -522,15 +525,24 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
             pongDue = false;
             return;
           case "frame": {
-            if (typeof msg.payload === "string" && typeof msg.sig === "string") {
-              const frame = decodeFrame(msg.payload);
-              if (frame?.type === "init") await hub.handshake(msg.payload, msg.sig, relayLink);
-              else if (frame?.type === "box") {
-                const opened = hub.open(frame, relayLink);
-                if (opened) await hub.handle(opened);
+            const seq = Number.isSafeInteger(msg.seq) ? msg.seq as number : undefined;
+            if (seq !== undefined) acks.take(seq);
+            let handled: Promise<void> | undefined;
+            try {
+              if (typeof msg.payload === "string" && typeof msg.sig === "string") {
+                const frame = decodeFrame(msg.payload);
+                if (frame?.type === "init") await hub.handshake(msg.payload, msg.sig, relayLink);
+                else if (frame?.type === "box") {
+                  const opened = hub.open(frame, relayLink);
+                  if (opened) handled = perDevice(opened.deviceKey, () => hub.handle(opened));
+                }
+              }
+            } finally {
+              if (seq !== undefined) {
+                if (handled) void handled.then(() => acks.done(seq));
+                else acks.done(seq);
               }
             }
-            if (Number.isSafeInteger(msg.seq)) send(JSON.stringify({ type: "ack", seq: msg.seq }));
             return;
           }
           case "token": {

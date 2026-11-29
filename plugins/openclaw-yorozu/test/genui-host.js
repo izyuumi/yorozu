@@ -11,6 +11,7 @@ export const host = {
   register: undefined,
   entries: undefined,
   calls: undefined,
+  loads: undefined,
   lookup: undefined,
   delete: undefined,
   batches: [],
@@ -78,7 +79,10 @@ export const resolveAgentRoute = ({ defaultAgentId, accountId }) => ({
 export const resolveThreadSessionKeys = ({ baseSessionKey, threadId }) => ({ sessionKey: `${baseSessionKey}:thread:${threadId}` });
 export const getSessionEntry = ({ sessionKey }) => host.sessions.get(sessionKey);
 export const listSessionEntries = () => [...host.sessions].map(([sessionKey, entry]) => ({ sessionKey, entry }));
-export const loadTranscriptEventsSync = ({ sessionId }) => host.transcripts.get(sessionId) ?? [];
+export const loadTranscriptEventsSync = ({ sessionId }) => {
+  host.loads?.push(sessionId);
+  return host.transcripts.get(sessionId) ?? [];
+};
 export const patchSessionEntry = async ({ sessionKey, update }) => {
   const entry = host.sessions.get(sessionKey);
   const patch = entry && update(entry);
