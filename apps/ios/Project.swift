@@ -243,7 +243,7 @@ let project = Project(
                 "Sources/YorozuIOS/ComposerCursor.swift",
                 "Sources/YorozuIOS/HomeRoute.swift",
                 "Sources/Client/AppModel.swift", "Sources/Client/ClientTransport.swift", "Sources/Client/DemoData.swift",
-                "Sources/Client/DeviceCodePairing.swift", "Sources/Client/Transfers.swift",
+                "Sources/Client/DeviceCodePairing.swift", "Sources/Client/Transfers.swift", "Sources/Client/FailedTurn.swift",
                 "Sources/ShareInbox/DeviceModel.swift", "Sources/ShareInbox/ShareInbox.swift",
                 "Sources/WidgetShared/Interface/Palette.swift", "Sources/YorozuIOS/Push.swift", "Sources/YorozuIOS/YorozuIntents.swift",
                 "Sources/YorozuIOS/ChatScrollEdge.swift",
