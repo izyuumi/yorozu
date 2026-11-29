@@ -71,6 +71,11 @@ final class AppModel {
     @ObservationIgnored private var unplacedReads: [String: ReadCursor] = [:]
     @ObservationIgnored private var badge: Int?
     private(set) var hostInfo: PeerInfo?
+    private(set) var signInBanner: [AuthHealth.Provider] = []
+    @ObservationIgnored private var signIn: SignInHealth
+    @ObservationIgnored private let dateNow: @MainActor () -> Date
+    @ObservationIgnored private var signInRecheck: Task<Void, Never>?
+    @ObservationIgnored var signInAfter: @MainActor @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) }
     private(set) var route: DirectRoute?
     private(set) var routeChangedAt: Date?
     private(set) var localNetworkAllowed = LocalNetwork.allowed
@@ -119,8 +124,10 @@ final class AppModel {
         shares: @escaping () -> [(share: ShareInbox.Share, folder: URL)] = { ShareInbox.pending() },
         notifications: @escaping NotificationAuthorizer = {
             _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
-        }) {
+        }, defaults: UserDefaults = .standard, dateNow: @escaping @MainActor () -> Date = { Date() }) {
         self.storage = storage
+        signIn = SignInHealth(defaults: defaults)
+        self.dateNow = dateNow
         self.migration = migration
         self.cache = cache
         makeTransport = transport
@@ -317,6 +324,29 @@ final class AppModel {
         devices = nil
         devicesError = nil
         notice = nil
+        signIn.forget()
+        refreshSignIn()
+    }
+
+    func dismissSignIn() {
+        signIn.dismiss(now: dateNow())
+        refreshSignIn()
+    }
+
+    private func refreshSignIn() {
+        signInRecheck?.cancel()
+        signInRecheck = nil
+        let capable = state == .ready && hostInfo?.capabilities.contains(AuthHealth.capability) == true
+        let now = dateNow()
+        let next = capable ? signIn.visible(now: now) : []
+        if next != signInBanner { signInBanner = next }
+        guard capable, let until = signIn.hiddenUntil(now: now) else { return }
+        let after = signInAfter
+        signInRecheck = Task { [weak self] in
+            await after(until.timeIntervalSince(now))
+            guard !Task.isCancelled else { return }
+            self?.refreshSignIn()
+        }
     }
 
     private func forgetDirectPath(room: String) {
@@ -415,7 +445,7 @@ final class AppModel {
         let local = PeerInfo(app: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0",
             name: DeviceModel.name, capabilities: [Attachment.capability, Devices.capability, ReplyTo.capability, Reaction.capability,
                 Attachment.resumeCapability, Direct.capability, UnversionedWire.capability, Presentation.capability,
-                ErrorInfo.reasonCapability, ErrorInfo.sessionReportCapability])
+                AuthHealth.capability, ErrorInfo.reasonCapability, ErrorInfo.sessionReportCapability])
         let connection: any ClientTransport
         do {
             connection = try makeTransport(pairing, local)
@@ -473,6 +503,8 @@ final class AppModel {
         outageMemory.reset()
         route = nil
         routeChangedAt = nil
+        signIn.sessionLost()
+        refreshSignIn()
     }
 
     func resume() {
@@ -539,6 +571,7 @@ final class AppModel {
         if active { lifecycle.becomeActive() } else { lifecycle.becomeInactive() }
         updateForeground()
         publishWidgets()
+        if active { refreshSignIn() }
     }
 
     func setVisible(_ convId: String?, leaving: String? = nil) {
@@ -633,8 +666,10 @@ final class AppModel {
             state = new
             if new != .ready {
                 transfers.sessionLost()
+                signIn.sessionLost()
                 for convId in typing { holdTyping(convId) }
             }
+            refreshSignIn()
             outageMemory.apply(new)
             switch new {
             case .pairingFailed:
@@ -659,6 +694,8 @@ final class AppModel {
             let unversionedWire = host.capabilities.contains(UnversionedWire.capability)
             if pairing?.unversionedWire != unversionedWire { updatePairing { $0.unversionedWire = unversionedWire } }
             hostInfo = host
+            signIn.sessionLost()
+            refreshSignIn()
             sessionsOpened += 1
             for convId in typing { setTyping(convId, true) }
             transfers.resumable = host.capabilities.contains(Attachment.resumeCapability)
@@ -936,6 +973,10 @@ final class AppModel {
             if answer.target == nil { invite = answer }
             if case .asking(let code) = deviceAdding, answer.target == code.target,
                code.target == nil || answer.requestId == code.box { deliver(answer, to: code) }
+        case .authHealth(let health):
+            guard hostInfo?.capabilities.contains(AuthHealth.capability) == true else { return }
+            signIn.receive(health)
+            refreshSignIn()
         case .peerInfo, .message, .upload, .uploadStatus, .download, .foreground, .historyRequest, .convPatch, .devicePatch, .liveActivity, .pushToken, .directHints, .unknown:
             break
         }

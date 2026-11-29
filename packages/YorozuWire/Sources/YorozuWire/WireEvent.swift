@@ -31,6 +31,7 @@ public enum WireEvent: Equatable, Sendable {
     case liveActivity(ActivityReport)
     case pushToken(PushToken)
     case directHints(DirectHints)
+    case authHealth(AuthHealth)
     case unknown(kind: String, data: JSONValue?)
 
     public var kind: String {
@@ -63,6 +64,7 @@ public enum WireEvent: Equatable, Sendable {
         case .liveActivity: "live_activity"
         case .pushToken: "push_token"
         case .directHints: "direct_hints"
+        case .authHealth: "auth_health"
         case .unknown(let kind, _): kind
         }
     }
@@ -802,6 +804,53 @@ public enum PushProxy {
     public static let capability = "push-proxy"
 }
 
+public struct AuthHealth: Codable, Equatable, Sendable {
+    public static let capability = "auth-health"
+    public static let maxProviders = 8
+
+    public struct Provider: Codable, Hashable, Sendable {
+        public static let expired = "expired"
+
+        public var id: String
+        public var status: String
+
+        public init(id: String, status: String = Provider.expired) {
+            self.id = id
+            self.status = status
+        }
+
+        public static func isValidId(_ id: String) -> Bool {
+            id.range(of: "^[a-z0-9][a-z0-9._-]{0,63}\\z", options: .regularExpression) != nil
+        }
+
+        public var command: String { "openclaw models auth login --provider \(id)" }
+    }
+
+    public var providers: [Provider]
+
+    public init(providers: [Provider] = []) {
+        self.providers = providers
+    }
+
+    private enum Keys: String, CodingKey { case providers }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        let raw = try c.decode([JSONValue].self, forKey: .providers)
+        var seen = Set<String>()
+        providers = Array(raw.compactMap { value -> Provider? in
+            guard case .object(let fields) = value, case .string(let id)? = fields["id"], case .string(let status)? = fields["status"],
+                  status == Provider.expired, Provider.isValidId(id), seen.insert(id).inserted else { return nil }
+            return Provider(id: id, status: status)
+        }.sorted { $0.id < $1.id }.prefix(Self.maxProviders))
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Keys.self)
+        try c.encode(providers, forKey: .providers)
+    }
+}
+
 public struct PushToken: Codable, Equatable, Sendable {
     public var token: String
 
@@ -1036,6 +1085,8 @@ extension WireEvent: Codable {
             if let v = data(PushToken.self) { self = .pushToken(v); return }
         case "direct_hints":
             if let v = data(DirectHints.self) { self = .directHints(v); return }
+        case "auth_health":
+            if let v = data(AuthHealth.self) { self = .authHealth(v); return }
         default:
             break
         }
@@ -1074,6 +1125,7 @@ extension WireEvent: Codable {
         case .liveActivity(let v): try c.encode(v, forKey: .data)
         case .pushToken(let v): try c.encode(v, forKey: .data)
         case .directHints(let v): try c.encode(v, forKey: .data)
+        case .authHealth(let v): try c.encode(v, forKey: .data)
         case .unknown(_, let v): try c.encodeIfPresent(v, forKey: .data)
         }
     }

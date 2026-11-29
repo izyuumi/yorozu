@@ -30,53 +30,108 @@ enum StatusBanner: Equatable {
         }
     }
 
-    @MainActor private static var announced: (banner: StatusBanner, at: Date)?
+    @MainActor private static var announced: (text: String, at: Date)?
 
-    @MainActor static func announce(_ banner: StatusBanner) {
-        if let announced, announced.banner == banner, announced.at.timeIntervalSinceNow > -2 { return }
-        announced = (banner, .now)
-        AccessibilityNotification.Announcement(banner.text).post()
+    @MainActor static func announce(_ text: String) {
+        if let announced, announced.text == text, announced.at.timeIntervalSinceNow > -2 { return }
+        announced = (text, .now)
+        AccessibilityNotification.Announcement(text).post()
     }
 }
 
 extension View {
-    func statusBanner(_ banner: StatusBanner?) -> some View {
-        modifier(StatusBannerBar(banner: banner))
+    func statusBanner(_ banner: StatusBanner?, signIn: [AuthHealth.Provider], dismissSignIn: @escaping @MainActor () -> Void) -> some View {
+        modifier(TopBanners(banner: banner, signIn: signIn, dismissSignIn: dismissSignIn))
     }
 }
 
-private struct StatusBannerBar: ViewModifier {
+private struct TopBanners: ViewModifier {
     let banner: StatusBanner?
+    let signIn: [AuthHealth.Provider]
+    let dismissSignIn: @MainActor () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
         Group {
             if #available(iOS 26, macOS 26, *) {
-                content.safeAreaBar(edge: .top, spacing: 0) { bar }
+                content.safeAreaBar(edge: .top, spacing: 0) { bars }
             } else {
-                content.safeAreaInset(edge: .top, spacing: 0) { bar.background(.bar) }
+                content.safeAreaInset(edge: .top, spacing: 0) { bars.background(.bar) }
             }
         }
         .animation(.snappy, value: banner)
+        .animation(.snappy, value: signIn)
         .onChange(of: banner) { _, new in
-            if let new { StatusBanner.announce(new) }
+            if let new { StatusBanner.announce(new.text) }
+        }
+        .onChange(of: signIn) { _, new in
+            if !new.isEmpty { StatusBanner.announce(SignInHealth.sentence(new)) }
         }
     }
 
-    @ViewBuilder private var bar: some View {
-        if let banner {
-            Label {
-                Text(banner.text)
-            } icon: {
-                Image(systemName: banner.symbol).foregroundStyle(YorozuPalette.warning)
+    @ViewBuilder private var bars: some View {
+        VStack(spacing: 0) {
+            if let banner {
+                Label {
+                    Text(banner.text)
+                } icon: {
+                    Image(systemName: banner.symbol).foregroundStyle(YorozuPalette.warning)
+                }
+                .bannerChrome()
+                .accessibilityElement(children: .combine)
+                .transition(.fromTop(reduceMotion: reduceMotion))
             }
-            .textStyle(.footnote)
+            if !signIn.isEmpty {
+                SignInBar(providers: signIn, dismiss: dismissSignIn)
+                    .bannerChrome()
+                    .transition(.fromTop(reduceMotion: reduceMotion))
+            }
+        }
+    }
+}
+
+private struct SignInBar: View {
+    let providers: [AuthHealth.Provider]
+    let dismiss: @MainActor () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: LayoutMetrics.tight) {
+            HStack(alignment: .firstTextBaseline, spacing: LayoutMetrics.inner) {
+                Label {
+                    Text(SignInHealth.sentence(providers))
+                } icon: {
+                    Image(systemName: "person.badge.key").foregroundStyle(YorozuPalette.warning)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .combine)
+                Button(String(localized: "Dismiss for 24 hours"), systemImage: "xmark", action: dismiss)
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+            }
+            ForEach(providers, id: \.id) { provider in
+                HStack(spacing: LayoutMetrics.inner) {
+                    Text(provider.command)
+                        .textStyle(.footnote, monospaced: true)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityLabel(provider.command)
+                    Button(String(localized: "Copy")) { UIPasteboard.general.string = provider.command }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel(String(localized: "Copy the sign-in command for \(provider.id)"))
+                }
+            }
+        }
+    }
+}
+
+private extension View {
+    func bannerChrome() -> some View {
+        textStyle(.footnote)
             .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, LayoutMetrics.gutter)
             .padding(.vertical, LayoutMetrics.inner)
-            .accessibilityElement(children: .combine)
-            .transition(.fromTop(reduceMotion: reduceMotion))
-        }
     }
 }

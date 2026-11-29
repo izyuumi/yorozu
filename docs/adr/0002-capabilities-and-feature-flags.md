@@ -19,6 +19,7 @@ Client and plugin exchange `peer_info` with a list of capabilities. A feature is
   - In the app, picking the reaction a message already has removes it.
   - The user's reaction reaches the agent as a system line at the start of its next turn. It never wakes the agent.
 - `resume`: the plugin reports the chunks it already holds as sorted half-open index ranges (see [0011](0011-sync-uploads-and-share-extension.md)).
+- `auth-health` ([design](../designs/auth-health.md)): host sign-in health for the sign-in banner. Both sides list it; the plugin lists it only when its sign-in detection is available. `auth_health` is plugin → client only, sent only to a client listing `auth-health`: right after its `peer_info` and again when the set of expired providers changes.
 - When a capability is missing, the plugin downgrades events. JSON drops the keys `downgrade` sets to `undefined`, which is how the client reads them.
 
 ## Consequences
@@ -30,8 +31,10 @@ Client and plugin exchange `peer_info` with a list of capabilities. A feature is
 
 - `plugins/openclaw-yorozu/src/envelope.ts` — `LIVE_ACTIVITY_PUSH`, `LIVE_ACTIVITY_HOST_WRITER`, `DIRECT`, `PUSH_PROXY`, `PRESENTATION`, `Reaction`, `Reply`, `UploadStatus`, `PushToken`, `DirectHints`, `reaction` validator
 - `plugins/openclaw-yorozu/src/relay.ts` — `peerInfo` capabilities list
+- `plugins/openclaw-yorozu/src/authhealth.ts` — `AUTH_HEALTH`, `prepareAuthHealth`, `watchAuthHealth`; `plugins/openclaw-yorozu/src/hub.ts` — `HubOptions.authHealth`
+- `plugins/openclaw-yorozu/test/authhealth.test.ts`
 - `plugins/openclaw-yorozu/src/reactions.ts` — `apply`, `userReaction`
 - `plugins/openclaw-yorozu/test/hub-events.test.ts` — `sent`
-- `packages/YorozuWire/Sources/YorozuWire/WireEvent.swift` — `Direct`, `PushProxy`, `PushToken`, `DirectHints`, `ActivityReport`
-- `apps/ios/Sources/Client/AppModel.swift` — `AppModel.react(_:to:in:)`
+- `packages/YorozuWire/Sources/YorozuWire/WireEvent.swift` — `Direct`, `PushProxy`, `PushToken`, `DirectHints`, `ActivityReport`, `AuthHealth`
+- `apps/ios/Sources/Client/AppModel.swift` — `AppModel.react(_:to:in:)`, `AppModel.signInBanner`
 - `apps/relay/src/protocol.ts` — `parseHostPush`

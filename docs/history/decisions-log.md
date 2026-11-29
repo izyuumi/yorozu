@@ -1240,3 +1240,7 @@ The owner allowed Tauri and a web view for the Windows client only (2026-11-11 1
 The owner's request (2026-11-11 16:49 JST): "Make live activity an opt-in feature, enable-able from the settings".
 
 The Live Activity on iPhone and iPad is off by default, for new installs and for existing ones after the upgrade: the old `turnLiveActivity` value is dropped at launch, not migrated. Settings › Live Activities turns it on (key `liveActivities`). Turning it off ends a running activity at once and the host is told to forget its push token. The details (off for existing installs too, no migration and no prompt when turning it on) were settled with the owner through Yorozu. The key changes in one release, deliberately not phased, so the old default-on value cannot carry over. No wire, relay or plugin change.
+
+## 2026-11-29 — Sign-in banner when a host model login is expired
+
+The owner chose a banner (2026-11-29), rather than a sheet, an alert, or a Settings-only notice. When a model sign-in on the host is expired, the app shows a banner at the top of the chat and the conversation list, naming the provider and the command to sign in again. The banner is visible where replies fail, without blocking the chat. Design: [auth-health](../designs/auth-health.md).

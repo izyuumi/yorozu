@@ -17,6 +17,7 @@ import {
   type Message,
   type PeerInfo,
 } from "./envelope.js";
+import { AUTH_HEALTH, type AuthHealth } from "./authhealth.js";
 import type { Claim } from "./ledger.js";
 import { acceptHandshake, b64u, HANDSHAKE_MAX_AGE_MS, type AcceptedHandshake, type Frame, type Keypair, type Session } from "./wire.js";
 
@@ -52,6 +53,7 @@ export type HubOptions = {
   };
   refused?: (deviceKey: string) => void;
   directHints?: () => DirectHints | undefined;
+  authHealth?: () => AuthHealth | undefined;
   onPeer?: (request: Request) => Promise<void>;
   claim?: (message: Message, deviceKey: string) => Claim | Promise<Claim>;
   report?: (deviceKey: string) => Promise<Event[]>;
@@ -269,6 +271,8 @@ export class Hub {
       this.served.set(deviceKey, { phase: "live", session: entry.session, link: entry.link, peer: event.data, ...(entry.browser && { browser: true }) });
       const hints = entry.browser ? undefined : this.opts.directHints?.();
       if (hints && event.data.capabilities.includes(DIRECT)) reply([{ kind: "direct_hints", data: hints }]);
+      const health = entry.browser ? undefined : this.opts.authHealth?.();
+      if (health && event.data.capabilities.includes(AUTH_HEALTH)) reply([{ kind: "auth_health", data: health }]);
       await this.opts.onPeer?.(request);
       if (!entry.browser && event.data.capabilities.includes(SESSION_REPORT)) {
         const owed = await this.opts.report?.(deviceKey).catch((error: unknown) => {
@@ -317,6 +321,7 @@ export class Hub {
     const live = [...this.served.values()].filter((entry) => entry.phase === "live");
     const takes = (event: Event, peer: PeerInfo, browser?: true) =>
       event.kind === "direct_hints" ? !browser && !!this.opts.directHints?.() && peer.capabilities.includes(DIRECT) :
+        event.kind === "auth_health" ? !browser && peer.capabilities.includes(AUTH_HEALTH) :
         event.kind !== "reaction" || peer.capabilities.includes(REACTIONS);
     const out = new Map<Link, string[]>();
     for (const event of events) {
