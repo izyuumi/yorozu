@@ -29,6 +29,16 @@ A `--link` install is an untrusted plugin. The plugin is designed around that:
 | `cron-store-runtime`, `agent-scope-runtime` | `loadCronStore`, `resolveCronStorePath`, `tryResolveDefaultAgentId` |
 | `media-runtime`, `media-store`, `media-local-roots` | `renderQrTerminal`, `resolveChannelMediaMaxBytes`, `resolveOutboundAttachmentFromUrl`, `extractOriginalFilename`, `saveMediaBuffer`, `getAgentScopedMediaLocalRoots` |
 
+Sign-in health (`authhealth.ts`, imported dynamically in `channel.ts` so a missing export only drops the `auth-health` capability):
+
+| Subpath | Used for |
+|---|---|
+| `agent-runtime` | `loadAuthProfileStoreForRuntimeAsync(agentDir, { config, readOnly: true, allowKeychainPrompt: false })` (the snapshot), `listProfilesForProvider`, `resolveAuthProfileEligibility` (only `reasonCode: "refresh_failed"` counts), `parseModelRef`, `resolveProviderIdForAuth(provider, { config })` (login id), `resolveAgentDir`, `resolveAgentConfig` (the agent's `model` and `utilityModel`) |
+| `provider-auth` | `isProviderApiKeyConfiguredAsync({ provider, cfg, store })` (a usable environment or config key; given the snapshot and no `agentDir`, it loads no store of its own) |
+| `runtime-store` | `runtime.config.current()` (the chain is re-read every check), `runtime.version` (the 2026.11.10 gate) |
+
+Both subpaths are in the package `exports` and not on the private local-only list (checked against OpenClaw 2026.11.10's `scripts/lib/plugin-sdk-private-local-only-subpaths.json`), so this path is official. The narrower `model-ref-parse`, `provider-auth-aliases` and `provider-auth-runtime` export the same helpers but are private-local, and `health` is doctor checks, not sign-in health; none is used. The plugin never imports `refreshOAuthCredentialForRuntime`, `saveAuthProfileStore`, `ensureAuthProfileStore` or any other writer, and calls no Gateway RPC (`models.authStatus` included).
+
 `cron-store-runtime` is on OpenClaw's private local-only subpath list. It resolves for a linked plugin on a source install because it is in the package's `exports`. A packaged build may withhold it; then `cron_list` answers with `error`. The alternative would be a loopback Gateway client calling `cron.list`.
 
 ## Behaviour the plugin depends on

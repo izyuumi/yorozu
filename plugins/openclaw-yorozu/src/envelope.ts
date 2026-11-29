@@ -1,4 +1,5 @@
 import { validReport, type ActivityReport } from "./liveactivity.js";
+import type { AuthHealth } from "./authhealth.js";
 import type { Presentation } from "./presentation.js";
 
 export const PROTOCOL_VERSION = 3;
@@ -98,6 +99,7 @@ export type DirectHints = { port: number; lan: { address: string; prefix: number
 
 export type Event =
   | { kind: "direct_hints"; data: DirectHints }
+  | { kind: "auth_health"; data: AuthHealth }
   | { kind: "peer_info"; data: PeerInfo }
   | { kind: "message"; data: Message }
   | { kind: "delivered"; data: MessageRef }
@@ -160,6 +162,7 @@ const replyTo = (v: unknown): boolean =>
   v === undefined || (typeof v === "object" && v !== null && isId((v as Fields).messageId) && optStr((v as Fields).text));
 
 const valid: Record<Event["kind"], (d: Fields) => boolean> = {
+  auth_health: (d) => Array.isArray(d.providers),
   direct_hints: (d) => int(d.port) && d.port > 0 && d.port <= 65535 && optStr(d.magicDNS) &&
     Array.isArray(d.lan) && d.lan.every((i) => i && str(i.address) && nat(i.prefix) && i.prefix <= 128) &&
     Array.isArray(d.tailscale) && d.tailscale.every((i) => i && str(i.address)),
@@ -236,7 +239,7 @@ export function parseEvent(bytes: Uint8Array): Received | null {
   if (!str(kind)) return null;
   const check = Object.hasOwn(valid, kind) ? valid[kind as Event["kind"]] : undefined;
   const fields = typeof data === "object" && data !== null && !Array.isArray(data) ? (data as Fields) : undefined;
-  if (kind === "direct_hints" || !check) return { kind: "unknown", name: kind };
+  if (kind === "direct_hints" || kind === "auth_health" || !check) return { kind: "unknown", name: kind };
   if (fields && check(fields)) return { kind, data } as Event;
   const { convId, messageId, attachmentId } = fields ?? {};
   const invalid: Invalid = { kind: "invalid", name: kind };

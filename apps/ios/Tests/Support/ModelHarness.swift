@@ -8,6 +8,7 @@ final class ModelHarness {
         var asked = 0
         var fails = true
         var scripted: ScriptedTransport?
+        var local: PeerInfo?
 
         func make() throws -> any ClientTransport {
             asked += 1
@@ -20,6 +21,8 @@ final class ModelHarness {
     let migration = PairingMigration.State()
     let transports = Transports()
     let cache: ConversationCache
+    let defaults: UserDefaults
+    var clock = Date(timeIntervalSince1970: 1_800_000_000)
     let convId = WireEvent.newId()
 
     var scripted: ScriptedTransport? { transports.scripted }
@@ -36,6 +39,7 @@ final class ModelHarness {
         let root = URL(fileURLWithPath: home).appending(path: suite, directoryHint: .isDirectory)
         let completion = try #require(UserDefaults(suiteName: suite))
         cache = ConversationCache(storedNames: StoredNames(root: root, completion: completion))
+        defaults = try #require(UserDefaults(suiteName: "\(suite)-defaults"))
     }
 
     func store(paired: Bool) throws -> Pairing {
@@ -52,7 +56,11 @@ final class ModelHarness {
 
     func makeModel(demo: Bool = false) -> AppModel {
         AppModel(demo: demo, storage: storage, migration: migration, cache: cache,
-            transport: { [transports] _, _ in try transports.make() }, shares: { [] }, notifications: {})
+            transport: { [transports] _, local in
+                transports.local = local
+                return try transports.make()
+            }, shares: { [] }, notifications: {},
+            defaults: defaults, dateNow: { [weak self] in self?.clock ?? Date() })
     }
 
     func settled(_ condition: () -> Bool) async -> Bool {

@@ -15,6 +15,7 @@ import { chunkMarkdownText } from "openclaw/plugin-sdk/reply-runtime";
 import { resolveThreadSessionKeys } from "openclaw/plugin-sdk/routing";
 import { channelReadyPatch, channelStoppedPatch } from "openclaw/plugin-sdk/gateway-runtime";
 import { loadAttachmentIndex, mediaMaxBytes } from "./attachments.js";
+import { officialAuthSource, prepareAuthHealth, type OfficialAuthSdk } from "./authhealth.js";
 import { hermesKeys, hermesSection, openHermesState, resolveHermesBackend, warnBackendClaims } from "./backends.js";
 import { channelCard, MESSAGE_TOOL_HINTS, PRESENTATION_CAPABILITIES, renderedPayload } from "./cards.js";
 import {
@@ -126,6 +127,16 @@ async function startAccount(ctx: ChannelGatewayContext<YorozuAccount>): Promise<
       ? routedRerun({ keys: hermesKeyStore, turn, deps, log: ctx.log }, message, attempt)
       : handleMessage(turn, message, attempt)));
   void announceGatewayState(turn, agent).catch((error: unknown) => ctx.log?.warn?.(`yorozu: gateway notice failed: ${String(error)}`));
+  const runtime = yorozuRuntime.getRuntime();
+  const authHealth = await prepareAuthHealth({
+    hostVersion: runtime.version,
+    importSdk: async () => ({
+      agentRuntime: await import("openclaw/plugin-sdk/agent-runtime"),
+      providerAuth: await import("openclaw/plugin-sdk/provider-auth"),
+    }) as unknown as OfficialAuthSdk<OpenClawConfig, unknown>,
+    source: (sdk) => officialAuthSource(sdk, () => (runtime.config?.current?.() as OpenClawConfig | undefined) ?? ctx.cfg, agent),
+  });
+  if (!authHealth) ctx.log?.info?.("yorozu: sign-in health unavailable on this OpenClaw");
   try {
     await runRelayHost({
       relayUrl: account.relayUrl,
@@ -134,7 +145,8 @@ async function startAccount(ctx: ChannelGatewayContext<YorozuAccount>): Promise<
       log: ctx.log,
       mediaMaxBytes: maxBytes,
       agent,
-      hostVersion: yorozuRuntime.getRuntime().version,
+      hostVersion: runtime.version,
+      ...(authHealth && { authHealth }),
       ...(account.directPort !== null && { directPort: account.directPort }),
       directBonjour: account.directBonjour,
       claim,
