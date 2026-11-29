@@ -50,6 +50,18 @@ import YorozuWire
         #expect(memory.outage == .offline)
     }
 
+    @Test func aLateOfflineAfterResumeConnectingIsNotAnOutage() {
+        var memory = OutageMemory()
+        memory.appStops()
+        memory.appRuns()
+        memory.apply(.connecting)
+        memory.apply(.offline)
+        #expect(memory.outage == nil)
+        #expect(memory.link == .running)
+        memory.apply(.offline)
+        #expect(memory.outage == .offline)
+    }
+
     @Test func aLateHostOfflineAfterTheAppsOwnStopIsNotAnOutage() {
         var memory = OutageMemory()
         memory.appStops()
