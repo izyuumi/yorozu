@@ -12,7 +12,7 @@ A Gateway restart can cut off a turn the OpenClaw agent had already started. The
 
 A message the host accepted but OpenClaw never held is worse: OpenClaw's follow-up queue lives in process memory, and the device already shows ✓✓, so nothing ever sends it again.
 
-Evidence, read-only, from the Gateway on the owner's Mac mini:
+Evidence, read-only, taken from the brief and from Gateway log copies already on disk (not a live `~/.openclaw` read this run):
 
 - On 2026-11-27 at 21:31 JST the ledger logged `restart ledger …: not handed 0, handed not started 0, started 1, parked 0`. One started run was cut off. The device was never told.
 - The Gateway logged 19 lifecycle start, restart and stop events from 2026-11-23 to 2026-11-28.
@@ -20,8 +20,8 @@ Evidence, read-only, from the Gateway on the owner's Mac mini:
 
 ## Solution
 
-- **Never-held messages are sent again by themselves.** A message the host claimed but never handed to OpenClaw, or handed but never started (including a follow-up OpenClaw queued and never started), goes back into the existing retry store at start-up and is sent once the Gateway is back. No row appears for it. This happens once per message.
-- **Started turns end with an Interrupted row.** A turn OpenClaw had started when the restart cut it off ends, on the device that sent it, with an Interrupted row: "The host restarted during this reply." and a Resend button. Nothing that was started is replayed automatically.
+- **Never-held messages are sent again by themselves, after a transcript check.** A message the host claimed but never handed to OpenClaw (ledger `accepted`), or handed but never started (including a follow-up OpenClaw queued and never started), is never-held. At start-up, and again if `claim` sees an earlier-boot `accepted` record, the host first checks the OpenClaw transcript the same way the degraded ledger already does (`inTranscript` / `findUserMessage`: `found`, `missing`, or `unreadable`). A never-held message is put back into the existing retry store and sent once the Gateway is back only when the transcript is `missing` and the entry is still within the app's 10-minute awaiting window. No row appears for that requeue. This happens once per message. If the transcript is `found`, the message is not run again and the entry is `settled`. If the transcript is `unreadable`, or the entry is older than the awaiting window, it is not auto-run; it gets the Interrupted row with Resend instead.
+- **Started turns end with an Interrupted row.** A turn OpenClaw had started when the restart cut it off ends, on the device that sent it, with an Interrupted row: "The host restarted during this reply." and a Resend button. A started turn is not replayed automatically. That guarantee is best effort for residual cases named in Risks (the 2-second `handed`-write deadline, a lost `started` write). The F1 transcript check covers earlier-boot messages that still have no `handed` record.
 - **Requeue once, then report.** If a later restart again finds a message that was already requeued and still never started, it is not requeued a second time. It gets the Interrupted row with Resend instead, so a crash loop cannot replay a message forever.
 - **Parked messages are unchanged.** Messages waiting in the retry store under the owner's about-4-minute auto-retry rule stay there and are never reported.
 - **Resend is the one from failed-turn messages.** A user tap, never automatic, through the existing shared action.
@@ -29,10 +29,10 @@ Evidence, read-only, from the Gateway on the owner's Mac mini:
 
 ## User stories
 
-1. As the owner, when the Gateway restarts after it accepted my message but before OpenClaw held it, I want the message sent by itself once the Gateway is back, so that it isn't lost behind a ✓✓.
+1. As the owner, when the Gateway restarts after it accepted my message but before OpenClaw held it, and the transcript confirms OpenClaw never received it, I want the message sent by itself once the Gateway is back, so that it isn't lost behind a ✓✓. If the transcript already contains it, I want it left alone (not run twice). If the transcript cannot be read, or the message is older than the 10-minute awaiting window, I want an Interrupted row with Resend instead of a silent second run.
 2. As the owner, when OpenClaw queued my message as a follow-up and the Gateway restarted before it started, I want it sent by itself too, so that a queued message is not silently dropped.
 3. As the owner, when a restart cuts off a reply OpenClaw had started, I want an Interrupted row saying "The host restarted during this reply." with Resend on the device I sent it from, as soon as that device reconnects, so that I don't wait 10 minutes for a stuck "working…".
-4. As the owner, I want nothing that OpenClaw already started to run again unless I tap Resend, so that tools the agent already used are not repeated behind my back.
+4. As the owner, I want a started turn not to run again unless I tap Resend, so that tools the agent already used are not repeated behind my back. This is best effort: a `handed` write can land after a 2-second deadline (A-12 in [sync-restart.md](sync-restart.md)), and a lost `started` write can make a started turn look only `handed`. Those residual cases are in Risks.
 5. As the owner, when I tap Resend on an Interrupted row, I want one new message with the original's text, attachments and reply target at the bottom, and the Interrupted row collapsed to Resent, so that I can retry with one tap.
 6. As the owner, I want Resend disabled while the app has no session with the host, and disabled when the original message is no longer in the conversation, so that a tap never queues a surprise send.
 7. As the owner with several devices, I want the Interrupted row only on the device that sent the message, so that my other devices are not cluttered (A-2).
@@ -42,7 +42,7 @@ Evidence, read-only, from the Gateway on the owner's Mac mini:
 11. As the owner using an older iOS app, the Windows app or a browser, I want everything to behave as today, so that a newer host is safe to ship first.
 12. As the owner using a newer app with an older host (no `session-report` in its `peer_info`), I want everything to behave as today, so that the app is safe to ship first.
 13. As the owner, I want each Interrupted report shown once, not again at every reconnect, so that a dismissed or resent row doesn't come back.
-14. As Yorozu (the agent), I want one log line per requeue and per report, so that two weeks after release every `turn interrupted` line can be matched to a restart.
+14. As Yorozu (the agent), I want one log line per requeue and per report, so that after release every `turn interrupted` line can be matched to a restart in the logs the Gateway still retains (about four days today).
 
 ## Implementation decisions
 
@@ -95,16 +95,23 @@ For each earlier entry:
 
 | Earlier entry | Sweep action | Log line |
 |---|---|---|
-| `accepted` or `handed`, not requeued, body present | Put the body in the retry store, due now, at the first retry attempt; entry becomes `parked`, requeued set | `yorozu: requeued after restart <messageId> <state>` |
+| `accepted`, not requeued, body present, age ≤ 10 minutes, transcript `missing` | Copy the body into the retry store, due now, at the first retry attempt; entry becomes `parked`, requeued set, body dropped from the ledger | `yorozu: requeued after restart <messageId> accepted` |
+| `accepted`, not requeued, transcript `found` | Entry becomes `settled`, not run again | `yorozu: turn not reported <messageId> already in transcript` |
+| `accepted`, not requeued, transcript `unreadable`, or age > 10 minutes | Entry becomes `interrupted` (owed), body dropped | `yorozu: turn interrupted <messageId> transcript unreadable` or `… too old` |
+| `handed`, not requeued, body present | Copy the body into the retry store, due now, at the first retry attempt; entry becomes `parked`, requeued set, body dropped from the ledger | `yorozu: requeued after restart <messageId> handed` |
 | `accepted` or `handed`, already requeued | Entry becomes `interrupted` (owed), body dropped | `yorozu: turn interrupted <messageId> requeued before` |
 | `started`, its own start came before its dispatch returned | Entry becomes `interrupted` (owed), body dropped | `yorozu: turn interrupted <messageId> started` |
 | `started`, its own start came after its dispatch returned (a follow-up) | Entry becomes `settled`, no report | `yorozu: turn not reported <messageId> follow-up` |
 | `accepted`, `handed` or `started` with no device key (written by ticket 01 before this change), or never-held with no body | Entry becomes `settled`, no report | `yorozu: turn not reported <messageId> no device` or `… no body` |
 | `parked` | Nothing; the retry loop reruns it as today | none |
-| `interrupted` (owed, from an even earlier boot) | Stays owed | none |
+| `interrupted` (owed, from an even earlier boot) | Stays owed unless an agent reply for that message arrives, in which case it is `settled` | none, or `yorozu: turn not reported <messageId> reply arrived` |
 | `settled` | Nothing | none |
 
-A requeued message reruns through the existing retry path as a new turn of the same message id. Its first rerun writes `handed` as any parked rerun does. If it fails for a temporary reason, the existing auto-retry schedule applies. In degraded mode (the ledger store could not be read) the sweep does nothing.
+The same transcript rule applies in `claim` when a loaded ledger already has an earlier-boot `accepted` record: `found` or `unreadable` is not a fresh run; `missing` may rerun only if the entry is still within the awaiting window (otherwise `duplicate`). The 10-minute bound is the app's `awaitingWindow` (10 × 60 × 1000 ms).
+
+A requeued message reruns through the existing retry path as a new turn of the same message id. Its first rerun writes `handed` as any parked rerun does. If it fails for a temporary reason, the existing auto-retry schedule applies. In degraded mode (the ledger store could not be read) the sweep does nothing; `claim` keeps today's degraded transcript check. A gone OpenClaw session skips the Interrupted *report*, but does not by itself block a host-side requeue of a never-held message (the agent still needs the text). If an agent reply for an owed `interrupted` message arrives before the report is sent, the owed report is settled and not sent.
+
+The F1 replay test against the real `createLedger` is required: an earlier boot whose `handed` write fails or is late, plus a restart and a later `claim` or sweep, must not run the same message twice when the transcript already contains it.
 
 Why follow-ups that started after their dispatch returned are not reported: the host cannot see those runs end, so a follow-up that finished normally also stays `started` (sync-restart.md, "Log-reading caveats" 2). Reporting them would show false Interrupted rows. Such a follow-up, if a restart did cut it off, hangs until the awaiting window, as today. The ledger records that a start came after the return, which it already knows when it logs `follow-up started after dispatch`.
 
@@ -114,7 +121,10 @@ Ticket 01's transitions (`accepted → handed → started → settled`, plus `pa
 
 | From (earlier boot) | Trigger | To |
 |---|---|---|
-| `accepted` or `handed`, not requeued | Sweep | `parked`, requeued |
+| `accepted`, not requeued, transcript `missing`, age ≤ 10 minutes | Sweep | `parked`, requeued |
+| `accepted`, not requeued, transcript `found` | Sweep | `settled` |
+| `accepted`, not requeued, transcript `unreadable` or age > 10 minutes | Sweep | `interrupted` |
+| `handed`, not requeued | Sweep | `parked`, requeued |
 | `accepted` or `handed`, requeued | Sweep | `interrupted` |
 | `started` (start before return) | Sweep | `interrupted` |
 | `started` (start after return), or no device key or body | Sweep | `settled` |
@@ -163,8 +173,11 @@ The plugin part touches the plugin and starts Release Mac and Release OpenClaw h
   2. App: the app model driving a fake host session, as the failed-turn tests do. Tests check the row the conversation shows and the messages the model sends.
 - **What a good test checks.** External behaviour: events devices receive, messages OpenClaw is asked to run, rows and sends on the app side. Not the sweep's internals.
 - **Plugin cases.**
-  1. A recorded restart with a claimed but never-handed message: after start-up it is in the retry store before the loop's first tick, is run exactly once, and no device gets an error.
+  1. A recorded restart with a claimed but never-handed message whose transcript is `missing` and whose age is within 10 minutes: after start-up it is in the retry store before the loop's first tick, is run exactly once, and no device gets an error.
   2. Same for a handed message whose follow-up never started.
+  1a. F1 replay against the real `createLedger`: earlier boot, `handed` write fails or is late, restart, transcript `found` → `claim` and the sweep do not run the message again (entry settled).
+  1b. The same setup with transcript `missing` still requeues once.
+  1c. Transcript `unreadable`, or an `accepted` entry older than 10 minutes: no auto-run; an Interrupted report is owed.
   3. A handed and started message: after the restart it is not run again and the retry store does not hold it; at session open the sending device, listing `session-report`, gets one `run_failed` with reason `interrupted` and raw message `interrupted by a host restart`; a second session open gets nothing.
   4. Another device, and a second session from a device that did not send it, get nothing.
   5. A session without `session-report` gets no new event, and the owed report stays for the sending device.
@@ -251,12 +264,26 @@ The plugin part touches the plugin and starts Release Mac and Release OpenClaw h
   - Wording: English "The host restarted during this reply."; raw message "interrupted by a host restart"; reason `interrupted`. Japanese lives in the string catalog, polished at implementation and assumed until the product owner reviews the PR.
   - The unlisted-message rule and A-8 stay deferred.
   - No contract edit in this PR; no glossary or ADR, since the terms are defined here and the wire additions fall under the existing capability and tolerant-reader ADRs.
-- **Post-release measures (Yorozu (the agent), two weeks):** every `turn interrupted` line matched to a restart in the Gateway's restart log; no message id logs `run started` twice with the same attempt and boot; `requeued after restart` lines counted against the `not handed` and `handed not started` counts.
+- **Post-release measures (Yorozu (the agent)):** within the Gateway logs still retained (about four days today), every `turn interrupted` line matched to a restart; no message id logs `run started` twice with the same attempt and boot; `requeued after restart` lines counted against the `not handed` and `handed not started` counts.
 - **No live Gateway data was read for this spec** beyond the ledger line and event count in the brief.
 
-## Added after the #788 review (2026-11-29)
+## F1 and the model gate
 
-Yorozu's later pstack-verification brief adds these to this work (product fix here; the pstack skill PRs themselves are a separate handoff):
+These requirements come from Yorozu's pstack-verification brief (the formal-skill PRs themselves are a separate handoff and are not opened here).
 
-- **F1 (double run).** A message from an earlier boot that has no `handed` record must not be run again until the host has checked the transcript the way the degraded ledger already does. Without that check, a slow or failed `handed` write plus a lost `delivered` marker can start the same message twice after a Gateway restart. This check is part of the start-up sweep, together with the existing F1 replay test against the real `createLedger`.
-- **Model gate.** `RunLedger.tla` with the F1 and F2 configs passing is an acceptance check for this PR. F2 is this restart sweep (a delivered-but-never-run message is no longer lost silently). The model extension (start-up sweep, `turn_state`, `resendOf`) may be a follow-up commit on the formal-check skill rather than on this feature branch, but this PR is not done until those configs pass.
+- **F1 (double run).** A message from an earlier boot that has no `handed` record must not be run again until the host has checked the transcript the way the degraded ledger already does. Without that check, a slow or failed `handed` write plus a lost `delivered` marker can start the same message twice after a Gateway restart. The check lives in the start-up sweep and in `claim`, as in the Solution and the sweep table, together with the F1 replay test against the real `createLedger`.
+- **Model gate.** `RunLedger.tla` with the F1 and F2 configs passing is an acceptance check for this PR. F1 is "no second run after restart when the `handed` write was lost". F2 is this restart sweep: a delivered-but-never-run message is no longer lost silently. The model describes the sweep and the transcript check as implemented here. It does not reintroduce the withdrawn `turn_state` / `resendOf` wire fields. The model files belong with the formal-check skill (a later follow-up on that skill's PR). This feature branch does not add `.claude/skills/`. The PR is not done until those two configs pass when run against a model that matches this design; the PR description records the TLC output.
+
+Decision labels used above (CA-6, CA-7, A-2, A-5, A-6, A-8, A-9, A-12) are the ones already recorded in [sync-restart.md](sync-restart.md). This spec does not change them, except that Yorozu's 2026-11-29 brief supersedes A-9's "no Resend" for handed/started cut-off turns: those rows offer Resend.
+
+## EGM (r1) responses
+
+r1 blockers are closed by folding F1 into the Solution, stories, sweep and tests (this revision). Majors:
+
+- Requeue age and unreadable transcripts: accepted, as in the sweep table (Coder, reversible).
+- Story 4 over-promise: reworded as best effort; residual cases stay in Risks.
+- A gone OpenClaw session still skips the Interrupted report, but does not block a host-side requeue of a never-held message (CONTEST: requeue is delivery to the agent, not a device report).
+- An agent reply for an owed Interrupted message settles the report (accepted).
+- Post-release log matching is limited to the Gateway's retained logs (about four days today).
+- Follow-ups whose start came after dispatch returned stay unreported (already decided; the host cannot tell a finished follow-up from a cut-off one).
+- A-8, the unlisted-message rule, and Interrupted rows on non-sending devices stay out of scope.
