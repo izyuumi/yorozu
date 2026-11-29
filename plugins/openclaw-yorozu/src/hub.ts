@@ -15,6 +15,7 @@ import {
   type Message,
   type PeerInfo,
 } from "./envelope.js";
+import type { Claim } from "./ledger.js";
 import { acceptHandshake, b64u, HANDSHAKE_MAX_AGE_MS, type AcceptedHandshake, type Frame, type Keypair, type Session } from "./wire.js";
 
 const TAKEN_MS = 24 * 60 * 60 * 1000;
@@ -50,7 +51,7 @@ export type HubOptions = {
   refused?: (deviceKey: string) => void;
   directHints?: () => DirectHints | undefined;
   onPeer?: (request: Request) => Promise<void>;
-  claim?: (message: Message) => "fresh" | "duplicate";
+  claim?: (message: Message) => Claim | Promise<Claim>;
   onMessage: (message: Message) => void;
   dispatch: (request: Request) => Promise<boolean>;
   log?: Log;
@@ -268,7 +269,8 @@ export class Hub {
         return refuse({ code: "unsupported", message: "browser messages accept only text", convId: event.data.convId, messageId: event.data.messageId });
       }
       const { convId, messageId } = event.data;
-      const claim = this.opts.claim?.(event.data);
+      const claimed = this.opts.claim?.(event.data);
+      const claim = claimed instanceof Promise ? await claimed : claimed;
       this.broadcast([{ kind: "delivered", data: { convId, messageId } }]);
       if (claim) {
         if (claim === "fresh") this.opts.onMessage(event.data);

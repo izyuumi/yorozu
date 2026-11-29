@@ -39,6 +39,7 @@ beforeEach(() => {
   host.queued = false;
   host.run = undefined;
   host.mediaError = undefined;
+  host.runStart = undefined;
 });
 
 async function open() {
@@ -211,6 +212,25 @@ test("a late start cannot move a settled entry back to started", async () => {
   assert.deepEqual([settled, await h.state(m)], ["settled", "settled"], "settled survives a late callback");
   assert.deepEqual(runCalls(), ["accepted", "handed", "dispatch", "settled"]);
 });
+
+for (const [contract, label] of [
+  ["prepared", "a host calling only onPreparedAgentRunStart"],
+  ["legacy", "a host calling only onAgentRunStart"],
+  ["both", "a host calling both run-start hooks"],
+] as const) {
+  test(`${label} records the running turn once`, async () => {
+    const h = await open();
+    const m = message();
+    host.runStart = contract;
+    assert.equal(await h.run(m), "settled");
+    assert.deepEqual(h.lines.filter((line) => line.startsWith("yorozu: run started ")), [
+      `yorozu: run started ${m.messageId} attempt 0 boot ${boot}`,
+    ]);
+    assert.ok(h.lines.includes(`yorozu: dispatch returned ${m.messageId} deferred none started true`));
+    assert.deepEqual(runCalls(), ["accepted", "handed", "dispatch", "started", "settled"]);
+    assert.equal(host.sent.filter((event: { kind: string }) => event.kind === "run_started").length, 1);
+  });
+}
 
 test("dispatch logs deferral and own start status", async () => {
   const h = await open();

@@ -1,16 +1,22 @@
 import { tryResolveDefaultAgentId } from "openclaw/plugin-sdk/agent-scope-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/channel-core";
-import { loadCronStore, resolveCronStorePath } from "openclaw/plugin-sdk/cron-store-runtime";
+import * as cronStore from "openclaw/plugin-sdk/cron-store-runtime";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import { describeSchedule } from "./cron-text.js";
 import { isId, type CronJob } from "./envelope.js";
 
 export { describeSchedule };
 
-type StoredJob = Awaited<ReturnType<typeof loadCronStore>>["jobs"][number];
+type StoredJob = Awaited<ReturnType<typeof cronStore.loadCronStore>>["jobs"][number];
+type LegacyCron = { resolveCronStorePath(storePath?: string): string };
+const { resolveCronStorePathAsync }: Partial<Pick<typeof cronStore, "resolveCronStorePathAsync">> = cronStore;
 
 export async function listCronJobs(cfg: OpenClawConfig, agent: string): Promise<CronJob[]> {
-  const store = await loadCronStore(resolveCronStorePath((cfg as { cron?: { store?: string } }).cron?.store));
+  const configured = (cfg as { cron?: { store?: string } }).cron?.store;
+  const path = resolveCronStorePathAsync
+    ? await resolveCronStorePathAsync(configured)
+    : (cronStore as unknown as LegacyCron).resolveCronStorePath(configured);
+  const store = await cronStore.loadCronStore(path);
   const system = (cfg as { agents?: { defaults?: { systemAgent?: { agentId?: string } } } }).agents?.defaults?.systemAgent?.agentId?.trim();
   const owner = system || tryResolveDefaultAgentId(cfg);
   const fallback = owner ? normalizeAgentId(owner) : undefined;

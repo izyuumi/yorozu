@@ -2,11 +2,6 @@ import { createHash } from "node:crypto";
 import type { ChannelGatewayContext } from "openclaw/plugin-sdk/channel-contract";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/channel-core";
 import { chunkMarkdownText, resolveTextChunkLimit } from "openclaw/plugin-sdk/reply-runtime";
-import {
-  getSessionEntry,
-  listSessionEntries,
-  loadTranscriptEventsSync,
-} from "openclaw/plugin-sdk/session-store-runtime";
 import { messageTime, revOf } from "./activity.js";
 import { attachmentAt, attachmentsOf } from "./attachments.js";
 import { cardKey, errorTag, turnCards, type StoredCard } from "./cards.js";
@@ -25,6 +20,7 @@ import {
 import { cardKeys, storedCard } from "./presentations.js";
 import { reactionsOf } from "./reactions.js";
 import { replyOf } from "./replies.js";
+import { sessionEntries, sessionEntry, transcriptEvents } from "./session-store.js";
 import { prefix, titleOf } from "./sessions.js";
 
 const CHANNEL_ID = "yorozu";
@@ -52,7 +48,7 @@ export async function answerRequest(
   log?: ChannelGatewayContext["log"],
 ): Promise<Event | undefined> {
   try {
-    if (request.kind === "conv_list") return { kind: "conv_list", data: listConversations(agent) };
+    if (request.kind === "conv_list") return { kind: "conv_list", data: await listConversations(agent) };
     if (request.kind === "history") return { kind: "history", data: await historyPage(cfg, agent, request.data, log) };
   } catch (error) {
     log?.warn(`yorozu: ${request.kind} failed: ${String(error)}`);
@@ -62,18 +58,18 @@ export async function answerRequest(
   return undefined;
 }
 
-export function listConversations(agent: string): ConvList {
+export async function listConversations(agent: string): Promise<ConvList> {
   const start = prefix(agent);
   const conversations: ConvSummary[] = [];
-  for (const { sessionKey, entry } of listSessionEntries({ agentId: agent, readOnly: true })) {
+  for (const { sessionKey, entry } of await sessionEntries(agent)) {
     const convId = sessionKey.startsWith(start) ? sessionKey.slice(start.length) : "";
     if (!isId(convId) || !entry.sessionId) continue;
     const title = titleOf(entry);
-    const rev = revOf(agent, sessionKey, entry.sessionId);
+    const rev = await revOf(agent, sessionKey, entry.sessionId);
     const sessionId = entry.sessionId;
     conversations.push({
       convId,
-      updatedAt: messageTime(convId, rev, () => lastMessageTime(agent, sessionKey, sessionId), entry.updatedAt ?? 0),
+      updatedAt: await messageTime(convId, rev, () => lastMessageTime(agent, sessionKey, sessionId), entry.updatedAt ?? 0),
       rev,
       ...(title ? { title } : {}),
       ...(entry.archivedAt !== undefined ? { archived: true as const } : {}),
@@ -92,7 +88,7 @@ export async function historyPage(
 ): Promise<History> {
   const { convId, before, after } = request;
   const empty: History = { convId, items: [], more: false, rev: 0, ...(before !== undefined ? { before } : {}), ...(after !== undefined ? { after } : {}) };
-  const built = itemsOf(cfg, agent, convId);
+  const built = await itemsOf(cfg, agent, convId);
   if (!built) return empty;
   const { rev } = built;
   const groups: HistoryItem[][] = [];
@@ -235,20 +231,20 @@ export async function historyPage(
   return { ...empty, items: page, more, rev };
 }
 
-function transcriptScope(agent: string, convId: string) {
+async function transcriptScope(agent: string, convId: string) {
   const sessionKey = prefix(agent) + convId;
-  const sessionId = getSessionEntry({ agentId: agent, sessionKey })?.sessionId;
+  const sessionId = (await sessionEntry({ agentId: agent, sessionKey }))?.sessionId;
   return sessionId ? { agentId: agent, sessionKey, sessionId } : undefined;
 }
 
-function itemsOf(cfg: OpenClawConfig, agent: string, convId: string) {
-  const scope = transcriptScope(agent, convId);
+async function itemsOf(cfg: OpenClawConfig, agent: string, convId: string) {
+  const scope = await transcriptScope(agent, convId);
   if (!scope) return undefined;
   const { sessionKey, sessionId } = scope;
-  const rev = revOf(agent, sessionKey, sessionId);
+  const rev = await revOf(agent, sessionKey, sessionId);
   let built = cache.get(sessionKey);
   if (!built || built.sessionId !== sessionId || built.rev !== rev) {
-    const events = loadTranscriptEventsSync(scope);
+    const events = await transcriptEvents(scope);
     built = { sessionId, rev, ...buildItems(cfg, sessionId, events) };
     cache.delete(sessionKey);
     cache.set(sessionKey, built);
@@ -257,11 +253,16 @@ function itemsOf(cfg: OpenClawConfig, agent: string, convId: string) {
   return built;
 }
 
-export function findUserMessage(_cfg: OpenClawConfig, agent: string, convId: string, messageId: string): "found" | "missing" | "unreadable" {
+export async function findUserMessage(
+  _cfg: OpenClawConfig,
+  agent: string,
+  convId: string,
+  messageId: string,
+): Promise<"found" | "missing" | "unreadable"> {
   try {
-    const scope = transcriptScope(agent, convId);
+    const scope = await transcriptScope(agent, convId);
     if (!scope) return "missing";
-    return loadTranscriptEventsSync(scope).some((raw) => {
+    return (await transcriptEvents(scope)).some((raw) => {
       const event = obj(raw);
       const message = obj(event?.message);
       return event?.type === "message" && message?.role === "user" && externalUser(message) && transportMessageId(message) === messageId;
@@ -271,9 +272,9 @@ export function findUserMessage(_cfg: OpenClawConfig, agent: string, convId: str
   }
 }
 
-export function itemText(cfg: OpenClawConfig, agent: string, convId: string, id: string): string | undefined {
+export async function itemText(cfg: OpenClawConfig, agent: string, convId: string, id: string): Promise<string | undefined> {
   try {
-    const item = itemsOf(cfg, agent, convId)?.items.find((item) => item.id === id);
+    const item = (await itemsOf(cfg, agent, convId))?.items.find((item) => item.id === id);
     return item && "text" in item ? item.text : undefined;
   } catch {
     return undefined;
@@ -283,17 +284,17 @@ export function itemText(cfg: OpenClawConfig, agent: string, convId: string, id:
 const chunkId = (sessionId: string, eventId: string, k: number) =>
   k === 0 && isId(eventId) ? eventId : derivedId(sessionId, eventId, `${k}`);
 
-export function liveReplyIds(
+export async function liveReplyIds(
   agent: string,
   sessionKey: string,
   messageId: string,
   used: Set<string>,
   text?: string,
-): { id: (chunk: number) => string; ts: number; sessionId: string; eventId: string } | undefined {
+): Promise<{ id: (chunk: number) => string; ts: number; sessionId: string; eventId: string } | undefined> {
   try {
-    const sessionId = getSessionEntry({ agentId: agent, sessionKey })?.sessionId;
+    const sessionId = (await sessionEntry({ agentId: agent, sessionKey }))?.sessionId;
     if (!sessionId) return undefined;
-    const events = loadTranscriptEventsSync({ agentId: agent, sessionId, sessionKey });
+    const events = await transcriptEvents({ agentId: agent, sessionId, sessionKey });
     let inTurn = false;
     for (const raw of events) {
       const event = obj(raw);
@@ -314,9 +315,9 @@ export function liveReplyIds(
   return undefined;
 }
 
-export function liveSessionId(agent: string, sessionKey: string): string | undefined {
+export async function liveSessionId(agent: string, sessionKey: string): Promise<string | undefined> {
   try {
-    return getSessionEntry({ agentId: agent, sessionKey })?.sessionId || undefined;
+    return (await sessionEntry({ agentId: agent, sessionKey }))?.sessionId || undefined;
   } catch {
     return undefined;
   }
@@ -366,9 +367,9 @@ function chunksOf(reply: unknown): ReplyChunks | undefined {
 
 const cut = (text: string) => (text.length > ITEM_CHARS ? `${text.slice(0, ITEM_CHARS)}…` : text);
 
-function lastMessageTime(agent: string, sessionKey: string, sessionId: string): number | undefined {
+async function lastMessageTime(agent: string, sessionKey: string, sessionId: string): Promise<number | undefined> {
   try {
-    const events = loadTranscriptEventsSync({ agentId: agent, sessionId, sessionKey });
+    const events = await transcriptEvents({ agentId: agent, sessionId, sessionKey });
     for (let i = events.length - 1; i >= 0; i--) {
       const event = obj(events[i]);
       const message = obj(event?.message);
