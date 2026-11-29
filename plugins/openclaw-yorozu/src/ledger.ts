@@ -99,10 +99,23 @@ export function createLedger({ runs, now, bootId, log, inTranscript, turnStatus,
     return Promise.race([written, deadline]).finally(() => clearTimeout(timer));
   }
 
+  function within<T>(work: () => T | Promise<T>, onTimeout: () => T): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<T>((resolve) => {
+      timer = setTimeout(() => resolve(onTimeout()), transcriptTimeoutMs).unref();
+    });
+    return Promise.race([Promise.resolve().then(work), timeout]).finally(() => clearTimeout(timer));
+  }
+
+  function dropOwed(messageId: string, record: RunRecord, why: "too old" | "trimmed"): void {
+    if (record.state === "interrupted" && record.deviceKey) log.info(`yorozu: turn interrupted expired ${messageId} ${why}`);
+  }
+
   function trim(): void {
-    for (const id of records.keys()) {
+    for (const [id, record] of records) {
       if (records.size <= MAX_ENTRIES) break;
       records.delete(id);
+      dropOwed(id, record, "trimmed");
     }
   }
 
@@ -130,8 +143,10 @@ export function createLedger({ runs, now, bootId, log, inTranscript, turnStatus,
     const at = now();
     const expired: Promise<void>[] = [];
     for (const { key, value } of rows.sort((a, b) => a.value.at - b.value.at)) {
-      if (value.at < at - MAX_AGE_MS) expired.push(persist(key, () => runs().delete(key)));
-      else records.set(key, value);
+      if (value.at < at - MAX_AGE_MS) {
+        dropOwed(key, value, "too old");
+        expired.push(persist(key, () => runs().delete(key)));
+      } else records.set(key, value);
     }
     trim();
     countLines = startupCounts();
@@ -142,21 +157,10 @@ export function createLedger({ runs, now, bootId, log, inTranscript, turnStatus,
   function transcript(convId: string, messageId: string): Promise<Seen> {
     let check = checks.get(messageId);
     if (!check) {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const timeout = new Promise<Seen>((resolve) => {
-        timer = setTimeout(() => {
-          log.warn(`yorozu: run ledger transcript check slow ${messageId}`);
-          resolve("unreadable");
-        }, transcriptTimeoutMs).unref();
-      });
-      const read = Promise.resolve()
-        .then(() => inTranscript(convId, messageId))
-        .catch((): Seen => "unreadable");
-      check = Promise.race([read, timeout])
-        .finally(() => {
-          clearTimeout(timer);
-          checks.delete(messageId);
-        });
+      check = within(() => inTranscript(convId, messageId), (): Seen => {
+        log.warn(`yorozu: run ledger transcript check slow ${messageId}`);
+        return "unreadable";
+      }).catch((): Seen => "unreadable").finally(() => checks.delete(messageId));
       checks.set(messageId, check);
     }
     return check;
@@ -168,7 +172,10 @@ export function createLedger({ runs, now, bootId, log, inTranscript, turnStatus,
     const { messageId, convId } = message;
     const at = now();
     for (const [id, value] of records) {
-      if (value.at < at - MAX_AGE_MS) records.delete(id);
+      if (value.at < at - MAX_AGE_MS) {
+        records.delete(id);
+        dropOwed(id, value, "too old");
+      }
     }
     trim();
     const previous = records.get(messageId);
@@ -256,7 +263,11 @@ export function createLedger({ runs, now, bootId, log, inTranscript, turnStatus,
       reporting.add(messageId);
       try {
         const { convId } = record;
-        const status = turnStatus ? await turnStatus(convId, messageId, sweptAt) : "open";
+        const status = turnStatus ? await within<TurnStatus | "slow">(() => turnStatus(convId, messageId, sweptAt), () => "slow") : "open";
+        if (status === "slow") {
+          log.warn(`yorozu: turn report check slow ${messageId}`);
+          continue;
+        }
         if (records.get(messageId)?.state !== "interrupted") continue;
         if (status !== "open") {
           log.info(`yorozu: turn not reported ${messageId} ${status === "gone" ? "session gone" : "reply arrived"}`);

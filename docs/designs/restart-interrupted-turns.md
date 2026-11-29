@@ -142,6 +142,8 @@ On each `peer_info`, in the same hook that sends read cursors:
 
 The reply goes through the existing per-peer downgrade, so `reason` is dropped for a peer that does not list `failure-reasons`. The raw message is chosen so that any app that saw it without the reason would show today's "The agent run failed: interrupted by a host restart". The report is sent at most once (settled on send, not on delivery). A device that drops the session in that instant loses its row and falls back to today's awaiting window; accepted.
 
+Delivery promise: the report goes to the same device that sent the message, only to a capable app (one that lists `session-report`), within 24 hours of the original send. The send is best-effort: the entry is settled once the report is handed to the relay, and the relay does not buffer frames to the app. An owed report survives later host restarts within those 24 hours. An owed report dropped by age or at the 10,000-entry cap is logged `yorozu: turn interrupted expired <messageId> too old` or `… trimmed`. The session-status check before the send times out after 1.5 s like the transcript check; a timeout logs `yorozu: turn report check slow <messageId>` and leaves the entry owed.
+
 ### Wire
 
 No new event kind, no new field. Two additive values:
@@ -237,6 +239,9 @@ The plugin part touches the plugin and starts Release Mac and Release OpenClaw h
 | The relay contract drifts from this design | Accepted for this PR: editing the contract means regenerating the help-mcp content, which starts a website deploy on merge. This spec is the source for `session-report` and reason `interrupted` until a later docs PR. |
 | Start-order change breaks start-up | The sweep only reads the ledger and writes the ledger and retry store; its failures are logged and never stop the account. Rollback: revert; an older plugin ignores the new fields and state. |
 | The two-week A-6 window could not be measured | Recorded under Problem. The post-release checks below measure what the sweep does. |
+| Every ledger write fails, the message is already in the transcript, then a restart and a resend | `claim` finds no record but finds the message, so it is a settled duplicate: never run again, never reported. Named residual in [COVERAGE.md](../formal/run-ledger/COVERAGE.md). |
+
+Later work, not this PR: a Report liveness property (fair Report, `acked ~> runs > 0 \/ reported`); an incremental transcript scan past the cached rev (the claim path still rescans per message, and the timeout cannot cancel a synchronous read); a behaviour test in place of the `relay.ts` source grep in `keyed-queue.test.ts`.
 
 ## Out of scope
 

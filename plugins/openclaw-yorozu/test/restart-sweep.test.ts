@@ -314,6 +314,41 @@ test("a started turn is reported once to the sending device at session open", as
   assert.deepEqual(second.messages, []);
 });
 
+test("an owed Interrupted survives a later host restart and reaches the sending device's next capable session", async () => {
+  const second = await startedThenRestart();
+  assert.equal(await state(), "interrupted");
+  const old = await second.connect(phone);
+  await old.send(helloWith(FAILURE_REASONS));
+  assert.deepEqual(old.drain(), [], "not reported on this boot");
+
+  const third = await restart("C");
+  assert.deepEqual(retryRows(), []);
+  assert.equal(await state(), "interrupted", "still owed after the next boot's load and sweep");
+  const device = await third.connect(phone);
+  await device.send(capable);
+  assert.deepEqual(device.drain(), [interrupted]);
+  assert.ok(third.lines.includes(`yorozu: turn interrupted reported ${messageId}`));
+  await third.ledger.idle();
+  assert.equal(await state(), "settled");
+  assert.deepEqual(third.messages, []);
+});
+
+test("residual: with every ledger write failing, a resend of a message already in the transcript is a settled duplicate, never run or reported", async () => {
+  storeHost.register = "reject";
+  await claimed();
+  assert.equal(await state(), undefined, "no record landed");
+  const second = await restart("B", { seen: "found" });
+  const device = await second.connect(phone);
+  await device.send(capable);
+  await device.send(sent);
+  assert.deepEqual(device.drain(), [delivered], "no Interrupted report and no run");
+  assert.deepEqual(second.messages, []);
+  assert.ok(second.lines.includes(`yorozu: duplicate message skipped ${messageId} already in transcript`));
+  const again = await second.connect(phone);
+  await again.send(capable);
+  assert.deepEqual(again.drain(), []);
+});
+
 test("other devices and sessions without session-report get nothing and leave the report owed", async () => {
   const second = await startedThenRestart();
   const other = await second.connect(newDevice());

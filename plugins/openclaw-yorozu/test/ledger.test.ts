@@ -170,6 +170,57 @@ test("claims retain the latest 10,000 ids", async () => {
   await ledger.idle();
 });
 
+const owed = (at: number): RunRecord => ({ ...record("A", "interrupted", at), deviceKey: "key" });
+const expiredLines = (lines: string[]) => lines.filter((line) => line.startsWith("yorozu: turn interrupted expired "));
+
+test("an owed Interrupted dropped by age at load or at the claim prune is logged, other drops are not", async () => {
+  await runs().register("owed-old", owed(0));
+  await runs().register("unowed-old", record("A", "interrupted", 0));
+  await runs().register("settled-old", record("A", "settled", 0));
+  await runs().register("owed-later", owed(day));
+  let now = day + 1;
+  const { ledger, lines } = fixture("B", { now: () => now });
+  await ledger.load();
+  assert.deepEqual(expiredLines(lines), ["yorozu: turn interrupted expired owed-old too old"]);
+
+  now = 2 * day + 1;
+  assert.equal(await ledger.claim(message("next")), "fresh");
+  assert.deepEqual(expiredLines(lines), [
+    "yorozu: turn interrupted expired owed-old too old",
+    "yorozu: turn interrupted expired owed-later too old",
+  ]);
+  assert.deepEqual(await ledger.report("key"), [], "the expired notice is gone");
+  await ledger.idle();
+});
+
+test("an owed Interrupted evicted at the 10,000-entry cap is logged as trimmed", async () => {
+  await runs().register("owed", owed(day));
+  const { ledger, lines } = fixture("B");
+  await ledger.load();
+  for (let i = 0; i < 10_000; i++) await ledger.claim(message(String(i)));
+  assert.deepEqual(expiredLines(lines), ["yorozu: turn interrupted expired owed trimmed"]);
+  assert.deepEqual(await ledger.report("key"), []);
+  await ledger.idle();
+});
+
+test("a hung turn status check times out, logs a warning and leaves the report owed", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  await runs().register("m", owed(day));
+  const { ledger, lines } = fixture("B", { turnStatus: () => new Promise(() => {}), transcriptTimeoutMs: 20 });
+  await ledger.load();
+  let events: unknown;
+  void ledger.report("key").then((result) => { events = result; });
+  t.mock.timers.tick(19);
+  await immediate();
+  assert.equal(events, undefined, "still waiting before the timeout");
+  t.mock.timers.tick(1);
+  for (let i = 0; i < 10 && !events; i++) await immediate();
+  assert.deepEqual(events, []);
+  assert.deepEqual(lines, ["yorozu: turn report check slow m"]);
+  await ledger.idle();
+  assert.equal((await runs().lookup("m"))?.state, "interrupted");
+});
+
 test("degraded runtime checks user transport ids in the currently bound conversation", async (t) => {
   const id = "22222222-2222-4222-8222-222222222222";
   const unreadable = "33333333-3333-4333-8333-333333333333";
