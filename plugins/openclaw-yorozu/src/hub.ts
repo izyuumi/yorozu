@@ -7,6 +7,7 @@ import {
   negotiate,
   parseEvent,
   PRESENTATION,
+  SESSION_REPORT,
   PROTOCOL_VERSION,
   REACTIONS,
   REPLIES,
@@ -54,7 +55,9 @@ export type HubOptions = {
   directHints?: () => DirectHints | undefined;
   authHealth?: () => AuthHealth | undefined;
   onPeer?: (request: Request) => Promise<void>;
-  claim?: (message: Message) => Claim | Promise<Claim>;
+  claim?: (message: Message, deviceKey: string) => Claim | Promise<Claim>;
+  report?: (deviceKey: string) => Promise<Event[]>;
+  reported?: (messageIds: string[]) => void;
   onMessage: (message: Message) => void;
   dispatch: (request: Request) => Promise<boolean>;
   log?: Log;
@@ -250,12 +253,12 @@ export class Hub {
     if (event === null || event.kind === "invalid" || event.kind === "unknown") {
       return refuse({ code: "bad_request", message: "the session must start with peer_info" });
     }
-    const reply = (events: Event[]) => {
+    const reply = (events: Event[]): boolean => {
       const now = this.served.get(deviceKey);
-      if (now?.phase === "live") {
-        const allowed = now.browser ? events.flatMap(browserOutput) : events.map((answer) => downgrade(answer, now.peer));
-        if (allowed.length) now.link.send(allowed.map((answer) => seal(now.session, answer)));
-      }
+      if (now?.phase !== "live") return false;
+      const allowed = now.browser ? events.flatMap(browserOutput) : events.map((answer) => downgrade(answer, now.peer));
+      if (allowed.length) now.link.send(allowed.map((answer) => seal(now.session, answer)));
+      return true;
     };
     const request: Request = { deviceKey, event, reply, refuse };
     if (entry.phase === "awaitingPeer") {
@@ -272,6 +275,19 @@ export class Hub {
       const health = entry.browser ? undefined : this.opts.authHealth?.();
       if (health && event.data.capabilities.includes(AUTH_HEALTH)) reply([{ kind: "auth_health", data: health }]);
       await this.opts.onPeer?.(request);
+      if (!entry.browser && event.data.capabilities.includes(SESSION_REPORT)) {
+        const owed = await this.opts.report?.(deviceKey).catch((error: unknown) => {
+          log?.warn(`yorozu: session report failed: ${String(error)}`);
+          return [];
+        });
+        try {
+          if (owed?.length && reply(owed)) {
+            this.opts.reported?.(owed.flatMap((answer) => answer.kind === "error" && answer.data.messageId ? [answer.data.messageId] : []));
+          }
+        } catch (error) {
+          log?.warn(`yorozu: session report send failed: ${String(error)}`);
+        }
+      }
       return log?.info(`yorozu: peer_info received (protocol ${PROTOCOL_VERSION})`);
     }
     if (entry.browser && !["message", "history", "conv_list", "foreground", "peer_info"].includes(event.kind)) {
@@ -282,7 +298,7 @@ export class Hub {
         return refuse({ code: "unsupported", message: "browser messages accept only text", convId: event.data.convId, messageId: event.data.messageId });
       }
       const { convId, messageId } = event.data;
-      const claimed = this.opts.claim?.(event.data);
+      const claimed = this.opts.claim?.(event.data, deviceKey);
       const claim = claimed instanceof Promise ? await claimed : claimed;
       this.broadcast([{ kind: "delivered", data: { convId, messageId } }]);
       if (claim) {

@@ -247,6 +247,16 @@
         }
       }
     },
+    "The host restarted during this reply." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ホストがこの返信の途中で再起動しました。"
+          }
+        }
+      }
+    },
     "The request timed out. Tap Resend to try again. If it keeps happening, check your host." : {
       "localizations" : {
         "ja" : {

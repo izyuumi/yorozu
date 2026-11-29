@@ -11,6 +11,7 @@ export const host = {
   register: undefined,
   entries: undefined,
   calls: undefined,
+  loads: undefined,
   lookup: undefined,
   delete: undefined,
   batches: [],
@@ -78,7 +79,10 @@ export const resolveAgentRoute = ({ defaultAgentId, accountId }) => ({
 export const resolveThreadSessionKeys = ({ baseSessionKey, threadId }) => ({ sessionKey: `${baseSessionKey}:thread:${threadId}` });
 export const getSessionEntry = ({ sessionKey }) => host.sessions.get(sessionKey);
 export const listSessionEntries = () => [...host.sessions].map(([sessionKey, entry]) => ({ sessionKey, entry }));
-export const loadTranscriptEventsSync = ({ sessionId }) => host.transcripts.get(sessionId) ?? [];
+export const loadTranscriptEventsSync = ({ sessionId }) => {
+  host.loads?.push(sessionId);
+  return host.transcripts.get(sessionId) ?? [];
+};
 export const patchSessionEntry = async ({ sessionKey, update }) => {
   const entry = host.sessions.get(sessionKey);
   const patch = entry && update(entry);
@@ -188,6 +192,7 @@ export const notifyReply = async () => {};
 export const noteFirstMessage = async () => {};
 export const isTemporary = () => false;
 export const park = async () => false;
+export const requeue = (message) => openKeyedStore({ namespace: "retry" }).register(message.messageId, { message, attempt: 1, due: Date.now() });
 export const messageTime = async (_convId, _rev, read, fallback) => (await read()) ?? fallback;
 export const revOf = async (_agent, _sessionKey, sessionId) => (host.transcripts.get(sessionId) ?? []).length;
 export const stageOutbound = async (urls) => host.stage?.(urls) ?? { attachments: [], failures: [] };

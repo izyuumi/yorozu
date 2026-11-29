@@ -25,6 +25,10 @@ export async function park(message: Message, attempt: number, keep: () => boolea
   return false;
 }
 
+export async function requeue(message: Message): Promise<void> {
+  await store().register(message.messageId, { message, attempt: 1, due: Date.now() });
+}
+
 export function runParked(signal: AbortSignal, run: (message: Message, attempt: number) => void): void {
   let busy = false;
   const tick = async () => {

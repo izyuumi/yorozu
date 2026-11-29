@@ -72,6 +72,7 @@ import YorozuWire
             ("host_db_damaged", nil, "openclaw doctor --fix", "command below"),
             ("model_unavailable", nil, nil, nil),
             ("timed_out", nil, nil, "check your host"),
+            ("interrupted", nil, nil, "restarted during this reply"),
             ("signin_expired", "openai; rm -rf ~", "openclaw configure", "model provider"),
             ("signin_expired", nil, "openclaw configure", "model provider"),
         ]
@@ -92,6 +93,33 @@ import YorozuWire
             #expect(item.rawMessage == "raw \(test.reason)")
             #expect(item.errorCode == ChatItem.runFailed && item.offersResend)
         }
+    }
+
+    @Test func anInterruptedTurnShowsTheRestartRowWithResendAndStopsAwaiting() async throws {
+        harness.seed([Conversation(id: harness.convId, createdAt: 1, updatedAt: 2, items: [
+            ChatItem(id: original, kind: .user, text: "Summarise the file", ts: Int64(Date().timeIntervalSince1970 * 1000), status: .read),
+        ])])
+        let (model, transport) = try await open()
+        defer { model.unpair() }
+        #expect(harness.transports.local?.capabilities.contains(ErrorInfo.sessionReportCapability) == true)
+        #expect(harness.transports.local?.capabilities.contains(ErrorInfo.reasonCapability) == true)
+        #expect(model.awaitingReply.contains(harness.convId))
+
+        await fail(original, message: "interrupted by a host restart", reason: "interrupted", over: transport)
+        try #require(await harness.settled { row(model, original) != nil })
+        let item = try #require(row(model, original))
+        #expect(item.text == String(localized: "The host restarted during this reply."))
+        #expect(item.failureNote?.command == nil)
+        #expect(!item.text.contains("Mac mini"))
+        #expect(item.rawMessage == "interrupted by a host restart")
+        #expect(item.offersResend && model.canResend(in: harness.convId, originalMessageId: original))
+        #expect(!model.awaitingReply.contains(harness.convId))
+
+        model.resendUserMessage(in: harness.convId, originalMessageId: original, collapsing: item.id)
+        let derived = WireEvent.resendId(of: original)
+        #expect(row(model, original)?.resent == true)
+        try #require(await sentEventually(transport, id: derived))
+        #expect(await sentMessages(transport, id: derived).count == 1)
     }
 
     @Test func noRecognisedReasonKeepsTodaysTextAndResendOnlyOnRunFailed() async throws {
