@@ -27,3 +27,4 @@ apps/relay/dist/
 .wrangler/
 dist/
 .egm/
+/.claude/skills/verify-yorozu-*/.cache/
