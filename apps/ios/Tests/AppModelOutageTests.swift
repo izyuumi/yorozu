@@ -77,8 +77,8 @@ import YorozuWire
 
     @Test func backgroundWakeStopsTheTransportWithoutAnOutage() async throws {
         let (model, transport) = try await opened()
-        model.setActive(true) // RootView initial onChange: .active.
-        model.setActive(false) // the wake only runs while the scene is inactive.
+        model.setActive(true)
+        model.setActive(false)
         await model.backgroundWake()
         #expect(await transport.stops == 1)
         #expect(await settled { model.state == .offline })

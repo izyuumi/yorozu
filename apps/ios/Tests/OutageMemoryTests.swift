@@ -63,7 +63,7 @@ import YorozuWire
         memory.appStops()
         memory.apply(.offline)
         #expect(memory.outage == nil)
-        memory.appStops() // overlapping stop; set() would not emit a second .offline
+        memory.appStops()
         memory.appRuns()
         memory.apply(.connecting)
         memory.apply(.offline)

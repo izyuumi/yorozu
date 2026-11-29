@@ -5,7 +5,6 @@ struct OutageMemory: Equatable {
 
     private(set) var link: Link = .running
     private(set) var outage: RelayConnection.State?
-    /// Consumes the trailing `.offline` from the app's own stop, even if it arrives after `appRuns()`.
     private var absorbStop = false
 
     mutating func appStops() {
