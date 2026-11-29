@@ -1,0 +1,46 @@
+name: Yorozu formal checks
+on:
+  pull_request:
+    paths:
+      - 'plugins/openclaw-yorozu/src/ledger.ts'
+      - 'plugins/openclaw-yorozu/src/runs.ts'
+      - 'plugins/openclaw-yorozu/src/hub.ts'
+      - 'plugins/openclaw-yorozu/src/conversation.ts'
+      - 'apps/ios/Sources/Client/OutageMemory.swift'
+      - 'apps/ios/Sources/Client/AppModel.swift'
+      - 'packages/YorozuWire/Sources/YorozuWire/Direct.swift'
+      - '.claude/skills/verify-yorozu-*/**'
+      - '.github/workflows/formal.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: formal-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  formal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '27'
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+      - name: Run ledger
+        run: .claude/skills/verify-yorozu-run-ledger/bin/check
+      - name: Offline banner
+        if: success() || failure()
+        run: .claude/skills/verify-yorozu-outage-memory/bin/check
+      - name: Check model sync commits
+        if: success() || failure()
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: .claude/skills/verify-yorozu-run-ledger/bin/sync-check "$BASE_SHA"

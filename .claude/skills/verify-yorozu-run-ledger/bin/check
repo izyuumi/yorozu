@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+source bin/tla.sh
+
+result=0
+run_tlc RunLedger \
+  f1.cfg:pass f1b3.cfg:pass f2.cfg:pass f2b3.cfg:pass silently-lost-witness.cfg:pass \
+  not-lost-after-delivered.cfg:NotLostAfterDelivered || result=1
+
+printf '\n=== RunLedger / missing-transcript replay ===\n'
+status=0
+output=$(node --test --test-reporter=tap replay/double-run-after-restart.test.ts 2>&1) || status=$?
+printf '%s\n' "$output"
+if [[ $status -eq 1 ]] &&
+  grep -qFx '# tests 1' <<< "$output" &&
+  grep -qFx '# fail 1' <<< "$output" &&
+  grep -qFx '    resend after restart was claimed "fresh"' <<< "$output" &&
+  grep -qFx "  code: 'ERR_ASSERTION'" <<< "$output" &&
+  grep -qFx '  expected: 1' <<< "$output" &&
+  grep -qFx '  actual: 2' <<< "$output"; then
+  printf '%s\n' 'Replay: expected assertion failure (2 runs, expected 1)'
+else
+  printf 'Unexpected replay result (exit %s)\n' "$status" >&2
+  result=1
+fi
+exit "$result"
