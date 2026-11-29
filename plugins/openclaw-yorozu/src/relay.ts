@@ -53,6 +53,7 @@ export type RelayHostOptions = {
   log?: ChannelGatewayContext["log"];
   onStatus: (status: Status) => void;
   claim?: HubOptions["claim"];
+  report?: HubOptions["report"];
   onMessage: (message: Message) => void;
   liveTurn?: (convId: string) => Readonly<{ steps: number; startedAt: number }> | undefined;
   onReaction: (reaction: Reaction) => void;
@@ -330,6 +331,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
       if (cursors.length) reply(cursors.map((data) => ({ kind: "read_cursor", data })));
     },
     claim: opts.claim,
+    report: opts.report,
     onMessage: opts.onMessage,
     dispatch,
   });

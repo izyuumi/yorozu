@@ -27,7 +27,7 @@ beforeEach(() => {
   host.calls = [];
 });
 
-test("an earlier boot's accepted entry runs again and is logged as a never-handed duplicate", async () => {
+test("an earlier boot's accepted entry missing from the transcript runs again and is logged as a never-handed duplicate", async () => {
   const m = message("m");
   const { ledger: first } = fixture("A");
   await first.load();
@@ -36,9 +36,9 @@ test("an earlier boot's accepted entry runs again and is logged as a never-hande
 
   const { ledger: second, lines } = fixture("B", { now: () => day + 1 });
   await second.load();
-  assert.equal(second.claim(m), "fresh");
+  assert.equal(await second.claim(m), "fresh");
   await second.idle();
-  assert.deepEqual(await runs().lookup("m"), record("B", "accepted", day + 1));
+  assert.deepEqual(await runs().lookup("m"), { ...record("B", "accepted", day), requeued: true });
 
   assert.equal(second.claim(m), "duplicate");
   assert.deepEqual(lines, [
@@ -73,7 +73,8 @@ test("every write stamps its boot, including a parked rerun after a restart", as
   await second.idle();
 
   assert.deepEqual(host.calls.map(({ value }: { value: RunRecord }) => value), [
-    record("A", "accepted"), record("A", "handed"), record("A", "started"), record("A", "parked"),
+    { ...record("A", "accepted"), body: message("m") }, { ...record("A", "handed"), body: message("m") },
+    record("A", "started"), record("A", "parked"),
     record("B", "handed"), record("B", "settled"),
   ], "every write carries its process boot and preserves receipt time");
   assert.deepEqual(await runs().lookup("m"), record("B", "settled"));
@@ -107,7 +108,8 @@ test("start-up counts log once across a reload and module re-import", async () =
   await reimport.openLedger({ cfg: {}, agent: "other", log: log(later) });
   assert.deepEqual(first, [
     "yorozu: restart ledger A: not handed 0, handed not started 1, started 0, parked 0",
-  ], "one start-up count line was logged on first open");
+    "yorozu: turn not reported prior no device",
+  ], "one start-up count line and one sweep line were logged on first open");
   assert.deepEqual(later, []);
 });
 

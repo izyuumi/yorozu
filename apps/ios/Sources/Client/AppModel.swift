@@ -415,7 +415,7 @@ final class AppModel {
         let local = PeerInfo(app: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0",
             name: DeviceModel.name, capabilities: [Attachment.capability, Devices.capability, ReplyTo.capability, Reaction.capability,
                 Attachment.resumeCapability, Direct.capability, UnversionedWire.capability, Presentation.capability,
-                ErrorInfo.reasonCapability])
+                ErrorInfo.reasonCapability, ErrorInfo.sessionReportCapability])
         let connection: any ClientTransport
         do {
             connection = try makeTransport(pairing, local)

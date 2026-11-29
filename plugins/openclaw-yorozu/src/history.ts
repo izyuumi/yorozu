@@ -272,6 +272,20 @@ export async function findUserMessage(
   }
 }
 
+export async function turnStatus(agent: string, convId: string, messageId: string, since: number): Promise<"gone" | "replied" | "open"> {
+  const scope = await transcriptScope(agent, convId);
+  if (!scope) return "gone";
+  let inTurn = false;
+  for (const raw of await transcriptEvents(scope)) {
+    const event = obj(raw);
+    const message = obj(event?.message);
+    if (event?.type !== "message" || !message) continue;
+    if (message.role === "user") inTurn = transportMessageId(message) === messageId;
+    else if (inTurn && message.role === "assistant" && textOf(message.content).trim() && timeOf(event, message) >= since) return "replied";
+  }
+  return "open";
+}
+
 export async function itemText(cfg: OpenClawConfig, agent: string, convId: string, id: string): Promise<string | undefined> {
   try {
     const item = (await itemsOf(cfg, agent, convId))?.items.find((item) => item.id === id);

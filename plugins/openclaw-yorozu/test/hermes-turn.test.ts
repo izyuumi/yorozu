@@ -1238,7 +1238,7 @@ test("17. restart interplay: before handing, after the POST, and parked", async 
     assert.equal(line, `yorozu: restart ledger ${bootId}: not handed 1, handed not started 0, started 0, parked 0`);
     assert.equal(host.sent.length, sent);
     assert.equal(retryRow(m), undefined);
-    assert.equal(ledger.claim(m), "fresh", "sync 01 lets an accepted entry from an earlier boot through");
+    assert.equal(await ledger.claim(m), "fresh", "an earlier boot's accepted entry missing from the transcript runs again");
     assert.ok(h.lines.includes(`info: yorozu: duplicate message rerun ${m.messageId} accepted boot earlier never handed`));
   });
   await t.test("cut off after the POST: started, counted, no error, no rerun", async (t) => {

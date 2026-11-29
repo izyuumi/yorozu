@@ -8,6 +8,7 @@ final class ModelHarness {
         var asked = 0
         var fails = true
         var scripted: ScriptedTransport?
+        var local: PeerInfo?
 
         func make() throws -> any ClientTransport {
             asked += 1
@@ -52,7 +53,10 @@ final class ModelHarness {
 
     func makeModel(demo: Bool = false) -> AppModel {
         AppModel(demo: demo, storage: storage, migration: migration, cache: cache,
-            transport: { [transports] _, _ in try transports.make() }, shares: { [] }, notifications: {})
+            transport: { [transports] _, local in
+                transports.local = local
+                return try transports.make()
+            }, shares: { [] }, notifications: {})
     }
 
     func settled(_ condition: () -> Bool) async -> Bool {

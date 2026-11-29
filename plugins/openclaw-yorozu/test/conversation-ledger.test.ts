@@ -52,7 +52,7 @@ async function open() {
   return {
     lines,
     async run(m: Message) {
-      ledger.claim(m);
+      await ledger.claim(m);
       await handleMessage(ctx, m);
       await ledger.idle();
       return (await runs().lookup(m.messageId))?.state;

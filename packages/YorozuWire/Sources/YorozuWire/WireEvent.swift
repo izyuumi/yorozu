@@ -470,6 +470,7 @@ private struct LossyPresentation: Decodable {
 public struct ErrorInfo: Codable, Equatable, Sendable {
     public static let hashMismatch = "hash_mismatch"
     public static let reasonCapability = "failure-reasons"
+    public static let sessionReportCapability = "session-report"
 
     public var code: String
     public var message: String

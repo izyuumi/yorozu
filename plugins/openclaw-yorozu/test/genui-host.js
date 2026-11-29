@@ -188,6 +188,7 @@ export const notifyReply = async () => {};
 export const noteFirstMessage = async () => {};
 export const isTemporary = () => false;
 export const park = async () => false;
+export const requeue = (message) => openKeyedStore({ namespace: "retry" }).register(message.messageId, { message, attempt: 1, due: Date.now() });
 export const messageTime = async (_convId, _rev, read, fallback) => (await read()) ?? fallback;
 export const revOf = async (_agent, _sessionKey, sessionId) => (host.transcripts.get(sessionId) ?? []).length;
 export const stageOutbound = async (urls) => host.stage?.(urls) ?? { attachments: [], failures: [] };

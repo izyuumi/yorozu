@@ -1,10 +1,20 @@
 import type { Keyed } from "./cards.js";
-import type { Message } from "./envelope.js";
+import type { Event, Message } from "./envelope.js";
 
-export type RunState = "accepted" | "handed" | "started" | "parked" | "settled";
-export type RunRecord = { convId: string; at: number; boot: string; state: RunState };
+export type RunState = "accepted" | "handed" | "started" | "parked" | "interrupted" | "settled";
+export type RunRecord = {
+  convId: string;
+  at: number;
+  boot: string;
+  state: RunState;
+  body?: Message;
+  deviceKey?: string;
+  requeued?: true;
+  afterReturn?: true;
+};
 export type Store<T> = Keyed<T> & { entries(): Promise<{ key: string; value: T }[]> };
 type Seen = "found" | "missing" | "unreadable";
+export type TurnStatus = "gone" | "replied" | "open";
 export type Claim = "fresh" | "duplicate";
 export type LedgerDeps = {
   runs: () => Store<RunRecord>;
@@ -12,12 +22,15 @@ export type LedgerDeps = {
   bootId: string;
   log: { info(line: string): void; warn(line: string): void };
   inTranscript: (convId: string, messageId: string) => Seen | Promise<Seen>;
+  turnStatus?: (convId: string, messageId: string, since: number) => TurnStatus | Promise<TurnStatus>;
   handDeadlineMs?: number;
 };
 export type Ledger = {
   load(): Promise<"loaded" | "degraded">;
   counts(): string[];
-  claim(message: Message): Claim | Promise<Claim>;
+  sweep(requeue: (message: Message) => Promise<void>): Promise<void>;
+  report(deviceKey: string): Promise<Event[]>;
+  claim(message: Message, deviceKey?: string): Claim | Promise<Claim>;
   handing(messageId: string, convId: string): Promise<void>;
   runStarted(messageId: string, attempt: number, afterReturn: boolean): void;
   dispatchReturned(messageId: string, deferred: unknown, started: boolean): void;
@@ -27,14 +40,19 @@ export type Ledger = {
 
 const MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const MAX_ENTRIES = 10_000;
+export const AWAITING_WINDOW_MS = 10 * 60 * 1000;
+export const INTERRUPTED = "interrupted by a host restart";
+const KEEPS_BODY: RunState[] = ["accepted", "handed", "parked"];
 
-export function createLedger({ runs, now, bootId, log, inTranscript, handDeadlineMs = 2000 }: LedgerDeps): Ledger {
+export function createLedger({ runs, now, bootId, log, inTranscript, turnStatus, handDeadlineMs = 2000 }: LedgerDeps): Ledger {
   const records = new Map<string, RunRecord>();
   const pending = new Map<string, Promise<void>>();
   const checks = new Map<string, Promise<Seen>>();
+  const reporting = new Set<string>();
   let loading: ReturnType<Ledger["load"]> | undefined;
   let degraded = false;
   let countLines: string[] = [];
+  let sweptAt = Infinity;
 
   function persist(messageId: string, operation: () => Promise<unknown>): Promise<void> {
     const write = async () => {
@@ -53,8 +71,17 @@ export function createLedger({ runs, now, bootId, log, inTranscript, handDeadlin
     return next;
   }
 
-  function write(messageId: string, convId: string, state: RunState, at = now()): Promise<void> {
-    const value = { convId, at: records.get(messageId)?.at ?? at, boot: bootId, state };
+  function write(messageId: string, convId: string, state: RunState, at = now(), extra: Partial<RunRecord> = {}): Promise<void> {
+    const previous = records.get(messageId);
+    const body = KEEPS_BODY.includes(state) && !extra.requeued ? extra.body ?? previous?.body : undefined;
+    const deviceKey = extra.deviceKey ?? previous?.deviceKey;
+    const value: RunRecord = {
+      convId, at: previous?.at ?? at, boot: bootId, state,
+      ...(body && { body }),
+      ...(deviceKey && { deviceKey }),
+      ...((extra.requeued || previous?.requeued) && { requeued: true as const }),
+      ...((extra.afterReturn || previous?.afterReturn) && { afterReturn: true as const }),
+    };
     records.set(messageId, value);
     return persist(messageId, () => runs().register(messageId, value));
   }
@@ -67,9 +94,9 @@ export function createLedger({ runs, now, bootId, log, inTranscript, handDeadlin
   }
 
   function startupCounts(): string[] {
-    const byBoot = new Map<string, Record<Exclude<RunState, "settled">, number>>();
+    const byBoot = new Map<string, Record<"accepted" | "handed" | "started" | "parked", number>>();
     for (const { boot, state } of records.values()) {
-      if (boot === bootId || state === "settled") continue;
+      if (boot === bootId || state === "settled" || state === "interrupted") continue;
       const counts = byBoot.get(boot) ?? { accepted: 0, handed: 0, started: 0, parked: 0 };
       counts[state]++;
       byBoot.set(boot, counts);
@@ -99,47 +126,139 @@ export function createLedger({ runs, now, bootId, log, inTranscript, handDeadlin
     return "loaded";
   }
 
-  function claim(message: Message): Claim | Promise<Claim> {
+  function transcript(convId: string, messageId: string): Promise<Seen> {
+    let check = checks.get(messageId);
+    if (!check) {
+      check = Promise.resolve()
+        .then(() => inTranscript(convId, messageId))
+        .catch((): Seen => "unreadable")
+        .finally(() => checks.delete(messageId));
+      checks.set(messageId, check);
+    }
+    return check;
+  }
+
+  const earlierAccepted = (record?: RunRecord) => record?.state === "accepted" && record.boot !== bootId;
+
+  function claim(message: Message, deviceKey?: string): Claim | Promise<Claim> {
     const { messageId, convId } = message;
     const at = now();
     for (const [id, value] of records) {
       if (value.at < at - MAX_AGE_MS) records.delete(id);
     }
     trim();
-    if (records.has(messageId) || !degraded) return decide(message, at);
-    let check = checks.get(messageId);
-    if (!check) {
-      check = Promise.resolve(inTranscript(convId, messageId)).finally(() => checks.delete(messageId));
-      checks.set(messageId, check);
-    }
-    return check.then((seen) => decide(message, at, seen));
+    const previous = records.get(messageId);
+    const afterSweep = Number.isFinite(sweptAt) && at - sweptAt <= AWAITING_WINDOW_MS;
+    if (previous && !earlierAccepted(previous)) return decide(message, at, deviceKey);
+    if (!previous && !degraded && !afterSweep) return decide(message, at, deviceKey);
+    return transcript(convId, messageId).then((seen) => decide(message, at, deviceKey, seen));
   }
 
-  function decide(message: Message, at: number, seen?: Seen): Claim {
+  function decide(message: Message, at: number, deviceKey?: string, seen?: Seen): Claim {
     const { messageId, convId } = message;
-    let previous = records.get(messageId);
-    if (!previous && seen === "found") {
-      previous = { convId, at, boot: bootId, state: "settled" };
-      records.set(messageId, previous);
+    const previous = records.get(messageId);
+    if (earlierAccepted(previous) && seen === "found") {
+      log.info(`yorozu: duplicate message skipped ${messageId} accepted boot earlier already in transcript`);
+      void write(messageId, convId, "settled");
+      return "duplicate";
+    }
+    if (earlierAccepted(previous) && (seen !== "missing" || at - previous!.at > AWAITING_WINDOW_MS)) {
+      log.info(`yorozu: duplicate message skipped ${messageId} accepted boot earlier ${seen === "missing" ? "too old" : "transcript unreadable"}`);
+      return "duplicate";
+    }
+    if (earlierAccepted(previous)) {
+      log.info(`yorozu: duplicate message rerun ${messageId} accepted boot earlier never handed`);
+      void write(messageId, convId, "accepted", at, {
+        body: message, requeued: true, ...(deviceKey || previous?.deviceKey ? { deviceKey: deviceKey ?? previous?.deviceKey } : {}),
+      });
       trim();
-    } else if (!previous && seen === "unreadable") {
+      return "fresh";
+    }
+    if (!previous && seen === "found") {
+      log.info(`yorozu: duplicate message skipped ${messageId} already in transcript`);
+      void write(messageId, convId, "settled", at, deviceKey ? { deviceKey } : {});
+      return "duplicate";
+    }
+    if (!previous && seen === "unreadable") {
       log.warn("yorozu: run ledger transcript check failed: unreadable");
     }
-    if (previous?.state === "accepted" && previous.boot !== bootId) {
-      log.info(`yorozu: duplicate message rerun ${messageId} accepted boot earlier never handed`);
-      records.delete(messageId);
-    } else if (previous) {
+    if (previous) {
       log.info(`yorozu: duplicate message skipped ${messageId} ${previous.state} boot ${previous.boot === bootId ? "same" : "earlier"}`);
       return "duplicate";
     }
-    void write(messageId, convId, "accepted", at);
+    void write(messageId, convId, "accepted", at, deviceKey ? { body: message, deviceKey } : { body: message });
     trim();
     return "fresh";
+  }
+
+  async function sweepOne(messageId: string, record: RunRecord, requeue: (message: Message) => Promise<void>): Promise<void> {
+    const { convId, state } = record;
+    const owe = (why: string) => {
+      log.info(`yorozu: turn interrupted ${messageId} ${why}`);
+      return write(messageId, convId, "interrupted");
+    };
+    const settle = (why: string) => {
+      log.info(`yorozu: turn not reported ${messageId} ${why}`);
+      return write(messageId, convId, "settled");
+    };
+    if (state !== "accepted" && state !== "handed" && state !== "started") return;
+    if (!record.deviceKey) return settle("no device");
+    if (state === "started") return record.afterReturn ? settle("follow-up") : owe("started");
+    if (record.requeued) return owe("requeued before");
+    const seen = await transcript(convId, messageId);
+    if (records.get(messageId) !== record) return;
+    if (seen === "found") return settle("already in transcript");
+    if (seen === "unreadable") return owe("transcript unreadable");
+    if (now() - record.at > AWAITING_WINDOW_MS) return owe("too old");
+    if (!record.body) return settle("no body");
+    await requeue(record.body);
+    log.info(`yorozu: requeued after restart ${messageId} ${state}`);
+    await write(messageId, convId, state, undefined, { requeued: true });
+  }
+
+  async function sweep(requeue: (message: Message) => Promise<void>): Promise<void> {
+    if (degraded) return;
+    sweptAt = now();
+    for (const [messageId, record] of [...records]) {
+      if (record.boot === bootId) continue;
+      try {
+        await sweepOne(messageId, record, requeue);
+      } catch (error) {
+        log.warn(`yorozu: restart sweep failed ${messageId}: ${String(error)}`);
+      }
+    }
+  }
+
+  async function report(deviceKey: string): Promise<Event[]> {
+    const events: Event[] = [];
+    for (const [messageId, record] of [...records]) {
+      if (record.state !== "interrupted" || record.deviceKey !== deviceKey || reporting.has(messageId)) continue;
+      reporting.add(messageId);
+      try {
+        const { convId } = record;
+        const status = turnStatus ? await turnStatus(convId, messageId, sweptAt) : "open";
+        if (records.get(messageId)?.state !== "interrupted") continue;
+        if (status !== "open") {
+          log.info(`yorozu: turn not reported ${messageId} ${status === "gone" ? "session gone" : "reply arrived"}`);
+        } else {
+          events.push({ kind: "error", data: { code: "run_failed", message: INTERRUPTED, convId, messageId, reason: "interrupted" } });
+          log.info(`yorozu: turn interrupted reported ${messageId}`);
+        }
+        void write(messageId, convId, "settled");
+      } catch (error) {
+        log.warn(`yorozu: turn report check failed ${messageId}: ${String(error)}`);
+      } finally {
+        reporting.delete(messageId);
+      }
+    }
+    return events;
   }
 
   return {
     load: () => loading ??= load(),
     counts: () => [...countLines],
+    sweep,
+    report,
     claim,
     handing(messageId, convId) {
       const handed = write(messageId, convId, "handed");
@@ -156,7 +275,7 @@ export function createLedger({ runs, now, bootId, log, inTranscript, handDeadlin
       log.info(`yorozu: run started ${messageId} attempt ${attempt} boot ${bootId}`);
       if (afterReturn) log.info(`yorozu: follow-up started after dispatch ${messageId}`);
       const record = records.get(messageId);
-      if (record?.state === "handed") void write(messageId, record.convId, "started");
+      if (record?.state === "handed") void write(messageId, record.convId, "started", undefined, afterReturn ? { afterReturn: true } : {});
     },
     dispatchReturned(messageId, deferred, started) {
       const value = deferred === "steer" || deferred === "followup" ? deferred

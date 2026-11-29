@@ -42,6 +42,8 @@ extension ChatItem {
         case "timed_out":
             return FailureNote(sentence: String(localized:
                 "The request timed out. Tap Resend to try again. If it keeps happening, check your host."), command: nil)
+        case "interrupted":
+            return FailureNote(sentence: String(localized: "The host restarted during this reply."), command: nil)
         default:
             return nil
         }

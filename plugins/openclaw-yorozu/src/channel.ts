@@ -107,7 +107,7 @@ async function startAccount(ctx: ChannelGatewayContext<YorozuAccount>): Promise<
   await loadMessageTimes().catch((error: unknown) => ctx.log?.warn?.(`yorozu: message times failed: ${String(error)}`));
   await loadReplies().catch((error: unknown) => ctx.log?.warn?.(`yorozu: replies failed: ${String(error)}`));
   await loadReactions().catch((error: unknown) => ctx.log?.warn?.(`yorozu: reactions failed: ${String(error)}`));
-  const { claim } = await openLedger({ cfg: ctx.cfg, agent, log: ctx.log });
+  const { claim, report } = await openLedger({ cfg: ctx.cfg, agent, log: ctx.log });
   const maxBytes = mediaMaxBytes(ctx.cfg, account.accountId);
   ctx.log?.info?.(`[${account.accountId}] yorozu started (agent ${agent}, room ${keys.room})`);
   ctx.setStatus({ accountId: account.accountId, running: true, connected: false, lifecycle: "starting" });
@@ -138,6 +138,7 @@ async function startAccount(ctx: ChannelGatewayContext<YorozuAccount>): Promise<
       ...(account.directPort !== null && { directPort: account.directPort }),
       directBonjour: account.directBonjour,
       claim,
+      report,
       onMessage: (message) => void (deps ? routeMessage(deps, message) : handleMessage(turn, message)),
       liveTurn,
       onReaction: (reaction) => {

@@ -27,12 +27,13 @@ export const PUSH_PROXY = "push-proxy";
 export const UNVERSIONED_WIRE = "unversioned-wire";
 export const PRESENTATION = "presentation";
 export const FAILURE_REASONS = "failure-reasons";
+export const SESSION_REPORT = "session-report";
 
 export const PEER_INFO: PeerInfo = {
   protocolMin: PROTOCOL_VERSION,
   protocolMax: PROTOCOL_VERSION,
   app: "0.1.0",
-  capabilities: [ATTACHMENTS, DEVICES, INVITE, REPLIES, REACTIONS, RESUME, UNVERSIONED_WIRE, PRESENTATION, FAILURE_REASONS],
+  capabilities: [ATTACHMENTS, DEVICES, INVITE, REPLIES, REACTIONS, RESUME, UNVERSIONED_WIRE, PRESENTATION, FAILURE_REASONS, SESSION_REPORT],
 };
 
 export const CHUNK_BYTES = 160 * 1024;

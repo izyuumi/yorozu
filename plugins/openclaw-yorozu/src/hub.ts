@@ -7,6 +7,7 @@ import {
   negotiate,
   parseEvent,
   PRESENTATION,
+  SESSION_REPORT,
   PROTOCOL_VERSION,
   REACTIONS,
   REPLIES,
@@ -52,7 +53,8 @@ export type HubOptions = {
   refused?: (deviceKey: string) => void;
   directHints?: () => DirectHints | undefined;
   onPeer?: (request: Request) => Promise<void>;
-  claim?: (message: Message) => Claim | Promise<Claim>;
+  claim?: (message: Message, deviceKey: string) => Claim | Promise<Claim>;
+  report?: (deviceKey: string) => Promise<Event[]>;
   onMessage: (message: Message) => void;
   dispatch: (request: Request) => Promise<boolean>;
   log?: Log;
@@ -268,6 +270,13 @@ export class Hub {
       const hints = entry.browser ? undefined : this.opts.directHints?.();
       if (hints && event.data.capabilities.includes(DIRECT)) reply([{ kind: "direct_hints", data: hints }]);
       await this.opts.onPeer?.(request);
+      if (!entry.browser && event.data.capabilities.includes(SESSION_REPORT)) {
+        const owed = await this.opts.report?.(deviceKey).catch((error: unknown) => {
+          log?.warn(`yorozu: session report failed: ${String(error)}`);
+          return [];
+        });
+        if (owed?.length) reply(owed);
+      }
       return log?.info(`yorozu: peer_info received (protocol ${PROTOCOL_VERSION})`);
     }
     if (entry.browser && !["message", "history", "conv_list", "foreground", "peer_info"].includes(event.kind)) {
@@ -278,7 +287,7 @@ export class Hub {
         return refuse({ code: "unsupported", message: "browser messages accept only text", convId: event.data.convId, messageId: event.data.messageId });
       }
       const { convId, messageId } = event.data;
-      const claimed = this.opts.claim?.(event.data);
+      const claimed = this.opts.claim?.(event.data, deviceKey);
       const claim = claimed instanceof Promise ? await claimed : claimed;
       this.broadcast([{ kind: "delivered", data: { convId, messageId } }]);
       if (claim) {
