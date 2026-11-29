@@ -1,6 +1,5 @@
 import { DIRECT, LIVE_ACTIVITY_PUSH, PUSH_PROXY } from "./envelope.js";
 
-/** The current relay socket's send path and whether that socket advertised push-proxy. */
 export class RelaySession {
   send: ((raw: string) => void) | null = null;
   frames: ((payloads: string[]) => void) | null = null;
