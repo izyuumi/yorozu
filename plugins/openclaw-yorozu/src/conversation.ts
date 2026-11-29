@@ -19,6 +19,7 @@ import { storeCard } from "./presentations.js";
 import { noteReply } from "./replies.js";
 import { noteFirstMessage } from "./push.js";
 import { activityTurn, broadcast, notifyReply } from "./relay.js";
+import { runFailed } from "./failures.js";
 import { isTemporary, park } from "./retry.js";
 import { currentLedger } from "./runs.js";
 import { yorozuRuntime } from "./runtime.js";
@@ -304,7 +305,7 @@ export async function handleMessage(ctx: ConversationContext, message: Message, 
     } catch (error) {
       const retrying = !firstReply && !toolRan && isTemporary(error) && (await park(message, attempt).catch(() => false));
       log?.warn(`yorozu: run failed${retrying ? ` (retry ${attempt + 1} queued)` : ""}: ${String(error)}`);
-      if (!retrying) send({ kind: "error", data: { code: "run_failed", message: String(error).slice(0, 500), convId, messageId } });
+      if (!retrying) send(runFailed(error, String(error).slice(0, 500), convId, messageId));
       ended = retrying ? "retrying" : "failed";
     } finally {
       if (runningTurns.get(convId) === turn) runningTurns.delete(convId);
@@ -325,7 +326,7 @@ export async function handleMessage(ctx: ConversationContext, message: Message, 
     ctx.log?.warn(`yorozu: run failed before start: ${String(error)}`);
     if (terminalEmitted) return;
     ended = "failed";
-    send({ kind: "error", data: { code: "run_failed", message: String(error).slice(0, 500), convId, messageId } });
+    send(runFailed(error, String(error).slice(0, 500), convId, messageId));
   } finally {
     ledger?.turnEnded(messageId, convId, { parked: ended === "retrying", queued });
     if (ended !== "retrying") {
@@ -398,7 +399,7 @@ export function externalTurn(_ctx: ConversationContext, message: Message, attemp
     },
     fail(text) {
       if (ended) return false;
-      send({ kind: "error", data: { code: "run_failed", message: text, convId, messageId } });
+      send(runFailed(text, text, convId, messageId));
       finish("failed");
       return true;
     },

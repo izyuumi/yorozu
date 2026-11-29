@@ -403,7 +403,8 @@ final class AppModel {
         guard !isDemo, let pairing else { return }
         let local = PeerInfo(app: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0",
             name: DeviceModel.name, capabilities: [Attachment.capability, Devices.capability, ReplyTo.capability, Reaction.capability,
-                Attachment.resumeCapability, Direct.capability, UnversionedWire.capability, Presentation.capability])
+                Attachment.resumeCapability, Direct.capability, UnversionedWire.capability, Presentation.capability,
+                ErrorInfo.reasonCapability])
         let connection: any ClientTransport
         do {
             connection = try makeTransport(pairing, local)
@@ -687,11 +688,34 @@ final class AppModel {
 
     func send(_ text: String, attachments: [ChatAttachment] = [], in convId: String, messageId: String = WireEvent.newId(),
         replyingTo target: ChatItem? = nil) {
+        send(text, attachments: attachments, in: convId, messageId: messageId,
+            storedReplyTo: target.map { ReplyTo(messageId: $0.id, text: $0.summary) })
+    }
+
+    func canResend(in convId: String, originalMessageId: String) -> Bool {
+        hostReady && conversations[convId]?.items.contains { $0.id == originalMessageId && $0.kind == .user } == true
+    }
+
+    func resendUserMessage(in convId: String, originalMessageId: String, collapsing itemId: String) {
+        guard canResend(in: convId, originalMessageId: originalMessageId), var conversation = conversations[convId],
+              let original = conversation.items.first(where: { $0.id == originalMessageId && $0.kind == .user }) else { return }
+        let files = (original.attachments ?? []).filter { $0.failure == nil }
+        guard !original.text.isEmpty || !files.isEmpty else { return }
+        let messageId = WireEvent.resendId(of: originalMessageId)
+        if let index = conversation.items.firstIndex(where: { $0.id == itemId }) {
+            conversation.items[index].resent = true
+            store(conversation)
+        }
+        guard !conversation.items.contains(where: { $0.id == messageId }) else { return }
+        send(original.text, attachments: files, in: convId, messageId: messageId, storedReplyTo: original.replyTo)
+    }
+
+    private func send(_ text: String, attachments: [ChatAttachment], in convId: String, messageId: String, storedReplyTo: ReplyTo?) {
         guard !isDemo || attachments.isEmpty else { return }
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !attachments.isEmpty, WireEvent.isId(convId), WireEvent.isId(messageId) else { return }
         var item = ChatItem(id: messageId, kind: .user, text: text, ts: Self.now, status: .queued,
-            attachments: attachments.isEmpty ? nil : attachments, replyTo: target.map { ReplyTo(messageId: $0.id, text: $0.summary) })
+            attachments: attachments.isEmpty ? nil : attachments, replyTo: storedReplyTo)
         if attachments.count > Attachment.maxPerMessage {
             item.rejected = String(localized: "A message can carry up to \(Attachment.maxPerMessage) attachments.")
         }
@@ -839,11 +863,12 @@ final class AppModel {
                 error.messageId.map({ queue.fail(messageId: $0) }) ?? queue.fail() { settle() }
             guard let convId = error.convId, WireEvent.isId(convId), let messageId = error.messageId else { return }
             reject(messageId, in: convId, error.message)
-            let id = "error:\(messageId)"
-            let text = error.code == "run_failed"
-                ? String(localized: "The agent run failed: \(error.message)")
-                : String(localized: "The host couldn’t handle this: \(error.message)")
-            append(ChatItem(id: id, kind: .error, text: text, ts: Self.now), to: convId)
+            if error.code == ChatItem.runFailed {
+                upsertFailure(ChatItem.failedRow(error, messageId: messageId, ts: Self.now), in: convId)
+            } else {
+                append(ChatItem(id: "error:\(messageId)", kind: .error, text: String(localized: "The host couldn’t handle this: \(error.message)"),
+                    ts: Self.now, errorCode: error.code, rawMessage: error.message), to: convId)
+            }
             setTyping(convId, false)
         case .convList(let list):
             guard let summaries = list.conversations else { return }
@@ -1070,6 +1095,19 @@ final class AppModel {
         store(conversation)
     }
 
+    private func upsertFailure(_ item: ChatItem, in convId: String) {
+        guard var conversation = conversations[convId], let index = conversation.items.firstIndex(where: { $0.id == item.id }) else {
+            return append(item, to: convId)
+        }
+        guard conversation.items[index].resent != true else { return }
+        conversation.items[index].text = item.text
+        conversation.items[index].errorCode = item.errorCode
+        conversation.items[index].reason = item.reason
+        conversation.items[index].provider = item.provider
+        conversation.items[index].rawMessage = item.rawMessage
+        store(conversation)
+    }
+
     private func tool(_ tool: Tool) {
         let id = "tools:\(tool.messageId)"
         var conversation = conversations[tool.convId]
@@ -1090,6 +1128,7 @@ final class AppModel {
     }
 
     private func store(_ conversation: Conversation) {
+        let conversation = conversation.withResentMarked
         conversations[conversation.id] = conversation
         if !isDemo { cache.save(conversation) }
         updateBadge()

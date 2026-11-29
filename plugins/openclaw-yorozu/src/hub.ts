@@ -3,6 +3,7 @@ import {
   DIRECT,
   type DirectHints,
   encodeEvent,
+  FAILURE_REASONS,
   negotiate,
   parseEvent,
   PRESENTATION,
@@ -56,7 +57,14 @@ export type HubOptions = {
   log?: Log;
 };
 
+const withoutReason = (event: Event): Event => {
+  if (event.kind !== "error" || (!("reason" in event.data) && !("provider" in event.data))) return event;
+  const { reason: _reason, provider: _provider, ...data } = event.data;
+  return { kind: "error", data };
+};
+
 export function downgrade(event: Event, peer: PeerInfo): Event {
+  if (!peer.capabilities.includes(FAILURE_REASONS)) event = withoutReason(event);
   if (!peer.capabilities.includes(REPLIES)) {
     if (event.kind === "reply" && event.data.replyTo) {
       const { replyTo: _, ...reply } = event.data;
@@ -93,7 +101,8 @@ type BrowserChallenge = { deviceKey: string; entry: DeviceSession; accepted: Acc
 
 const seal = (session: Session, event: Event): string => session.seal(encodeEvent(event));
 
-function browserOutput(event: Event): Event[] {
+export function browserOutput(event: Event): Event[] {
+  if (event.kind === "error") return [withoutReason(event)];
   if (event.kind === "reply") {
     const {convId, messageId, text, ts} = event.data;
     return [{kind: "reply", data: {convId, messageId, text, ts}}];

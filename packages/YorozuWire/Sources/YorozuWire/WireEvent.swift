@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 public enum WireEvent: Equatable, Sendable {
@@ -72,6 +73,15 @@ public enum WireEvent: Equatable, Sendable {
     }
 
     public static func newId() -> String { UUID().uuidString.lowercased() }
+
+    public static func resendId(of originalId: String) -> String {
+        var bytes = Array(SHA256.hash(data: Data("resend:\(originalId)".utf8)).prefix(16))
+        bytes[6] = bytes[6] & 0x0f | 0x40
+        bytes[8] = bytes[8] & 0x3f | 0x80
+        return bytes.enumerated().map { index, byte in
+            ([4, 6, 8, 10].contains(index) ? "-" : "") + String(format: "%02x", byte)
+        }.joined()
+    }
 
     public func encoded() throws -> Data {
         let encoder = JSONEncoder()
@@ -459,19 +469,25 @@ private struct LossyPresentation: Decodable {
 
 public struct ErrorInfo: Codable, Equatable, Sendable {
     public static let hashMismatch = "hash_mismatch"
+    public static let reasonCapability = "failure-reasons"
 
     public var code: String
     public var message: String
     public var convId: String?
     public var messageId: String?
     public var attachmentId: String?
+    public var reason: String?
+    public var provider: String?
 
-    public init(code: String, message: String, convId: String? = nil, messageId: String? = nil, attachmentId: String? = nil) {
+    public init(code: String, message: String, convId: String? = nil, messageId: String? = nil, attachmentId: String? = nil,
+                reason: String? = nil, provider: String? = nil) {
         self.code = code
         self.message = message
         self.convId = convId
         self.messageId = messageId
         self.attachmentId = attachmentId
+        self.reason = reason
+        self.provider = provider
     }
 }
 

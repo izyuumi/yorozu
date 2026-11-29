@@ -1,6 +1,92 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Couldn’t sign in to %@. On the Mac mini run `openclaw models auth login --provider %@`, then tap Resend." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Couldn’t sign in to %1$@. On the Mac mini run `openclaw models auth login --provider %2$@`, then tap Resend."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ にサインインできませんでした。Mac mini で `openclaw models auth login --provider %2$@` を実行してから、再送をタップしてください。"
+          }
+        }
+      }
+    },
+    "Couldn’t sign in to your provider. On the Mac mini run `openclaw models auth login --provider <provider>`, then tap Resend." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "プロバイダーにサインインできませんでした。Mac mini で `openclaw models auth login --provider <provider>` を実行してから、再送をタップしてください。"
+          }
+        }
+      }
+    },
+    "Details" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "詳細"
+          }
+        }
+      }
+    },
+    "Resend" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "再送"
+          }
+        }
+      }
+    },
+    "Resent" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "再送済み"
+          }
+        }
+      }
+    },
+    "The agent’s database on the Mac mini needs a repair. Run `openclaw doctor --fix` on the mini, then tap Resend." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac mini 上のエージェントのデータベースを修復する必要があります。mini で `openclaw doctor --fix` を実行してから、再送をタップしてください。"
+          }
+        }
+      }
+    },
+    "The model is unavailable or overloaded. Wait a moment, then tap Resend." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "モデルが利用できないか、混み合っています。少し待ってから、再送をタップしてください。"
+          }
+        }
+      }
+    },
+    "The request timed out. Check the Mac mini, then tap Resend." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リクエストが時間切れになりました。Mac mini を確認してから、再送をタップしてください。"
+          }
+        }
+      }
+    },
     "Pair with the Gateway on this Mac" : {
       "localizations" : {
         "ja" : {
