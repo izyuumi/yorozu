@@ -7,11 +7,12 @@ import { computeBackoff, sleepWithAbort } from "openclaw/plugin-sdk/runtime-env"
 import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import { WebSocket, WebSocketServer } from "openclaw/plugin-sdk/websocket-runtime";
 import { receiveUpload, receiveUploadStatus, serveDownload } from "./attachments.js";
-import { getDevice, listDevices, putDevice, removeDevice } from "./devices.js";
+import { getDevice, listDevices, mutateDevices, putDevice, removeDevice } from "./devices.js";
 import { serveBonjour } from "./bonjour.js";
 import { watchDirect } from "./hints.js";
 import { bindAddresses, serveDirect, type DirectListener } from "./direct.js";
 import {
+  BROWSER_INVITE,
   DIRECT,
   LIVE_ACTIVITY_PUSH,
   PUSH_PROXY,
@@ -24,7 +25,7 @@ import {
   type Reaction,
   type PeerInfo,
 } from "./envelope.js";
-import { CLOSE, Hub, type Link, type Request } from "./hub.js";
+import { Hub, type HubOptions, type Link, type Request } from "./hub.js";
 import type { HostKeys } from "./keys.js";
 import { ActivityStore } from "./activitystore.js";
 import { ActivityWatch } from "./activitywatch.js";
@@ -51,6 +52,7 @@ export type RelayHostOptions = {
   signal: AbortSignal;
   log?: ChannelGatewayContext["log"];
   onStatus: (status: Status) => void;
+  claim?: HubOptions["claim"];
   onMessage: (message: Message) => void;
   liveTurn?: (convId: string) => Readonly<{ steps: number; startedAt: number }> | undefined;
   onReaction: (reaction: Reaction) => void;
@@ -58,7 +60,6 @@ export type RelayHostOptions = {
   mediaMaxBytes: number;
   agent?: string;
   hostVersion?: string;
-  /** The direct listener's port (`channels.yorozu.direct`); absent when it is off. */
   directPort?: number;
   directBonjour?: boolean;
 };
@@ -69,10 +70,12 @@ export type Pairing = {
   fingerprint: string;
   expiresAt: number;
   devices: number;
-  /** The code pairs over the direct path only (#532 step 5 and local Mac pairing). */
   directOnly: boolean;
 };
 
+const browserEnabled = () => process.env.YOROZU_BROWSER_EPHEMERAL === "1";
+const BROWSER_PREVIEW_RELAY = "wss://yorozu-browser-test-relay.yumi-f4f.workers.dev/";
+const BROWSER_PREVIEW_ORIGIN = "https://yorozu-v4-staging.yumi-f4f.workers.dev";
 const PAIR_WEB_LINK = "https://yorozu.yumi.to/pair";
 const MINT_TIMEOUT_MS = 10_000;
 
@@ -82,7 +85,6 @@ let host: {
   keys: HostKeys;
   log?: ChannelGatewayContext["log"];
   mint: (() => Promise<{ token: string; expiresAt: number }>) | null;
-  /** The direct listener's hints while it is listening. */
   hints: () => DirectHints | undefined;
   forget: (deviceKeys: string[]) => void;
   broadcast: (events: Event[]) => number;
@@ -94,7 +96,6 @@ export function broadcast(events: Event[]): number {
   return host?.broadcast(events) ?? 0;
 }
 
-/** A turn moved on: devices whose Live Activity shows it get a counts-only push. */
 export function activityTurn(convId: string, change: OwnerTurnChange): void {
   host?.activityTurn(convId, change);
 }
@@ -103,24 +104,24 @@ export async function notifyReply(convId: string, messageId: string, text: strin
   await host?.notify?.(convId, messageId, text);
 }
 
-export async function beginPairing(): Promise<Pairing> {
-  const { link, webLink, fingerprint, expiresAt, directOnly } = await mintPairing();
+export async function beginPairing(browser = false): Promise<Pairing> {
+  const { link, webLink, fingerprint, expiresAt, directOnly } = await mintPairing(false, browser);
   return { link, webLink, fingerprint, expiresAt, directOnly, devices: (await listDevices()).length };
 }
 
-/** A new pairing code and its pending secret: for `openclaw yorozu pair`, `pair_invite` and the local pairing file. */
-async function mintPairing(directOnly = false): Promise<Omit<Pairing, "devices"> & { secret: string }> {
+async function mintPairing(directOnly = false, browser = false): Promise<Omit<Pairing, "devices"> & { secret: string }> {
   if (!host) throw new Error("the yorozu channel reaches neither its relay nor its direct listener; check `openclaw channels status`");
   const { relayUrl, keys } = host;
-  const hints = host.hints();
-  // Local Mac pairing must answer within 5 s, without waiting on a relay token.
+  if (browser && (!browserEnabled() || !host.mint)) throw new Error("browser pairing is disabled or the relay is offline");
+  const hints = browser ? undefined : host.hints();
   const code = await mintCode(directOnly ? null : host.mint, hints, directOnly ? undefined : host.log);
   const { token, expiresAt } = code;
-  const secret = pending.add(expiresAt);
-  const query = pairingQuery({ relayUrl, hostStatic: keys.static.publicKey, token, room: keys.room, secret, hints });
+  const browserOrigin = new URL(relayUrl).href === BROWSER_PREVIEW_RELAY ? BROWSER_PREVIEW_ORIGIN : "https://app.yorozu.yumi.to";
+  const secret = pending.add(expiresAt, Date.now(), browser);
+  const query = pairingQuery({ relayUrl, hostStatic: keys.static.publicKey, token, room: keys.room, secret, hints, browser }) + (browser ? '&exp=' + expiresAt : '');
   return {
     link: `yorozu://pair?${query}`,
-    webLink: `${PAIR_WEB_LINK}#${query}`,
+    webLink: browser ? browserOrigin + "/#pair=" + encodeURIComponent("yorozu://pair?" + query) : `${PAIR_WEB_LINK}#${query}`,
     fingerprint: fingerprint(keys.static.publicKey),
     expiresAt,
     directOnly: code.directOnly,
@@ -129,9 +130,11 @@ async function mintPairing(directOnly = false): Promise<Omit<Pairing, "devices">
 }
 
 export async function unpairDevice(deviceKey: string): Promise<boolean> {
-  const removed = await removeDevice(deviceKey);
-  host?.forget([deviceKey]);
-  return removed;
+  return mutateDevices(async () => {
+    const removed = await removeDevice(deviceKey);
+    host?.forget([deviceKey]);
+    return removed;
+  });
 }
 
 export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
@@ -160,7 +163,6 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
   let stopWatching: (() => Promise<void>) | undefined;
   let bonjour: Awaited<ReturnType<typeof serveBonjour>> | undefined;
   let closeLocal: (() => Promise<void>) | undefined;
-  // Every relay session shares this link; it sends through whichever relay socket is registered.
   const relayLink: Link = { path: "relay", send: (payloads) => relaySession.frames?.(payloads) };
 
   const activities = new ActivityWatch({
@@ -175,7 +177,6 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
   });
 
   await activities.start();
-  // The finally clause compares host === me, safe if setup threw before assignment because host is never undefined.
   let me!: NonNullable<typeof host>;
   try {
 
@@ -193,11 +194,13 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
     const device = await getDevice(patch.id);
     if (!device) return { kind: "device_list", data: { error: "unknown device" } };
     if (patch.removed) {
-      await removeDevice(patch.id);
-      me!.forget([patch.id]);
+      await unpairDevice(patch.id);
       log?.info("yorozu: device removed from Settings");
     } else if (patch.push !== undefined && (device.push !== false) !== patch.push) {
-      await putDevice({ ...device, push: patch.push });
+      await mutateDevices(async () => {
+        const current = await getDevice(patch.id);
+        if (current && !current.browser) await putDevice({ ...current, push: patch.push });
+      });
     }
     return deviceList(deviceKey);
   };
@@ -249,12 +252,13 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
       case "pair_invite":
         void (async () => {
           let answer: Event;
+          const { target, requestId } = event.data;
           try {
-            const { link, webLink, fingerprint, expiresAt } = await beginPairing();
-            answer = { kind: "pair_invite", data: { link, webLink, fingerprint, expiresAt } };
+            const { link, webLink, fingerprint, expiresAt } = await beginPairing(target === "browser");
+            answer = { kind: "pair_invite", data: { target, requestId, link, webLink, fingerprint, expiresAt } };
             log?.info("yorozu: pairing code made for a paired device");
           } catch (error) {
-            answer = { kind: "pair_invite", data: { error: error instanceof Error ? error.message : String(error) } };
+            answer = { kind: "pair_invite", data: { target, requestId, error: error instanceof Error ? error.message : String(error) } };
           }
           reply([answer]);
         })();
@@ -280,32 +284,52 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
       ...peerInfo,
       capabilities: [
         ...peerInfo.capabilities,
+        ...(browserEnabled() ? [BROWSER_INVITE] : []),
         ...(activities.liveActivity ? [LIVE_ACTIVITY_PUSH] : []),
-        // liveActivityHostWriter remains reserved; do not advertise it.
         ...(direct?.listening ? [DIRECT] : []),
         ...(relaySession.pushProxy ? [PUSH_PROXY] : []),
       ],
     }),
     directHints: () => direct?.listening ? hints : undefined,
     staticKeyOf: (deviceKey) => getDevice(deviceKey).then(
-      (device) => device ? { staticPub: device.staticPub } : { absent: true },
+      (device) => device ? device.browser ? { browser: true } : { staticPub: device.staticPub } : { absent: true },
       () => ({ unread: true }),
     ),
     pair: pairer({
       pending,
-      put: putDevice,
+      put: (device) => mutateDevices(async () => {
+        if ((await getDevice(device.signingPub))?.browser) throw new Error("mode mismatch");
+        return putDevice(device);
+      }),
       forget: (deviceKeys) => me!.forget(deviceKeys),
       ...announceOptions,
     }, announcer),
+    browser: browserEnabled() ? {
+      canPair: (accepted, now) => pending.acceptsBrowser(accepted.payload.proof, b64u(accepted.deviceStatic), b64u(accepted.deviceSigningKey), now),
+      authorize: (accepted, wasKnown, stillPending) => mutateDevices(async () => {
+        const signingPub = b64u(accepted.deviceSigningKey);
+        const existing = await getDevice(signingPub);
+        if (!stillPending()) return false;
+        if (wasKnown) return existing?.browser === true;
+        if (existing || !pending.spend(accepted.payload.proof, b64u(accepted.deviceStatic), signingPub, Date.now(), true)) return false;
+        const evicted = await putDevice({ browser: true, signingPub, pairedAt: Date.now(), push: false });
+        me.forget(evicted);
+        announcer.announce();
+        return true;
+      }),
+    } : undefined,
     refused: (deviceKey) => relaySession.send?.(JSON.stringify({ type: "revoke", pubkey: deviceKey })),
     onPeer: async ({ deviceKey, event, reply }) => {
       if (event.kind !== "peer_info") return;
       const name = event.data.name?.trim().slice(0, 64);
-      const device = name ? await getDevice(deviceKey) : undefined;
-      if (device && name && device.name !== name) await putDevice({ ...device, name });
+      if (name) await mutateDevices(async () => {
+        const device = await getDevice(deviceKey);
+        if (device && device.name !== name) await putDevice({ ...device, name });
+      });
       const cursors = await listCursors();
       if (cursors.length) reply(cursors.map((data) => ({ kind: "read_cursor", data })));
     },
+    claim: opts.claim,
     onMessage: opts.onMessage,
     dispatch,
   });
@@ -320,7 +344,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
     notify: null,
     forget: (deviceKeys) => {
       for (const key of deviceKeys) {
-        hub.end(key, { code: CLOSE.unauthorized, reason: "revoked" });
+        hub.revoke(key);
         activities.forget(key, false);
         relaySession.send?.(JSON.stringify({ type: "revoke", pubkey: key }));
       }
@@ -329,7 +353,6 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
   });
 
   if (opts.directPort !== undefined) {
-    // `local-pair` (#532): one file at a time; whatever an earlier process left is stale, its secret gone with it.
     const local = new LocalPairingFile({
       file: localPairingPath(resolveStateDir()),
       mint: () => mintPairing(true),
@@ -406,7 +429,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
         const body = firstLine(text);
         if (!body) return;
         const watching = hub.watching(convId);
-        const devices = (await listDevices()).filter((device) => device.push !== false && !watching.has(device.signingPub));
+        const devices = (await listDevices()).filter((device) => !device.browser && device.push !== false && !watching.has(device.signingPub));
         if (!devices.length) return log?.info("yorozu: notify skipped (every device has the app open or push off)");
         const marked = alerted.get(convId) ?? new Set<string>();
         for (const device of devices) marked.add(device.signingPub);
@@ -415,7 +438,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
         const plaintext = previewPlaintext({ b: body, c: "reply", e: threadRef(messageId), t: title, v: convId });
         const previews: Record<string, { n: string; c: string }> = {};
         for (const device of devices) {
-          const key = plaintext && previewKey(keys.static.privateKey, device.staticPub);
+          const key = plaintext && device.staticPub && previewKey(keys.static.privateKey, device.staticPub);
           if (key) previews[device.signingPub] = sealPreview(key, plaintext);
         }
         send(
@@ -471,7 +494,6 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
               });
             log?.info(`yorozu: registered at relay, room ${keys.room}`);
             opts.onStatus({ connected: true });
-            // The allowlist is the only record of who is paired: this announce rebuilds a room the relay wiped.
             announcer.announce();
             await announcer.idle();
             if (signal.aborted || ws.readyState !== WebSocket.OPEN) return;
@@ -538,6 +560,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
         signal.removeEventListener("abort", stop);
         if (registered) {
           relaySession.closed();
+          hub.browserRelayDown(relayLink);
           activities.relayDown();
           me.mint = null;
           me.notify = null;
@@ -562,7 +585,6 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
     await sleepWithAbort(delay, signal).catch(() => {});
   }
   } finally {
-    // Each teardown runs even if an earlier one fails, especially after setup throws.
     for (const close of [() => activities.stop(), () => stopWatching?.(), () => bonjour?.close(),
       () => direct?.close(), () => closeLocal?.()]) {
       try { await close(); } catch (error) {
