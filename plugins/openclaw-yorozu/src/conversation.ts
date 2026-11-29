@@ -489,7 +489,7 @@ export async function sendConversationMedia(params: {
   };
   broadcast([reply]);
   const turn = runningTurns.get(convId);
-  const sessionId = turn && liveSessionId(turn.agentId, turn.sessionKey);
+  const sessionId = turn && (await liveSessionId(turn.agentId, turn.sessionKey));
   if (turn && sessionId) {
     void storeCard(convId, turnCardKey(sessionId, turn.messageId, messageId), {
       reply: replyChunks([reply]), attachments, mirrorText,
