@@ -80,10 +80,16 @@ function payloadCard(payload: { text?: string; presentation?: unknown }, sdk: Pr
 const NOT_KEPT = "yorozu: a card went out without being stored; history will not show it";
 const runningTurns = new Map<string, { messageId: string; agentId: string; sessionKey: string }>();
 
-export function replyTarget(cfg: OpenClawConfig, agent: string, convId: string, id?: string | null, current?: Message): ReplyTo | undefined {
+export async function replyTarget(
+  cfg: OpenClawConfig,
+  agent: string,
+  convId: string,
+  id?: string | null,
+  current?: Message,
+): Promise<ReplyTo | undefined> {
   const messageId = id?.trim().toLowerCase();
   if (!isId(messageId)) return undefined;
-  const text = messageId === current?.messageId ? current.text : itemText(cfg, agent, convId, messageId);
+  const text = messageId === current?.messageId ? current.text : await itemText(cfg, agent, convId, messageId);
   return { messageId, ...(text ? { text } : {}) };
 }
 
@@ -223,6 +229,15 @@ export async function handleMessage(ctx: ConversationContext, message: Message, 
     const turn = { messageId, agentId: route.agentId, sessionKey };
     let ownStart = false;
     let afterReturn = false;
+    const onRunStart = () => {
+      if (!ownStart) {
+        ownStart = true;
+        ledger?.runStarted(messageId, attempt, afterReturn);
+      }
+      runningTurns.set(convId, turn);
+      runStarted();
+      return undefined;
+    };
     try {
       if (ledger) await ledger.handing(messageId, convId);
       const result = await runChannelInboundEvent({
@@ -248,11 +263,11 @@ export async function handleMessage(ctx: ConversationContext, message: Message, 
                 if (!card.text.trim() && !urls.length && !card.presentation) return;
                 runStarted();
                 const ids = !card.presentation
-                  ? payload.text?.trim() || urls.length ? liveReplyIds(route.agentId, sessionKey, messageId, usedReplies) : undefined
-                  : payload.text?.trim() ? liveReplyIds(route.agentId, sessionKey, messageId, usedReplies, payload.text) : undefined;
+                  ? payload.text?.trim() || urls.length ? await liveReplyIds(route.agentId, sessionKey, messageId, usedReplies) : undefined
+                  : payload.text?.trim() ? await liveReplyIds(route.agentId, sessionKey, messageId, usedReplies, payload.text) : undefined;
                 const { attachments, failures } = await stageOutbound(urls, ctx.mediaMaxBytes, access, ids?.id(0));
                 const body = [card.text, ...failures].filter((line) => line.trim()).join("\n\n");
-                const replyTo = replyTarget(cfg, ctx.agent, convId, payload.replyToId, message);
+                const replyTo = await replyTarget(cfg, ctx.agent, convId, payload.replyToId, message);
                 const replies = replyEvents(cfg, convId, body, route.accountId, ids, attachments, replyTo, card.presentation);
                 const first = replies[0];
                 if (!firstReply && first?.kind === "reply") firstReply = { messageId: first.data.messageId, text: body || "📎" };
@@ -260,7 +275,7 @@ export async function handleMessage(ctx: ConversationContext, message: Message, 
                 const carrier = replies.at(-1);
                 if (card.presentation && carrier?.kind === "reply") {
                   const { presentation } = card;
-                  const sessionId = ids?.sessionId ?? liveSessionId(route.agentId, sessionKey);
+                  const sessionId = ids?.sessionId ?? (await liveSessionId(route.agentId, sessionKey));
                   const key = ids ? cardKey(ids.sessionId, ids.eventId) : sessionId && turnCardKey(sessionId, messageId, carrier.data.messageId);
                   if (!key) log?.warn(NOT_KEPT);
                   else {
@@ -278,15 +293,8 @@ export async function handleMessage(ctx: ConversationContext, message: Message, 
               disableBlockStreaming: true,
               allowToolLifecycleWhenProgressHidden: true,
               suppressDefaultToolProgressMessages: true,
-              onAgentRunStart: () => {
-                if (!ownStart) {
-                  ownStart = true;
-                  ledger?.runStarted(messageId, attempt, afterReturn);
-                }
-                runningTurns.set(convId, turn);
-                runStarted();
-                return undefined;
-              },
+              onPreparedAgentRunStart: onRunStart,
+              onAgentRunStart: onRunStart,
               onToolStart: ({ toolCallId, name, phase }) => {
                 if (!phase || phase === "start") tool(toolCallId, name, "running");
               },
@@ -491,7 +499,7 @@ export async function sendConversationPayload(params: {
   const replies = replyEvents(params.cfg, convId, text, params.accountId, undefined, attachments, replyTo, card.presentation);
   broadcast(replies);
   const turn = runningTurns.get(convId);
-  const sessionId = turn && liveSessionId(turn.agentId, turn.sessionKey);
+  const sessionId = turn && (await liveSessionId(turn.agentId, turn.sessionKey));
   const carrier = replies.at(-1);
   if (turn && sessionId && carrier?.kind === "reply") {
     void storeCard(convId, turnCardKey(sessionId, turn.messageId, carrier.data.messageId), {

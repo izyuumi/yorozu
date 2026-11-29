@@ -133,7 +133,7 @@ async function sendText(ctx: ConversationContext, convId: string, text: string, 
 
 async function mirrorUser(ctx: ConversationContext, message: Message): Promise<"done" | "failed" | "timeout" | "skipped"> {
   const { agentId, sessionKey } = threadSession(ctx, message.convId);
-  const sessionId = liveSessionId(agentId, sessionKey);
+  const sessionId = await liveSessionId(agentId, sessionKey);
   if (!sessionId) return "skipped";
   const now = Date.now();
   const append = (async () => {
@@ -190,7 +190,7 @@ function timer<T>(ms: number, value: T) {
 async function notice(deps: HermesDeps, message: Message, text: string, opts: { user: boolean; ledger: boolean }): Promise<void> {
   const { convId, messageId } = message;
   const { agentId, sessionKey } = threadSession(deps.turn, convId);
-  const entry = liveSessionId(agentId, sessionKey) !== undefined;
+  const entry = (await liveSessionId(agentId, sessionKey)) !== undefined;
   if (entry && opts.user && (await mirrorUser(deps.turn, message)) === "timeout") {
     deps.log?.warn(`yorozu: hermes mirror timed out ${messageId}`);
   }
@@ -662,7 +662,7 @@ async function optIn(deps: HermesDeps, message: Message): Promise<void> {
   const opts = { user: true, ledger: true };
   if (deps.state.routedToHermes(convId)) return notice(deps, message, ALREADY, opts);
   const { agentId, sessionKey } = threadSession(deps.turn, convId);
-  if (liveSessionId(agentId, sessionKey) === undefined) return notice(deps, message, SEND_FIRST, opts);
+  if ((await liveSessionId(agentId, sessionKey)) === undefined) return notice(deps, message, SEND_FIRST, opts);
   await deps.state.setRoute(convId, messageId);
   deps.log?.info(`yorozu: hermes route set ${convId}`);
   await notice(deps, message, OPTED_IN, opts);

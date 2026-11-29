@@ -115,7 +115,7 @@ async function startAccount(ctx: ChannelGatewayContext<YorozuAccount>): Promise<
   const turn = { cfg: ctx.cfg, accountId: account.accountId, log: ctx.log, agent, mediaMaxBytes: maxBytes, presentationSdk };
   const hermesCfg = hermesSection(ctx.cfg);
   const hermes = resolveHermesBackend(ctx.cfg, ctx.log);
-  if (hermesCfg) void warnBackendClaims(ctx.cfg, ctx.log);
+  if (hermesCfg) await warnBackendClaims(ctx.cfg, ctx.log, abortSignal);
   const hermesKeyStore = hermesCfg ? hermesKeys() : undefined;
   const state = hermes && (await openHermesState(ctx.log));
   const deps: HermesDeps | undefined = hermes && hermesKeyStore && state
@@ -224,7 +224,7 @@ export const yorozuPlugin: ChannelPlugin<YorozuAccount> = createChatChannelPlugi
     textChunkLimit: DEFAULT_CHUNK_LIMIT,
     sendText: async ({ cfg, threadId, text, replyToId }) => ({
       channel: CHANNEL_ID,
-      messageId: sendConversationText({ threadId, text, replyTo: deliveryReplyTo(cfg, threadId, replyToId) }),
+      messageId: sendConversationText({ threadId, text, replyTo: await deliveryReplyTo(cfg, threadId, replyToId) }),
     }),
     sendMedia: async ({ cfg, accountId, threadId, text, mediaUrl, mediaAccess, mediaLocalRoots, mediaReadFile, replyToId }) => ({
       channel: CHANNEL_ID,
@@ -234,7 +234,7 @@ export const yorozuPlugin: ChannelPlugin<YorozuAccount> = createChatChannelPlugi
         mediaUrl,
         maxBytes: mediaMaxBytes(cfg, accountId),
         access: { mediaAccess, localRoots: mediaLocalRoots, readFile: mediaReadFile },
-        replyTo: deliveryReplyTo(cfg, threadId, replyToId),
+        replyTo: await deliveryReplyTo(cfg, threadId, replyToId),
       }),
     }),
     presentationCapabilities: PRESENTATION_CAPABILITIES,
@@ -252,7 +252,7 @@ export const yorozuPlugin: ChannelPlugin<YorozuAccount> = createChatChannelPlugi
         log: outboundLog,
         maxBytes: mediaMaxBytes(cfg, accountId),
         access: { mediaAccess, localRoots: mediaLocalRoots, readFile: mediaReadFile },
-        replyTo: deliveryReplyTo(cfg, threadId, replyToId),
+        replyTo: await deliveryReplyTo(cfg, threadId, replyToId),
       }),
     }),
     afterDeliverPayload: async ({ target, payload, results }) => {

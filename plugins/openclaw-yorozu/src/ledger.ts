@@ -4,18 +4,20 @@ import type { Message } from "./envelope.js";
 export type RunState = "accepted" | "handed" | "started" | "parked" | "settled";
 export type RunRecord = { convId: string; at: number; boot: string; state: RunState };
 export type Store<T> = Keyed<T> & { entries(): Promise<{ key: string; value: T }[]> };
+type Seen = "found" | "missing" | "unreadable";
+export type Claim = "fresh" | "duplicate";
 export type LedgerDeps = {
   runs: () => Store<RunRecord>;
   now: () => number;
   bootId: string;
   log: { info(line: string): void; warn(line: string): void };
-  inTranscript: (convId: string, messageId: string) => "found" | "missing" | "unreadable";
+  inTranscript: (convId: string, messageId: string) => Seen | Promise<Seen>;
   handDeadlineMs?: number;
 };
 export type Ledger = {
   load(): Promise<"loaded" | "degraded">;
   counts(): string[];
-  claim(message: Message): "fresh" | "duplicate";
+  claim(message: Message): Claim | Promise<Claim>;
   handing(messageId: string, convId: string): Promise<void>;
   runStarted(messageId: string, attempt: number, afterReturn: boolean): void;
   dispatchReturned(messageId: string, deferred: unknown, started: boolean): void;
@@ -29,6 +31,7 @@ const MAX_ENTRIES = 10_000;
 export function createLedger({ runs, now, bootId, log, inTranscript, handDeadlineMs = 2000 }: LedgerDeps): Ledger {
   const records = new Map<string, RunRecord>();
   const pending = new Map<string, Promise<void>>();
+  const checks = new Map<string, Promise<Seen>>();
   let loading: ReturnType<Ledger["load"]> | undefined;
   let degraded = false;
   let countLines: string[] = [];
@@ -96,23 +99,31 @@ export function createLedger({ runs, now, bootId, log, inTranscript, handDeadlin
     return "loaded";
   }
 
-  function claim(message: Message): "fresh" | "duplicate" {
+  function claim(message: Message): Claim | Promise<Claim> {
     const { messageId, convId } = message;
     const at = now();
     for (const [id, value] of records) {
       if (value.at < at - MAX_AGE_MS) records.delete(id);
     }
     trim();
+    if (records.has(messageId) || !degraded) return decide(message, at);
+    let check = checks.get(messageId);
+    if (!check) {
+      check = Promise.resolve(inTranscript(convId, messageId)).finally(() => checks.delete(messageId));
+      checks.set(messageId, check);
+    }
+    return check.then((seen) => decide(message, at, seen));
+  }
+
+  function decide(message: Message, at: number, seen?: Seen): Claim {
+    const { messageId, convId } = message;
     let previous = records.get(messageId);
-    if (!previous && degraded) {
-      const result = inTranscript(convId, messageId);
-      if (result === "found") {
-        previous = { convId, at, boot: bootId, state: "settled" };
-        records.set(messageId, previous);
-        trim();
-      } else if (result === "unreadable") {
-        log.warn("yorozu: run ledger transcript check failed: unreadable");
-      }
+    if (!previous && seen === "found") {
+      previous = { convId, at, boot: bootId, state: "settled" };
+      records.set(messageId, previous);
+      trim();
+    } else if (!previous && seen === "unreadable") {
+      log.warn("yorozu: run ledger transcript check failed: unreadable");
     }
     if (previous?.state === "accepted" && previous.boot !== bootId) {
       log.info(`yorozu: duplicate message rerun ${messageId} accepted boot earlier never handed`);
@@ -156,7 +167,7 @@ export function createLedger({ runs, now, bootId, log, inTranscript, handDeadlin
       if (parked || !queued) void write(messageId, convId, parked ? "parked" : "settled");
     },
     async idle() {
-      while (pending.size) await Promise.all(pending.values());
+      while (pending.size || checks.size) await Promise.allSettled([...pending.values(), ...checks.values()]);
     },
   };
 }
