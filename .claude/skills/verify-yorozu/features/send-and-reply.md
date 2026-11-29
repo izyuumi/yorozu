@@ -2,6 +2,8 @@
 
 The user starts a chat, sends a message, sees it marked delivered, sees the agent typing, and gets the reply in the same conversation. The host runs the message exactly once.
 
+Proof status: `send-new-chat`, `send-delivered`, `send-reply`, and `send-once` were proven on `2b662a2a9364b68e43438233992a71f9cd47e121` (2026-11-30, Asia/Tokyo).
+
 ## Sub-features
 
 - `send-new-chat` sends the first message of a new conversation.

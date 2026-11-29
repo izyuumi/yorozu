@@ -2,6 +2,8 @@
 
 When the session drops before a message is marked delivered, the app resends it in the next session, and the host runs it once. This is the promise in `docs/ios-relay-contract.md`: a repeated `messageId` gets `delivered` again and does not run twice. The run ledger's formal check (`verify-yorozu-run-ledger`) covers the orders this drive cannot reach.
 
+Proof status: unproven. `resend-relay-drop`, `resend-host-restart` (gateway restart), and `resend-delivered-stops` are for later PRs.
+
 ## Sub-features
 
 - `resend-relay-drop` resends after the relay drops mid-send, runs once.

@@ -2,6 +2,8 @@
 
 Pairing connects a fresh app to a host. The user opens the one-time link (or pastes it), compares the host fingerprint in the "Pair with this host?" prompt, taps Pair, and lands on the conversation list. Cancel leaves the app unpaired.
 
+Proof status: `pair-link` and `pair-fingerprint` were proven on `2b662a2a9364b68e43438233992a71f9cd47e121` (2026-11-30, Asia/Tokyo). `pair-paste`, `pair-cancel`, and fresh-device are unproven and belong in later PRs.
+
 ## Sub-features
 
 - `pair-link` pairs from an opened `yorozu://pair?…` link.

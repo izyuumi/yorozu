@@ -2,6 +2,8 @@
 
 The user creates, renames, archives and searches conversations from the conversation list, and the host keeps the same list (a second device or a relaunch sees it).
 
+Proof status: unproven. `conv-new`, `conv-rename`, `conv-archive`, and `conv-search` are for later PRs.
+
 ## Sub-features
 
 - `conv-new` creates a conversation.

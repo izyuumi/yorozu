@@ -23,6 +23,8 @@ The maintained source for verifying Yorozu's user-facing behaviour on the iPhone
 - Record the feature id and entry point with every artifact.
 - Report an unreachable path with the command tried and the unmet precondition. Never report a skipped entry point as verified through another.
 
+Proof status: `pair-link`, `pair-fingerprint`, `send-new-chat`, `send-delivered`, `send-reply`, and `send-once` were proven on `2b662a2a9364b68e43438233992a71f9cd47e121` (2026-11-30, Asia/Tokyo). Unproven, for later PRs: offline banner, conversations, resend after reconnect including host restart, paste/cancel, fresh device, relay down/up, and gateway restart.
+
 ## Feature entry contract
 
 Each feature file starts with an H1 and one paragraph on the user-visible behaviour, then four H2s in order: `Sub-features`, `How to get to it (user POV)`, `Driving it with bin/drive`, `Gotchas`.

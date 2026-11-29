@@ -2,6 +2,8 @@
 
 When the relay or host becomes unreachable while the app is in use, the app shows the offline banner; it clears when the session is back. Sending the app to the background and back must not show the banner by itself (#741).
 
+Proof status: unproven. `banner-outage`, `banner-clears`, `banner-no-false`, and relay down/up are for later PRs.
+
 ## Sub-features
 
 - `banner-outage` shows the banner when the relay goes down with the app in front.
