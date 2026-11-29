@@ -73,7 +73,7 @@ final class AppModel {
     private(set) var hostInfo: PeerInfo?
     private(set) var signInBanner: [AuthHealth.Provider] = []
     @ObservationIgnored private var signIn: SignInHealth
-    @ObservationIgnored private let clock: @MainActor () -> Date
+    @ObservationIgnored private let dateNow: @MainActor () -> Date
     private(set) var route: DirectRoute?
     private(set) var routeChangedAt: Date?
     private(set) var localNetworkAllowed = LocalNetwork.allowed
@@ -122,10 +122,10 @@ final class AppModel {
         shares: @escaping () -> [(share: ShareInbox.Share, folder: URL)] = { ShareInbox.pending() },
         notifications: @escaping NotificationAuthorizer = {
             _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
-        }, defaults: UserDefaults = .standard, now: @escaping @MainActor () -> Date = { Date() }) {
+        }, defaults: UserDefaults = .standard, dateNow: @escaping @MainActor () -> Date = { Date() }) {
         self.storage = storage
         signIn = SignInHealth(defaults: defaults)
-        clock = now
+        self.dateNow = dateNow
         self.migration = migration
         self.cache = cache
         makeTransport = transport
@@ -327,12 +327,12 @@ final class AppModel {
     }
 
     func dismissSignIn() {
-        signIn.dismiss(now: clock())
+        signIn.dismiss(now: dateNow())
         refreshSignIn()
     }
 
     private func refreshSignIn() {
-        let next = state == .ready && hostInfo?.capabilities.contains(AuthHealth.capability) == true ? signIn.visible(now: clock()) : []
+        let next = state == .ready && hostInfo?.capabilities.contains(AuthHealth.capability) == true ? signIn.visible(now: dateNow()) : []
         if next != signInBanner { signInBanner = next }
     }
 

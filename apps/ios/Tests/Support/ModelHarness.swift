@@ -60,7 +60,7 @@ final class ModelHarness {
                 transports.local = local
                 return try transports.make()
             }, shares: { [] }, notifications: {},
-            defaults: defaults, now: { [weak self] in self?.clock ?? Date() })
+            defaults: defaults, dateNow: { [weak self] in self?.clock ?? Date() })
     }
 
     func settled(_ condition: () -> Bool) async -> Bool {
