@@ -70,6 +70,9 @@ final class AppModel {
     @ObservationIgnored private var unplacedReads: [String: ReadCursor] = [:]
     @ObservationIgnored private var badge: Int?
     private(set) var hostInfo: PeerInfo?
+    private(set) var signInBanner: [AuthHealth.Provider] = []
+    @ObservationIgnored private var signIn: SignInHealth
+    @ObservationIgnored private let clock: @MainActor () -> Date
     private(set) var route: DirectRoute?
     private(set) var routeChangedAt: Date?
     private(set) var localNetworkAllowed = LocalNetwork.allowed
@@ -115,8 +118,10 @@ final class AppModel {
         shares: @escaping () -> [(share: ShareInbox.Share, folder: URL)] = { ShareInbox.pending() },
         notifications: @escaping NotificationAuthorizer = {
             _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
-        }) {
+        }, defaults: UserDefaults = .standard, now: @escaping @MainActor () -> Date = { Date() }) {
         self.storage = storage
+        signIn = SignInHealth(defaults: defaults)
+        clock = now
         self.migration = migration
         self.cache = cache
         makeTransport = transport
@@ -311,6 +316,18 @@ final class AppModel {
         devices = nil
         devicesError = nil
         notice = nil
+        signIn.forget()
+        refreshSignIn()
+    }
+
+    func dismissSignIn() {
+        signIn.dismiss(now: clock())
+        refreshSignIn()
+    }
+
+    private func refreshSignIn() {
+        let next = state == .ready && hostInfo?.capabilities.contains(AuthHealth.capability) == true ? signIn.visible(now: clock()) : []
+        if next != signInBanner { signInBanner = next }
     }
 
     private func forgetDirectPath(room: String) {
@@ -403,7 +420,8 @@ final class AppModel {
         guard !isDemo, let pairing else { return }
         let local = PeerInfo(app: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0",
             name: DeviceModel.name, capabilities: [Attachment.capability, Devices.capability, ReplyTo.capability, Reaction.capability,
-                Attachment.resumeCapability, Direct.capability, UnversionedWire.capability, Presentation.capability])
+                Attachment.resumeCapability, Direct.capability, UnversionedWire.capability, Presentation.capability,
+                AuthHealth.capability])
         let connection: any ClientTransport
         do {
             connection = try makeTransport(pairing, local)
@@ -461,6 +479,8 @@ final class AppModel {
         outageMemory.reset()
         route = nil
         routeChangedAt = nil
+        signIn.sessionLost()
+        refreshSignIn()
     }
 
     func resume() {
@@ -527,6 +547,7 @@ final class AppModel {
         if active { lifecycle.becomeActive() } else { lifecycle.becomeInactive() }
         updateForeground()
         publishWidgets()
+        if active { refreshSignIn() }
     }
 
     func setVisible(_ convId: String?, leaving: String? = nil) {
@@ -619,7 +640,11 @@ final class AppModel {
         case .state(let new):
             Self.connectionLog.info("state \(String(describing: new), privacy: .public)")
             state = new
-            if new != .ready { transfers.sessionLost() }
+            if new != .ready {
+                transfers.sessionLost()
+                signIn.sessionLost()
+            }
+            refreshSignIn()
             outageMemory.apply(new)
             switch new {
             case .pairingFailed:
@@ -644,6 +669,8 @@ final class AppModel {
             let unversionedWire = host.capabilities.contains(UnversionedWire.capability)
             if pairing?.unversionedWire != unversionedWire { updatePairing { $0.unversionedWire = unversionedWire } }
             hostInfo = host
+            signIn.sessionLost()
+            refreshSignIn()
             sessionsOpened += 1
             transfers.resumable = host.capabilities.contains(Attachment.resumeCapability)
             if !paired { updatePairing { $0.paired = true; $0.pairedAt = Date(); $0.pairing.secret = nil } }
@@ -892,6 +919,10 @@ final class AppModel {
             if answer.target == nil { invite = answer }
             if case .asking(let code) = deviceAdding, answer.target == code.target,
                code.target == nil || answer.requestId == code.box { deliver(answer, to: code) }
+        case .authHealth(let health):
+            guard hostInfo?.capabilities.contains(AuthHealth.capability) == true else { return }
+            signIn.receive(health)
+            refreshSignIn()
         case .peerInfo, .message, .upload, .uploadStatus, .download, .foreground, .historyRequest, .convPatch, .devicePatch, .liveActivity, .pushToken, .directHints, .unknown:
             break
         }

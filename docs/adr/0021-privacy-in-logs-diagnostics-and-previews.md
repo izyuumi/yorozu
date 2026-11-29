@@ -28,3 +28,5 @@ Logs and diagnostics are read by whoever debugs Yorozu, and push previews pass t
 - `apps/ios/Sources/YorozuIOS/Diagnostics.swift` — diagnostics report
 - `plugins/openclaw-yorozu/src/push.ts` — `sealPreview`
 - `plugins/openclaw-yorozu/test/push-preview.test.ts` — `sealWithNonce`
+- `plugins/openclaw-yorozu/src/authhealth.ts` — `projectAuthHealth`, `sanitize`, `watchAuthHealth` (fixed log strings)
+- `plugins/openclaw-yorozu/test/authhealth.test.ts` — payload bytes test

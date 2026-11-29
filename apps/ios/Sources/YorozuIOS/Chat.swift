@@ -163,7 +163,7 @@ struct ChatView: View {
         .navigationTitle(model.conversations[convId]?.displayTitle ?? String(localized: "New Conversation"))
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarStaysVisible()
-        .statusBanner(StatusBanner(model: model, convId: convId))
+        .statusBanner(StatusBanner(model: model, convId: convId), signIn: model.signInBanner, dismissSignIn: model.dismissSignIn)
         .navigationSubtitleIfAvailable(model.state == .ready || model.outage != nil ? "" : model.state.label)
     }
 }

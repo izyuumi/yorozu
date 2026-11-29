@@ -31,8 +31,10 @@ Client and plugin exchange `peer_info` with a list of capabilities. A feature is
 
 - `plugins/openclaw-yorozu/src/envelope.ts` — `LIVE_ACTIVITY_PUSH`, `LIVE_ACTIVITY_HOST_WRITER`, `DIRECT`, `PUSH_PROXY`, `PRESENTATION`, `Reaction`, `Reply`, `UploadStatus`, `PushToken`, `DirectHints`, `reaction` validator
 - `plugins/openclaw-yorozu/src/relay.ts` — `peerInfo` capabilities list
+- `plugins/openclaw-yorozu/src/authhealth.ts` — `AUTH_HEALTH`, `prepareAuthHealth`, `watchAuthHealth`; `plugins/openclaw-yorozu/src/hub.ts` — `HubOptions.authHealth`
+- `plugins/openclaw-yorozu/test/authhealth.test.ts`
 - `plugins/openclaw-yorozu/src/reactions.ts` — `apply`, `userReaction`
 - `plugins/openclaw-yorozu/test/hub-events.test.ts` — `sent`
-- `packages/YorozuWire/Sources/YorozuWire/WireEvent.swift` — `Direct`, `PushProxy`, `PushToken`, `DirectHints`, `ActivityReport`
-- `apps/ios/Sources/Client/AppModel.swift` — `AppModel.react(_:to:in:)`
+- `packages/YorozuWire/Sources/YorozuWire/WireEvent.swift` — `Direct`, `PushProxy`, `PushToken`, `DirectHints`, `ActivityReport`, `AuthHealth`
+- `apps/ios/Sources/Client/AppModel.swift` — `AppModel.react(_:to:in:)`, `AppModel.signInBanner`
 - `apps/relay/src/protocol.ts` — `parseHostPush`
