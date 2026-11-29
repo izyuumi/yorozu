@@ -1,5 +1,3 @@
-// The web view lock-down (spec section 9). Each test pins one lock-down setting from spec section 9.
-
 use std::fs;
 use std::path::Path;
 
@@ -32,6 +30,8 @@ fn permissions_are_exact() {
         "core:event:allow-unlisten",
         "allow-snapshot",
         "allow-submit-link",
+        "allow-start-device-code",
+        "allow-stop-device-code",
         "allow-confirm-pairing",
         "allow-cancel-pairing",
         "allow-forget-pairing",

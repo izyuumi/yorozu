@@ -1,6 +1,6 @@
-//! Executes machine effects. All socket, timer and cryptographic state stays here.
 use crate::{
     connection::{self, Effect, Event, EventKind, Machine, Payload, State, Timer},
+    device_code,
     events::{Envelope, PeerInfo},
     events::{Message as ChatMessage, ReadCursor},
     frame::{b64, Frame},
@@ -12,7 +12,7 @@ use crate::{
     store::{FileStore, Loaded, Pairing, Protector, Standing},
     sync,
     wire::{self, ClientHandshake, Session},
-    Notice, PairingView, Snapshot,
+    DeviceCodeView, Notice, PairingView, Snapshot,
 };
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
@@ -30,6 +30,8 @@ use tokio_tungstenite::{
 #[derive(Clone, Debug)]
 pub enum Command {
     SubmitLink(String),
+    StartDeviceCode,
+    StopDeviceCode,
     Confirm,
     Cancel,
     Forget,
@@ -93,6 +95,7 @@ pub struct Options {
 enum Input {
     Command(Command),
     Socket(u64, SocketEvent),
+    DeviceCode(u64, device_code::Outcome),
     Timer(Timer, u64),
 }
 enum SocketEvent {
@@ -100,6 +103,16 @@ enum SocketEvent {
     Json(Value),
     Close(u16, String),
     Error,
+}
+struct Receiver {
+    view: DeviceCodeView,
+    deadline: tokio::time::Instant,
+    task: JoinHandle<()>,
+}
+impl Drop for Receiver {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
 }
 pub struct Driver {
     platform: Arc<dyn Platform>,
@@ -109,6 +122,8 @@ pub struct Driver {
     handle: Handle,
     rx: mpsc::UnboundedReceiver<Input>,
     pairing: pairing::State,
+    receiver: Option<Receiver>,
+    receiver_generation: u64,
     conn: Machine,
     record: Option<Pairing>,
     socket: Option<JoinHandle<()>>,
@@ -143,6 +158,8 @@ impl Driver {
             handle: handle.clone(),
             rx,
             pairing: pairing::State::Unpaired,
+            receiver: None,
+            receiver_generation: 0,
             conn: Machine::new(Standing::CodeOnly),
             record: None,
             socket: None,
@@ -172,7 +189,6 @@ impl Driver {
             let input = tokio::select! {
                 input = self.rx.recv() => match input { Some(input) => input, None => break },
                 _ = tick.tick() => {
-                    // Publish only when the tick expires a flight or clears typing.
                     if self.chat.due(self.platform.now_ms()) {
                         self.sync_event(sync::Event::Tick);
                         self.publish();
@@ -183,7 +199,12 @@ impl Driver {
             match input {
                 Input::Command(Command::Quit) => break,
                 Input::Command(cmd) => match cmd {
-                    Command::SubmitLink(link) => self.pair_event(PairEvent::LinkSubmitted(link)),
+                    Command::SubmitLink(link) => {
+                        self.receiver = None;
+                        self.pair_event(PairEvent::LinkSubmitted(link));
+                    }
+                    Command::StartDeviceCode => self.start_device_code(),
+                    Command::StopDeviceCode => self.receiver = None,
                     Command::Confirm => self.pair_event(PairEvent::Confirm),
                     Command::Cancel => self.pair_event(PairEvent::Cancel),
                     Command::Forget => self.pair_event(PairEvent::Forget),
@@ -242,6 +263,9 @@ impl Driver {
                     Command::Focus(focused) => self.read_event(reads::Event::Focus(focused)),
                     Command::Quit => unreachable!(),
                 },
+                Input::DeviceCode(generation, result) => {
+                    self.device_code_finished(generation, result)
+                }
                 Input::Timer(timer, generation) => {
                     self.conn_event(EventKind::Timer(timer), Some(generation))
                 }
@@ -269,10 +293,49 @@ impl Driver {
             task.abort();
         }
     }
+    fn start_device_code(&mut self) {
+        if self.pairing != pairing::State::Unpaired {
+            return;
+        }
+        self.receiver_generation = self.receiver_generation.wrapping_add(1);
+        let generation = self.receiver_generation;
+        let code = device_code::Code::new(self.platform.as_ref());
+        let view = code.view.clone();
+        let deadline = tokio::time::Instant::now() + device_code::TTL;
+        let tx = self.handle.tx.clone();
+        self.receiver = Some(Receiver {
+            view,
+            deadline,
+            task: tokio::spawn(async move {
+                let result = code.receive(deadline).await;
+                let _ = tx.send(Input::DeviceCode(generation, result));
+            }),
+        });
+    }
+    fn device_code_finished(&mut self, generation: u64, result: device_code::Outcome) {
+        if generation != self.receiver_generation || self.pairing != pairing::State::Unpaired {
+            return;
+        }
+        let Some(receiver) = self.receiver.take() else {
+            return;
+        };
+        if tokio::time::Instant::now() >= receiver.deadline {
+            self.notice("This pairing code expired. Show a new code to try again.");
+            return;
+        }
+        match result {
+            device_code::Outcome::Invite(link) => self.pair_event(PairEvent::LinkSubmitted(link)),
+            device_code::Outcome::Invalid => self.notice("This code did not receive a valid Windows pairing link. Show a new code and try again."),
+            device_code::Outcome::Expired => self.notice("This pairing code expired. Show a new code to try again."),
+        }
+    }
     fn pair_event(&mut self, event: PairEvent) {
         let before = self.pairing.clone();
         let (state, effects) = pairing::step(self.pairing.clone(), event);
         self.pairing = state;
+        if self.pairing != pairing::State::Unpaired {
+            self.receiver = None;
+        }
         if self.pairing != before {
             (self.notify)(Notification::Pairing(self.pairing.name()));
         }
@@ -289,7 +352,6 @@ impl Driver {
                         continue;
                     }
                     self.record = Some(record);
-                    // Generations carry over, so events queued by the old pairing stay stale.
                     self.conn = Machine {
                         socket_generation: self.conn.socket_generation,
                         timer_generations: self.conn.timer_generations,
@@ -536,7 +598,6 @@ impl Driver {
             .filter(|r| !before.iter().any(|(id, _)| *id == r.message.message_id))
             .map(|r| r.message.clone())
             .collect();
-        // A retried row moved to a new id; its old item goes before the new one is added.
         let gone: Vec<_> = before
             .iter()
             .filter(|(id, _)| !self.outbox.rows.iter().any(|r| r.message.message_id == *id))
@@ -670,7 +731,6 @@ impl Driver {
                 .and_then(Value::as_str)
                 .map(|s| EventKind::Accepted(s.into())),
             Some("frame") => {
-                // Ack at the relay layer before decoding or touching handshake/session state.
                 self.conn_event(
                     EventKind::RelayFrame {
                         flow_bytes: value.get("flowBytes").and_then(Value::as_u64),
@@ -682,8 +742,6 @@ impl Driver {
                     .get("payload")
                     .and_then(Value::as_str)
                     .and_then(Frame::decode);
-                // Decrypt or ignore by state: this is the crypto half of rows C6, C7 and C11,
-                // and tests/machines.rs does not cover it.
                 let payload = match (&self.conn.state, frame.as_ref()) {
                     (State::Handshaking { keys: false }, Some(frame @ Frame::Response { .. })) => {
                         match self.handshake.as_mut().and_then(|h| h.finish(frame)) {
@@ -839,6 +897,7 @@ impl Driver {
             older_more: o.older_more,
             typing: o.typing_until.is_some(),
         });
+        snapshot.device_code = self.receiver.as_ref().map(|receiver| receiver.view.clone());
         snapshot.pairing = match &self.pairing {
             pairing::State::Unpaired => PairingView::Unpaired,
             pairing::State::Confirming(link) => PairingView::Confirming {
@@ -863,5 +922,80 @@ impl Driver {
         (self.notify)(Notification::Changed("pairing"));
         (self.notify)(Notification::Changed("status"));
         (self.notify)(Notification::Changed("chat"));
+    }
+}
+
+#[cfg(test)]
+mod device_code_tests {
+    use super::*;
+    use crate::{frame::b64, platform::SystemPlatform};
+
+    struct NoWrites;
+    impl Protector for NoWrites {
+        fn protect(&self, _: &[u8]) -> std::io::Result<Vec<u8>> {
+            panic!("device code must not persist a pairing before confirmation")
+        }
+        fn unprotect(&self, _: &[u8]) -> std::io::Result<Vec<u8>> {
+            panic!("device code must not read stored pairing data")
+        }
+    }
+    fn install_receiver(driver: &mut Driver, generation: u64, deadline: tokio::time::Instant) {
+        driver.receiver_generation = generation;
+        driver.receiver = Some(Receiver {
+            view: DeviceCodeView {
+                link: "https://example.invalid/demo".into(),
+                expires_at: 1000,
+            },
+            deadline,
+            task: tokio::spawn(std::future::pending()),
+        });
+    }
+    fn invite() -> device_code::Outcome {
+        device_code::Outcome::Invite(format!(
+            "yorozu://pair?v=3&relay=wss%3A%2F%2Frelay.example.invalid&key={}&token=AAAA&room={}&secret=AAAA",
+            b64([0x44; 32]), b64([0x55; 32]),
+        ))
+    }
+    #[tokio::test]
+    async fn stale_stopped_and_expired_receivers_cannot_confirm_or_overwrite_new_receivers() {
+        let (handle, mut driver) = Driver::new(
+            Arc::new(SystemPlatform {
+                dir: std::env::temp_dir(),
+            }),
+            Box::new(NoWrites),
+            Options::default(),
+            "test",
+            |_| {},
+        );
+        let end = tokio::time::Instant::now() + Duration::from_secs(60);
+        install_receiver(&mut driver, 2, end);
+        driver.device_code_finished(1, invite());
+        driver.publish();
+        assert!(matches!(handle.snapshot().pairing, PairingView::Unpaired));
+        assert!(handle.snapshot().device_code.is_some());
+
+        driver.receiver = None;
+        driver.device_code_finished(2, invite());
+        driver.publish();
+        assert!(matches!(handle.snapshot().pairing, PairingView::Unpaired));
+        assert!(handle.snapshot().device_code.is_none());
+
+        install_receiver(&mut driver, 3, tokio::time::Instant::now());
+        driver.device_code_finished(3, invite());
+        driver.publish();
+        assert!(matches!(handle.snapshot().pairing, PairingView::Unpaired));
+        assert!(handle.snapshot().notice.unwrap().text.contains("expired"));
+        assert!(handle.snapshot().device_code.is_none());
+
+        install_receiver(&mut driver, 4, end);
+        driver.device_code_finished(4, invite());
+        driver.publish();
+        let snapshot = handle.snapshot();
+        assert!(
+            matches!(snapshot.pairing, PairingView::Confirming {fingerprint, ..} if fingerprint == "4444 4444 4444 4444")
+        );
+        assert!(snapshot.device_code.is_none());
+        assert!(driver.record.is_none());
+        assert!(driver.socket.is_none());
     }
 }
