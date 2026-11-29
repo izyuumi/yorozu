@@ -167,7 +167,7 @@ async function setup(t: TestContext, script: Script, opts: { client?: (client: H
   const real = createHermesClient({ url: server.url, key: KEY });
   const deps: Deps = { client: opts.client ? opts.client(real) : real, apiKey: KEY, state, keys: hermesKeys(), turn, park, log };
   const route = async (m: Message) => {
-    ledger.claim(m);
+    await ledger.claim(m);
     await routeMessage(deps, m);
   };
   const rerun = (m: Message, attempt: number, d: Deps | undefined = deps) =>
@@ -1043,7 +1043,7 @@ test("12. the next message ends earlier runs, across a restart, within its bound
     const restarted = await createHermesState(store, h.log);
     const ledger = newLedger(h.lines);
     await ledger.load();
-    ledger.claim(m);
+    await ledger.claim(m);
     await routeMessage({ ...h.deps, state: restarted }, m);
     assert.equal((await h.server.request(2)).body.toString(), '{"admission_id":"admission-old","execution_generation":7}');
     assert.deepEqual(restarted.unsettled(convId), []);
@@ -1208,7 +1208,7 @@ test("16. a plugin reload mid-turn keeps the turn going and delivers its reply o
   const turn = h.route(first);
   await h.server.request(2);
   const reloaded: Deps = { ...h.deps, client: createHermesClient({ url: h.server.url, key: KEY }) };
-  h.ledger.claim(second);
+  await h.ledger.claim(second);
   await Promise.all([turn, routeMessage(reloaded, second)]);
   assert.deepEqual(host.batches.map((batch: { payloads: { text: string }[] }) => batch.payloads[0]!.text), ["Survived the reload.", "Sunny and 21°C."]);
   assert.equal(endLines(h.lines).length, 2);
@@ -1367,8 +1367,8 @@ test("19. each error path writes exactly one turn-end line", async (t) => {
       }),
     });
     await h.optIn(convId);
-    h.ledger.claim(m);
-    h.ledger.claim(next);
+    await h.ledger.claim(m);
+    await h.ledger.claim(next);
     await Promise.all([routeMessage(h.deps, m), routeMessage(h.deps, next)]);
     assert.deepEqual(errors(), ["The Hermes test turn failed."]);
     assert.ok(h.lines.includes("warn: yorozu: hermes turn failed: TypeError"));
@@ -1411,8 +1411,8 @@ test("20. one conversation's messages run in order on its FIFO", async (t) => {
     await h.optIn(convId);
     let batchesAtSecondPost = -1;
     void h.server.request(4).then(() => { batchesAtSecondPost = host.batches.length; });
-    h.ledger.claim(first);
-    h.ledger.claim(second);
+    await h.ledger.claim(first);
+    await h.ledger.claim(second);
     await Promise.all([routeMessage(h.deps, first), routeMessage(h.deps, second)]);
     assert.equal(batchesAtSecondPost, 1, "the second POST waited for the first reply");
     assert.equal(endLines(h.lines).length, 2);
@@ -1422,8 +1422,8 @@ test("20. one conversation's messages run in order on its FIFO", async (t) => {
     const optIn = message(convId, "/backend hermes");
     const m = message(convId);
     const h = await setup(t, completedTurn(`${m.messageId}:0`, "run-after-optin"));
-    h.ledger.claim(optIn);
-    h.ledger.claim(m);
+    await h.ledger.claim(optIn);
+    await h.ledger.claim(m);
     await Promise.all([routeMessage(h.deps, optIn), routeMessage(h.deps, m)]);
     assert.deepEqual(dispatched(), []);
     assert.equal((await bodyOf(h.server, 1)).session_id, `yorozu-${convId}-${optIn.messageId}`);

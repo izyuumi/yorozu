@@ -42,16 +42,18 @@ beforeEach(() => {
   clock = Date.now();
 });
 
-function boot(bootId: string, { seen = "missing", status = "open" }: { seen?: Seen; status?: TurnStatus } = {}) {
+type Status = TurnStatus | (() => TurnStatus | Promise<TurnStatus>);
+
+function boot(bootId: string, { seen = "missing", status = "open" }: { seen?: Seen; status?: Status } = {}) {
   const lines: string[] = [];
   const reads: string[] = [];
   const ledger = createLedger({
     runs, bootId, now: () => clock,
     inTranscript: (_conv, id) => { reads.push(id); return seen; },
-    turnStatus: () => status,
+    turnStatus: () => typeof status === "function" ? status() : status,
     log: { info: (line) => lines.push(line), warn: (line) => lines.push(line) },
   });
-  const hub = host({ claim: ledger.claim, report: ledger.report });
+  const hub = host({ claim: ledger.claim, report: ledger.report, reported: ledger.reported });
   return { ...hub, ledger, lines, reads };
 }
 
@@ -104,8 +106,8 @@ test("F1: claim checks the transcript for an earlier-boot accepted record even w
   await failedHanded(await claimed());
   const earlier = (await runs().lookup(messageId))!;
   for (const [seen, age, expected, after] of [
-    ["found", 0, "duplicate", "settled"], ["unreadable", 0, "duplicate", "accepted"],
-    ["missing", 10 * minute + 1, "duplicate", "accepted"], ["missing", 10 * minute, "fresh", "accepted"],
+    ["found", 0, "duplicate", "settled"], ["unreadable", 0, "duplicate", "interrupted"],
+    ["missing", 10 * minute + 1, "duplicate", "interrupted"], ["missing", 10 * minute, "fresh", "accepted"],
   ] as const) {
     await runs().register(messageId, earlier);
     clock = earlier.at + age;
@@ -119,14 +121,49 @@ test("F1: claim checks the transcript for an earlier-boot accepted record even w
   }
 });
 
-test("F1: a claim with no ledger record still checks the transcript after the start-up sweep", async () => {
-  const later = boot("B", { seen: "found" });
-  assert.equal(await later.ledger.load(), "loaded");
-  await later.ledger.sweep(async () => {});
-  assert.equal(await later.ledger.claim(body, "key"), "duplicate");
-  assert.deepEqual(later.reads, [messageId]);
-  await later.ledger.idle();
+test("F1: an unreadable or too-old earlier-boot accepted claim is owed and reported at session open", async () => {
+  for (const [seen, age, why] of [["unreadable", 0, "transcript unreadable"], ["missing", 10 * minute + 1, "too old"]] as const) {
+    storeHost.stores.clear();
+    await failedHanded(await claimed());
+    clock += age;
+    const later = boot("B", { seen });
+    await later.ledger.load();
+    const device = await later.connect(phone);
+    await device.send(helloWith());
+    await device.send(sent);
+    assert.deepEqual(device.drain(), [delivered], why);
+    assert.deepEqual(later.messages, [], why);
+    assert.ok(later.lines.includes(`yorozu: duplicate message skipped ${messageId} accepted boot earlier ${why}`), why);
+    await later.ledger.idle();
+    assert.equal(await state(), "interrupted", why);
+    const reopened = await later.connect(phone);
+    await reopened.send(capable);
+    assert.deepEqual(reopened.drain(), [interrupted], why);
+    await later.ledger.idle();
+    assert.equal(await state(), "settled", why);
+  }
+});
+
+test("F1: a claim with no ledger record checks the transcript with or without the start-up sweep", async () => {
+  const swept = boot("B", { seen: "found" });
+  assert.equal(await swept.ledger.load(), "loaded");
+  await swept.ledger.sweep(async () => {});
+  assert.equal(await swept.ledger.claim(body, "key"), "duplicate");
+  assert.deepEqual(swept.reads, [messageId]);
+  await swept.ledger.idle();
   assert.equal(await state(), "settled");
+
+  for (const sweep of [false, true]) {
+    storeHost.stores.clear();
+    const later = boot(`C-${sweep}`, { seen: "found" });
+    assert.equal(await later.ledger.load(), "loaded");
+    if (sweep) await later.ledger.sweep(async () => {});
+    clock += 10 * minute + 1;
+    assert.equal(await later.ledger.claim(body, "key"), "duplicate", `sweep ${sweep}, past the awaiting window`);
+    assert.deepEqual(later.reads, [messageId]);
+    await later.ledger.idle();
+    assert.equal(await state(), "settled");
+  }
 });
 
 test("F1: a handed record already in the transcript is not requeued", async () => {
@@ -255,6 +292,36 @@ test("other devices and sessions without session-report get nothing and leave th
   assert.deepEqual(device.drain(), [plainInterrupted], "no failure-reasons: the reason is downgraded away");
 });
 
+test("a report whose session is no longer live stays owed for the next session open", async () => {
+  const asked = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<TurnStatus>();
+  let first = true;
+  const second = await startedThenRestart({
+    status: () => {
+      if (!first) return "open";
+      first = false;
+      asked.resolve();
+      return gate.promise;
+    },
+  });
+  const device = await second.connect(phone);
+  const opening = device.send(capable);
+  await asked.promise;
+  const replacement = await second.connect(phone);
+  gate.resolve("open");
+  await opening;
+  assert.deepEqual(device.drain(), [], "the replaced session got nothing");
+  await second.ledger.idle();
+  assert.equal(await state(), "interrupted", "not settled without a send on a live session");
+  assert.equal(second.lines.includes(`yorozu: turn interrupted reported ${messageId}`), false);
+
+  await replacement.send(capable);
+  assert.deepEqual(replacement.drain(), [interrupted]);
+  assert.ok(second.lines.includes(`yorozu: turn interrupted reported ${messageId}`));
+  await second.ledger.idle();
+  assert.equal(await state(), "settled");
+});
+
 test("a gone session or an arrived reply settles the report without an event", async () => {
   for (const [status, why] of [["gone", "session gone"], ["replied", "reply arrived"]] as const) {
     storeHost.stores.clear();
@@ -291,7 +358,7 @@ test("parked, late follow-up and device-less entries are never reported", async 
   storeHost.stores.clear();
   const legacy = boot("A");
   await legacy.ledger.load();
-  legacy.ledger.claim(body);
+  await legacy.ledger.claim(body);
   await legacy.ledger.handing(messageId, convId);
   legacy.ledger.runStarted(messageId, 0, false);
   await legacy.ledger.idle();

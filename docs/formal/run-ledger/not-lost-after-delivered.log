@@ -1,0 +1,150 @@
+TLC2 Version 2026.11.28.004411 (rev: 40a7882)
+Running breadth-first search Model-Checking with fp 99 and seed -1354148700246683751 with 8 workers on 8 cores with 3557MB heap and 64MB offheap memory [pid: 85653] (Linux 6.12.113+ amd64, Eclipse Adoptium 21.0.13.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /workspace/yorozu-verify-1129/formal/run-ledger-r2/RunLedger.tla
+Parsing file /tmp/tlc-7324394324778660596/Naturals.tla (jar:file:/workspace/yorozu-verify-1129/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-7324394324778660596/Sequences.tla (jar:file:/workspace/yorozu-verify-1129/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-7324394324778660596/_TLCTrace.tla (jar:file:/workspace/yorozu-verify-1129/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-7324394324778660596/TLC.tla (jar:file:/workspace/yorozu-verify-1129/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-7324394324778660596/TLCExt.tla (jar:file:/workspace/yorozu-verify-1129/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /tmp/tlc-7324394324778660596/FiniteSets.tla (jar:file:/workspace/yorozu-verify-1129/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-7324394324778660596/Integers.tla (jar:file:/workspace/yorozu-verify-1129/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Integers
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module RunLedger
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module RunLedger
+Starting... (2026-11-29 17:03:34)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-29 17:03:34.
+Error: Invariant NotLostAfterDelivered is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ runs = 0
+/\ transcript = "missing"
+/\ afterReturn = FALSE
+/\ ackInFlight = FALSE
+/\ disk = [boot |-> 0, st |-> "none", rq |-> FALSE]
+/\ copies = 0
+/\ boot = 1
+/\ queue = <<>>
+/\ session = "up"
+/\ acked = FALSE
+/\ sends = 0
+/\ turn = "idle"
+/\ mem = [boot |-> 0, st |-> "none", rq |-> FALSE]
+
+State 2: <ClientSends line 76, col 3 to line 79, col 49 of module RunLedger>
+/\ runs = 0
+/\ transcript = "missing"
+/\ afterReturn = FALSE
+/\ ackInFlight = FALSE
+/\ disk = [boot |-> 0, st |-> "none", rq |-> FALSE]
+/\ copies = 1
+/\ boot = 1
+/\ queue = <<>>
+/\ session = "up"
+/\ acked = FALSE
+/\ sends = 1
+/\ turn = "idle"
+/\ mem = [boot |-> 0, st |-> "none", rq |-> FALSE]
+
+State 3: <ClientSends line 76, col 3 to line 79, col 49 of module RunLedger>
+/\ runs = 0
+/\ transcript = "missing"
+/\ afterReturn = FALSE
+/\ ackInFlight = FALSE
+/\ disk = [boot |-> 0, st |-> "none", rq |-> FALSE]
+/\ copies = 2
+/\ boot = 1
+/\ queue = <<>>
+/\ session = "up"
+/\ acked = FALSE
+/\ sends = 2
+/\ turn = "idle"
+/\ mem = [boot |-> 0, st |-> "none", rq |-> FALSE]
+
+State 4: <HostClaims line 103, col 3 to line 128, col 65 of module RunLedger>
+/\ runs = 0
+/\ transcript = "missing"
+/\ afterReturn = FALSE
+/\ ackInFlight = FALSE
+/\ disk = [boot |-> 0, st |-> "none", rq |-> FALSE]
+/\ copies = 1
+/\ boot = 1
+/\ queue = <<[boot |-> 1, st |-> "accepted", rq |-> FALSE]>>
+/\ session = "up"
+/\ acked = FALSE
+/\ sends = 2
+/\ turn = "handing"
+/\ mem = [boot |-> 1, st |-> "accepted", rq |-> FALSE]
+
+State 5: <WriteLands line 231, col 3 to line 234, col 49 of module RunLedger>
+/\ runs = 0
+/\ transcript = "missing"
+/\ afterReturn = FALSE
+/\ ackInFlight = FALSE
+/\ disk = [boot |-> 1, st |-> "accepted", rq |-> FALSE]
+/\ copies = 1
+/\ boot = 1
+/\ queue = <<>>
+/\ session = "up"
+/\ acked = FALSE
+/\ sends = 2
+/\ turn = "handing"
+/\ mem = [boot |-> 1, st |-> "accepted", rq |-> FALSE]
+
+State 6: <OfferDelivered line 207, col 3 to line 213, col 49 of module RunLedger>
+/\ runs = 0
+/\ transcript = "missing"
+/\ afterReturn = FALSE
+/\ ackInFlight = TRUE
+/\ disk = [boot |-> 1, st |-> "accepted", rq |-> FALSE]
+/\ copies = 1
+/\ boot = 1
+/\ queue = <<>>
+/\ session = "up"
+/\ acked = FALSE
+/\ sends = 2
+/\ turn = "handing"
+/\ mem = [boot |-> 1, st |-> "accepted", rq |-> FALSE]
+
+State 7: <ClientGetsDelivered line 243, col 3 to line 246, col 42 of module RunLedger>
+/\ runs = 0
+/\ transcript = "missing"
+/\ afterReturn = FALSE
+/\ ackInFlight = FALSE
+/\ disk = [boot |-> 1, st |-> "accepted", rq |-> FALSE]
+/\ copies = 1
+/\ boot = 1
+/\ queue = <<>>
+/\ session = "up"
+/\ acked = TRUE
+/\ sends = 2
+/\ turn = "handing"
+/\ mem = [boot |-> 1, st |-> "accepted", rq |-> FALSE]
+
+State 8: <GatewayRestarts line 266, col 3 to line 275, col 55 of module RunLedger>
+/\ runs = 0
+/\ transcript = "missing"
+/\ afterReturn = FALSE
+/\ ackInFlight = FALSE
+/\ disk = [boot |-> 1, st |-> "accepted", rq |-> FALSE]
+/\ copies = 0
+/\ boot = 2
+/\ queue = <<>>
+/\ session = "down"
+/\ acked = TRUE
+/\ sends = 2
+/\ turn = "idle"
+/\ mem = [boot |-> 1, st |-> "accepted", rq |-> FALSE]
+
+1004 states generated, 377 distinct states found, 140 states left on queue.
+The depth of the complete state graph search is 12.
+Finished in 00s at (2026-11-29 17:03:34)
+Trace exploration spec path: ./RunLedger_TTrace_1795939414.tla

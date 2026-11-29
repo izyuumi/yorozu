@@ -31,7 +31,7 @@ test("an earlier boot's accepted entry missing from the transcript runs again an
   const m = message("m");
   const { ledger: first } = fixture("A");
   await first.load();
-  assert.equal(first.claim(m), "fresh");
+  assert.equal(await first.claim(m), "fresh");
   await first.idle();
 
   const { ledger: second, lines } = fixture("B", { now: () => day + 1 });
@@ -51,7 +51,7 @@ test("a same-boot accepted entry stays a duplicate", async () => {
   const { ledger, lines } = fixture("A");
   const m = message("m");
   await ledger.load();
-  assert.equal(ledger.claim(m), "fresh");
+  assert.equal(await ledger.claim(m), "fresh");
   assert.equal(ledger.claim(m), "duplicate");
   assert.deepEqual(lines, ["yorozu: duplicate message skipped m accepted boot same"]);
   await ledger.idle();
@@ -60,7 +60,7 @@ test("a same-boot accepted entry stays a duplicate", async () => {
 test("every write stamps its boot, including a parked rerun after a restart", async () => {
   const { ledger: first } = fixture("A");
   await first.load();
-  first.claim(message("m"));
+  await first.claim(message("m"));
   await first.handing("m", convId);
   first.runStarted("m", 0, false);
   first.turnEnded("m", convId, { parked: true, queued: false });
@@ -145,7 +145,7 @@ test("load drops expired claims from memory and the store", async () => {
   await ledger.load();
   assert.equal(await runs().lookup("expired"), undefined, "load deletes the expired row from the reopened store");
   assert.equal(ledger.claim(message("within-window")), "duplicate");
-  assert.equal(ledger.claim(message("expired")), "fresh");
+  assert.equal(await ledger.claim(message("expired")), "fresh");
   await ledger.idle();
 });
 
@@ -153,20 +153,20 @@ test("claims prune by receipt age even when the replay is the next claim", async
   let now = 0;
   const { ledger } = fixture("A", { now: () => now });
   await ledger.load();
-  ledger.claim(message("m"));
+  await ledger.claim(message("m"));
   now = day;
   assert.equal(ledger.claim(message("m")), "duplicate", "the claim is valid through the 24-hour boundary");
   now++;
-  assert.equal(ledger.claim(message("m")), "fresh");
+  assert.equal(await ledger.claim(message("m")), "fresh");
   await ledger.idle();
 });
 
 test("claims retain the latest 10,000 ids", async () => {
   const { ledger } = fixture("A");
   await ledger.load();
-  for (let i = 0; i <= 10_000; i++) ledger.claim(message(String(i)));
+  for (let i = 0; i <= 10_000; i++) await ledger.claim(message(String(i)));
   assert.equal(ledger.claim(message("1")), "duplicate", "the newest 10,000 claims remain known");
-  assert.equal(ledger.claim(message("0")), "fresh");
+  assert.equal(await ledger.claim(message("0")), "fresh");
   await ledger.idle();
 });
 
@@ -206,11 +206,13 @@ test("a slow accepted write cannot land after handed, started or settled", async
   host.register = async (_namespace: string, _key: string, value: RunRecord) => {
     if (value.state === "accepted") await new Promise((resolve) => setImmediate(resolve));
   };
-  ledger.claim(message("m"));
+  const claimed = ledger.claim(message("m"));
+  await immediate();
   const handed = ledger.handing("m", convId);
   ledger.runStarted("m", 0, false);
   ledger.turnEnded("m", convId, { parked: false, queued: false });
   await handed;
+  assert.equal(await claimed, "fresh");
   await ledger.idle();
 
   assert.deepEqual(host.calls.map(({ value }: { value: RunRecord }) => value.state), [
@@ -228,7 +230,7 @@ test("handing resolves at its deadline and later writes wait for handed to land"
     if (value.state === "handed") return release.promise;
   };
   await ledger.load();
-  ledger.claim(message("m"));
+  await ledger.claim(message("m"));
   let returned = false;
   void ledger.handing("m", convId).then(() => { returned = true; });
 

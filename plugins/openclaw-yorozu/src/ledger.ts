@@ -30,6 +30,7 @@ export type Ledger = {
   counts(): string[];
   sweep(requeue: (message: Message) => Promise<void>): Promise<void>;
   report(deviceKey: string): Promise<Event[]>;
+  reported(messageIds: string[]): void;
   claim(message: Message, deviceKey?: string): Claim | Promise<Claim>;
   handing(messageId: string, convId: string): Promise<void>;
   runStarted(messageId: string, attempt: number, afterReturn: boolean): void;
@@ -84,6 +85,17 @@ export function createLedger({ runs, now, bootId, log, inTranscript, turnStatus,
     };
     records.set(messageId, value);
     return persist(messageId, () => runs().register(messageId, value));
+  }
+
+  function bounded(written: Promise<void>, messageId: string, state: RunState): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<void>((resolve) => {
+      timer = setTimeout(() => {
+        log.warn(`yorozu: run ledger write slow ${messageId} ${state}`);
+        resolve();
+      }, handDeadlineMs).unref();
+    });
+    return Promise.race([written, deadline]).finally(() => clearTimeout(timer));
   }
 
   function trim(): void {
@@ -148,13 +160,16 @@ export function createLedger({ runs, now, bootId, log, inTranscript, turnStatus,
     }
     trim();
     const previous = records.get(messageId);
-    const afterSweep = Number.isFinite(sweptAt) && at - sweptAt <= AWAITING_WINDOW_MS;
     if (previous && !earlierAccepted(previous)) return decide(message, at, deviceKey);
-    if (!previous && !degraded && !afterSweep) return decide(message, at, deviceKey);
     return transcript(convId, messageId).then((seen) => decide(message, at, deviceKey, seen));
   }
 
-  function decide(message: Message, at: number, deviceKey?: string, seen?: Seen): Claim {
+  function fresh(messageId: string, written: Promise<void>): Promise<Claim> {
+    trim();
+    return bounded(written, messageId, "accepted").then((): Claim => "fresh");
+  }
+
+  function decide(message: Message, at: number, deviceKey?: string, seen?: Seen): Claim | Promise<Claim> {
     const { messageId, convId } = message;
     const previous = records.get(messageId);
     if (earlierAccepted(previous) && seen === "found") {
@@ -164,15 +179,14 @@ export function createLedger({ runs, now, bootId, log, inTranscript, turnStatus,
     }
     if (earlierAccepted(previous) && (seen !== "missing" || at - previous!.at > AWAITING_WINDOW_MS)) {
       log.info(`yorozu: duplicate message skipped ${messageId} accepted boot earlier ${seen === "missing" ? "too old" : "transcript unreadable"}`);
+      void write(messageId, convId, "interrupted", undefined, deviceKey && !previous!.deviceKey ? { deviceKey } : {});
       return "duplicate";
     }
     if (earlierAccepted(previous)) {
       log.info(`yorozu: duplicate message rerun ${messageId} accepted boot earlier never handed`);
-      void write(messageId, convId, "accepted", at, {
+      return fresh(messageId, write(messageId, convId, "accepted", at, {
         body: message, requeued: true, ...(deviceKey || previous?.deviceKey ? { deviceKey: deviceKey ?? previous?.deviceKey } : {}),
-      });
-      trim();
-      return "fresh";
+      }));
     }
     if (!previous && seen === "found") {
       log.info(`yorozu: duplicate message skipped ${messageId} already in transcript`);
@@ -186,9 +200,7 @@ export function createLedger({ runs, now, bootId, log, inTranscript, turnStatus,
       log.info(`yorozu: duplicate message skipped ${messageId} ${previous.state} boot ${previous.boot === bootId ? "same" : "earlier"}`);
       return "duplicate";
     }
-    void write(messageId, convId, "accepted", at, deviceKey ? { body: message, deviceKey } : { body: message });
-    trim();
-    return "fresh";
+    return fresh(messageId, write(messageId, convId, "accepted", at, deviceKey ? { body: message, deviceKey } : { body: message }));
   }
 
   async function sweepOne(messageId: string, record: RunRecord, requeue: (message: Message) => Promise<void>): Promise<void> {
@@ -240,11 +252,10 @@ export function createLedger({ runs, now, bootId, log, inTranscript, turnStatus,
         if (records.get(messageId)?.state !== "interrupted") continue;
         if (status !== "open") {
           log.info(`yorozu: turn not reported ${messageId} ${status === "gone" ? "session gone" : "reply arrived"}`);
+          void write(messageId, convId, "settled");
         } else {
           events.push({ kind: "error", data: { code: "run_failed", message: INTERRUPTED, convId, messageId, reason: "interrupted" } });
-          log.info(`yorozu: turn interrupted reported ${messageId}`);
         }
-        void write(messageId, convId, "settled");
       } catch (error) {
         log.warn(`yorozu: turn report check failed ${messageId}: ${String(error)}`);
       } finally {
@@ -259,18 +270,16 @@ export function createLedger({ runs, now, bootId, log, inTranscript, turnStatus,
     counts: () => [...countLines],
     sweep,
     report,
-    claim,
-    handing(messageId, convId) {
-      const handed = write(messageId, convId, "handed");
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const deadline = new Promise<void>((resolve) => {
-        timer = setTimeout(() => {
-          log.warn(`yorozu: run ledger write slow ${messageId} handed`);
-          resolve();
-        }, handDeadlineMs).unref();
-      });
-      return Promise.race([handed, deadline]).finally(() => clearTimeout(timer));
+    reported(messageIds) {
+      for (const messageId of messageIds) {
+        const record = records.get(messageId);
+        if (record?.state !== "interrupted") continue;
+        log.info(`yorozu: turn interrupted reported ${messageId}`);
+        void write(messageId, record.convId, "settled");
+      }
     },
+    claim,
+    handing: (messageId, convId) => bounded(write(messageId, convId, "handed"), messageId, "handed"),
     runStarted(messageId, attempt, afterReturn) {
       log.info(`yorozu: run started ${messageId} attempt ${attempt} boot ${bootId}`);
       if (afterReturn) log.info(`yorozu: follow-up started after dispatch ${messageId}`);

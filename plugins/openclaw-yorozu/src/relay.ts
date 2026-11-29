@@ -55,6 +55,7 @@ export type RelayHostOptions = {
   onStatus: (status: Status) => void;
   claim?: HubOptions["claim"];
   report?: HubOptions["report"];
+  reported?: HubOptions["reported"];
   onMessage: (message: Message) => void;
   liveTurn?: (convId: string) => Readonly<{ steps: number; startedAt: number }> | undefined;
   onReaction: (reaction: Reaction) => void;
@@ -338,6 +339,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
     },
     claim: opts.claim,
     report: opts.report,
+    reported: opts.reported,
     onMessage: opts.onMessage,
     dispatch,
   });

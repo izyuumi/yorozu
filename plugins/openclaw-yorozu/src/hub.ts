@@ -57,6 +57,7 @@ export type HubOptions = {
   onPeer?: (request: Request) => Promise<void>;
   claim?: (message: Message, deviceKey: string) => Claim | Promise<Claim>;
   report?: (deviceKey: string) => Promise<Event[]>;
+  reported?: (messageIds: string[]) => void;
   onMessage: (message: Message) => void;
   dispatch: (request: Request) => Promise<boolean>;
   log?: Log;
@@ -252,12 +253,12 @@ export class Hub {
     if (event === null || event.kind === "invalid" || event.kind === "unknown") {
       return refuse({ code: "bad_request", message: "the session must start with peer_info" });
     }
-    const reply = (events: Event[]) => {
+    const reply = (events: Event[]): boolean => {
       const now = this.served.get(deviceKey);
-      if (now?.phase === "live") {
-        const allowed = now.browser ? events.flatMap(browserOutput) : events.map((answer) => downgrade(answer, now.peer));
-        if (allowed.length) now.link.send(allowed.map((answer) => seal(now.session, answer)));
-      }
+      if (now?.phase !== "live") return false;
+      const allowed = now.browser ? events.flatMap(browserOutput) : events.map((answer) => downgrade(answer, now.peer));
+      if (allowed.length) now.link.send(allowed.map((answer) => seal(now.session, answer)));
+      return true;
     };
     const request: Request = { deviceKey, event, reply, refuse };
     if (entry.phase === "awaitingPeer") {
@@ -279,7 +280,13 @@ export class Hub {
           log?.warn(`yorozu: session report failed: ${String(error)}`);
           return [];
         });
-        if (owed?.length) reply(owed);
+        try {
+          if (owed?.length && reply(owed)) {
+            this.opts.reported?.(owed.flatMap((answer) => answer.kind === "error" && answer.data.messageId ? [answer.data.messageId] : []));
+          }
+        } catch (error) {
+          log?.warn(`yorozu: session report send failed: ${String(error)}`);
+        }
       }
       return log?.info(`yorozu: peer_info received (protocol ${PROTOCOL_VERSION})`);
     }
