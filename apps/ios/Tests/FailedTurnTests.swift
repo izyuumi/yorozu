@@ -68,12 +68,12 @@ import YorozuWire
 
     @Test func eachRecognisedReasonShowsItsSentenceAndOnlySafeCommands() async throws {
         let cases: [(reason: String, provider: String?, command: String?, mentions: String?)] = [
-            ("signin_expired", "OpenAI", "openclaw models auth login --provider openai", "--provider openai`"),
-            ("host_db_damaged", nil, "openclaw doctor --fix", "`openclaw doctor --fix`"),
+            ("signin_expired", "OpenAI", "openclaw models auth login --provider openai", "command below"),
+            ("host_db_damaged", nil, "openclaw doctor --fix", "command below"),
             ("model_unavailable", nil, nil, nil),
-            ("timed_out", nil, nil, "Mac mini"),
-            ("signin_expired", "openai; rm -rf ~", nil, "<provider>"),
-            ("signin_expired", nil, nil, "<provider>"),
+            ("timed_out", nil, nil, "check your host"),
+            ("signin_expired", "openai; rm -rf ~", "openclaw configure", "model provider"),
+            ("signin_expired", nil, "openclaw configure", "model provider"),
         ]
         let ids = cases.map { _ in WireEvent.newId() }
         seed(ids.enumerated().map { ChatItem(id: $1, kind: .user, text: "q\($0)", ts: 3, status: .read) })
@@ -86,6 +86,8 @@ import YorozuWire
             let note = try #require(item.failureNote)
             #expect(item.text == note.sentence)
             if let mentions = test.mentions { #expect(item.text.contains(mentions)) }
+            #expect(!item.text.contains("Mac mini") && !item.text.contains("<provider>") && !item.text.contains("openclaw"))
+            if test.command != nil { #expect(item.text.contains("command below")) }
             #expect(note.command == test.command)
             #expect(item.rawMessage == "raw \(test.reason)")
             #expect(item.errorCode == ChatItem.runFailed && item.offersResend)
@@ -147,6 +149,7 @@ import YorozuWire
         #expect(last.id == derived && last.kind == .user)
         #expect(last.text == "Summarise the file")
         #expect(last.attachments == [uploaded])
+        #expect(last.notice == String(localized: "1 attachment wasn’t resent"))
         #expect(last.replyTo == storedReply)
         try #require(await sentEventually(transport, id: derived))
         let sent = await sentMessages(transport, id: derived)
@@ -163,6 +166,24 @@ import YorozuWire
         #expect(row(model, derived)?.offersResend == true)
         #expect(row(model, original)?.resent == true)
         #expect(WireEvent.resendId(of: derived) != derived && WireEvent.resendId(of: derived) != original)
+    }
+
+    @Test func resendDropsFailedAttachmentsAndSaysSo() async throws {
+        let bare = WireEvent.newId()
+        seed([ChatItem(id: bare, kind: .user, text: "", ts: 3, status: .read, attachments: [refused])])
+        let (model, transport) = try await open()
+        defer { model.unpair() }
+        model.resendUserMessage(in: harness.convId, originalMessageId: original, collapsing: "error:\(original)")
+        let derived = WireEvent.resendId(of: original)
+        let last = try #require(model.conversations[harness.convId]?.items.last)
+        #expect(last.id == derived && last.attachments == [uploaded] && last.rejected == nil)
+        #expect(last.notice == String(localized: "1 attachment wasn’t resent"))
+        try #require(await sentEventually(transport, id: derived))
+        #expect(await sentMessages(transport, id: derived).first?.attachments == [uploaded.wire])
+
+        let items = model.conversations[harness.convId]?.items
+        model.resendUserMessage(in: harness.convId, originalMessageId: bare, collapsing: "error:\(bare)")
+        #expect(model.conversations[harness.convId]?.items == items)
     }
 
     @Test func seeingTheDerivedIdCollapsesTheRowAndStopsAResend() async throws {

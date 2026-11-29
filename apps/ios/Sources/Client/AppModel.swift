@@ -707,15 +707,19 @@ final class AppModel {
             store(conversation)
         }
         guard !conversation.items.contains(where: { $0.id == messageId }) else { return }
-        send(original.text, attachments: files, in: convId, messageId: messageId, storedReplyTo: original.replyTo)
+        let dropped = (original.attachments?.count ?? 0) - files.count
+        send(original.text, attachments: files, in: convId, messageId: messageId, storedReplyTo: original.replyTo,
+            notice: dropped == 0 ? nil : dropped == 1 ? String(localized: "1 attachment wasn’t resent")
+                : String(localized: "\(dropped) attachments weren’t resent"))
     }
 
-    private func send(_ text: String, attachments: [ChatAttachment], in convId: String, messageId: String, storedReplyTo: ReplyTo?) {
+    private func send(_ text: String, attachments: [ChatAttachment], in convId: String, messageId: String, storedReplyTo: ReplyTo?,
+        notice: String? = nil) {
         guard !isDemo || attachments.isEmpty else { return }
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !attachments.isEmpty, WireEvent.isId(convId), WireEvent.isId(messageId) else { return }
         var item = ChatItem(id: messageId, kind: .user, text: text, ts: Self.now, status: .queued,
-            attachments: attachments.isEmpty ? nil : attachments, replyTo: storedReplyTo)
+            attachments: attachments.isEmpty ? nil : attachments, replyTo: storedReplyTo, notice: notice)
         if attachments.count > Attachment.maxPerMessage {
             item.rejected = String(localized: "A message can carry up to \(Attachment.maxPerMessage) attachments.")
         }

@@ -28,20 +28,20 @@ extension ChatItem {
         case "signin_expired":
             guard let id = provider?.lowercased(), isProvider(id) else {
                 return FailureNote(sentence: String(localized:
-                    "Couldn’t sign in to your provider. On the Mac mini run `openclaw models auth login --provider <provider>`, then tap Resend."),
-                    command: nil)
+                    "Couldn’t sign in to the model provider. On your host, run the command below to sign in again, then tap Resend."),
+                    command: "openclaw configure")
             }
-            return FailureNote(sentence: String(localized:
-                "Couldn’t sign in to \(id). On the Mac mini run `openclaw models auth login --provider \(id)`, then tap Resend."),
+            return FailureNote(sentence: String(localized: "Couldn’t sign in to \(id). On your host, run the command below, then tap Resend."),
                 command: "openclaw models auth login --provider \(id)")
         case "host_db_damaged":
             return FailureNote(sentence: String(localized:
-                "The agent’s database on the Mac mini needs a repair. Run `openclaw doctor --fix` on the mini, then tap Resend."),
+                "The agent’s database on your host needs repair. On your host, run the command below, then tap Resend."),
                 command: "openclaw doctor --fix")
         case "model_unavailable":
-            return FailureNote(sentence: String(localized: "The model is unavailable or overloaded. Wait a moment, then tap Resend."), command: nil)
+            return FailureNote(sentence: String(localized: "The model is busy or unavailable right now. Wait a minute, then tap Resend."), command: nil)
         case "timed_out":
-            return FailureNote(sentence: String(localized: "The request timed out. Check the Mac mini, then tap Resend."), command: nil)
+            return FailureNote(sentence: String(localized:
+                "The request timed out. Tap Resend to try again. If it keeps happening, check your host."), command: nil)
         default:
             return nil
         }

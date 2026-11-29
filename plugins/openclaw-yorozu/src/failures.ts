@@ -5,8 +5,11 @@ export type FailureReason = "signin_expired" | "host_db_damaged" | "timed_out" |
 export type FailureTag = { reason?: FailureReason; provider?: string };
 
 const PROVIDER = /^[a-z0-9][a-z0-9._-]{0,63}$/;
-const SIGNIN = [/couldn't sign in to\s+(\S+)/i, /models auth login --provider\s+(\S+)/i];
+const SIGNIN = /saved login looks expired|models auth login --provider/i;
+const SIGNIN_PROVIDER = /models auth login --provider\s+(\S+)/i;
+const SQLITE = /sqlite/i;
 const DB = /SqliteIntegrityError|SQLITE_CORRUPT|integrity_check failed|database disk image is malformed|malformed inverted index/i;
+const TIMEOUT = /ETIMEDOUT|\btimed out\b|\btimeout\b(?![\w=])/i;
 
 export function failureReason(error: unknown): FailureTag {
   const parts = [String(error)];
@@ -15,13 +18,12 @@ export function failureReason(error: unknown): FailureTag {
     for (const value of [name, code]) if (typeof value === "string" || typeof value === "number") parts.push(String(value));
   }
   const text = parts.join("\n").replace(/[‘’ʼ]/g, "'");
-  const signin = SIGNIN.map((pattern) => pattern.exec(text)).find(Boolean);
-  if (signin || /saved login looks expired/i.test(text)) {
-    const id = signin?.[1]?.replace(/[^a-z0-9]+$/i, "").toLowerCase();
+  if (SIGNIN.test(text)) {
+    const id = SIGNIN_PROVIDER.exec(text)?.[1]?.replace(/[^a-z0-9]+$/i, "").toLowerCase();
     return id && PROVIDER.test(id) ? { reason: "signin_expired", provider: id } : { reason: "signin_expired" };
   }
-  if (DB.test(text) || (/malformed/i.test(text) && /sqlite|database/i.test(text))) return { reason: "host_db_damaged" };
-  if (/ETIMEDOUT|timed out|timeout/i.test(text)) return { reason: "timed_out" };
+  if (SQLITE.test(text) && DB.test(text)) return { reason: "host_db_damaged" };
+  if (TIMEOUT.test(text)) return { reason: "timed_out" };
   if (isTemporary(error)) return { reason: "model_unavailable" };
   return {};
 }

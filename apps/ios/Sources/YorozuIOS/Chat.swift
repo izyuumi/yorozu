@@ -397,8 +397,8 @@ struct ItemRow: View {
                 DeliveryMark(delivery: delivery)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(Text(delivery.word))
-                if let rejected = item.rejected {
-                    Text(rejected)
+                ForEach([item.rejected, item.notice].compactMap(\.self), id: \.self) { line in
+                    Text(line)
                         .textStyle(.caption)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.trailing)

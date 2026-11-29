@@ -1,28 +1,42 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
-    "Couldn’t sign in to %@. On the Mac mini run `openclaw models auth login --provider %@`, then tap Resend." : {
+    "%lld attachments weren’t resent" : {
       "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "Couldn’t sign in to %1$@. On the Mac mini run `openclaw models auth login --provider %2$@`, then tap Resend."
-          }
-        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@ にサインインできませんでした。Mac mini で `openclaw models auth login --provider %2$@` を実行してから、再送をタップしてください。"
+            "value" : "%lld 件の添付ファイルは再送信されませんでした。"
           }
         }
       }
     },
-    "Couldn’t sign in to your provider. On the Mac mini run `openclaw models auth login --provider <provider>`, then tap Resend." : {
+    "1 attachment wasn’t resent" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "プロバイダーにサインインできませんでした。Mac mini で `openclaw models auth login --provider <provider>` を実行してから、再送をタップしてください。"
+            "value" : "1 件の添付ファイルは再送信されませんでした。"
+          }
+        }
+      }
+    },
+    "Couldn’t sign in to %@. On your host, run the command below, then tap Resend." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ にサインインできませんでした。ホストで次のコマンドを実行してから、「再送信」をタップしてください。"
+          }
+        }
+      }
+    },
+    "Couldn’t sign in to the model provider. On your host, run the command below to sign in again, then tap Resend." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "モデルのプロバイダーにサインインできませんでした。ホストで次のコマンドを実行してサインインし直してから、「再送信」をタップしてください。"
           }
         }
       }
@@ -42,7 +56,7 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "再送"
+            "value" : "再送信"
           }
         }
       }
@@ -52,37 +66,37 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "再送済み"
+            "value" : "再送信済み"
           }
         }
       }
     },
-    "The agent’s database on the Mac mini needs a repair. Run `openclaw doctor --fix` on the mini, then tap Resend." : {
+    "The agent’s database on your host needs repair. On your host, run the command below, then tap Resend." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac mini 上のエージェントのデータベースを修復する必要があります。mini で `openclaw doctor --fix` を実行してから、再送をタップしてください。"
+            "value" : "ホストにあるエージェントのデータベースを修復する必要があります。ホストで次のコマンドを実行してから、「再送信」をタップしてください。"
           }
         }
       }
     },
-    "The model is unavailable or overloaded. Wait a moment, then tap Resend." : {
+    "The model is busy or unavailable right now. Wait a minute, then tap Resend." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "モデルが利用できないか、混み合っています。少し待ってから、再送をタップしてください。"
+            "value" : "モデルが混み合っているか、現在利用できません。少し待ってから「再送信」をタップしてください。"
           }
         }
       }
     },
-    "The request timed out. Check the Mac mini, then tap Resend." : {
+    "The request timed out. Tap Resend to try again. If it keeps happening, check your host." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "リクエストが時間切れになりました。Mac mini を確認してから、再送をタップしてください。"
+            "value" : "リクエストがタイムアウトしました。「再送信」をタップして、もう一度お試しください。繰り返し起きる場合は、ホストの状態を確認してください。"
           }
         }
       }

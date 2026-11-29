@@ -31,10 +31,9 @@ const { browserOutput, downgrade } = await import("../src/hub.ts");
 const { FAILURE_REASONS, PEER_INFO } = await import("../src/envelope.ts");
 
 const DB_DAMAGED =
-  "SqliteIntegrityError: SqliteIntegrityError: SQLite integrity_check failed for ~/.openclaw/state/sessions.sqlite: " +
-  "row 1 missing from index ... malformed inverted index for FTS5 table main.session_transcript_fts ...";
+  "Caused by: SQLite integrity_check failed for /…/openclaw-agent.sqlite: malformed inverted index for FTS5 table main.session_transcript_fts";
 const SIGNIN_EXPIRED =
-  "Couldn't sign in to openai. Your saved login looks expired or no longer works. Run openclaw models auth login --provider openai and try again.";
+  "Couldn't sign in to openai. Your saved login looks expired or no longer works. Run `openclaw models auth login --provider openai` or `openclaw configure`. | OAuth token refresh failed for openai: OAuth refresh call \"refreshOAuthCredential(openai)\" exceeded hard timeout (120000ms). Please try again or re-authenticate.";
 const ctx = { cfg: {}, accountId: "default", agent: "main", mediaMaxBytes: 1, log: { info() {}, warn() {} } } as never;
 const message = () => ({ convId: randomUUID(), messageId: randomUUID(), text: "hi" });
 const errors = () => host.sent.filter((event: Event) => event.kind === "error").map((event: Event) => event.data);
@@ -63,12 +62,17 @@ async function beforeStart(error: unknown) {
 const cases: [string, unknown, Record<string, string>][] = [
   ["the recorded database damage", new Error(DB_DAMAGED), { reason: "host_db_damaged" }],
   ["the recorded expired sign-in", new Error(SIGNIN_EXPIRED), { reason: "signin_expired", provider: "openai" }],
-  ["typographic apostrophes and case", new Error("COULDN’T SIGN IN TO Anthropic."), { reason: "signin_expired", provider: "anthropic" }],
-  ["a hostile provider id", new Error("Couldn't sign in to $(rm -rf ~)"), { reason: "signin_expired" }],
+  ["case and a typographic apostrophe", new Error("COULDN’T SIGN IN. RUN OPENCLAW MODELS AUTH LOGIN --PROVIDER Anthropic."), { reason: "signin_expired", provider: "anthropic" }],
+  ["a hostile provider id", new Error("Couldn’t sign in. Run openclaw models auth login --provider $(rm -rf ~)"), { reason: "signin_expired" }],
+  ["a sign-in failure with no login hint", new Error("Couldn't sign in to github.com"), {}],
+  ["a shouted sign-in failure with no login hint", new Error("COULDN’T SIGN IN TO Anthropic."), {}],
   ["an expired login with no id", new Error("your saved login looks expired"), { reason: "signin_expired" }],
   ["SQLITE_CORRUPT in the code", Object.assign(new Error("query failed"), { code: "SQLITE_CORRUPT" }), { reason: "host_db_damaged" }],
-  ["a disk image error", new Error("database disk image is malformed"), { reason: "host_db_damaged" }],
+  ["a disk image error", new Error("SQLite: database disk image is malformed"), { reason: "host_db_damaged" }],
+  ["a malformed tool response", new Error("malformed response from database tool"), {}],
   ["a plain timeout", new Error("the model request timed out after 600s"), { reason: "timed_out" }],
+  ["a timeout setting", new Error("exceeded timeout=3s"), {}],
+  ["a timeoutMs identifier", new Error("timeoutMs must be a number"), {}],
   ["a reset connection", new Error("socket hang up: ECONNRESET"), { reason: "model_unavailable" }],
   ["an overloaded model", new Error("529 overloaded"), { reason: "model_unavailable" }],
   ["an unrecognised failure", new Error("tool crashed: unexpected token"), {}],

@@ -13,10 +13,10 @@ The text did not say what was wrong in plain words or what to do about it. The e
 
 ## Solution
 
-Yorozu is an OpenClaw chat channel: a TypeScript plugin inside the owner's OpenClaw Gateway talks over the end-to-end-encrypted relay to client apps on iPhone, iPad and Mac (and a Windows app). The Gateway often runs on the owner's Mac mini. This work changes the plugin and the iOS/Mac app. The relay is unchanged. The Windows app keeps working as it does today.
+Yorozu is an OpenClaw chat channel: a TypeScript plugin inside the owner's OpenClaw Gateway talks over the end-to-end-encrypted relay to client apps on iPhone, iPad and Mac (and a Windows app). The Gateway runs on the owner's host. This work changes the plugin and the iOS/Mac app. The relay is unchanged. The Windows app keeps working as it does today.
 
 - The plugin sorts each failure into an optional **reason** (with a **provider** for an expired sign-in) and sends it next to the raw message, which stays exactly as today. Tagging a reason for display is not "classification" in the [owner decisions](../../OWNER_DECISIONS.md) sense: Yorozu still does not run its own agent classification.
-- When the reason is present, the app shows a short localized sentence and the next step. If the next step is a command to run on the Mac mini, the app shows the command with a **Copy** button. The raw text moves behind a **Details** disclosure.
+- When the reason is present, the app shows a short localized sentence and the next step. If the next step is a command to run on the host, the sentence says "run the command below" and the command appears only in its own row with a **Copy** button, never inside the sentence. The raw text moves behind a **Details** disclosure.
 - When the reason is absent (an older plugin, a peer that did not list the capability, or a failure that did not match), the app shows today's text unchanged, still with Resend on a `run_failed` row.
 - Every `run_failed` row has a **Resend** button in the iOS/Mac app. Tapping it sends the original message again as a new message at the bottom of the conversation, and the failed row collapses to **Resent**.
 - Resend is one shared action, `resendUserMessage`, so the later Interrupted row can call the same thing.
@@ -25,9 +25,9 @@ Yorozu is an OpenClaw chat channel: a TypeScript plugin inside the owner's OpenC
 
 ## User stories
 
-1. As the owner, when the model's sign-in has expired, I want the row to name the provider (for example openai), show `openclaw models auth login --provider openai` with a Copy button, and tell me to tap Resend after, so that I can fix the login from a terminal without reading a stack trace.
-2. As the owner, when the agent's database on the Mac mini is damaged, I want the row to say it needs a repair and show `openclaw doctor --fix` with a Copy button, so that I know the next step and can paste it on the mini.
-3. As the owner, when the model was unavailable or overloaded, or the request timed out, I want a plain sentence with what to do next and no command, so that I know to wait or check the Mac mini and then tap Resend.
+1. As the owner, when the model's sign-in has expired, I want the row to name the provider (for example openai), show `openclaw models auth login --provider openai` with a Copy button, and tell me to tap Resend after, so that I can fix the login from a terminal without reading a stack trace. When no provider id is known, I want `openclaw configure` with a Copy button instead.
+2. As the owner, when the agent's database on my host is damaged, I want the row to say it needs repair and show `openclaw doctor --fix` with a Copy button, so that I know the next step and can paste it on the host.
+3. As the owner, when the model was unavailable or overloaded, or the request timed out, I want a plain sentence with what to do next and no command, so that I know to wait or check my host and then tap Resend.
 4. As the owner, when the plugin could not tag the failure, I want today's raw "The agent run failed: …" text plus Resend, so that I still see the original wording and have a way to try again.
 5. As the owner, I want the raw error text behind Details on every failed row that has a reason, so that I can still read or report it without it filling the chat by default.
 6. As the owner using a newer app with an older plugin that sends no reason, I want today's "The agent run failed: …" text, so that the app stays compatible.
@@ -38,7 +38,8 @@ Yorozu is an OpenClaw chat channel: a TypeScript plugin inside the owner's OpenC
 11. As the owner, I want Resend disabled while the app has no session with the host, so that a tap does not queue a delayed send.
 12. As the owner, I want Resend to happen only when I tap it, never by itself, so that I decide what gets sent again.
 13. As the owner, when the resent message fails too, I want it to get its own failed row with its own Resend, so that each attempt is visible and retryable.
-14. As the owner, I want the app never to run `openclaw doctor` or any other host command, so that repairs on the Mac mini stay in my hands.
+14. As the owner, I want the app never to run `openclaw doctor` or any other host command, so that repairs on my host stay in my hands.
+16. As the owner, when Resend leaves out attachments that had already failed, I want the new message to say so ("1 attachment wasn’t resent"), so that I know which files did not go.
 15. As the owner, I want a temporary failure that happens before any reply or tool call still to be retried by the plugin for about four minutes before any error shows, as today. A failure after a reply or tool is shown at once, and Resend then starts a new turn.
 
 ## Implementation decisions
@@ -48,8 +49,17 @@ Yorozu is an OpenClaw chat channel: a TypeScript plugin inside the owner's OpenC
 These come from the 2026-11-29 product brief, except where this spec notes a reversible default.
 
 - Tagged failed turns show a plain-language reason and next step instead of raw text. The raw message is kept for older apps and sits behind Details on new apps.
-- Sign-in expired wording: "Couldn't sign in to PROVIDER. On the Mac mini run `openclaw models auth login --provider PROVIDER`, then tap Resend."
-- Host database damaged wording: "The agent's database on the Mac mini needs a repair. Run `openclaw doctor --fix` on the mini, then tap Resend." The command is the one the brief specified; this spec does not claim that it repairs every form of database damage.
+- Visible copy (English source, Japanese in the string catalog, signed off on the PR). No sentence contains a command; the command sits only in the Copy row.
+
+  | Case | Sentence | Command (Copy row) |
+  |---|---|---|
+  | `signin_expired` with provider | "Couldn’t sign in to PROVIDER. On your host, run the command below, then tap Resend." | `openclaw models auth login --provider PROVIDER` |
+  | `signin_expired`, no usable provider | "Couldn’t sign in to the model provider. On your host, run the command below to sign in again, then tap Resend." | `openclaw configure` |
+  | `host_db_damaged` | "The agent’s database on your host needs repair. On your host, run the command below, then tap Resend." | `openclaw doctor --fix` |
+  | `model_unavailable` | "The model is busy or unavailable right now. Wait a minute, then tap Resend." | none |
+  | `timed_out` | "The request timed out. Tap Resend to try again. If it keeps happening, check your host." | none |
+
+  The database command is the one the brief specified; this spec does not claim that it repairs every form of database damage.
 - Every `run_failed` row offers Resend. A tap sends a new message with a new message id and the original's text, attachments and reply target, appended at the bottom. The failed row stays, its error collapsed to "Resent". Resend is disabled with no session and never automatic. The four-minute auto-retry rule ([OWNER_DECISIONS.md](../../OWNER_DECISIONS.md), 2026-10-23) is unchanged. The restart-interrupted-turns brief reuses this Resend.
 - The app never runs `openclaw doctor` or any other host command.
 
@@ -64,7 +74,7 @@ The existing `error` event (kind `error`) with code `run_failed` gains two optio
 
 `message` keeps the raw text exactly as today, in every case. Other error codes are unchanged. This follows [OWNER_DECISIONS.md](../../OWNER_DECISIONS.md) (2026-10-28): a sender uses new behavior only when the other side listed the capability. `presentation` and `replyTo` are also optional fields and are gated the same way. The 2026-11-29 brief said to gate if a reader is strict; gating here also satisfies that rule and the versioning rule, at no change to what an old app shows.
 
-An app that does not recognise a `reason` value treats it as absent and shows today's text. The Swift and TypeScript error types gain optional `reason` and `provider` (absent when missing). Tests on those updated types, and the Windows decode test, show that unknown keys still decode and that a payload with the new fields decodes.
+An app that does not recognise a `reason` value treats it as absent and shows today's text. The Swift and TypeScript error types gain optional `reason` and `provider` (absent when missing). Tests on those updated types show that unknown keys still decode and that a payload with the new fields decodes. A Windows decode test that proves the same is left to a later small PR: changing `apps/windows/core/tests/events.rs` in this PR would start the Windows installer release.
 
 ### Host tagging
 
@@ -76,9 +86,9 @@ The plugin builds every `run_failed` event in one place (`runFailed`). That buil
 
 Tagging uses the full error (and its `name` / `code` when present) before any cut, so a match is not lost to truncation. Matching is case-insensitive and treats typographic apostrophes as ASCII. The first match wins:
 
-1. `signin_expired`: "Couldn't sign in to <id>", "models auth login --provider <id>", or "saved login looks expired". `provider` is the id from the first two patterns, stripped of trailing punctuation, lowercased, and kept only when it matches `^[a-z0-9][a-z0-9._-]{0,63}$`. Otherwise `provider` is omitted. The host-side check is only tidiness; the app's check, done when it builds the command, is the safety control.
-2. `host_db_damaged`: `SqliteIntegrityError`, `SQLITE_CORRUPT`, "integrity_check failed", or "malformed" only with SQLite context: "database disk image is malformed", "malformed inverted index", or `Sqlite` / `SQLITE_` / "database" together with "malformed". Bare "FTS5", bare "integrity_check", "malformed JSON", or "malformed request" is not enough.
-3. `timed_out` when the text matches `ETIMEDOUT`, "timed out", or "timeout". This step comes before the temporary-error test, because that test matches only `ETIMEDOUT` and would otherwise leave a plain "timed out" untagged.
+1. `signin_expired`: only when the text contains "saved login looks expired" or "models auth login --provider". "Couldn't sign in to …" alone (for example "Couldn't sign in to github.com") is not enough. `provider` is taken only from "models auth login --provider <id>", stripped of trailing punctuation (such as a closing backtick), lowercased, and kept only when it matches `^[a-z0-9][a-z0-9._-]{0,63}$`. Otherwise `provider` is omitted. The host-side check is only tidiness; the app's check, done when it builds the command, is the safety control. This step runs first, so a sign-in error that also mentions a "hard timeout" is still `signin_expired`.
+2. `host_db_damaged`: the text must contain "sqlite" (any case, which covers `SQLITE_` codes) and one of `SqliteIntegrityError`, `SQLITE_CORRUPT`, "integrity_check failed", "malformed inverted index", or "database disk image is malformed". "malformed response from database tool", bare "FTS5", "malformed JSON", or "malformed request" is not enough.
+3. `timed_out` when the text matches `ETIMEDOUT`, the word "timed out", or the word "timeout" when it is not part of an identifier or setting (`ETIMEDOUT|\btimed out\b|\btimeout\b(?![\w=])`): "timeout=3s" and "timeoutMs" do not match. This step comes before the temporary-error test, because that test matches only `ETIMEDOUT` and would otherwise leave a plain "timed out" untagged.
 4. If the existing temporary-error test (`isTemporary`) would accept the error, unchanged: `model_unavailable`. The helper is not edited.
 5. Otherwise no `reason` is sent. The app then shows today's text plus Resend.
 
@@ -100,11 +110,11 @@ The row is stored, not rebuilt at display time. The chat item gains optional `er
 - **Reason present.** The row shows the localized sentence. When the reason has a command and the command can be built safely, the command appears on its own with a Copy button; Copy puts only the command on the clipboard. The raw `message` sits behind Details, collapsed by default.
 - **Reason absent or unrecognised.** The row shows today's text unchanged, with Resend if the stored `errorCode` is `run_failed`. Rows saved before this change have no `errorCode` and get no Resend.
 - **Resend is offered only on `run_failed` rows.** Other error rows (`bad_request`, `internal`, `unsupported`, and share-staging failures, which are errors created while preparing a share before it is sent) stay as they are; the client already stops resending after `bad_request`.
-- **Commands.** `signin_expired`: `openclaw models auth login --provider PROVIDER`, only when `provider` passes the same id check as on the host; the command uses the lowercased id. `host_db_damaged`: `openclaw doctor --fix`. The other reasons have none. If `signin_expired` has no usable provider, the sentence uses the placeholder "your provider" in the name and `openclaw models auth login --provider <provider>` in the next step, and there is no Copy button.
-- **Visible copy.** Sign-in and database use the wording in Product decisions. `model_unavailable` and `timed_out` use the assumed wording in Further notes until the product owner corrects it on the PR.
+- **Commands.** `signin_expired`: `openclaw models auth login --provider PROVIDER`, only when `provider` passes the same id check as on the host; the command uses the lowercased id. `host_db_damaged`: `openclaw doctor --fix`. If `signin_expired` has no usable provider (missing or failing the id check), the command is `openclaw configure`. The other reasons have none. The command is shown only in its own row, as plain monospaced text with a Copy button; the sentence says "run the command below" and never contains it.
+- **Visible copy.** The table in Product decisions.
 - **Resent display and persistence.** A Resent row shows the word "Resent", with no command, Copy, Details or button. `resent` is saved so it survives a relaunch, and is also set when the derived Resend id appears in the conversation. A `resent` row does not count toward needs-attention.
 - **Cleanup.** On a store reload, the app already drops an error row whose original user message is no longer in the conversation (`withoutStrayErrors`). A Resent row is still an error row tied to that original id. The test is a reload after the new message is appended, while the original user message remains.
-- **Strings.** All new UI text lives in the app's string catalog. English is the source language; languages without a translation fall back to English. This work adds Japanese. Button labels: Resend / 再送, Resent / 再送済み, Details / 詳細, Copy / コピー. Japanese sentences are polished at implementation and treated as assumed until the product owner reviews the PR. The plugin sends no localized prose: only `reason`, optional `provider`, and the raw `message`.
+- **Strings.** All new UI text lives in the app's string catalog. English is the source language; languages without a translation fall back to English. This work adds Japanese. Button labels: Resend / 再送信, Resent / 再送信済み, Details / 詳細, Copy / コピー. English says "your host" and Japanese says ホスト; the copy never names a machine model. The plugin sends no localized prose: only `reason`, optional `provider`, and the raw `message`.
 
 `run_failed` is sent once to devices that have a session at that moment, and it is not stored in history. A device that is offline at failure time sees the user message with no failed row and no Resend. A later fix for that gap belongs with the restart-interrupted-turns brief or the plugin's run ledger, not this PR.
 
@@ -117,28 +127,29 @@ One action on the app model, used by the failed row now and by the Interrupted r
 - **Enabled when** the host session is ready (`hostReady`: a connection is present, its state is ready, and the host's peer info has arrived) and the original user message is found in the conversation. "No session" means not ready. If either check fails the button is disabled, and a call is a no-op.
 - **New message id.** The id is derived from the original user message id, not from the row, so every source row for that original collapses together. Method: SHA-256 of the UTF-8 bytes of `"resend:"` plus the original id; take the first 16 bytes; set the RFC 4122 version nibble to 4 and the variant bits to `10`; format as a lowercase 8-4-4-4-12 UUID, the same form as every other message id. The function lives in the shared wire package, next to the existing random id generator, with a fixed test vector. Only the app computes this id. That id is still a new message id relative to the failed turn, which is what the brief's "fresh messageId" requires: the plugin must see a new turn, not a reuse of the failed id. The plugin's run ledger skips a `messageId` it has accepted in the last 24 hours (at most 10,000 entries), and that skip is kept across plugin restarts, so a second device's tap does not run the agent again. On a skip the plugin still broadcasts `delivered`, and the second device's copy has the same derived id, so it merges on history load. A later Resend of a *failed resend* derives from that resend's id, so a second attempt is a different turn.
 - **When the derived id appears** in the conversation, from this device's send or from history, the source row collapses to Resent, so a second device does not keep a live button after the first device has already sent it.
-- **Effect.** Copy the original's text, attachments (the same attachment ids and their uploaded state; attachments already marked failed are left out) and its stored reply target, without rebuilding that target from the chat row. There is a send helper that takes a stored reply target rather than deriving one. Append the new user message at the bottom with the derived id and pump the outbox. Outbox redelivery after a tap is accepted: the derived id and the run ledger make a repeat harmless. "Never automatic" means only a tap starts a Resend; it does not mean the outbox is avoided after that tap. Mark the source row Resent, which removes its button, before the send is acknowledged.
+- **Effect.** Copy the original's text, attachments (the same attachment ids and their uploaded state; attachments already marked failed are left out, and the new message then shows the notice "1 attachment wasn’t resent" / "N attachments weren’t resent", stored in its own `notice` field rather than `rejected`, so the message still sends) and its stored reply target, without rebuilding that target from the chat row. There is a send helper that takes a stored reply target rather than deriving one. Append the new user message at the bottom with the derived id and pump the outbox. Outbox redelivery after a tap is accepted: the derived id and the run ledger make a repeat harmless. "Never automatic" means only a tap starts a Resend; it does not mean the outbox is avoided after that tap. Mark the source row Resent, which removes its button, before the send is acknowledged.
+- **Nothing left to send.** If the original has no text and every attachment had failed, Resend does nothing and adds no message. Otherwise Resend stays enabled.
 - **After.** The new message is an ordinary queued user message. If the session drops after the tap, the outbox sends it when the session is back. If the new turn fails, it gets its own `run_failed` row and its own Resend.
 - **Never automatic.** Nothing calls `resendUserMessage` except a tap.
 - **Reply target length.** The stored reply target is copied as stored. After a history load it may be cut to 280 characters. That is acceptable; the spec does not reconstruct a longer quote.
 
 ### Out-of-app parts
 
-- **Windows.** UI unchanged. This work includes a decode test that a `run_failed` error with `reason`, `provider` and an unknown key still decodes as a message error. The current types do not deny unknown fields; the test proves it.
+- **Windows.** UI unchanged. The current types do not deny unknown fields, so a `run_failed` error with `reason`, `provider` and an unknown key still decodes as a message error. The decode test itself is not in this PR, because `apps/windows/core/tests/events.rs` starts the Windows installer release; it can go in a later small PR.
 - **Contract doc.** This PR does not edit the top-level relay contract ([docs/ios-relay-contract.md](../ios-relay-contract.md)). A consistent contract edit would also require regenerating the help-mcp content file, and that path starts the Deploy website workflow on merge. This design is the source for the additive fields and the `failure-reasons` capability until a later contract pass, which the product owner can take as a docs PR.
 - **No glossary, no ADR.** Resend is an ordinary button label; the wire addition falls under [ADR 0001](../adr/0001-wire-format-and-tolerant-readers.md) and the existing versioning rules, and the capability under [ADR 0002](../adr/0002-capabilities-and-feature-flags.md).
 
 
 ## Implementation plan
 
-Phases, in order: plugin, then the wire package, then the iOS/Mac app, then the Windows decode test. The capability string is `failure-reasons`, defined next to the other capability constants (plugin peer-info list and the iOS client's advertised capabilities). `runFailed` is new.
+Phases, in order: plugin, then the wire package, then the iOS/Mac app. The capability string is `failure-reasons`, defined next to the other capability constants (plugin peer-info list and the iOS client's advertised capabilities). `runFailed` is new. The Windows decode test is deferred, as above.
 
 | Phase | Area | What changes |
 |---|---|---|
 | 1 | Plugin | Optional `reason` and `provider` on the error type; `failure-reasons` on the plugin's peer info; one `runFailed` builder used at the three send sites; downgrade and browser output omit the fields when the peer did not list the capability; tests including the recorded strings, negatives, a throwing tagger, and a browser peer. |
 | 2 | Wire package | Optional fields on the error type; derived-id function next to the existing random id generator, with a fixed test vector; a decoder test that unknown keys and the new fields still decode. |
 | 3 | iOS/Mac app | Store `errorCode` and the new row fields; upsert a later `run_failed` over an existing error row unless it is Resent; localized sentences and Japanese strings; `resendUserMessage`; the failed-row UI; app-model tests. |
-| 4 | Windows | Decode test only, no UI. |
+| 4 | Windows | No change in this PR. A decode test can follow in a later small PR. |
 
 ## Testing decisions
 
@@ -146,12 +157,12 @@ Phases, in order: plugin, then the wire package, then the iOS/Mac app, then the 
   1. Plugin: the existing stand-in host used by the pre-run error and retry tests. Feed recorded error strings through a failing run and assert the `run_failed` event devices receive.
   2. App: the app model, as in the existing sync tests, driving a fake host session. Assert the row the conversation shows and the messages the model sends.
   3. Wire: the tolerant decoder tests for wire events, including the derived-id test vector.
-  4. Windows: the existing envelope decode tests, as the required decode case below.
+  4. Windows: no change in this PR (a later small PR can add the decode case below).
 - **What a good test checks.** What crosses the boundary: the event's `reason`, `provider` and `message` on the host side; the row's sentence, command, Copy, Details and Resend state, and the sent message, on the app side. Not the tagger's internals.
-- **Plugin cases.** The real 2026-11-25 `SqliteIntegrityError` text → `host_db_damaged`. The real 2026-11-27 text "Couldn't sign in to openai. Your saved login looks expired or no longer works. Run openclaw models auth login --provider openai …" → `signin_expired`, `provider` `openai`. One string each for `timed_out` and `model_unavailable` (including a temporary class that today's retry helper already accepts, such as `ECONNRESET`). An unrecognised string → no `reason`. If the tagger throws, the event has no `reason`. In every case `message` equals the raw text as today (cut to 500 characters only where it already is). Negative cases: an FTS5 syntax error, "malformed JSON", and "malformed request" are not `host_db_damaged`; a uuid that contains "429" is not `model_unavailable`. A client that does not list `failure-reasons` receives no `reason` or `provider`. The text-only fail path is tagged by the same rules.
+- **Plugin cases.** The recorded 2026-11-25 shape "Caused by: SQLite integrity_check failed for /…/openclaw-agent.sqlite: malformed inverted index for FTS5 table main.session_transcript_fts" (path anonymised) → `host_db_damaged`. The verbatim 2026-11-27 log text "Couldn't sign in to openai. Your saved login looks expired or no longer works. Run \`openclaw models auth login --provider openai\` or \`openclaw configure\`. | OAuth token refresh failed for openai: … exceeded hard timeout (120000ms). …" → `signin_expired`, `provider` `openai` (from `--provider`; sign-in wins over the timeout). Negatives with no reason: "exceeded timeout=3s", "timeoutMs must be a number", "malformed response from database tool", "Couldn't sign in to github.com". One string each for `timed_out` and `model_unavailable` (including a temporary class that today's retry helper already accepts, such as `ECONNRESET`). An unrecognised string → no `reason`. If the tagger throws, the event has no `reason`. In every case `message` equals the raw text as today (cut to 500 characters only where it already is). Negative cases: an FTS5 syntax error, "malformed JSON", and "malformed request" are not `host_db_damaged`; a uuid that contains "429" is not `model_unavailable`. A client that does not list `failure-reasons` receives no `reason` or `provider`. The text-only fail path is tagged by the same rules.
 - **Wire case.** A `run_failed` error carrying `reason`, `provider` and an extra unknown key decodes with the current decoder as an error event, `message` intact. The derived id of a fixed original id matches the test vector.
-- **App cases.** Each recognised reason shows its sentence, and its command with Copy where the command is safe; Copy yields only the command. A hostile `provider` and a missing `provider` show the placeholder and no Copy. No reason shows today's text. Resend is offered only for `run_failed`. `resendUserMessage` sends exactly one new message whose id is the derived id, with the original's text, attachments (same ids, uploaded state) and stored reply target, appended last, and marks the old row Resent with no button. A second call, or a second device seeing the derived id, does not send another message and collapses every source row for that original. Resend is disabled and a call is a no-op with no session, and when the original message is missing. A failure of the resent message adds its own failed row with a different derived id. A Resent row does not count toward needs-attention, survives a reload of stored conversations, and is not dropped when the new message is appended. Siri's ask path still sees the stored `text`. An existing error row for the same message is updated in place when `run_failed` arrives, unless it is already Resent. A store reload keeps `errorCode` and `resent`, and does not drop the Resent row while the original message remains.
-- **Windows.** A `run_failed` error with `reason`, `provider` and an unknown key still decodes as a message error.
+- **App cases.** Each recognised reason shows its sentence, and its command with Copy where the command is safe; Copy yields only the command. A hostile `provider` and a missing `provider` show the model-provider sentence with `openclaw configure`. No sentence names a machine model or contains a command. A Resend that leaves out a failed attachment sends only the others and shows "1 attachment wasn’t resent" on the new message. No reason shows today's text. Resend is offered only for `run_failed`. `resendUserMessage` sends exactly one new message whose id is the derived id, with the original's text, attachments (same ids, uploaded state) and stored reply target, appended last, and marks the old row Resent with no button. A second call, or a second device seeing the derived id, does not send another message and collapses every source row for that original. Resend is disabled and a call is a no-op with no session, and when the original message is missing. A failure of the resent message adds its own failed row with a different derived id. A Resent row does not count toward needs-attention, survives a reload of stored conversations, and is not dropped when the new message is appended. Siri's ask path still sees the stored `text`. An existing error row for the same message is updated in place when `run_failed` arrives, unless it is already Resent. A store reload keeps `errorCode` and `resent`, and does not drop the Resent row while the original message remains.
+- **Windows.** Out of this PR. A later small PR can assert that a `run_failed` error with `reason`, `provider` and an unknown key still decodes as a message error.
 - **Prior art.** Plugin pre-run error and retry tests; wire event tolerant decoder tests; iOS app model sync tests.
 - **Acceptance setup and commands** (from the repo root). Generate the iOS project and install the plugin test tools first:
 
@@ -198,7 +209,7 @@ Phases, in order: plugin, then the wire package, then the iOS/Mac app, then the 
 | Resend starts a new turn that repeats tool calls already used in the failed turn | Tap-only, never automatic. Accepted for this brief; no confirmation dialog. |
 | The plugin's run ledger does not skip the derived id | An older plugin, a ledger entry from an earlier boot that is accepted for a re-run, or a degraded ledger can run the turn again. The app still collapses the row to Resent and will not offer a second tap. Accepted as the existing ledger's bounds. |
 | `openclaw doctor --fix` may not repair this FTS5 index damage | Accepted: the command is the brief's next step, not a verified repair. The raw text stays behind Details. |
-| A hostile `provider` value is copied into a shell command | The app builds a Copy-able command only for ids that match the provider pattern, using the lowercased id. Otherwise it shows a placeholder and no Copy. Tests include a hostile string. |
+| A hostile `provider` value is copied into a shell command | The app builds a Copy-able command only for ids that match the provider pattern, using the lowercased id. Otherwise it offers the fixed `openclaw configure`. Tests include a hostile string. |
 | Raw error text (paths, ids) shown in the default view | Behind Details, collapsed by default, whenever a reason is present. |
 | The app's existing cleanup drops a failed or Resent row | App test: the Resent row stays after the new message is appended, and while the original user message remains. |
 | An evicted attachment on Resend | The plugin runs the turn without the missing files and sends `attachment_missing` (same message id). A later `run_failed` uses the same error-row id and replaces that row. No pre-check in this work. |
@@ -222,19 +233,15 @@ Phases, in order: plugin, then the wire package, then the iOS/Mac app, then the 
 
 ## Further notes
 
-- **Assumed (reversible) wording, used as the visible copy until the product owner corrects it:**
-  - `model_unavailable`: "The model is unavailable or overloaded. Wait a moment, then tap Resend." No command.
-  - `timed_out`: "The request timed out. Check the Mac mini, then tap Resend." No command.
-  - Sign-in with no usable provider: "Couldn't sign in to your provider. On the Mac mini run `openclaw models auth login --provider <provider>`, then tap Resend." No Copy.
 - **Reversible defaults:**
   - Reason names, the optional `provider` field, and the capability name `failure-reasons`.
-  - Match order and patterns, including calling the existing temporary-error test unchanged, and requiring SQLite context for "malformed".
+  - Match order and patterns, including calling the existing temporary-error test unchanged, requiring SQLite context for database damage, a login hint for sign-in, and a bare word for timeout.
   - Unmatched failures omit `reason`, so today's text stays visible (the brief listed "unknown" as a category).
   - Copy copies only a safely built command; `provider` is sent and used lowercased; the app's check is the safety control.
   - Resent collapse, persistence, and a new failure getting its own row.
   - `resendUserMessage` inputs, the SHA-256 derived-id method, and the enable rule. "Fresh message id" means a new id, not a random one.
   - "No session" means the host session is not ready (product brief).
-  - Windows UI unchanged; the decode test is required.
+  - Windows UI unchanged; the decode test is deferred to a later small PR so this one does not start the installer release.
   - No glossary or ADR; no contract edit in this PR.
   - Japanese labels in the string catalog, with other languages falling back to English (product brief, plus this default).
   - Case-insensitive matching and typographic apostrophes normalised.

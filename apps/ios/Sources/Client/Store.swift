@@ -86,6 +86,7 @@ struct Conversation: Codable, Identifiable, Equatable {
                 if item.attachments == nil { item.attachments = old.attachments }
                 if item.replyTo == nil { item.replyTo = old.replyTo }
                 if item.presentation == nil { item.presentation = old.presentation }
+                if item.notice == nil { item.notice = old.notice }
             }
             let lower = lowerBound()
             let at = items[lower...].firstIndex { other in other.seq.map { $0 > seq } ?? (other.ts > item.ts) } ?? items.endIndex
@@ -115,6 +116,7 @@ struct ChatItem: Codable, Identifiable, Equatable {
     var provider: String?
     var rawMessage: String?
     var resent: Bool?
+    var notice: String?
 
     var summary: String {
         text.isEmpty ? attachments?.first.map { "📎 \($0.name)" } ?? "" : text
