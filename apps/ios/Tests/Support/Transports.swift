@@ -48,6 +48,12 @@ actor ScriptedTransport: ClientTransport {
         return sendResult
     }
 
-    func send(_ message: Message) -> Bool { sendResult }
+    private(set) var messages: [Message] = []
+
+    func send(_ message: Message) -> Bool {
+        messages.append(message)
+        return sendResult
+    }
+
     func raceAgain() {}
 }

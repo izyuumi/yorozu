@@ -22,6 +22,30 @@ struct WireEventTolerantTests {
         #expect(info.capabilities == ["resume", "someday"])
     }
 
+    @Test func failureReasonsAndUnknownErrorKeysDecode() throws {
+        let event = try decode("""
+            {"kind":"error","data":{"code":"run_failed","message":"Couldn't sign in to openai.","convId":"\(conv)","messageId":"\(msg)","reason":"signin_expired","provider":"openai","someday":{"a":1}}}
+            """)
+        #expect(event == .error(ErrorInfo(code: "run_failed", message: "Couldn't sign in to openai.", convId: conv, messageId: msg,
+                                          reason: "signin_expired", provider: "openai")))
+        let plain = try decode("""
+            {"kind":"error","data":{"code":"run_failed","message":"boom","messageId":"\(msg)"}}
+            """)
+        guard case .error(let info) = plain else { Issue.record("not error: \(plain)"); return }
+        #expect(info.reason == nil && info.provider == nil && info.message == "boom")
+    }
+
+    @Test func resendIdMatchesItsVector() {
+        let original = "22222222-2222-4222-8222-222222222222"
+        let resend = WireEvent.resendId(of: original)
+        #expect(resend == "2d08bbd9-1819-4742-ac9d-e1cf9daebe20")
+        #expect(WireEvent.isId(resend))
+        #expect(Array(resend)[14] == "4")
+        #expect("89ab".contains(Array(resend)[19]))
+        #expect(WireEvent.resendId(of: original) == resend)
+        #expect(WireEvent.resendId(of: resend) != resend)
+    }
+
     @Test func unknownKindIsUnknown() throws {
         let event = try decode(#"{"kind":"someday","data":{"a":1}}"#)
         guard case .unknown(let kind, let data) = event else { Issue.record("not unknown: \(event)"); return }

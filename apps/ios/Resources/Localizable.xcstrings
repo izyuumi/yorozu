@@ -157,6 +157,106 @@
         }
       }
     },
+    "%lld attachments weren’t resent" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 件の添付ファイルは再送信されませんでした。"
+          }
+        }
+      }
+    },
+    "1 attachment wasn’t resent" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1 件の添付ファイルは再送信されませんでした。"
+          }
+        }
+      }
+    },
+    "Couldn’t sign in to %@. On your host, run the command below, then tap Resend." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ にサインインできませんでした。ホストで次のコマンドを実行してから、「再送信」をタップしてください。"
+          }
+        }
+      }
+    },
+    "Couldn’t sign in to the model provider. On your host, run the command below to sign in again, then tap Resend." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "モデルのプロバイダーにサインインできませんでした。ホストで次のコマンドを実行してサインインし直してから、「再送信」をタップしてください。"
+          }
+        }
+      }
+    },
+    "Details" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "詳細"
+          }
+        }
+      }
+    },
+    "Resend" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "再送信"
+          }
+        }
+      }
+    },
+    "Resent" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "再送信済み"
+          }
+        }
+      }
+    },
+    "The agent’s database on your host needs repair. On your host, run the command below, then tap Resend." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ホストにあるエージェントのデータベースを修復する必要があります。ホストで次のコマンドを実行してから、「再送信」をタップしてください。"
+          }
+        }
+      }
+    },
+    "The model is busy or unavailable right now. Wait a minute, then tap Resend." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "モデルが混み合っているか、現在利用できません。少し待ってから「再送信」をタップしてください。"
+          }
+        }
+      }
+    },
+    "The request timed out. Tap Resend to try again. If it keeps happening, check your host." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リクエストがタイムアウトしました。「再送信」をタップして、もう一度お試しください。繰り返し起きる場合は、ホストの状態を確認してください。"
+          }
+        }
+      }
+    },
     "Pair with the Gateway on this Mac" : {
       "localizations" : {
         "ja" : {

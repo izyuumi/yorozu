@@ -27,12 +27,13 @@ export const DIRECT = "direct";
 export const PUSH_PROXY = "push-proxy";
 export const UNVERSIONED_WIRE = "unversioned-wire";
 export const PRESENTATION = "presentation";
+export const FAILURE_REASONS = "failure-reasons";
 
 export const PEER_INFO: PeerInfo = {
   protocolMin: PROTOCOL_VERSION,
   protocolMax: PROTOCOL_VERSION,
   app: "0.1.0",
-  capabilities: [ATTACHMENTS, DEVICES, INVITE, REPLIES, REACTIONS, RESUME, UNVERSIONED_WIRE, PRESENTATION],
+  capabilities: [ATTACHMENTS, DEVICES, INVITE, REPLIES, REACTIONS, RESUME, UNVERSIONED_WIRE, PRESENTATION, FAILURE_REASONS],
 };
 
 export const CHUNK_BYTES = 160 * 1024;
@@ -44,7 +45,7 @@ export type Reactions = { user?: string; agent?: string };
 export type MessageRef = { convId: string; messageId: string };
 export type Typing = { convId: string; active: boolean };
 export type Reply = { convId: string; messageId: string; text: string; ts: number; attachments?: Attachment[]; replyTo?: ReplyTo; presentation?: Presentation };
-export type ErrorInfo = { code: string; message: string; convId?: string; messageId?: string; attachmentId?: string };
+export type ErrorInfo = { code: string; message: string; convId?: string; messageId?: string; attachmentId?: string; reason?: string; provider?: string };
 export type Upload = {
   attachmentId: string;
   name: string;
@@ -180,7 +181,7 @@ const valid: Record<Event["kind"], (d: Fields) => boolean> = {
   reply: (d) => ref(d) && str(d.text) && int(d.ts) && attachments(d.attachments) && replyTo(d.replyTo),
   reaction: (d) =>
     ref(d) && label(d.emoji, 32) && optBool(d.remove) && optStr(d.by),
-  error: (d) => str(d.code) && str(d.message) && optStr(d.convId) && optStr(d.messageId) && optStr(d.attachmentId),
+  error: (d) => str(d.code) && str(d.message) && optStr(d.convId) && optStr(d.messageId) && optStr(d.attachmentId) && optStr(d.reason) && optStr(d.provider),
   tool: (d) =>
     ref(d) && str(d.callId) && str(d.name) && str(d.status),
   conv_list: (d) => d.conversations === undefined || Array.isArray(d.conversations),
