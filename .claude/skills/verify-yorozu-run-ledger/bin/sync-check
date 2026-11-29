@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
-base=$(git rev-parse --verify "${1:-origin/main}^{commit}")
 result=0
 
 sync_commit() {
@@ -18,15 +17,12 @@ check_skill() {
   local skill=$1 strict_a=$2 strict_b=$3
   shift 3
   local file=.claude/skills/$skill/SKILL.md
-  local sync previous='' strict shared
+  local sync strict shared
   sync=$(sync_commit HEAD "$file")
   git merge-base --is-ancestor "$sync" HEAD
-  if git cat-file -e "$base:$file" 2>/dev/null; then
-    previous=$(sync_commit "$base" "$file")
-  fi
 
   strict=$(git diff --name-only "$sync" HEAD -- "$strict_a" "$strict_b")
-  if [[ -n $strict && $sync == "$previous" ]]; then
+  if [[ -n $strict ]]; then
     printf '::error file=%s::Re-check %s with /maintain-formal-verification-skill and advance its sync commit.\n' "$file" "$skill"
     printf '%s\n' "$strict"
     result=1
