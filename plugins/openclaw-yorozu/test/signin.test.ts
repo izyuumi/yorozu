@@ -19,6 +19,7 @@ const { downgrade } = await import("../src/hub.ts");
 const { historyPage } = await import("../src/history.ts");
 const { createLedger } = await import("../src/ledger.ts");
 const { openLedger } = await import("../src/runs.ts");
+const { hostSignInConversationId } = await import("../src/signin.ts");
 
 const url = "https://auth.openai.com/codex/device";
 const note = [
@@ -62,7 +63,12 @@ beforeEach(() => {
   host.calls = [];
 });
 
-test("device-code reply stays readable for legacy peers and strips only the duplicate heading", async () => {
+test("host sign-in conversation id matches the app's known answer", () => {
+  assert.equal(hostSignInConversationId("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"), "1a643426-acbe-5ade-97a6-91188fd6b61a");
+});
+
+test("device-code reply stays readable for legacy peers and strips only the duplicate heading", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 100_000 });
   const { ctx, lines, checks } = context();
   host.run = async (deliver) => {
     await deliver(headingReply, block);

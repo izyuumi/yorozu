@@ -107,11 +107,10 @@ struct SignInHealth {
             .range(of: "^/login(?:@\\S+)?(?:\\s|$)", options: [.regularExpression, .caseInsensitive]) != nil
     }
 
-    private static let namespace = UUID(uuidString: "3b9f6c1e-52d4-4a8e-9f07-c6a1d2e48b5f")!
+    private static let namespace = UUID(uuidString: "6c48cdcf-7bf9-4ea1-91b7-458982784f56")!
 
     static func conversationId(hostKey: String) -> String {
-        let key = Data(base64URLEncoded: hostKey) ?? Data(hostKey.utf8)
-        let name = withUnsafeBytes(of: namespace.uuid) { Data($0) } + key
+        let name = withUnsafeBytes(of: namespace.uuid) { Data($0) } + Data(hostKey.utf8)
         var bytes = Array(Insecure.SHA1.hash(data: name).prefix(16))
         bytes[6] = bytes[6] & 0x0f | 0x50
         bytes[8] = bytes[8] & 0x3f | 0x80

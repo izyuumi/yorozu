@@ -79,6 +79,8 @@ final class AppModel {
     @ObservationIgnored private var signIn: SignInHealth
     @ObservationIgnored private let dateNow: @MainActor () -> Date
     @ObservationIgnored private var signInRecheck: Task<Void, Never>?
+    @ObservationIgnored private var signInExpiry: Task<Void, Never>?
+    private var signInExpired = 0
     @ObservationIgnored var signInAfter: @MainActor @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) }
     private(set) var route: DirectRoute?
     private(set) var routeChangedAt: Date?
@@ -367,8 +369,22 @@ final class AppModel {
     }
 
     private var signInWaiting: Bool {
+        _ = signInExpired
         guard let id = hostSignInId else { return false }
         return conversations[id]?.items.contains { signInCard($0, in: id)?.waiting == true } == true
+    }
+
+    private func scheduleSignInExpiry() {
+        guard let id = hostSignInId, let expiresAt = conversations[id]?.items.compactMap(\.signIn?.expiresAt).max() else { return }
+        let left = expiresAt - now()
+        guard left > 0 else { return }
+        signInExpiry?.cancel()
+        let after = signInAfter
+        signInExpiry = Task { [weak self] in
+            await after(TimeInterval(left) / 1000)
+            guard !Task.isCancelled else { return }
+            self?.signInExpired += 1
+        }
     }
 
     var canStartSignIn: Bool { hostReady && hostSignInId != nil && !signInWaiting }
@@ -456,6 +472,7 @@ final class AppModel {
         }
         guard pairing != nil else { return }
         for conversation in cache.loadAll() { conversations[conversation.id] = conversation }
+        scheduleSignInExpiry()
     }
 
     private func clearTurns() {
@@ -966,6 +983,7 @@ final class AppModel {
                 presentation: reply.presentation, signIn: reply.signIn.map {
                     ChatItem.SignInCode(url: $0.url, code: $0.code, expiresAt: receivedAt + Int64($0.expiresIn) * 1000)
                 }), to: reply.convId)
+            if hostSignIn, reply.signIn != nil { scheduleSignInExpiry() }
             progressed(reply.convId)
             if hostSignIn, signInTitlePending {
                 signInTitlePending = false

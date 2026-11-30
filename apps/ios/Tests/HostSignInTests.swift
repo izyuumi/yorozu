@@ -1,4 +1,6 @@
 import Foundation
+import Observation
+import Synchronization
 import Testing
 import YorozuWire
 
@@ -61,6 +63,7 @@ import YorozuWire
         #expect(one != SignInHealth.conversationId(hostKey: "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"))
         #expect(WireEvent.isId(one))
         #expect(Array(one)[14] == "5")
+        #expect(SignInHealth.conversationId(hostKey: "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8") == "1a643426-acbe-5ade-97a6-91188fd6b61a")
         let (model, _) = try await opened()
         #expect(model.hostSignInId == SignInHealth.conversationId(hostKey: "key"))
         let again = harness.makeModel()
@@ -126,6 +129,25 @@ import YorozuWire
         await transport.emit(.state(.hostOffline))
         try #require(await harness.settled { model.state == .hostOffline })
         #expect(!model.canStartSignIn)
+    }
+
+    @Test func aWaitingSignInBecomesStartableWhenItsCodeExpires() async throws {
+        let (model, transport) = try await opened()
+        let gate = SignInBannerTests.Gate()
+        model.signInAfter = { await gate.wait($0) }
+        let id = try hostId(model)
+        await transport.emit(reply(id))
+        _ = try await card(model, id)
+        #expect(!model.canStartSignIn)
+        try #require(await harness.settled { gate.waiting })
+        #expect(gate.delays == [840])
+
+        let changed = Mutex(false)
+        withObservationTracking { _ = model.canStartSignIn } onChange: { changed.withLock { $0 = true } }
+        model.now = { [start] in start + 840_000 }
+        gate.fire()
+        #expect(await harness.settled { changed.withLock { $0 } })
+        #expect(model.canStartSignIn)
     }
 
     @Test func signInNeedsAuthLoginAndAChatLogin() async throws {

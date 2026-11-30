@@ -70,7 +70,7 @@ import YorozuWire
         #expect(model.signInBanner.map(\.id) == ["openai"])
     }
 
-    @MainActor private final class Gate {
+    @MainActor final class Gate {
         var delays: [TimeInterval] = []
         private var pending: [CheckedContinuation<Void, Never>] = []
         var waiting: Bool { !pending.isEmpty }
