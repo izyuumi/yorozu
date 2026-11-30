@@ -243,6 +243,9 @@ export const yorozuPlugin: ChannelPlugin<YorozuAccount> = createChatChannelPlugi
     sendMedia: async ({ cfg, accountId, threadId, text, mediaUrl, mediaAccess, mediaLocalRoots, mediaReadFile, replyToId }) => ({
       channel: CHANNEL_ID,
       messageId: await sendConversationMedia({
+        cfg,
+        accountId,
+        agent: resolveAccount(cfg).agent,
         threadId,
         text,
         mediaUrl,
@@ -259,6 +262,7 @@ export const yorozuPlugin: ChannelPlugin<YorozuAccount> = createChatChannelPlugi
       messageId: await sendConversationPayload({
         cfg,
         accountId,
+        agent: resolveAccount(cfg).agent,
         threadId,
         text: payload.text,
         mediaUrls: mediaUrls(payload.mediaUrl, ...(payload.mediaUrls ?? [])),
