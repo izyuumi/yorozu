@@ -1,7 +1,7 @@
 # 03: Docs: wire contract, owner decisions, status, setup, auth-health pointer
 
 - Blocked by: none
-- Status: ready
+- Status: merged
 - Executor: claude
 - Shared: docs/ios-relay-contract.md, apps/mcp/src/content.json
 - Check: `pnpm --filter @yorozu/help-mcp check`

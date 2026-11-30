@@ -1,7 +1,7 @@
 # 04: verify-yorozu: sign-in recipe and drive helpers
 
 - Blocked by: none
-- Status: ready
+- Status: merged
 - Executor: codex-sol-medium
 - Shared: .claude/skills/verify-yorozu/bin/verify.ts
 - Check: `node --check .claude/skills/verify-yorozu/bin/verify.ts && node scripts/comments.mjs check --base origin/main`
