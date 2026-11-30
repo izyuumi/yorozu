@@ -3,6 +3,7 @@ export const host = {
   transcripts: new Map(),
   stores: new Map(),
   sent: [],
+  notifications: [],
   reactions: new Map(),
   cap: undefined,
   run: undefined,
@@ -129,7 +130,7 @@ export const renderMessagePresentationChartFallbackText = (b) => `${b.title}`;
 export const channelReadyPatch = () => ({});
 export const channelStoppedPatch = () => ({});
 
-export const loadHostKeys = async () => ({ room: "room" });
+export const loadHostKeys = async () => ({ room: "room", static: { publicKey: Buffer.alloc(32) } });
 export const listCronJobs = async () => [];
 export const announceGatewayState = async () => {};
 export const runRelayHost = async (options) => {
@@ -188,7 +189,9 @@ export const userReaction = () => {};
 export const yorozuRuntime = { getRuntime: () => ({ state: { openKeyedStore }, channel: { reply: {} } }) };
 export const broadcast = (events) => host.sent.push(...events);
 export const activityTurn = () => {};
-export const notifyReply = async () => {};
+export const requestAuthHealthCheck = () => {};
+export const modelCallEnded = () => {};
+export const notifyReply = async (...args) => { host.notifications.push(args); };
 export const noteFirstMessage = async () => {};
 export const isTemporary = () => false;
 export const park = async () => false;
