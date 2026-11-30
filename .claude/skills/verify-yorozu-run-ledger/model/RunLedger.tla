@@ -32,11 +32,20 @@
    handed or started record is still in mem) and treats an owed
    Interrupted as recovery, not silent loss.
 
+   SignIn makes the one message a /login turn (ledger.ts isSignIn).
+   A fresh sign-in claim waits for a settled write with no deadline.
+   Write failure returns "unavailable", so the hub refuses the turn.
+   conversation.ts dispatches sign-in without further ledger writes.
+   Official F2 applies to ordinary messages. The sign-in restart
+   witness shows why replay is excluded (docs/designs/in-app-llm-login.md,
+   "Retry and run ledger").
+
    The model does not reintroduce withdrawn wire fields (turn_state,
    resendOf). Transcript is OpenClaw history and survives a restart. *)
 EXTENDS Naturals, Sequences
 
-CONSTANTS MaxBoots, MaxSends, WritesCanFail, DeadlineCanFire, RestartRequiresFlush, AcceptDeadlineCanFire
+CONSTANTS MaxBoots, MaxSends, WritesCanFail, DeadlineCanFire, RestartRequiresFlush,
+          AcceptDeadlineCanFire, SignIn
 
 States == {"accepted", "handed", "started", "settled", "interrupted"}
 None == "none"
@@ -47,7 +56,7 @@ VARIABLES
   mem,         \* records.get(m)
   disk,        \* the runs keyed store row for m
   queue,       \* pending FIFO writes for m (persist chain)
-  turn,        \* host turn for m: "idle" | "handing" | "prepared" | "running" | "done"
+  turn,        \* host turn for m: "idle" | "handing" | "prepared" | "running" | "signing" | "done"
   runs,        \* how many times the agent run for m started
   session,     \* "up" | "down"
   copies,      \* message copies in flight client -> host
@@ -122,10 +131,13 @@ HostClaims ==
   /\ CASE mem.st = None /\ transcript = "found" ->
             /\ Write("settled", FALSE)
             /\ UNCHANGED <<turn, runs, transcript, afterReturn>>
-       [] mem.st = None /\ turn = "idle" ->
+       [] SignIn /\ mem.st = None /\ transcript = "missing" ->
+            /\ Write("settled", FALSE) /\ turn' = "signing"
+            /\ UNCHANGED <<runs, transcript, afterReturn>>
+       [] ~SignIn /\ mem.st = None /\ turn = "idle" ->
             /\ Write("accepted", FALSE) /\ turn' = "handing"
             /\ UNCHANGED <<runs, transcript, afterReturn>>
-       [] mem.st = None ->
+       [] ~SignIn /\ mem.st = None ->
             /\ Write("accepted", FALSE) /\ runs' = runs + 1
             /\ UNCHANGED <<turn, transcript, afterReturn>>
        [] CanRequeue /\ turn = "idle" ->
@@ -192,13 +204,30 @@ AgentRunStart ==
   /\ UNCHANGED <<boot, disk, session, copies, sends, ackInFlight, acked,
                  transcript, afterReturn, swept>>
 
-\* Delivered goes out only after the accepted write lands, or when the
-\* ~2 s accept deadline fires (hub waits the same way handing does).
+SignInDispatch ==
+  /\ turn = "signing"
+  /\ disk.st = "settled" /\ disk.boot = boot
+  /\ turn' = "done" /\ runs' = runs + 1 /\ transcript' = "found"
+  /\ UNCHANGED <<boot, mem, disk, queue, session, copies, sends, ackInFlight,
+                 acked, afterReturn, swept>>
+
+\* The settle write finished with an error. The hub refuses with run_failed.
+SignInUnavailable ==
+  /\ turn = "signing" /\ queue = <<>>
+  /\ ~(disk.st = "settled" /\ disk.boot = boot)
+  /\ turn' = "idle"
+  /\ UNCHANGED <<boot, mem, disk, queue, runs, session, copies, sends,
+                 ackInFlight, acked, transcript, afterReturn, swept>>
+
+\* Ordinary claims can use the ~2 s accept deadline. For sign-in, model
+\* delivered after the settle write finishes, including on failure.
 OfferDelivered ==
   /\ session = "up" /\ ~acked /\ ~ackInFlight
   /\ mem.st # None
-  /\ \/ disk.st \in {"accepted", "handed", "started", "settled", "interrupted"} /\ disk.boot = boot
-     \/ AcceptDeadlineCanFire
+  /\ IF SignIn
+        THEN queue = <<>>
+        ELSE \/ disk.st \in {"accepted", "handed", "started", "settled", "interrupted"} /\ disk.boot = boot
+             \/ AcceptDeadlineCanFire
   /\ ackInFlight' = TRUE
   /\ UNCHANGED <<boot, mem, disk, queue, turn, runs, session, copies, sends,
                  acked, transcript, afterReturn, swept>>
@@ -274,7 +303,8 @@ Done ==
 
 Next ==
   \/ ClientSends \/ HostClaims \/ StartUpSweep \/ StartHanding
-  \/ PrepareRun \/ AgentRunStart \/ OfferDelivered \/ DispatchReturned \/ TurnEnds
+  \/ PrepareRun \/ AgentRunStart \/ SignInDispatch \/ SignInUnavailable
+  \/ OfferDelivered \/ DispatchReturned \/ TurnEnds
   \/ WriteLands \/ WriteFails \/ ClientGetsDelivered
   \/ SessionDrops \/ SessionOpens \/ GatewayRestarts \/ Done
 
@@ -283,6 +313,11 @@ Spec == Init /\ [][Next]_vars
 \* F1: the agent run for this message starts at most once, including after
 \* a restart where the handed write was lost.
 RunsAtMostOnce == runs <= 1
+
+SignInNeverAccepted ==
+  SignIn => /\ mem.st \notin {"accepted", "handed", "started", "interrupted"}
+            /\ disk.st \notin {"accepted", "handed", "started", "interrupted"}
+            /\ ~mem.rq /\ ~disk.rq
 
 \* Original-strength F2. Too strong as a state invariant: it fails after a
 \* restart, before the sweep, and also after the sweep owes Interrupted
@@ -307,7 +342,7 @@ NoSilentSettle == ~(mem.st = "settled" /\ runs = 0 /\ transcript = "missing")
 
 TypeOK ==
   /\ boot \in 1..MaxBoots /\ runs \in 0..MaxSends
-  /\ turn \in {"idle", "handing", "prepared", "running", "done"}
+  /\ turn \in {"idle", "handing", "prepared", "running", "signing", "done"}
   /\ mem.st \in States \cup {None} /\ disk.st \in States \cup {None}
   /\ transcript \in Transcripts
   /\ mem.rq \in BOOLEAN /\ disk.rq \in BOOLEAN

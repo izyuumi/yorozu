@@ -1,6 +1,6 @@
 # RunLedger coverage
 
-TLC2 2026.11.28.004411, `-workers 1`, 2026-11-29 17:47 JST.
+TLC2 2026.11.28.004411, `-workers 1`, 2026-11-30 23:51 JST.
 
 | Config | Invariants | Result | States (gen / distinct / depth) |
 |---|---|---|---|
@@ -9,13 +9,23 @@ TLC2 2026.11.28.004411, `-workers 1`, 2026-11-29 17:47 JST.
 | f2.cfg (official F2, MaxBoots=2, durable writes, no accept deadline) | TypeOK, OfficialF2 | PASS | 10795 / 3076 / 22 |
 | f2b3.cfg (official F2, MaxBoots=3, same flags) | TypeOK, OfficialF2 | PASS | 22613 / 6429 / 23 |
 | silently-lost-witness.cfg (MaxBoots=3, durable writes) | TypeOK, NoSilentSettle, NotSilentlyLost | PASS | 22613 / 6429 / 23 |
-| not-lost-after-delivered.cfg (original-strength NotLostAfterDelivered, durable writes, no accept deadline) | TypeOK, NotLostAfterDelivered | fails in the pre-sweep gap (not the official gate) | 237 / 119 / (counterexample at restart, swept=FALSE, mem.st=accepted, acked, turn=idle) |
+| not-lost-after-delivered.cfg (original-strength NotLostAfterDelivered, durable writes, no accept deadline) | TypeOK, NotLostAfterDelivered | Expected violation before sweep | 237 / 119 / 7 |
+| signin-f1.cfg (MaxBoots=3, writes may fail) | TypeOK, RunsAtMostOnce, SignInNeverAccepted | PASS | 3613 / 907 / 14 |
+| signin-not-f2.cfg (MaxBoots=2, durable writes) | TypeOK, OfficialF2 | Expected violation after sweep | 285 / 137 / 8 |
 
 OfficialF2 is `~swept \/ mem.st = "interrupted" \/ NotLostAfterDelivered`. The original-strength `NotLostAfterDelivered` (`~(acked /\ runs = 0 /\ turn = "idle")`) still fails after a restart, before the start-up sweep, with a durable accepted record. That window is unreachable as a product state (the sweep always runs before the relay accepts messages). `Earlier \/ NotLostAfterDelivered` covers that gap, but still fails after the sweep owes Interrupted (turn stays idle and runs stays 0). OfficialF2 treats an owed Interrupted as recovery and therefore passes.
 
 HostClaims covers every no-record claim (HostClaimsLate is folded in). PrepareRun then AgentRunStart models onPreparedAgentRunStart (openclaw agent-run-start.ts:6). Requeue is not atomic; the persisted `requeued` flag makes it idempotent.
 
 A failed accepted write resolves `bounded()` immediately (`persist()` logs the error and fulfills the promise). That is the same residual family as a slow accepted write whose 2 s deadline fires, then a restart before the write lands: delivered can go out, and the record may not be on disk to sweep. That slow-store-plus-restart case is the pinned residual, covered by the behavioural test in plugins/openclaw-yorozu/test/hub-ledger.test.ts (`residual: a slow accepted write can be delivered, then lost across a restart before it lands`), not by weakening OfficialF2.
+
+## Sign-in (`/login`)
+
+A new sign-in goes straight to `settled` and waits for the write. A durable write lets the hub dispatch. If the write fails, the hub broadcasts `delivered`, then sends `run_failed` without dispatch. The model counts dispatch once and abstracts the conversation handler's reply or failure. The design requires a sign-in to stay out of temporary-failure retries and restart replay. Tests cover durable settlement, a rejected write, and the duplicate and sweep decisions after restart. [Design](../../../docs/designs/in-app-llm-login.md#L115) · [Sign-in tests](../../../plugins/openclaw-yorozu/test/signin.test.ts#L225)
+
+In the `signin-not-f2.cfg` trace, settlement lands and the client receives `delivered`. The Gateway restarts before dispatch. The sweep leaves the record `settled` with zero runs and no Interrupted debt, which violates `OfficialF2` as expected for sign-in.
+
+The model starts with an empty ledger. Older plugins can have left an earlier-boot `accepted` sign-in or a sweepable record with a sign-in body. The claim and sweep branches settle those legacy records. Both branches remain outside the model and existing sign-in tests. The model also abstracts early delivery acknowledgments from a duplicate claim while settlement is pending, delivery of `run_failed`, and coalescing across message IDs. [Ledger](../../../plugins/openclaw-yorozu/src/ledger.ts#L193)
 
 ## Delivery promise for Interrupted
 
