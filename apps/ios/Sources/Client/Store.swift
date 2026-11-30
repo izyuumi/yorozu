@@ -87,6 +87,7 @@ struct Conversation: Codable, Identifiable, Equatable {
                 if item.replyTo == nil { item.replyTo = old.replyTo }
                 if item.presentation == nil { item.presentation = old.presentation }
                 if item.notice == nil { item.notice = old.notice }
+                if item.signIn == nil { item.signIn = old.signIn }
             }
             let lower = lowerBound()
             let at = items[lower...].firstIndex { other in other.seq.map { $0 > seq } ?? (other.ts > item.ts) } ?? items.endIndex
@@ -117,6 +118,13 @@ struct ChatItem: Codable, Identifiable, Equatable {
     var rawMessage: String?
     var resent: Bool?
     var notice: String?
+    var signIn: SignInCode?
+
+    struct SignInCode: Codable, Equatable {
+        var url: String
+        var code: String
+        var expiresAt: Int64
+    }
 
     var summary: String {
         text.isEmpty ? attachments?.first.map { "📎 \($0.name)" } ?? "" : text

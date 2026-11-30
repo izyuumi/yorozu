@@ -44,7 +44,8 @@ struct ChatView: View {
                     ItemRow(model: model, item: item, latest: item.id == latestReply, quote: quote(of: item, in: items),
                         onReply: model.repliesAvailable ? { replyingTo = $0 } : nil,
                         onReact: model.reactionsAvailable ? { model.react($0, to: item, in: convId) } : nil, onQuote: show,
-                        onResend: resend(item), resendEnabled: item.failedMessageId.map { model.canResend(in: convId, originalMessageId: $0) } ?? false)
+                        onResend: resend(item), resendEnabled: item.failedMessageId.map { model.canResend(in: convId, originalMessageId: $0) } ?? false,
+                        convId: convId)
                         .background(.tint.opacity(highlighted == item.id ? 0.15 : 0),
                             in: RoundedRectangle(cornerRadius: LayoutMetrics.cardRadius, style: .continuous))
                         .modifier(MessageTimeBelow(item: item))
@@ -164,7 +165,7 @@ struct ChatView: View {
         .navigationTitle(model.conversations[convId]?.displayTitle ?? String(localized: "New Conversation"))
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarStaysVisible()
-        .statusBanner(StatusBanner(model: model, convId: convId), signIn: model.signInBanner, dismissSignIn: model.dismissSignIn)
+        .statusBanner(StatusBanner(model: model, convId: convId), model: model)
         .navigationSubtitleIfAvailable(model.state == .ready || model.outage != nil ? "" : model.state.label)
     }
 }
@@ -344,6 +345,7 @@ struct ItemRow: View {
     var onQuote: (String) -> Void = { _ in }
     var onResend: (() -> Void)?
     var resendEnabled = false
+    var convId = ""
     @State private var selecting = false
     @State private var choosingEmoji = false
     @State private var hovering = false
@@ -417,7 +419,9 @@ struct ItemRow: View {
         VStack(alignment: .leading, spacing: LayoutMetrics.tight) {
             quoteHeader
             let parts = Presentation.parts(text: item.text, card: item.presentation)
-            if parts.contains(.text) {
+            if item.signIn != nil {
+                SignInCard(model: model, item: item, convId: convId).contextMenu { reply; react; copy; selectText }
+            } else if parts.contains(.text) {
                 MarkdownBlocks(item.text)
                     .padding(LayoutMetrics.stack)
                     .frame(maxWidth: .infinity, alignment: .leading)
