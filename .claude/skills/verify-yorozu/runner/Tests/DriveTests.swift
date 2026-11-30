@@ -105,6 +105,13 @@ final class DriveTests: XCTestCase {
         case "absent":
             let control = element(try XCTUnwrap(step.target), in: app)
             try expect(control.waitForNonExistence(timeout: step.seconds ?? 15), "Still present: \(step.target ?? "")")
+        case "clipboard-code":
+            let identifier = try XCTUnwrap(step.target)
+            let code = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier == %@", identifier)).firstMatch
+            try expect(app.state == .runningForeground && code.waitForExistence(timeout: 10), "Sign-in code element missing")
+            let text = (code.value as? String) ?? code.label
+            attach(XCTAttachment(data: Data(text.utf8), uniformTypeIdentifier: "public.plain-text"), named: "clipboard-code")
         default:
             throw DriveError(detail: "Unknown drive action \(step.action)")
         }
