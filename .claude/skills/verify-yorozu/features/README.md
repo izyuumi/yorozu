@@ -36,6 +36,7 @@ Each feature file starts with an H1 and one paragraph on the user-visible behavi
 - [Resend after a lost session](./resend-after-reconnect.md): a message without delivered is resent once and runs once, also across a host restart.
 - [Offline banner](./offline-banner.md): the banner appears for a real outage and not for the app's own background stop.
 - [Conversations](./conversations.md): new, rename, archive, search.
+- [ChatGPT sign-in](./sign-in.md): owner-only banner action, device code, copy and open, resume, cancel, and refusal without owner authority.
 
 ## Not covered yet
 

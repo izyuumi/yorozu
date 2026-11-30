@@ -55,7 +55,7 @@ Run it before the first drive, after any failed drive, and whenever something lo
 
 ## Drive
 
-`bin/drive <action> [args]` wraps the steps the feature files use. Every action prints JSON (`{"ok":true,...}`) and saves its evidence.
+`bin/drive <action> [args]` wraps the steps the feature files use. Actions print JSON (`{"ok":true,...}`) and save evidence. The clipboard check prints `match` or `mismatch`.
 
 - `bin/drive pair` runs the isolated profile's `yorozu pair`, opens the `open:` link with `simctl openurl`, compares the fingerprint, taps **Pair**, and waits for `conversations.new`. `bin/drive pair-code` saves an invitation for manual entry. `bin/drive devices` saves the isolated profile's device list. `bin/drive fresh-device` replaces this run's simulator for a second-device attempt while retaining the host's state.
 - `bin/drive send <text>` taps `chat.new` or `conversations.new`, types into `composer.text`, taps `composer.send`, and checks delivery, the fixed reply and the host transcript. `bin/drive send --queued <text>` uses the open chat during a relay outage and checks that the new row stays undelivered.
@@ -65,6 +65,7 @@ Run it before the first drive, after any failed drive, and whenever something lo
 - `bin/drive fast-flips` performs two Home Screen cycles in one XCUITest and fails if they exceed one second. `bin/drive relaunch` terminates and opens the installed app.
 - `bin/drive relay down` / `bin/drive relay up`: stop and restart the local relay on the same port (a network outage the app cannot tell from a real one).
 - `bin/drive gateway restart`: restart the isolated gateway (a host restart), keeping its state.
+- `bin/drive owner on|off` and `bin/drive auth broken-openai|clear` toggle the isolated profile's sign-in fixture. `bin/drive clipboard-matches <accessibility id>` compares the simulator clipboard and the visible sign-in code without printing either value.
 - `bin/drive screenshot <name>`: `xcrun simctl io <udid> screenshot $RUN/evidence/<name>.png`.
 
 Taps and typing run through the XCUITest runner in `.claude/skills/verify-yorozu/runner/` (its own Tuist project; it drives the installed app by bundle id `to.yumi.yorozu.ios`, so it adds nothing to the app target). Prefer accessibility identifiers (the full list: `rg -o 'accessibilityIdentifier\("[^"]*"\)' apps/ios/Sources`); fall back to the visible label for system alerts. Never tap coordinates.
