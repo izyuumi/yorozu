@@ -209,7 +209,7 @@ struct ConversationsView: View {
         }
         .navigationTitle("Chats")
         .navigationBarTitleDisplayMode(.inline)
-        .statusBanner(StatusBanner(model: model, convId: nil), signIn: model.signInBanner, dismissSignIn: model.dismissSignIn)
+        .statusBanner(StatusBanner(model: model, convId: nil), model: model)
         .navigationSubtitleIfAvailable(model.outage != nil ? "" : model.state.label)
         .toolbar {
             #if os(iOS)

@@ -17,7 +17,7 @@ struct AuthHealthTests {
     @Test func dropsUnknownStatusesAndBadIdsButKeepsTheRest() throws {
         let event = try decode("""
             {"kind":"auth_health","future":1,"data":{"x":true,"providers":[
-              {"id":"openai","status":"expired","label":"ignored"},
+              {"id":"openai","status":"expired","note":"ignored"},
               {"id":"anthropic","status":"missing"},
               {"id":"Bad","status":"expired"},
               {"id":"-x","status":"expired"},
