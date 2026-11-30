@@ -15,7 +15,7 @@ export type SignInClaim = { record: SignInRecord; card?: TimedSignIn; timer?: No
 export type SignInAnswer = { text: string; signIn?: SignIn };
 type HeadingPayload = { text?: string; presentation?: { title?: string; blocks: unknown[] } };
 type SignInStore = Keyed<SignInRecord> & {
-  register(key: string, value: SignInRecord, options: { ttlMs: number }): Promise<void>;
+  register(key: string, value: SignInRecord): Promise<void>;
 };
 
 const queue = keyedQueue(() => {});
@@ -90,14 +90,18 @@ export function signIns(store: () => SignInStore, log?: { warn(line: string): vo
       active.set(convId, claim);
       let result: SignInClaim | SignInAnswer | undefined;
       await queue(convId, async () => {
-        const saved = await store().lookup(convId);
-        const checkedAt = Date.now();
-        if (active.get(convId) !== claim) result = claim;
-        else if (saved && saved.expiresAt > checkedAt) result = alreadyRunning({ record: saved }, checkedAt);
-        else if (busy()) result = { text: SIGN_IN_BUSY };
-        else {
-          await store().register(convId, claim.record, { ttlMs: SIGN_IN_MS });
-          result = claim;
+        try {
+          const saved = await store().lookup(convId);
+          const checkedAt = Date.now();
+          if (active.get(convId) !== claim) result = claim;
+          else if (saved && saved.expiresAt > checkedAt) result = alreadyRunning({ record: saved }, checkedAt);
+          else if (busy()) result = { text: SIGN_IN_BUSY };
+          else {
+            await store().register(convId, claim.record);
+            result = claim;
+          }
+        } catch (error) {
+          log?.warn(`yorozu: sign-in state failed: ${String(error)}`);
         }
       });
       if (result !== claim) forget(convId, claim);

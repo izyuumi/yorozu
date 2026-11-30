@@ -31,10 +31,11 @@ export const host = {
   skillPrepare: undefined,
 };
 
-const openKeyedStore = ({ namespace, maxEntries }) => {
+const openKeyedStore = ({ namespace, maxEntries, retention }) => {
   const rows = host.stores.get(namespace) ?? host.stores.set(namespace, new Map()).get(namespace);
   return {
     register: async (key, value, opts) => {
+      if (retention === "retained" && opts?.ttlMs !== undefined) throw new Error("Retained plugin state does not accept a TTL.");
       if (typeof host.register === "function") await host.register(namespace, key, value);
       if (host.register === "reject") throw new Error("store down");
       if (host.register === "hang") await new Promise(() => {});
