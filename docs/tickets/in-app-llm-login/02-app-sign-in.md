@@ -1,7 +1,7 @@
 # 02: Wire and app: Sign in on the banner and in Settings › Host, Host sign-in conversation, sign-in card
 
 - Blocked by: none
-- Status: ready
+- Status: merged
 - Executor: claude
 - Shared: apps/ios/Resources/Localizable.xcstrings, packages/YorozuWire/Sources/YorozuWire/WireEvent.swift
 - Check: `env -u SDKROOT swift test --package-path packages/YorozuWire --scratch-path .build/wire && tuist generate --no-open --path apps/ios && env -u SDKROOT xcodebuild test -workspace apps/ios/Yorozu.xcworkspace -scheme YorozuTests -destination 'platform=macOS' -derivedDataPath .build/xcode-tests -clonedSourcePackagesDirPath .build/xcode-packages -skipPackagePluginValidation -quiet CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=`

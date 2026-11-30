@@ -1,7 +1,7 @@
 # 01: Plugin: auth-login capability, sign-in card data, one heading, banner detection fix, re-check after a sign-in turn
 
 - Blocked by: none
-- Status: ready
+- Status: merged
 - Executor: codex-sol-xhigh
 - Shared: plugins/openclaw-yorozu/src/authhealth.ts, plugins/openclaw-yorozu/src/hub.ts, plugins/openclaw-yorozu/src/conversation.ts
 - Check: `node --test 'plugins/openclaw-yorozu/test/*.test.ts' && ~/openclaw/node_modules/.bin/tsc -p plugins/openclaw-yorozu && node scripts/comments.mjs check --base origin/main`
