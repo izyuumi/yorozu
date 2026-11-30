@@ -1176,6 +1176,92 @@ test("a cron image replaces its nearby delivery mirror without a running turn", 
   }
 });
 
+test("an automation image replaces its OpenClaw transcript mirror without a running turn", async (t) => {
+  const { convId, sessionId, eventId: mirrorId } = conversation(685);
+  const transcript = host.transcripts.get(sessionId)!;
+  transcript.length = 0;
+  const caption = "Test image (#782 history check)";
+  const basename = "yorozu-782-check---103cc5ca-f5cc-405b-b5d1-68e0dc9dfb31.png";
+  const file = { id: uuid(68503), name: "yorozu-782-check.png", mime: "image/png", size: 4707 };
+  const ts = 1796005398056;
+  const imageId = uuid(68504);
+  const url = `/api/chat/media/outgoing/${encodeURIComponent(sessionKey(convId))}/${imageId}/full`;
+  t.mock.timers.enable({ apis: ["Date"], now: ts });
+  host.stage = () => ({ attachments: [file], failures: [] });
+  try {
+    const liveId = await sendConversationMedia({ threadId: convId, text: caption, mediaUrl: `/tmp/${basename}`, maxBytes: file.size, access: {} });
+    transcript.push({
+      type: "message", id: mirrorId, parentId: uuid(68502), timestamp: "2026-11-30T02:23:20.059Z",
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: `${caption}\n${basename}` }],
+        openclawDisplayContent: [
+          { type: "text", text: caption },
+          { type: "image", artifactId: `artifact_managed_image_${imageId}`, url, openUrl: url, alt: basename, mimeType: "image/png", width: 640, height: 200, sizeBytes: 4707 },
+        ],
+        api: "openclaw-transcript", provider: "openclaw", model: "automation-result",
+        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+        stopReason: "stop", timestamp: 1796005399915, idempotencyKey: `outbound-delivery:${uuid(68505)}:0`,
+      },
+    });
+    await stored();
+    assert.notEqual(liveId, mirrorId);
+    assert.deepEqual(await page(convId), [{ kind: "agent", id: liveId, seq: 0, ts, text: caption, attachments: [file] }]);
+  } finally {
+    host.stage = undefined;
+  }
+});
+
+test("an unmirrored image leaves a same-filename reply and a closer image's mirror alone", async (t) => {
+  const { convId, sessionId, eventId: replyId } = conversation(686, "a.png");
+  const transcript = host.transcripts.get(sessionId)!;
+  const ts = transcript[1].message.timestamp;
+  const file = { ...stagedImage, id: uuid(68603), name: "a.png" };
+  t.mock.timers.enable({ apis: ["Date"], now: ts });
+  host.stage = () => ({ attachments: [file], failures: [] });
+  try {
+    const sendImage = () => sendConversationMedia({ threadId: convId, mediaUrl: "/tmp/a.png", maxBytes: file.size, access: {} });
+    await sendImage();
+    t.mock.timers.tick(1000);
+    const liveId = await sendImage();
+    transcript.push({
+      type: "message", id: uuid(68602),
+      message: { role: "assistant", content: "a.png", model: "delivery-mirror", timestamp: ts + 1010 },
+    });
+    await stored();
+    assert.deepEqual(agents(await page(convId)), [
+      { kind: "agent", id: replyId, seq: 1, ts, text: "a.png" },
+      { kind: "agent", id: liveId, seq: 2, ts: ts + 1000, text: "", attachments: [file] },
+    ]);
+  } finally {
+    host.stage = undefined;
+  }
+});
+
+test("an unmirrored in-turn image stays separate from a same-filename reply", async (t) => {
+  const { convId, sessionId, eventId: replyId } = conversation(687, "a.png");
+  const ts = host.transcripts.get(sessionId)![1].message.timestamp;
+  const file = { ...stagedImage, id: uuid(68703), name: "a.png" };
+  t.mock.timers.enable({ apis: ["Date"], now: ts });
+  host.stage = () => ({ attachments: [file], failures: [] });
+  let liveId: string | undefined;
+  host.run = async () => {
+    liveId = await sendConversationMedia({ threadId: convId, mediaUrl: "/tmp/a.png", maxBytes: file.size, access: {} });
+  };
+  try {
+    await handleMessage({ cfg: {}, agent: "main", presentationSdk: sdk, log } as never, { convId, messageId: userId, text: "Send the image" });
+    await stored();
+    assert.ok(liveId);
+    assert.deepEqual(agents(await page(convId)), [
+      { kind: "agent", id: replyId, seq: 1, ts, text: "a.png" },
+      { kind: "agent", id: liveId, seq: 1, ts, text: "", attachments: [file] },
+    ]);
+  } finally {
+    host.run = undefined;
+    host.stage = undefined;
+  }
+});
+
 for (const { name, number, secondUrl, names, failure } of [
   {
     name: "a file and data URL payload restores both live images without a media placeholder",
@@ -1210,7 +1296,7 @@ for (const { name, number, secondUrl, names, failure } of [
             type: "message", seq: 1, id: mirrorId,
             message: {
               role: "assistant", model: "delivery-mirror",
-              content: [text, failure, names].filter(Boolean).join("\n"),
+              content: [{ type: "text", text: `${text}\n${names}` }],
             },
           },
           { type: "message", seq: 2, id: finalId, message: { role: "assistant", content: "Done." } },

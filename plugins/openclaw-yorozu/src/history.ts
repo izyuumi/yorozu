@@ -125,16 +125,15 @@ export async function historyPage(
   const endOf = new Map([...built.turns].map(([seq, turn]) => [turn, seq]));
   const restoreCards = async (prefix: string, replies: TranscriptReply[], turnEnd?: number) => {
     const extra: HistoryItem[] = [];
-    const findMirror = (text: string, liveTs?: number, except?: TranscriptReply) => {
-      const mediaOnly = liveTs !== undefined;
+    const distanceFrom = (reply: TranscriptReply, ts: number) => reply.ts ? Math.abs(reply.ts - ts) : Infinity;
+    const findMirror = (matches: TranscriptReply[], liveTs?: number, except?: TranscriptReply) => {
       let nearest: TranscriptReply | undefined;
-      let distance = MEDIA_MIRROR_WINDOW_MS + 1;
-      for (const reply of replies) {
-        if (reply === except || (mediaOnly && !reply.deliveryMirror) || has.has(reply.key)) continue;
-        const delta = mediaOnly && turnEnd === undefined ? Math.abs(reply.ts - liveTs) : 0;
-        if (delta >= distance) continue;
-        if (!sameText(reply.text, text) && (!mediaOnly || !sameText(reply.text.replace(ATTACHMENT_FAILURE_LINE, ""), text))) continue;
-        if (replace.has(chunkId(built.sessionId, reply.eventId, 0))) continue;
+      let distance = Infinity;
+      for (const reply of matches) {
+        if (reply === except || has.has(reply.key) || replace.has(chunkId(built.sessionId, reply.eventId, 0))) continue;
+        const delta = liveTs === undefined ? 0 : distanceFrom(reply, liveTs);
+        if (liveTs !== undefined && turnEnd === undefined && delta > MEDIA_MIRROR_WINDOW_MS) continue;
+        if (nearest && delta >= distance) continue;
         if (!delta) return reply;
         nearest = reply;
         distance = delta;
@@ -160,13 +159,24 @@ export async function historyPage(
       const chunks = chunksOf(card?.reply);
       records.push(card && chunks ? { card, chunks, ts: chunks.at(-1)!.ts } : undefined);
     }
-    for (let i = 0; i < records.length; i++) {
-      const record = records[i];
-      if (!record) continue;
+    const mirrorTexts = (reply: TranscriptReply) => new Set([textKey(reply.text), textKey(reply.text.replace(ATTACHMENT_FAILURE_LINE, ""))]);
+    const mediaMirrors = new Map<string, TranscriptReply[]>();
+    for (const reply of replies) {
+      if (!reply.deliveryMirror) continue;
+      for (const text of mirrorTexts(reply)) {
+        if (!text) continue;
+        if (!mediaMirrors.has(text)) mediaMirrors.set(text, []);
+        mediaMirrors.get(text)!.push(reply);
+      }
+    }
+    type MediaCandidate = { start: number; end: number; ts: number; text: string };
+    const candidatesByText = new Map<string, MediaCandidate[]>();
+    const candidatesByRecord = mediaMirrors.size ? records.map((record, start) => {
+      if (!record) return [];
       const parts: string[] = [];
-      const candidates: string[] = [];
+      const candidates: MediaCandidate[] = [];
       let caption = "";
-      for (let j = i; j < records.length; j++) {
+      for (let j = start; j < records.length; j++) {
         const next = records[j];
         if (!next) break;
         const { card } = next;
@@ -174,30 +184,58 @@ export async function historyPage(
         if (turnEnd === undefined && Math.abs(next.ts - record.ts) > MEDIA_MIRROR_WINDOW_MS) break;
         if (card.unnamedMedia) {
           const beforeName = card.mirrorText.slice(0, -"media".length).trimEnd();
-          if (j === i) caption = beforeName;
+          if (j === start) caption = beforeName;
           else if (beforeName) break;
         } else parts.push(card.mirrorText);
         const names = parts.join(", ") || "media";
-        candidates.push(caption ? `${caption}\n${names}` : names);
+        const text = textKey(caption ? `${caption}\n${names}` : names);
+        if (!mediaMirrors.has(text)) continue;
+        const candidate = { start, end: j + 1, ts: next.ts, text };
+        candidates.push(candidate);
+        if (!candidatesByText.has(text)) candidatesByText.set(text, []);
+        candidatesByText.get(text)!.push(candidate);
       }
-      let mirrored: TranscriptReply | undefined;
-      let end = i;
-      while (candidates.length) {
-        end = i + candidates.length;
-        mirrored = findMirror(candidates.at(-1)!, records[end - 1]!.ts);
-        if (mirrored && (end === i + 1 || !records.slice(i, end).some((part) =>
-          part!.card.unnamedMedia && findMirror(part!.card.mirrorText!, part!.ts, mirrored)))) break;
-        mirrored = undefined;
-        candidates.pop();
+      return candidates.reverse();
+    }) : [];
+    const claimed = new Set<number>();
+    const canRestore = ({ start, end }: MediaCandidate, mirror: TranscriptReply) => {
+      for (let i = start; i < end; i++) {
+        if (claimed.has(i)) return false;
+        const { card, ts } = records[i]!;
+        if (end > start + 1 && card.unnamedMedia && findMirror(mediaMirrors.get(textKey(card.mirrorText!)) ?? [], ts, mirror)) return false;
       }
-      if (mirrored) {
-        const { seq } = mirrored;
-        const restored = records.slice(i, end).flatMap((part) => restoreItems(part!.card, part!.chunks, seq));
-        replaceMirror(mirrored, restored);
-        i = end - 1;
-      } else if (turnEnd !== undefined) {
+      return true;
+    };
+    for (let matched = true; matched;) {
+      matched = false;
+      for (const candidates of candidatesByRecord) {
+        for (const candidate of candidates) {
+          const { start, end, ts, text } = candidate;
+          if (claimed.has(start)) break;
+          const mirror = findMirror(mediaMirrors.get(text)!, ts);
+          if (!mirror || !canRestore(candidate, mirror)) continue;
+          const distance = distanceFrom(mirror, ts);
+          const closer = [...mirrorTexts(mirror)].some((key) => candidatesByText.get(key)?.some((other) => {
+            if (other.start === start) return false;
+            const delta = distanceFrom(mirror, other.ts);
+            return (delta < distance || (delta === distance && other.start < start)) && canRestore(other, mirror);
+          }));
+          if (closer) continue;
+          const restored = records.slice(start, end).flatMap((part) => restoreItems(part!.card, part!.chunks, mirror.seq));
+          for (let i = start; i < end; i++) claimed.add(i);
+          replaceMirror(mirror, restored);
+          matched = true;
+          break;
+        }
+      }
+    }
+    if (turnEnd !== undefined) {
+      for (const [i, record] of records.entries()) {
+        if (!record || claimed.has(i)) continue;
         const { card, chunks } = record;
-        const matching = findMirror(typeof card.mirrorText === "string" ? card.mirrorText : chunks.map((chunk) => chunk.text).join(""));
+        const text = typeof card.mirrorText === "string" ? card.mirrorText : chunks.map((chunk) => chunk.text).join("");
+        const matching = card.presentation || typeof card.mirrorText !== "string"
+          ? findMirror(replies.filter((reply) => sameText(reply.text, text))) : undefined;
         const restored = restoreItems(card, chunks, matching?.seq ?? turnEnd);
         if (matching) replaceMirror(matching, restored);
         else extra.push(...restored);
@@ -416,11 +454,11 @@ function userFiles(message: Fields): Attachment[] {
 }
 
 const withoutMedia = (text: string): string => text.replace(MEDIA_LINE, "").replace(/\n{3,}/g, "\n\n").trim();
+const textKey = (text: string): string => withoutMedia(text).replace(/\s+/g, "");
 
 export function sameText(transcript: string, reply: string): boolean {
-  const flat = (text: string) => withoutMedia(text).replace(/\s+/g, "");
-  const said = flat(transcript);
-  return !!said && said === flat(reply);
+  const said = textKey(transcript);
+  return !!said && said === textKey(reply);
 }
 
 function chunksOf(reply: unknown): ReplyChunks | undefined {
@@ -542,7 +580,7 @@ function buildItems(cfg: OpenClawConfig, sessionId: string, events: unknown[]): 
       });
       const lastId = chunkId(sessionId, eventId, chunks.length - 1);
       cards.set(lastId, cardKey(sessionId, eventId));
-      const deliveryMirror = message.model === "delivery-mirror";
+      const deliveryMirror = message.model === "delivery-mirror" || message.model === "automation-result";
       if (turn || deliveryMirror) {
         const reply = { eventId, seq, ts, chunks: chunks.length, text, key: cardKey(sessionId, eventId), deliveryMirror };
         if (turn) replies.get(turnCards(sessionId, turn.user))?.push(reply);
