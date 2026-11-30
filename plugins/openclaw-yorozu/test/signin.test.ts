@@ -27,8 +27,9 @@ const note = [
   "Open this URL in your LOCAL browser and enter the code below.",
   `URL: <${url}>`, "Code: ABCD-12345", "Code expires in 15 minutes. Never share it.",
 ].join("\n");
-const signIn = { url, code: "ABCD-12345", expiresIn: 900 };
+const signIn = { url, code: "ABCD-12345", expiresIn: 300 };
 const heading = "Sign in with OpenAI. Return here after approving access. Send /login cancel to cancel.";
+const displayHeading = "Sign in with OpenAI. Return here after approving access. Tap Cancel or send /stop.";
 const presentation = { blocks: [
   { type: "text", text: heading },
   { type: "buttons", buttons: [{ label: "Sign in with OpenAI", action: { type: "url", url } }] },
@@ -77,7 +78,7 @@ test("device-code reply stays readable for legacy peers and strips only the dupl
   };
   await handleMessage(ctx, message());
   const [first, code] = replies();
-  assert.deepEqual(replies().map((e) => e.data.text), [headingReply.text, note]);
+  assert.deepEqual(replies().map((e) => e.data.text), [`${displayHeading}\n${url}`, note]);
   assert.equal(first.data.presentation, undefined);
   assert.deepEqual(forPeer(code, ["auth-login"]).data.signIn, signIn);
   assert.equal(forPeer(code, ["presentation"]).data.signIn, undefined);
@@ -86,6 +87,16 @@ test("device-code reply stays readable for legacy peers and strips only the dupl
   assert.deepEqual(host.notifications, []);
   const log = lines.join("\n");
   assert.ok(!log.includes(url) && !log.includes(signIn.code));
+});
+
+test("card countdown is capped at five minutes and preserves shorter lifetimes", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 100_000 });
+  const { ctx } = context();
+  for (const [text, expiresIn] of [[note, 300], [note.replace("15 minutes", "3 minutes"), 180]] as const) {
+    host.run = (deliver) => deliver({ text }, block);
+    await handleMessage(ctx, message());
+    assert.deepEqual(forPeer(replies().at(-1), ["auth-login"]).data.signIn, { ...signIn, expiresIn });
+  }
 });
 
 test("card countdown starts when the note reaches the plugin", async (t) => {
@@ -97,7 +108,7 @@ test("card countdown starts when the note reaches the plugin", async (t) => {
   };
   host.run = (deliver) => deliver({ text: note }, block);
   await handleMessage(ctx, message());
-  assert.deepEqual(forPeer(replies()[0], ["auth-login"]).data.signIn, { ...signIn, expiresIn: 898 });
+  assert.deepEqual(forPeer(replies()[0], ["auth-login"]).data.signIn, { ...signIn, expiresIn: 298 });
 });
 
 test("card parsing fails closed for out-of-turn, unexpected and expired notes", async () => {
@@ -158,9 +169,9 @@ test("one concurrent login dispatches and another device gets the remembered car
   const remembered = answers[0]!;
   assert.equal(replies().at(-1).data.text, note);
   assert.equal(remembered.data.text, "A sign-in is already running. Use its code, or tap Cancel.");
-  assert.deepEqual(forPeer(remembered, ["auth-login"]).data.signIn, { ...signIn, expiresIn: 870 });
+  assert.deepEqual(forPeer(remembered, ["auth-login"]).data.signIn, { ...signIn, expiresIn: 270 });
   assert.equal(forPeer(remembered, []).data.signIn, undefined);
-  t.mock.timers.tick(870_000);
+  t.mock.timers.tick(270_000);
   await handleMessage(ctx, message("/login codex", m.convId));
   assert.equal(replies().at(-1).data.signIn, undefined);
   assert.match(replies().at(-1).data.text, /Send \/stop to cancel it/);
@@ -270,6 +281,29 @@ test("the ledger waits for durable settlement and refuses dispatch when it canno
   assert.equal(await claimed, "fresh");
   host.register = () => { throw new Error("synthetic write failure"); };
   assert.equal(await ledger.claim(message(), "device-a"), "unavailable");
+});
+
+test("OpenClaw's login heading points to Cancel and /stop live and in history", async () => {
+  const { ctx } = context();
+  const login = message();
+  const { convId } = login;
+  host.run = (deliver) => deliver({ text: heading }, block);
+  await handleMessage(ctx, login);
+  const wire = JSON.stringify(replies());
+  assert.ok(!wire.includes("Send /login cancel"));
+  assert.match(wire, /Tap Cancel or send \/stop/);
+  assert.equal(replies()[0].data.text, displayHeading);
+
+  const sessionId = "sign-in-heading-fixture";
+  host.sessions.set(`agent:main:yorozu:direct:owner:thread:${convId}`, { sessionId });
+  host.transcripts.set(sessionId, [
+    { type: "message", message: { role: "user", content: "/login codex" } },
+    { type: "message", message: { role: "assistant", content: heading } },
+    { type: "message", message: { role: "assistant", content: displayHeading } },
+  ]);
+  const history = await historyPage(ctx.cfg, ctx.agent, { convId });
+  assert.deepEqual(history.items.filter((item) => item.kind === "agent").map((item) => item.text), [displayHeading, displayHeading]);
+  assert.ok(!JSON.stringify(history).includes("Send /login cancel"));
 });
 
 test("OpenClaw's login completion does not expose the new profile id", async () => {

@@ -138,7 +138,9 @@ struct SignInProviderRow: View {
                 Text(text).frame(maxWidth: .infinity, alignment: .leading)
             case .hint(let hint):
                 copyLine(hint)
-                Text(SignInHealth.hintAdvice).frame(maxWidth: .infinity, alignment: .leading)
+                if let advice = SignInHealth.hintAdvice(for: hint) {
+                    Text(advice).frame(maxWidth: .infinity, alignment: .leading)
+                }
             case .command(let command):
                 copyLine(command)
             }

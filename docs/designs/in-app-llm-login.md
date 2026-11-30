@@ -53,7 +53,7 @@ For Claude: status and the host command; no in-app sign-in. Phase 1 covers ChatG
 6. As the owner, I want one tap to copy the code and open OpenAI's page, with the code shown large and a countdown, so that I only paste the code and never retype it.
 7. As the owner, I want to approve the sign-in myself on OpenAI's page, so that no app ever acts on my OpenAI account for me.
 8. As the owner, I want Cancel on the card to stop the sign-in, so that the host is not left waiting for 15 minutes.
-9. As the owner, I want the card to turn grey with "Code expired. Try again." when the 15 minutes pass, so that I do not paste a dead code.
+9. As the owner, I want the card to turn grey with "Code expired. Try again." when its countdown ends (capped at five minutes, ahead of OpenClaw's stuck-session abort), so that I do not paste a dead code.
 10. As the owner, I want the banner to clear on every device once no stuck or failed sign-in is left, and otherwise to name the one host step left, so that I know whether it worked.
 11. As the owner with a broken Claude sign-in, I want status plus the host command to run, and no in-app Claude login, so that phase 1 stays within what I decided.
 12. As the owner whose host does not list the owner sender in `commands.ownerAllowFrom`, I want today's banner with no Sign in button, and OpenClaw's own refusal text if I type `/login`, so that the app offers no button that cannot work.
@@ -106,7 +106,7 @@ From OpenClaw source, what a completed login writes:
 
 ### The plugin owns "a sign-in is running"
 
-Claim, single-flight per conversation: on a sign-in turn, before any await, the plugin checks and sets an in-memory claim for `convId`. A turn that finds a claim, or a stored record, is answered as below. A turn that wins writes a record to its keyed state store (namespace `sign-in`, key `convId`, 15-minute expiry, only start time and expiry, never URL or code) and only then dispatches. Once the note is parsed, the plugin keeps `signIn` (url, code, receive time and the stated minutes) in memory beside the record. The plugin drops claim and record when the turn ends (its dispatch promise settles, however it ends) and always when it sees `/stop` in that conversation. The record survives a channel restart, so a new generation keeps coalescing.
+Claim, single-flight per conversation: on a sign-in turn, before any await, the plugin checks and sets an in-memory claim for `convId`. A turn that finds a claim, or a stored record, is answered as below. A turn that wins writes a record to its keyed state store (namespace `sign-in`, key `convId`, 15-minute expiry, only start time and expiry, never URL or code) and only then dispatches. Once the note is parsed, the plugin keeps the verification URL, code and capped card expiry in memory beside the record. The plugin drops claim and record when the turn ends (its dispatch promise settles, however it ends) and always when it sees `/stop` in that conversation. The record survives a channel restart, so a new generation keeps coalescing.
 
 Busy conversation: if the plugin already has a running turn in the Host sign-in conversation (`runningTurns`), it does not dispatch `/login`, because OpenClaw would defer it (`deferredToActiveRun`) and the dispatch promise would settle before the login runs. It answers "Another reply is running here. Send /stop or wait, then tap Sign in again."
 
@@ -152,7 +152,7 @@ For every id, `hostStep` is `"old-profile-first"` in the host-step case and abse
 - The id is the one auth-health v1 resolves from the chain's model ref ([auth-health.md](auth-health.md#which-providers-count)). A ref whose provider resolves to `openai` (e.g. `openai/gpt-6.1-sol`) gets the `openai` row; a ref that resolves to another id, such as an unaliased `openai-pool`, gets the "any other id" row. A test pins both.
 - **Change detection and dismiss.** For `auth-login` sessions the plugin's "did the set change" comparison covers the full projected entry (`id`, `status`, `label`, `login`, `hostHint`, `hostStep`), so entering or leaving the host-step case is sent. Sessions without `auth-login` keep today's `id` + `status` comparison and cadence. The app keys its dismiss on the same full entries, so a new state, such as entering the host-step case, shows the banner again within the 24 hours.
 - `claude-cli` runs the Claude CLI with the CLI's own sign-in, so the CLI's login is its fix. `anthropic` is OpenClaw's own Anthropic profile.
-- The app never suggests or accepts a setup-token, a long-lived credential the owner would paste through the app. Where a host login offers a choice, the hint's copy says to choose an API key.
+- The app never suggests or accepts a setup-token, a long-lived credential the owner would paste through the app. Only `openclaw models auth login --provider anthropic` advises choosing an API key. `claude auth login` is the Claude CLI sign-in for Max-plan users and carries no advice to switch to API billing.
 - A session without `auth-login` gets exactly today's bytes: `{ providers: [{ id, status: "expired" }] }`, sorted, capped at 8. A golden test pins those bytes.
 - `status` stays `"expired"` for every detection reason below, because older clients drop any other value. The reason is not on the wire.
 - Clients ignore unknown fields and an unknown `login.kind` or `hostStep`, and show today's banner for such an entry.
@@ -165,7 +165,7 @@ During a sign-in turn, for peers that list `auth-login`, the plugin parses the d
 signIn: { url: string, code: string, expiresIn: number }
 ```
 
-- `url` must be `https` with host exactly `auth.openai.com`. `code` must match `^[A-Z0-9][A-Z0-9-]{3,15}$`. `expiresIn` is whole seconds left, at least 0: the stated minutes less the time since the plugin received the note. The app saves its own receipt time with the item and counts down from it, so host and device clocks are never compared. If any part fails, the plugin sends no `signIn`.
+- `url` must be `https` with host exactly `auth.openai.com`. `code` must match `^[A-Z0-9][A-Z0-9-]{3,15}$`. `expiresIn` is the whole seconds left until the card expires, using the shorter of the stated lifetime and five minutes from when the plugin received the note. OpenClaw 2026.11.10's watchdog can abort a pending turn after 3 × 120 s at default settings, while a 15-minute code is still valid. The app saves its own receipt time with the item and counts down from it, so host and device clocks are never compared. If validation fails or no whole seconds remain, the plugin sends no `signIn`.
 - The stated minutes are rounded, so the card can outlive OpenAI's expiry by up to a minute; the page then rejects the code.
 - The reply `text` is unchanged, so older peers still read it.
 - The parse runs only inside a sign-in turn, and only on the note titled "OpenAI Codex device code". It is pinned to 2026.11.10's wording by a fixture test, and it fails closed.
@@ -173,7 +173,7 @@ signIn: { url: string, code: string, expiresIn: number }
 
 ### One heading, not two
 
-Only inside a sign-in turn, for every peer: the first heading goes out as text with the URL, without its presentation. The second heading message (a presentation holding only that heading plus blocks Yorozu drops) is not sent. The app shows the card in place of the note's text bubble. Outside a sign-in turn nothing changes; a golden test pins non-sign-in `presentation` bytes.
+During a sign-in turn, every peer receives the first heading as text with the URL. The plugin drops the presentation and skips the duplicate heading. The displayed heading says "Tap Cancel or send /stop." both live and in history. The app shows the card in place of the note's text bubble. Outside a sign-in turn nothing changes; a golden test pins non-sign-in `presentation` bytes.
 
 ### Banner detection (change to auth-health v1)
 
@@ -240,7 +240,7 @@ OpenAI's device flow offers no link with the code in it (spike): the `deviceauth
 
 On the wire: provider ids, the fixed labels, commands, hints and `hostStep`, and during a sign-in the sign-in code and verification URL. Never: access or refresh tokens, profile ids, emails, account labels or API keys ([ADR 0021](../adr/0021-privacy-in-logs-diagnostics-and-previews.md)). A plugin test seeds a store with known secret values, profile ids and an email, and asserts that no payload byte contains them.
 
-The code is held in: the live delivery; the plugin's memory for up to 15 minutes (the `sign-in` record holds no code); each receiving device's message store; and, after Copy, the system clipboard, which Universal Clipboard can carry to the owner's other Apple devices. It is not in history: that rests on OpenClaw's transcript redaction, which verify-yorozu checks. It is not in any push: for a sign-in turn, `conversation.ts` skips its `notifyReply` call, so the relay gets no `notify` or sealed preview; the "already running" answer sends none either (tested).
+The code is held in: the live delivery; the plugin's memory for up to five minutes (the `sign-in` record holds no code and lasts 15 minutes); each receiving device's message store; and, after Copy, the system clipboard, which Universal Clipboard can carry to the owner's other Apple devices. It is not in history: that rests on OpenClaw's transcript redaction, which verify-yorozu checks. It is not in any push: for a sign-in turn, `conversation.ts` skips its `notifyReply` call, so the relay gets no `notify` or sealed preview; the "already running" answer sends none either (tested).
 
 ## Testing decisions
 

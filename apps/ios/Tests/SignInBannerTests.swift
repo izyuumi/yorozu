@@ -215,6 +215,11 @@ import YorozuWire
         #expect(older.signInBanner.map(older.signInAction) == [.command("openclaw models auth login --provider openai")])
     }
 
+    @Test func onlyTheAnthropicHostHintAdvisesChoosingAnAPIKey() {
+        #expect(SignInHealth.hintAdvice(for: "openclaw models auth login --provider anthropic")?.contains("choose an API key") == true)
+        #expect(SignInHealth.hintAdvice(for: "claude auth login") == nil)
+    }
+
     @Test func anUnknownLoginKindShowsTodaysBanner() async throws {
         let (model, transport) = try await login()
         let event = try JSONDecoder().decode(WireEvent.self, from: Data("""

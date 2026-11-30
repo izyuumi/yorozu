@@ -26,7 +26,7 @@ import { isTemporary, park } from "./retry.js";
 import { currentLedger } from "./runs.js";
 import { yorozuRuntime } from "./runtime.js";
 import { maybeTitle } from "./sessions.js";
-import { isSignInStop, loginHeading, redactLoginCompletion, SIGN_IN_BUSY, signIns, type SignInAnswer, type SignInClaim, type SignInRecord } from "./signin.js";
+import { isSignInStop, loginHeading, redactLoginCompletion, rewriteLoginHeading, SIGN_IN_BUSY, signIns, type SignInAnswer, type SignInClaim, type SignInRecord } from "./signin.js";
 import { PEER } from "./target.js";
 
 const CHANNEL_ID = "yorozu";
@@ -307,7 +307,7 @@ export async function handleMessage(
                 const heading = login ? loginHeading(payload, headingSent) : undefined;
                 if (heading && headingSent === heading) return;
                 if (heading) headingSent = heading;
-                const replyText = heading ?? (login && payload.text ? redactLoginCompletion(payload.text) : payload.text);
+                const replyText = heading ?? (login && payload.text ? rewriteLoginHeading(redactLoginCompletion(payload.text)) : payload.text);
                 const codeForReply = signInClaim && replyText ? signInState?.remember(convId, signInClaim, replyText) : undefined;
                 const card = payloadCard({ text: replyText, presentation: heading || codeForReply ? undefined : payload.presentation }, ctx.presentationSdk, log);
                 if (!card.text.trim() && !urls.length && !card.presentation) return;

@@ -37,7 +37,7 @@ function verificationUrl(value: string): boolean {
 }
 
 export function loginHeading({ text, presentation }: HeadingPayload, sent?: string): string | undefined {
-  if (text?.startsWith(HEADING + "\n") && verificationUrl(text.slice(HEADING.length + 1))) return text;
+  if (text?.startsWith(HEADING + "\n") && verificationUrl(text.slice(HEADING.length + 1))) return rewriteLoginHeading(text);
   if (!sent) return undefined;
   if (text === HEADING) return sent;
   if (text || presentation?.title || !Array.isArray(presentation?.blocks)) return undefined;
@@ -50,8 +50,9 @@ export function loginHeading({ text, presentation }: HeadingPayload, sent?: stri
 function parseCard(text: string, now: number): TimedSignIn | undefined {
   const match = DEVICE_NOTE.exec(text);
   if (!match || !verificationUrl(match[1]!)) return undefined;
-  const expiresAt = now + Number(match[3]) * 60_000;
-  if (!Number.isSafeInteger(expiresAt)) return undefined;
+  const statedExpiry = now + Number(match[3]) * 60_000;
+  if (!Number.isSafeInteger(statedExpiry)) return undefined;
+  const expiresAt = Math.min(statedExpiry, now + 5 * 60_000);
   return { url: match[1]!, code: match[2]!, expiresAt };
 }
 
@@ -67,6 +68,9 @@ function alreadyRunning({ record, card }: SignInClaim, now: number): SignInAnswe
   const minutes = Math.max(0, Math.ceil((record.expiresAt - now) / 60_000));
   return { text: `A sign-in is already running. Send /stop to cancel it, or wait ${minutes} min.` };
 }
+
+export const rewriteLoginHeading = (text: string): string =>
+  text.replaceAll(HEADING, "Sign in with OpenAI. Return here after approving access. Tap Cancel or send /stop.");
 
 export const redactLoginCompletion = (text: string): string =>
   text.replace(PRIVATE_COMPLETION, "This chat kept its previous account. Send /models to review the available models.");
@@ -117,7 +121,7 @@ export function signIns(store: () => SignInStore, log?: { warn(line: string): vo
       if (!card) return undefined;
       clearTimeout(claim.timer);
       claim.card = card;
-      claim.timer = setTimeout(() => { delete claim.card; }, Math.min(SIGN_IN_MS, card.expiresAt - now)).unref();
+      claim.timer = setTimeout(() => { delete claim.card; }, card.expiresAt - now).unref();
       return () => active.get(convId) === claim && claim.card === card ? currentCard(card, Date.now()) : undefined;
     },
     async clear(convId: string, claim?: SignInClaim) {

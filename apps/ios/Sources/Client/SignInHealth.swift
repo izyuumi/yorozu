@@ -75,7 +75,10 @@ struct SignInHealth {
     }
 
     static var noProblems: String { String(localized: "No sign-in problems found.") }
-    static var hintAdvice: String { String(localized: "Run this on the host. If it asks how to sign in, choose an API key.") }
+    static func hintAdvice(for hint: String) -> String? {
+        guard hint == "openclaw models auth login --provider anthropic" else { return nil }
+        return String(localized: "Run this on the host. If it asks how to sign in, choose an API key.")
+    }
     static var copiedHint: String { String(localized: "Code copied, paste it") }
     static var conversationTitle: String { String(localized: "Host sign-in") }
 
