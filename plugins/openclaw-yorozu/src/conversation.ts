@@ -12,7 +12,7 @@ import { createTypingCallbacks } from "openclaw/plugin-sdk/channel-outbound";
 import { chunkMarkdownText, chunkMarkdownTextWithMode, resolveChunkMode, resolveTextChunkLimit } from "openclaw/plugin-sdk/reply-runtime";
 import { resolveAgentRoute, resolveThreadSessionKeys } from "openclaw/plugin-sdk/routing";
 import { stageOutbound, uploadedFiles, type MediaAccess } from "./attachments.js";
-import { CARD_GUIDANCE, cardFor, cardKey, DROPPED, errorTag, replyChunks, turnCardKey, withCard } from "./cards.js";
+import { CARD_GUIDANCE, cardFor, cardKey, DROPPED, errorTag, mediaCards, replyChunks, turnCardKey, withCard } from "./cards.js";
 import { isId, type Attachment, type Event, type Message, type ReplyTo, type ToolStatus } from "./envelope.js";
 import { DEFAULT_CHUNK_LIMIT, itemText, liveReplyIds, liveSessionId } from "./history.js";
 import type { Presentation, PresentationSdk } from "./presentation.js";
@@ -461,15 +461,18 @@ function extractFileNameFromMediaUrl(value: string): string | null {
   }
 }
 
-function mediaMirrorText(text: string | undefined, urls: string[]): string {
+function mediaMirror(text: string | undefined, urls: string[]) {
   const caption = text?.trim() ?? "";
-  if (!urls.length) return caption;
+  if (!urls.length) return { mirrorText: caption };
   const names = urls.map(extractFileNameFromMediaUrl).filter((name) => name && name.trim());
   const mediaText = names.join(", ") || "media";
-  return caption ? `${caption}\n${mediaText}` : mediaText;
+  return { mirrorText: caption ? `${caption}\n${mediaText}` : mediaText, ...(!names.length && { unnamedMedia: true as const }) };
 }
 
 export async function sendConversationMedia(params: {
+  cfg?: OpenClawConfig;
+  accountId?: string | null;
+  agent?: string;
   threadId?: string | number | null;
   text?: string;
   mediaUrl?: string;
@@ -479,8 +482,9 @@ export async function sendConversationMedia(params: {
   log?: ChannelGatewayContext["log"];
 }): Promise<string> {
   const convId = deliveryConv(params.threadId);
+  const turn = runningTurns.get(convId);
   const urls = mediaUrls(params.mediaUrl);
-  const mirrorText = mediaMirrorText(params.text, urls);
+  const mirror = mediaMirror(params.text, urls);
   const { attachments, failures } = await stageOutbound(urls, params.maxBytes, params.access);
   const text = [params.text ?? "", ...failures].filter((line) => line.trim()).join("\n\n");
   const messageId = randomUUID();
@@ -489,11 +493,18 @@ export async function sendConversationMedia(params: {
     data: { convId, messageId, text, ts: Date.now(), ...(attachments.length ? { attachments } : {}), ...quoted(messageId, params.replyTo) },
   };
   broadcast([reply]);
-  const turn = runningTurns.get(convId);
-  const sessionId = turn && (await liveSessionId(turn.agentId, turn.sessionKey));
-  if (turn && sessionId) {
-    void storeCard(convId, turnCardKey(sessionId, turn.messageId, messageId), {
-      reply: replyChunks([reply]), attachments, mirrorText,
+  let sessionId: string | undefined;
+  if (turn) {
+    sessionId = await liveSessionId(turn.agentId, turn.sessionKey);
+  } else if (urls.length) {
+    const route = resolveOwnerRoute(params.cfg ?? {}, params.agent ?? "main", params.accountId);
+    const { sessionKey } = resolveThreadSessionKeys({ baseSessionKey: route.sessionKey, threadId: convId });
+    sessionId = await liveSessionId(route.agentId, sessionKey);
+  }
+  if (sessionId) {
+    const key = turn ? turnCardKey(sessionId, turn.messageId, messageId) : mediaCards(sessionId) + messageId;
+    void storeCard(convId, key, {
+      reply: replyChunks([reply]), attachments, ...mirror,
     }).catch((error: unknown) => params.log?.warn(`yorozu: a media reply was not stored (${errorTag(error)}); history will not show it`));
   }
   return messageId;
@@ -502,6 +513,7 @@ export async function sendConversationMedia(params: {
 export async function sendConversationPayload(params: {
   cfg: OpenClawConfig;
   accountId?: string | null;
+  agent?: string;
   threadId?: string | number | null;
   text?: string;
   mediaUrls: string[];
@@ -519,7 +531,7 @@ export async function sendConversationPayload(params: {
     const text = params.text ?? "";
     const sent: string[] = [];
     for (const [k, mediaUrl] of params.mediaUrls.entries()) {
-      sent.push(await sendConversationMedia({ threadId, text: k === 0 ? text : "", mediaUrl, maxBytes: params.maxBytes, access: params.access, replyTo, log: params.log }));
+      sent.push(await sendConversationMedia({ ...params, text: k === 0 ? text : "", mediaUrl }));
     }
     if (!params.mediaUrls.length) {
       const limit = resolveTextChunkLimit(params.cfg, CHANNEL_ID, params.accountId, { fallbackLimit: DEFAULT_CHUNK_LIMIT });

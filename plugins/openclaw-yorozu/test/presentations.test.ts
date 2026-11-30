@@ -1151,6 +1151,88 @@ for (const { name, number, sends, separate } of [
   });
 }
 
+test("a cron image replaces its nearby delivery mirror without a running turn", async () => {
+  const { convId, sessionId, eventId: mirrorId } = conversation(682);
+  const transcript = host.transcripts.get(sessionId)!;
+  transcript.length = 0;
+  const file = { ...stagedImage, id: uuid(68203), name: "a.png" };
+  host.sent.length = 0;
+  host.stage = () => ({ attachments: [file], failures: [] });
+  try {
+    const liveId = await sendConversationMedia({ threadId: convId, mediaUrl: "/tmp/a.png", maxBytes: 1, access: {} });
+    const [live] = host.sent.filter((event: Event) => event.kind === "reply").map((event: Event) => event.data as Reply);
+    assert.equal(live?.messageId, liveId);
+    const ts = live!.ts;
+    transcript.push({
+      type: "message", seq: 1, id: mirrorId,
+      message: { role: "assistant", content: "a.png", model: "delivery-mirror", timestamp: ts + 10 },
+    });
+    await stored();
+    assert.deepEqual(agents(await page(convId)), [
+      { kind: "agent", id: liveId, seq: 1, ts, text: "", attachments: [file] },
+    ]);
+  } finally {
+    host.stage = undefined;
+  }
+});
+
+for (const { name, number, secondUrl, names, failure } of [
+  {
+    name: "a file and data URL payload restores both live images without a media placeholder",
+    number: 683,
+    secondUrl: "data:image/png;base64,AAAA",
+    names: "a.png",
+  },
+  {
+    name: "a two-image payload with a failed first image replaces its combined mirror",
+    number: 684,
+    secondUrl: "/tmp/b.png",
+    names: "a.png, b.png",
+    failure: "(Couldn't attach a.png: it could not be read.)",
+  },
+]) {
+  test(name, async () => {
+    const { convId, sessionId, eventId: mirrorId } = conversation(number);
+    const transcript = host.transcripts.get(sessionId)!;
+    transcript.pop();
+    const mediaUrls = ["/tmp/a.png", secondUrl];
+    const finalId = uuid(number * 100 + 2);
+    const files = ["a.png", "b.png"].map((name, i) => ({ ...stagedImage, id: uuid(number * 100 + 3 + i), name }));
+    host.sent.length = 0;
+    host.stage = ([url]: string[]) => url === mediaUrls[0] && failure
+      ? { attachments: [], failures: [failure] }
+      : { attachments: [files[mediaUrls.indexOf(url!)]!], failures: [] };
+    try {
+      host.run = async () => {
+        await sendConversationPayload({ threadId: convId, text, mediaUrls, cfg: {}, sdk, maxBytes: 1, access: {} });
+        transcript.push(
+          {
+            type: "message", seq: 1, id: mirrorId,
+            message: {
+              role: "assistant", model: "delivery-mirror",
+              content: [text, failure, names].filter(Boolean).join("\n"),
+            },
+          },
+          { type: "message", seq: 2, id: finalId, message: { role: "assistant", content: "Done." } },
+        );
+      };
+      await handleMessage({ cfg: {}, agent: "main", presentationSdk: sdk, log } as never, { convId, messageId: userId, text: "Send the images" });
+      await stored();
+      const live = host.sent.filter((event: Event) => event.kind === "reply").map((event: Event) => event.data as Reply);
+      const attachments = [failure ? undefined : [files[0]], [files[1]]];
+      assert.deepEqual(live.map((reply: Reply) => reply.attachments), attachments);
+      assert.deepEqual(live.map((reply: Reply) => reply.text), [failure ? `${text}\n\n${failure}` : text, ""]);
+      assert.equal(new Set(live.map((reply: Reply) => reply.messageId)).size, 2);
+      assert.deepEqual(agents(await page(convId)), [
+        ...asItems(live, 1).map((item, i) => ({ ...item, ...(attachments[i] && { attachments: attachments[i] }) })),
+        { kind: "agent", id: finalId, seq: 2, ts: 0, text: "Done." },
+      ]);
+    } finally {
+      host.stage = undefined;
+    }
+  });
+}
+
 test("a mirrored turn-keyed card retains its live reaction and replyTo at the mirror's position", async () => {
   const { convId, sessionId } = conversation(671);
   const transcript = host.transcripts.get(sessionId)!;
