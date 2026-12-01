@@ -33,7 +33,6 @@ const LIST_MAX = 2000;
 const CACHE_MAX = 8;
 const MEDIA_MIRROR_WINDOW_MS = 30_000;
 type TranscriptReply = { eventId: string; seq: number; ts: number; chunks: number; text: string; key: string; deliveryMirror: boolean };
-// A send through a message tool lands between its toolCall and its toolResult.
 const MESSAGE_TOOL = "message";
 const MESSAGE_CALL_WINDOW_MS = 10 * 60_000;
 const MESSAGE_RESULT_SLACK_MS = 1_000;
@@ -117,9 +116,6 @@ export async function historyPage(
   const listed = built.cards.size || built.turns.size || built.messageCalls.length ? ((await read(() => cardKeys(convId))) ?? []) : [];
   const has = new Set(listed);
   const replace = new Map<string, HistoryItem[]>();
-  // An unmirrored reply goes where its message-tool call answered: the toolResult's seq, which no item takes and which
-  // sorts after the turn's tools item, so catch-up from that item still returns it. A turn's record falls back to the turn's end;
-  // a record outside any turn needs a call whose run spans it.
   const anchorOf = (ts: number, turn?: string): number | undefined => {
     let found: MessageCall | undefined;
     for (const call of built.messageCalls) {

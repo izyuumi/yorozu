@@ -497,7 +497,6 @@ type Delivery = {
   log?: ChannelGatewayContext["log"];
 };
 
-// The card-store key for a reply sent outside the turn's own deliver: under the running turn, else under the session's media prefix.
 async function deliveryKey(
   params: Delivery,
   convId: string,
@@ -521,7 +520,6 @@ export async function sendConversationText(params: Delivery & { threadId?: strin
   const messageId = randomUUID();
   const reply: Event = { kind: "reply", data: { convId, messageId, text: params.text, ts: Date.now(), ...quoted(messageId, params.replyTo) } };
   broadcast([reply]);
-  // OpenClaw writes no delivery mirror for a message-tool send, so history has only this record; it must exist before the toolResult.
   try {
     const key = await deliveryKey(params, convId, messageId, runningTurns.get(convId), true);
     if (key) await storeCard(convId, key, { reply: replyChunks([reply]), mirrorText: params.text });
