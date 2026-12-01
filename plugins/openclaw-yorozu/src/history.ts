@@ -33,14 +33,18 @@ const LIST_MAX = 2000;
 const CACHE_MAX = 8;
 const MEDIA_MIRROR_WINDOW_MS = 30_000;
 type TranscriptReply = { eventId: string; seq: number; ts: number; chunks: number; text: string; key: string; deliveryMirror: boolean };
+const MESSAGE_TOOL = "message";
+const MESSAGE_CALL_WINDOW_MS = 10 * 60_000;
+const MESSAGE_RESULT_SLACK_MS = 1_000;
 type ReplyChunks = NonNullable<StoredCard["reply"]>;
+type MessageCall = { seq: number; ts: number; turn?: string; resultSeq?: number; resultTs?: number };
 type Built = {
   items: HistoryItem[];
   cards: Map<string, string>;
   turns: Map<number, string>;
-  turnOf: Map<number, string>;
   replies: Map<string, TranscriptReply[]>;
   deliveryMirrors: TranscriptReply[];
+  messageCalls: MessageCall[];
 };
 const cache = new Map<string, Built & { sessionId: string; rev: number }>();
 
@@ -94,16 +98,6 @@ export async function historyPage(
   const built = await itemsOf(cfg, agent, convId);
   if (!built) return empty;
   const { rev } = built;
-  const groups: HistoryItem[][] = [];
-  for (const raw of built.items) {
-    const said = raw.kind === "user" || raw.kind === "agent";
-    const replyTo = said ? replyOf(raw.id) : undefined;
-    const reactions = said ? reactionsOf(raw.id) : undefined;
-    const item = replyTo || reactions ? { ...raw, ...(replyTo && { replyTo }), ...(reactions && { reactions }) } : raw;
-    const last = groups.at(-1);
-    if (last && last[0]!.seq === item.seq) last.push(item);
-    else groups.push([item]);
-  }
   const picked: HistoryItem[][] = [];
   let bytes = 0;
   let more = false;
@@ -119,13 +113,25 @@ export async function historyPage(
       return undefined;
     }
   };
-  const listed = built.cards.size || built.turns.size ? ((await read(() => cardKeys(convId))) ?? []) : [];
+  const listed = built.cards.size || built.turns.size || built.messageCalls.length ? ((await read(() => cardKeys(convId))) ?? []) : [];
   const has = new Set(listed);
   const replace = new Map<string, HistoryItem[]>();
-  const turnCardsRead = new Map<string, Promise<HistoryItem[]>>();
-  const endOf = new Map([...built.turns].map(([seq, turn]) => [turn, seq]));
-  const restoreCards = async (prefix: string, replies: TranscriptReply[], turnEnd?: number) => {
-    const extra: HistoryItem[] = [];
+  const anchorOf = (ts: number, turn?: string): number | undefined => {
+    let found: MessageCall | undefined;
+    for (const call of built.messageCalls) {
+      if (call.ts > ts) continue;
+      if (turn !== undefined && call.turn !== turn) continue;
+      if (turn === undefined) {
+        const during = call.resultTs ? ts <= call.resultTs + MESSAGE_RESULT_SLACK_MS : ts - call.ts <= MESSAGE_CALL_WINDOW_MS;
+        if (!call.ts || !during) continue;
+      }
+      found = call;
+    }
+    return found && (found.resultSeq ?? found.seq);
+  };
+  type Restored = { seq: number; items: HistoryItem[] };
+  const restoreCards = async (prefix: string, replies: TranscriptReply[], turnEnd?: number): Promise<Restored[]> => {
+    const extra: Restored[] = [];
     const distanceFrom = (reply: TranscriptReply, ts: number) => reply.ts ? Math.abs(reply.ts - ts) : Infinity;
     const findMirror = (matches: TranscriptReply[], liveTs?: number, except?: TranscriptReply) => {
       let nearest: TranscriptReply | undefined;
@@ -230,39 +236,51 @@ export async function historyPage(
         }
       }
     }
-    if (turnEnd !== undefined) {
-      for (const [i, record] of records.entries()) {
-        if (!record || claimed.has(i)) continue;
-        const { card, chunks } = record;
-        const text = typeof card.mirrorText === "string" ? card.mirrorText : chunks.map((chunk) => chunk.text).join("");
-        const matching = card.presentation || typeof card.mirrorText !== "string"
-          ? findMirror(replies.filter((reply) => sameText(reply.text, text))) : undefined;
-        const restored = restoreItems(card, chunks, matching?.seq ?? turnEnd);
-        if (matching) replaceMirror(matching, restored);
-        else extra.push(...restored);
+    for (const [i, record] of records.entries()) {
+      if (!record || claimed.has(i)) continue;
+      const { card, chunks, ts } = record;
+      if (turnEnd === undefined) {
+        const seq = anchorOf(ts);
+        if (seq !== undefined) extra.push({ seq, items: restoreItems(card, chunks, seq) });
+        continue;
       }
+      const text = typeof card.mirrorText === "string" ? card.mirrorText : chunks.map((chunk) => chunk.text).join("");
+      const matching = card.presentation || typeof card.mirrorText !== "string"
+        ? findMirror(replies.filter((reply) => sameText(reply.text, text))) : undefined;
+      const seq = matching?.seq ?? anchorOf(ts, prefix) ?? turnEnd;
+      const restored = restoreItems(card, chunks, seq);
+      if (matching) replaceMirror(matching, restored);
+      else extra.push({ seq, items: restored });
     }
     return extra;
   };
+  const restored: Restored[] = [];
   const mediaPrefix = mediaCards(built.sessionId);
-  if (built.deliveryMirrors.length && listed.some((key) => key.startsWith(mediaPrefix))) {
-    await restoreCards(mediaPrefix, built.deliveryMirrors);
+  if ((built.deliveryMirrors.length || built.messageCalls.length) && listed.some((key) => key.startsWith(mediaPrefix))) {
+    restored.push(...await restoreCards(mediaPrefix, built.deliveryMirrors));
   }
-  const turnCardsOf = (turn: string) => {
-    let found = turnCardsRead.get(turn);
-    if (!found) {
-      found = restoreCards(turn, built.replies.get(turn) ?? [], endOf.get(turn)!);
-      turnCardsRead.set(turn, found);
-    }
-    return found;
-  };
+  for (const [turnEnd, turn] of built.turns) {
+    if (listed.some((key) => key.startsWith(turn))) restored.push(...await restoreCards(turn, built.replies.get(turn) ?? [], turnEnd));
+  }
+  const groups: HistoryItem[][] = [];
+  for (const raw of built.items) {
+    const said = raw.kind === "user" || raw.kind === "agent";
+    const replyTo = said ? replyOf(raw.id) : undefined;
+    const reactions = said ? reactionsOf(raw.id) : undefined;
+    const item = replyTo || reactions ? { ...raw, ...(replyTo && { replyTo }), ...(reactions && { reactions }) } : raw;
+    const last = groups.at(-1);
+    if (last && last[0]!.seq === item.seq) last.push(item);
+    else groups.push([item]);
+  }
+  for (const { seq, items } of restored.sort((a, b) => a.seq - b.seq)) {
+    const at = groups.findIndex((group) => group[0]!.seq >= seq);
+    if (at < 0) groups.push([...items]);
+    else if (groups[at]![0]!.seq === seq) groups[at]!.push(...items);
+    else groups.splice(at, 0, [...items]);
+  }
   const take = async (bare: HistoryItem[]) => {
     let group = bare;
     if (listed.length) {
-      const seq = bare[0]!.seq;
-      const turn = built.turnOf.get(seq);
-      const last = built.turns.get(seq);
-      const fromTurn = turn && endOf.has(turn) && listed.some((key) => key.startsWith(turn)) ? await turnCardsOf(turn) : undefined;
       group = (await Promise.all(bare.map(async (item) => {
         const key = built.cards.get(item.id);
         const replacement = replace.get(item.id);
@@ -270,7 +288,6 @@ export async function historyPage(
         const presentation = key && has.has(key) ? (await read(() => storedCard(key)))?.presentation : undefined;
         return [presentation && item.kind === "agent" ? { ...item, presentation } : item];
       }))).flat();
-      if (fromTurn && last === turn) group = [...group, ...fromTurn];
     }
     const size = group.reduce((n, item) => n + Buffer.byteLength(JSON.stringify(item)), 0);
     const count = picked.reduce((n, g) => n + g.length, 0);
@@ -510,14 +527,14 @@ function buildItems(cfg: OpenClawConfig, sessionId: string, events: unknown[]): 
   let lastUser: string | undefined;
   const pending = new Map<string, { status: ToolStatus }>();
   const turnEnds = new Map<string, number>();
-  const turnOf = new Map<number, string>();
   const replies = new Map<string, TranscriptReply[]>();
   const deliveryMirrors: TranscriptReply[] = [];
+  const messageCalls: MessageCall[] = [];
+  const openMessageCalls = new Map<string, MessageCall>();
   let turn: { user: string; from: number } | undefined;
   const endTurn = () => {
     if (!turn || items.length <= turn.from) return;
     turnEnds.set(turn.user, items.at(-1)!.seq);
-    for (const item of items.slice(turn.from)) turnOf.set(item.seq, turnCards(sessionId, turn.user));
   };
   const closeRun = () => {
     for (const call of pending.values()) if (call.status === "running") call.status = "failed";
@@ -568,6 +585,11 @@ function buildItems(cfg: OpenClawConfig, sessionId: string, events: unknown[]): 
         const call: HistoryTool = { callId: part.id.slice(0, 128), name: part.name.slice(0, 128), status: "running" };
         tools.tools.push(call);
         pending.set(part.id, call);
+        if (part.name === MESSAGE_TOOL) {
+          const sent: MessageCall = { seq, ts, ...(turn && { turn: turnCards(sessionId, turn.user) }) };
+          messageCalls.push(sent);
+          openMessageCalls.set(part.id, sent);
+        }
       }
       const text = rewriteLoginHeading(redactLoginCompletion(withoutMedia(textOf(message.content).trim())));
       const files = attachmentsOf(chunkId(sessionId, eventId, 0));
@@ -590,9 +612,15 @@ function buildItems(cfg: OpenClawConfig, sessionId: string, events: unknown[]): 
     } else if (message.role === "toolResult" && typeof message.toolCallId === "string") {
       const call = pending.get(message.toolCallId);
       if (call) call.status = message.isError === true ? "failed" : "done";
+      const sent = openMessageCalls.get(message.toolCallId);
+      if (sent) {
+        openMessageCalls.delete(message.toolCallId);
+        sent.resultSeq = seq;
+        sent.resultTs = ts;
+      }
     }
   });
   endTurn();
   const turns = new Map([...turnEnds].map(([user, seq]) => [seq, turnCards(sessionId, user)]));
-  return { items, cards, turns, turnOf, replies, deliveryMirrors };
+  return { items, cards, turns, replies, deliveryMirrors, messageCalls };
 }
