@@ -20,6 +20,7 @@ Client and plugin exchange `peer_info` with a list of capabilities. A feature is
   - The user's reaction reaches the agent as a system line at the start of its next turn. It never wakes the agent.
 - `resume`: the plugin reports the chunks it already holds as sorted half-open index ranges (see [0011](0011-sync-uploads-and-share-extension.md)).
 - `auth-health` ([design](../designs/auth-health.md)): host sign-in health for the sign-in banner. Both sides list it; the plugin lists it only when its sign-in detection is available. `auth_health` is plugin → client only, sent only to a client listing `auth-health`: right after its `peer_info` and again when the set of expired providers changes.
+- `auth-login` ([design](../designs/in-app-llm-login.md), [0037](0037-yorozu-chats-as-openclaw-owner.md)): in-app model sign-in. The iPhone, iPad and Mac client lists it; the plugin lists it only when it lists `auth-health` and `commands.ownerAllowFrom` names the owner sender at channel start. Only to a client listing it, `auth_health` entries carry `label`, `login`, `hostHint` and `hostStep`, change detection covers the full entries, and a sign-in turn's `reply` carries `signIn`. Every other client gets the bytes it got before.
 - When a capability is missing, the plugin downgrades events. JSON drops the keys `downgrade` sets to `undefined`, which is how the client reads them.
 
 ## Consequences

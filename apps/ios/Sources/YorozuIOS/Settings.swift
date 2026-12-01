@@ -284,6 +284,16 @@ struct SettingsView: View {
         } header: {
             Text("Host")
         }
+        if let providers = model.signInSettings {
+            Section {
+                if providers.isEmpty {
+                    Text(SignInHealth.noProblems).foregroundStyle(.secondary)
+                }
+                ForEach(providers, id: \.id) { SignInProviderRow(model: model, provider: $0, named: true) }
+            } header: {
+                Text("Model sign-in")
+            }
+        }
         localNetwork
     }
 
@@ -450,6 +460,9 @@ struct SettingsSheet: View {
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) { Button(String(localized: "Done")) { dismiss() } }
                 }
+        }
+        .onChange(of: model.requestedConversation) { _, convId in
+            if convId != nil, convId == model.hostSignInId { dismiss() }
         }
     }
 }

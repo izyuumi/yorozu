@@ -17,7 +17,7 @@ import {
   type Message,
   type PeerInfo,
 } from "./envelope.js";
-import { AUTH_HEALTH, type AuthHealth } from "./authhealth.js";
+import { AUTH_HEALTH, AUTH_LOGIN, authHealthForPeer, type AuthHealth } from "./authhealth.js";
 import type { Claim } from "./ledger.js";
 import { acceptHandshake, b64u, HANDSHAKE_MAX_AGE_MS, type AcceptedHandshake, type Frame, type Keypair, type Session } from "./wire.js";
 
@@ -31,7 +31,7 @@ export type Path = "relay" | "direct";
 export type Link = { path: Path; send: (payloads: string[]) => void; close?: (code: number, reason: string) => void };
 export type DeviceSession = { browser?: true } & (
   | { phase: "awaitingPeer"; session: Session; link: Link }
-  | { phase: "live"; session: Session; link: Link; peer: PeerInfo; foreground?: string; active?: boolean });
+  | { phase: "live"; session: Session; link: Link; peer: PeerInfo; foreground?: string; active?: boolean; authHealthKey?: string });
 export type Opened = { deviceKey: string; entry: DeviceSession; plain: Buffer };
 export type Request = {
   deviceKey: string;
@@ -58,7 +58,7 @@ export type HubOptions = {
   claim?: (message: Message, deviceKey: string) => Claim | Promise<Claim>;
   report?: (deviceKey: string) => Promise<Event[]>;
   reported?: (messageIds: string[]) => void;
-  onMessage: (message: Message) => void;
+  onMessage: (message: Message, reply: Request["reply"]) => void;
   dispatch: (request: Request) => Promise<boolean>;
   log?: Log;
 };
@@ -70,6 +70,12 @@ const withoutReason = (event: Event): Event => {
 };
 
 export function downgrade(event: Event, peer: PeerInfo): Event {
+  const authLogin = peer.capabilities.includes(AUTH_LOGIN);
+  if (event.kind === "auth_health") return { kind: "auth_health", data: authHealthForPeer(event.data, authLogin) };
+  if (!authLogin && event.kind === "reply" && event.data.signIn) {
+    const { signIn: _, ...data } = event.data;
+    event = { kind: "reply", data };
+  }
   if (!peer.capabilities.includes(FAILURE_REASONS)) event = withoutReason(event);
   if (!peer.capabilities.includes(REPLIES)) {
     if (event.kind === "reply" && event.data.replyTo) {
@@ -258,18 +264,25 @@ export class Hub {
       if (now?.phase !== "live") return false;
       const allowed = now.browser ? events.flatMap(browserOutput) : events.map((answer) => downgrade(answer, now.peer));
       if (allowed.length) now.link.send(allowed.map((answer) => seal(now.session, answer)));
+      for (const answer of allowed) {
+        if (answer.kind === "auth_health") now.authHealthKey = JSON.stringify(answer.data);
+      }
       return true;
     };
     const request: Request = { deviceKey, event, reply, refuse };
     if (entry.phase === "awaitingPeer") {
       if (event.kind !== "peer_info") return refuse({ code: "bad_request", message: "the session must start with peer_info" });
-      if (negotiate(this.opts.peerInfo(), event.data) === null) {
+      const hostPeer = this.opts.peerInfo();
+      if (negotiate(hostPeer, event.data) === null) {
         entry.link.send([seal(entry.session, { kind: "error", data: { code: "update_required", message: "no common protocol version" } })]);
         this.end(deviceKey);
         return log?.info("yorozu: session closed (update required)");
       }
       if (this.served.get(deviceKey) !== entry) return;
-      this.served.set(deviceKey, { phase: "live", session: entry.session, link: entry.link, peer: event.data, ...(entry.browser && { browser: true }) });
+      const peer = hostPeer.capabilities.includes(AUTH_LOGIN) ? event.data : {
+        ...event.data, capabilities: event.data.capabilities.filter((capability) => capability !== AUTH_LOGIN),
+      };
+      this.served.set(deviceKey, { phase: "live", session: entry.session, link: entry.link, peer, ...(entry.browser && { browser: true }) });
       const hints = entry.browser ? undefined : this.opts.directHints?.();
       if (hints && event.data.capabilities.includes(DIRECT)) reply([{ kind: "direct_hints", data: hints }]);
       const health = entry.browser ? undefined : this.opts.authHealth?.();
@@ -302,7 +315,8 @@ export class Hub {
       const claim = claimed instanceof Promise ? await claimed : claimed;
       this.broadcast([{ kind: "delivered", data: { convId, messageId } }]);
       if (claim) {
-        if (claim === "fresh") this.opts.onMessage(event.data);
+        if (claim === "unavailable") return refuse({ code: "run_failed", message: "Sign-in could not be recorded. Try again.", convId, messageId });
+        if (claim === "fresh") this.opts.onMessage(event.data, reply);
         return;
       }
       const now = Date.now();
@@ -312,7 +326,7 @@ export class Hub {
         this.taken.delete(id);
       }
       this.taken.set(messageId, now);
-      return this.opts.onMessage(event.data);
+      return this.opts.onMessage(event.data, reply);
     }
     if (event.kind === "foreground") {
       if (this.served.get(deviceKey) !== entry) return;
@@ -336,6 +350,11 @@ export class Hub {
         if (!takes(event, entry.peer, entry.browser)) continue;
         const payloads = out.get(entry.link) ?? [];
         const allowed = entry.browser ? browserOutput(event) : [downgrade(event, entry.peer)];
+        if (allowed[0]?.kind === "auth_health") {
+          const key = JSON.stringify(allowed[0].data);
+          if (key === entry.authHealthKey) continue;
+          entry.authHealthKey = key;
+        }
         if (!allowed.length) continue;
         payloads.push(...allowed.map((answer) => seal(entry.session, answer)));
         out.set(entry.link, payloads);

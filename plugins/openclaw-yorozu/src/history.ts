@@ -5,6 +5,7 @@ import { chunkMarkdownText, resolveTextChunkLimit } from "openclaw/plugin-sdk/re
 import { messageTime, revOf } from "./activity.js";
 import { attachmentAt, attachmentsOf } from "./attachments.js";
 import { cardKey, errorTag, mediaCards, turnCards, type StoredCard } from "./cards.js";
+import { redactLoginCompletion, rewriteLoginHeading } from "./signin.js";
 import {
   isId,
   type Attachment,
@@ -568,7 +569,7 @@ function buildItems(cfg: OpenClawConfig, sessionId: string, events: unknown[]): 
         tools.tools.push(call);
         pending.set(part.id, call);
       }
-      const text = withoutMedia(textOf(message.content).trim());
+      const text = rewriteLoginHeading(redactLoginCompletion(withoutMedia(textOf(message.content).trim())));
       const files = attachmentsOf(chunkId(sessionId, eventId, 0));
       if (!text && !files.length) return;
       const chunks = chunkMarkdownText(text, limit).filter((chunk) => chunk.trim());

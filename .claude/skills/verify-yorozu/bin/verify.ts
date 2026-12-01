@@ -21,7 +21,8 @@ const port = 19422;
 const bundle = "to.yumi.yorozu.ios";
 const simulatorType = "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max";
 const base = join(realpathSync(tmpdir()), profile);
-const features = new Set(["pair-a-device", "send-and-reply", "resend-after-reconnect", "offline-banner", "conversations"]);
+const features = new Set(["pair-a-device", "send-and-reply", "resend-after-reconnect", "offline-banner", "conversations", "sign-in"]);
+const signInModel = "openai/gpt-6.1-sol";
 
 type Run = { id: string; root: string; starter: ProcessRecord };
 type ProcessRecord = { pid: number; started: string };
@@ -34,6 +35,12 @@ type History = {
   messages: { role: string; content: unknown; __openclaw?: { transport?: { messageId?: string } } }[];
 };
 type Attachment = { exportedFileName: string; suggestedHumanReadableName: string };
+type VerificationConfig = {
+  gateway?: { bind?: string; port?: number };
+  channels?: { yorozu?: { relayUrl?: string; direct?: { enabled?: boolean } } };
+  commands?: { ownerAllowFrom?: string[] };
+  agents?: { defaults?: { model?: { primary?: string; fallbacks?: string[] } } };
+};
 
 let run = "";
 let current: Run;
@@ -260,12 +267,7 @@ async function waitForGateway() {
 
 async function startGateway() {
   requireThat(listeners(port).length === 0, "Port 19422 is already in use");
-  const config = json<{ gateway?: { bind?: string; port?: number }; channels?: {
-    yorozu?: { relayUrl?: string; direct?: { enabled?: boolean } };
-  } }>(configPath);
-  const channel = config.channels?.yorozu;
-  requireThat(channel?.relayUrl === relayURL() && channel.direct?.enabled === false
-    && config.gateway?.bind === "loopback" && config.gateway.port === port, "Gateway config is not isolated");
+  isolatedGatewayConfig();
   const relayOffset = readLog("relay.log").length;
   const result = start("gateway", "openclaw", ["--profile", profile, "gateway", "run", "--port", String(port)], clayEnv());
   save(file("registration.json"), {
@@ -297,6 +299,83 @@ function initialConfig(reply: Endpoint) {
     tools: { profile: "minimal" },
     update: { checkOnStart: false },
   };
+}
+
+function isolatedGatewayConfig() {
+  const config = json<VerificationConfig>(configPath);
+  const channel = config.channels?.yorozu;
+  requireThat(config.gateway?.bind === "loopback" && config.gateway.port === port
+    && channel?.relayUrl === relayURL() && channel.direct?.enabled === false, "Gateway config is not isolated");
+  return config;
+}
+
+function signInConfig() {
+  assertGateway();
+  requireThat(lstatSync(configPath).isFile() && !lstatSync(configPath + ".tmp", { throwIfNoEntry: false }),
+    "Verification config is not a regular file or has a pending write");
+  return isolatedGatewayConfig();
+}
+
+async function saveAndReload(config: VerificationConfig, field: RegExp) {
+  const offset = readLog("gateway.log").length;
+  save(configPath, config);
+  await until(() => readLog("gateway.log").subarray(offset).toString().split("\n").some((line) => {
+    const applied = /config hot reload applied \(([^)]+)\)/.exec(line);
+    return applied?.[1].split(", ").some((path) => field.test(path));
+  }), "Gateway did not confirm the sign-in config hot reload");
+}
+
+async function setSignInOwner(enabled: boolean) {
+  const config = signInConfig();
+  const previous = config.commands?.ownerAllowFrom ?? [];
+  const owners = previous.filter((entry) => entry.trim().replace(/^yorozu:/i, "") !== "owner");
+  if (!owners.some((entry) => entry.includes(":") && !/^yorozu:/i.test(entry.trim()))) {
+    owners.push("telegram:verify-fixture");
+  }
+  if (enabled) owners.push("yorozu:owner");
+  if (JSON.stringify(owners) === JSON.stringify(previous)) return;
+  config.commands = { ...config.commands, ownerAllowFrom: owners };
+  await saveAndReload(config, /^commands(?:\.ownerAllowFrom(?:\.|$)|$)/);
+}
+
+async function setSignInAuth(broken: boolean) {
+  const config = signInConfig();
+  const chain = config.agents?.defaults?.model;
+  requireThat(chain?.primary === model && Array.isArray(chain.fallbacks), "Verification model chain is not isolated");
+  for (const path of [
+    "state", "state/openclaw.sqlite", "agents", "agents/main", "agents/main/agent", "agents/main/agent/openclaw-agent.sqlite",
+  ]) {
+    requireThat(!lstatSync(join(state, path), { throwIfNoEntry: false })?.isSymbolicLink(),
+      "Verification auth store path contains a symbolic link");
+  }
+  const entry = realpathSync(exec("which", "openclaw"));
+  const sdk = createRequire(entry).resolve("openclaw/plugin-sdk/provider-auth");
+  const result = command(process.execPath, ["--input-type=module", "-e", `
+const { updateAuthProfileStoreWithLock } = await import(process.argv[1]);
+const profileId = "openai:yorozu-verify";
+const marker = (kind) => "openclaw-oauth-refresh-fence:v1:" + "0".repeat(32) + ":failed:" + kind + ":" + "0".repeat(64);
+const store = await updateAuthProfileStoreWithLock({
+  stateDir: process.env.OPENCLAW_STATE_DIR,
+  profileId,
+  sharedStoreWrite: true,
+  updater: ({ profiles }) => {
+    if (process.argv[2] === "broken-openai") {
+      profiles[profileId] = { type: "oauth", provider: "openai", access: marker("access"), refresh: marker("refresh"), expires: 1 };
+      return true;
+    }
+    if (!Object.hasOwn(profiles, profileId)) return false;
+    delete profiles[profileId];
+    return true;
+  },
+});
+if (!store) process.exitCode = 1;
+`, sdk, broken ? "broken-openai" : "clear"], { env: clayEnv(), cwd: run });
+  requireThat(result.status === 0, "OpenClaw SDK could not update the verification auth store");
+  const fallbacks = chain.fallbacks.filter((ref) => ref !== signInModel);
+  if (broken) fallbacks.push(signInModel);
+  if (JSON.stringify(fallbacks) === JSON.stringify(chain.fallbacks)) return;
+  chain.fallbacks = fallbacks;
+  await saveAndReload(config, /^agents\.defaults\.model\.fallbacks(?:\.|$)/);
 }
 
 function sim(...args: string[]) {
@@ -565,7 +644,7 @@ function testTargets(config: Record<string, unknown>): TestTarget[] {
     .filter((target): target is TestTarget => !!target && typeof target === "object");
 }
 
-function runUI(udid: string, steps: Step[], evidence: string, prefix: string, openURL?: string): Attachment[] {
+function runUI(udid: string, steps: Step[], evidence: string, prefix: string, openURL?: string) {
   const products = file("runner-build/Build/Products");
   const template = readdirSync(products).find((name) => name.endsWith(".xctestrun") && name !== "Drive.xctestrun");
   requireThat(template, "Missing XCUITest run configuration");
@@ -584,6 +663,7 @@ function runUI(udid: string, steps: Step[], evidence: string, prefix: string, op
   const result = join(temp, "Drive.xcresult");
   const exported = join(temp, "attachments");
   const screenshots: Attachment[] = [];
+  let clipboardCode: string | undefined;
   let testError: unknown;
   try {
     try {
@@ -606,6 +686,8 @@ function runUI(udid: string, steps: Step[], evidence: string, prefix: string, op
         if (label === "ui") {
           copyFileSync(source, join(evidence, prefix + "-ui.json"));
           copyFileSync(source, join(evidence, "ui.json"));
+        } else if (label === "clipboard-code" && steps.some(({ action }) => action === "clipboard-code")) {
+          clipboardCode = readFileSync(source, "utf8");
         } else if (["screen", "pairing-prompt", "delivered", "typing"].includes(label)) {
           const name = prefix + "-" + String(++index).padStart(2, "0") + "-" + label + ".png";
           copyFileSync(source, join(evidence, name));
@@ -615,7 +697,7 @@ function runUI(udid: string, steps: Step[], evidence: string, prefix: string, op
     }
     if (testError) throw testError;
     requireThat(screenshots.length > 0 && existsSync(join(evidence, prefix + "-ui.json")), "XCUITest did not export drive evidence");
-    return screenshots;
+    return { screenshots, clipboardCode };
   } finally {
     if (opener?.pid) {
       try { process.kill(opener.pid, "SIGTERM"); } catch {}
@@ -672,6 +754,10 @@ function pairCode() {
 }
 
 async function drive([action, ...args]: string[]) {
+  if (action === "owner" || action === "auth") {
+    requireThat((process.env.OPENCLAW_STATE_DIR ?? state) === state,
+      "Sign-in drive requires the isolated verification state directory");
+  }
   loadRun();
   requireThat(existsSync(file("ready.json")), "Run is not ready");
   let { udid } = bootedDevice();
@@ -682,6 +768,7 @@ async function drive([action, ...args]: string[]) {
     send: subaction === "--queued" ? "resend-after-reconnect" : "send-and-reply",
     relay: "offline-banner", background: "offline-banner", foreground: "offline-banner",
     "fast-flips": "offline-banner", gateway: "resend-after-reconnect",
+    owner: "sign-in", auth: "sign-in", "clipboard-matches": "sign-in",
   } as Record<string, string>)[action] ?? "conversations";
   requireThat(features.has(feature), "Unknown YOROZU_VERIFY_FEATURE");
   requireThat(/^[a-z-]+$/.test(name), "Unknown drive action");
@@ -778,6 +865,18 @@ async function drive([action, ...args]: string[]) {
         await stop("gateway");
         await startGateway();
         break;
+      case "owner":
+        requireThat(args.length === 1 && ["on", "off"].includes(subaction), "Usage: drive owner on|off");
+        await setSignInOwner(subaction === "on");
+        break;
+      case "auth":
+        requireThat(args.length === 1 && ["broken-openai", "clear"].includes(subaction), "Usage: drive auth broken-openai|clear");
+        await setSignInAuth(subaction === "broken-openai");
+        break;
+      case "clipboard-matches":
+        requireThat(args.length === 1 && subaction, "Usage: drive clipboard-matches <accessibility id>");
+        steps = [{ action: "clipboard-code", target: subaction }];
+        break;
       case "screenshot":
         requireThat(args.length === 1 && /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(subaction), "Usage: drive screenshot <name>");
         details.screenshot = file("evidence/" + subaction + ".png");
@@ -788,7 +887,18 @@ async function drive([action, ...args]: string[]) {
         throw new Error("Unknown drive action " + action);
     }
 
-    details.screenshots = runUI(udid, steps, evidence, prefix, typeof details.openURL === "string" ? details.openURL : undefined).map(({ exportedFileName }) => exportedFileName);
+    const ui = runUI(udid, steps, evidence, prefix, typeof details.openURL === "string" ? details.openURL : undefined);
+    details.screenshots = ui.screenshots.map(({ exportedFileName }) => exportedFileName);
+    if (action === "clipboard-matches") {
+      requireThat(ui.clipboardCode && /^[A-Z0-9][A-Z0-9-]{3,15}$/.test(ui.clipboardCode), "Expected a sign-in code on screen");
+      const paste = command("xcrun", ["simctl", "pbpaste", udid]);
+      requireThat(paste.status === 0, "Could not read the simulator clipboard");
+      const match = paste.stdout === ui.clipboardCode;
+      save(actionFile, { ok: match, ...details });
+      console.log(match ? "match" : "mismatch");
+      if (!match) process.exitCode = 1;
+      return;
+    }
     if (action === "pair") {
       let devices: { devices: unknown[] } = { devices: [] };
       await until(() => {
@@ -872,7 +982,7 @@ if (import.meta.main) {
         throw new Error("Use bin/up, bin/doctor, bin/drive or bin/down");
     }
   } catch (error) {
-    if (action === "drive") console.log(JSON.stringify({ ok: false, error: String(error) }));
+    if (action === "drive" && args[0] !== "clipboard-matches") console.log(JSON.stringify({ ok: false, error: String(error) }));
     else console.error(String(error));
     if (action === "up" && ownsProfile) console.error("Run bin/down to clean up any resources started by this run.");
     process.exitCode = 1;

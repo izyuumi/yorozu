@@ -40,15 +40,15 @@ enum StatusBanner: Equatable {
 }
 
 extension View {
-    func statusBanner(_ banner: StatusBanner?, signIn: [AuthHealth.Provider], dismissSignIn: @escaping @MainActor () -> Void) -> some View {
-        modifier(TopBanners(banner: banner, signIn: signIn, dismissSignIn: dismissSignIn))
+    func statusBanner(_ banner: StatusBanner?, model: AppModel) -> some View {
+        modifier(TopBanners(banner: banner, model: model))
     }
 }
 
 private struct TopBanners: ViewModifier {
     let banner: StatusBanner?
-    let signIn: [AuthHealth.Provider]
-    let dismissSignIn: @MainActor () -> Void
+    let model: AppModel
+    private var signIn: [AuthHealth.Provider] { model.signInBanner }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
@@ -82,7 +82,7 @@ private struct TopBanners: ViewModifier {
                 .transition(.fromTop(reduceMotion: reduceMotion))
             }
             if !signIn.isEmpty {
-                SignInBar(providers: signIn, dismiss: dismissSignIn)
+                SignInBar(model: model, providers: signIn)
                     .bannerChrome()
                     .transition(.fromTop(reduceMotion: reduceMotion))
             }
@@ -91,8 +91,8 @@ private struct TopBanners: ViewModifier {
 }
 
 private struct SignInBar: View {
+    let model: AppModel
     let providers: [AuthHealth.Provider]
-    let dismiss: @MainActor () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: LayoutMetrics.tight) {
@@ -104,24 +104,63 @@ private struct SignInBar: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityElement(children: .combine)
-                Button(String(localized: "Dismiss for 24 hours"), systemImage: "xmark", action: dismiss)
+                Button(String(localized: "Dismiss for 24 hours"), systemImage: "xmark", action: model.dismissSignIn)
                     .labelStyle(.iconOnly)
                     .buttonStyle(.borderless)
             }
-            ForEach(providers, id: \.id) { provider in
-                HStack(spacing: LayoutMetrics.inner) {
-                    Text(provider.command)
-                        .textStyle(.footnote, monospaced: true)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityLabel(provider.command)
-                    Button(String(localized: "Copy")) { UIPasteboard.general.string = provider.command }
-                        .buttonStyle(.borderless)
-                        .accessibilityLabel(String(localized: "Copy the sign-in command for \(provider.id)"))
-                }
+            ForEach(providers, id: \.id) { SignInProviderRow(model: model, provider: $0) }
+        }
+    }
+}
+
+struct SignInProviderRow: View {
+    let model: AppModel
+    let provider: AuthHealth.Provider
+    var named = false
+
+    var body: some View {
+        let action = model.signInAction(provider)
+        VStack(alignment: .leading, spacing: LayoutMetrics.hair) {
+            switch action {
+            case .signIn: EmptyView()
+            default: if named { name.textStyle(.body).foregroundStyle(.primary) }
             }
+            switch action {
+            case .signIn:
+                HStack(spacing: LayoutMetrics.inner) {
+                    name.frame(maxWidth: .infinity, alignment: .leading)
+                    Button(String(localized: "Sign in")) { model.startSignIn(provider) }
+                        .buttonStyle(.borderless)
+                        .disabled(!model.canStartSignIn)
+                        .accessibilityLabel(String(localized: "Sign in to \(SignInHealth.name(provider))"))
+                }
+            case .hostStep(let text):
+                Text(text).frame(maxWidth: .infinity, alignment: .leading)
+            case .hint(let hint):
+                copyLine(hint)
+                if let advice = SignInHealth.hintAdvice(for: hint) {
+                    Text(advice).frame(maxWidth: .infinity, alignment: .leading)
+                }
+            case .command(let command):
+                copyLine(command)
+            }
+        }
+    }
+
+    private var name: Text { Text(verbatim: SignInHealth.name(provider)) }
+
+    private func copyLine(_ command: String) -> some View {
+        HStack(spacing: LayoutMetrics.inner) {
+            Text(verbatim: command)
+                .textStyle(.footnote, monospaced: true)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityLabel(command)
+            Button(String(localized: "Copy")) { UIPasteboard.general.string = command }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(String(localized: "Copy the sign-in command for \(provider.id)"))
         }
     }
 }

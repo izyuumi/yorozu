@@ -1,6 +1,7 @@
 import { validReport, type ActivityReport } from "./liveactivity.js";
 import type { AuthHealth } from "./authhealth.js";
 import type { Presentation } from "./presentation.js";
+import type { SignIn } from "./signin.js";
 
 export const PROTOCOL_VERSION = 3;
 
@@ -45,7 +46,7 @@ export type Reaction = { convId: string; messageId: string; emoji: string; remov
 export type Reactions = { user?: string; agent?: string };
 export type MessageRef = { convId: string; messageId: string };
 export type Typing = { convId: string; active: boolean };
-export type Reply = { convId: string; messageId: string; text: string; ts: number; attachments?: Attachment[]; replyTo?: ReplyTo; presentation?: Presentation };
+export type Reply = { convId: string; messageId: string; text: string; ts: number; attachments?: Attachment[]; replyTo?: ReplyTo; presentation?: Presentation; signIn?: SignIn };
 export type ErrorInfo = { code: string; message: string; convId?: string; messageId?: string; attachmentId?: string; reason?: string; provider?: string };
 export type Upload = {
   attachmentId: string;
