@@ -18,6 +18,7 @@ struct ChatView: View {
     @State private var position = ScrollPosition(edge: .bottom)
     @State private var atBottom = true
     @State private var opening = false
+    @State private var restoringAnchor = false
     @State private var phase: ScrollPhase = .idle
     @State private var edge: ChatScrollEdge?
     @State private var settling: Task<Void, Never>?
@@ -42,7 +43,9 @@ struct ChatView: View {
                 ForEach(items) { item in
                     ItemRow(model: model, item: item, latest: item.id == latestReply, quote: quote(of: item, in: items),
                         onReply: model.repliesAvailable ? { replyingTo = $0 } : nil,
-                        onReact: model.reactionsAvailable ? { model.react($0, to: item, in: convId) } : nil, onQuote: show)
+                        onReact: model.reactionsAvailable ? { model.react($0, to: item, in: convId) } : nil, onQuote: show,
+                        onResend: resend(item), resendEnabled: item.failedMessageId.map { model.canResend(in: convId, originalMessageId: $0) } ?? false,
+                        convId: convId)
                         .background(.tint.opacity(highlighted == item.id ? 0.15 : 0),
                             in: RoundedRectangle(cornerRadius: LayoutMetrics.cardRadius, style: .continuous))
                         .modifier(MessageTimeBelow(item: item))
@@ -78,31 +81,49 @@ struct ChatView: View {
         }
         .onScrollPhaseChange { _, new in
             phase = new
-            if new == .interacting { opening = false }
+            if new == .interacting {
+                opening = false
+                restoringAnchor = false
+            }
             scheduleSettle()
         }
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .onChange(of: items.last?.id) { old, _ in
+            if old == nil, restoreReadingAnchor(in: items) { return }
+            guard !restoringAnchor else { return }
             if old == nil { opening = true }
-            if old == nil || atBottom || items.last?.kind == .user { scrollToEnd() }
+            if old == nil || atBottom { scrollToEnd() }
         }
         .task(id: model.state == .ready) { model.open(convId) }
         .task(id: highlighted) {
             guard highlighted != nil else { return }
-            try? await Task.sleep(for: .seconds(1.5))
+            guard (try? await Task.sleep(for: .seconds(1.5))) != nil else { return }
             withAnimation { highlighted = nil }
         }
-        .onChange(of: typing) { if atBottom { scrollToEnd() } }
+        .task(id: model.requestedMessage) {
+            guard let request = model.requestedMessage, request.convId == convId else { return }
+            model.requestedMessage = nil
+            if items.contains(where: { $0.id == request.messageId }) { show(request.messageId) }
+        }
+        .onChange(of: typing) { if atBottom && !restoringAnchor { scrollToEnd() } }
         .onAppear {
             model.markRead(convId, explicit: true)
             model.setOnScreen(convId, true)
             if focus != .unfocused { model.setVisible(convId) }
             if draft.isEmpty { draft = model.textDrafts.removeValue(forKey: convId) ?? "" }
+            if !items.isEmpty { _ = restoreReadingAnchor(in: items) }
         }
         .onDisappear {
             model.setOnScreen(convId, false)
             model.setVisible(nil, leaving: convId)
-            if !draft.isEmpty { model.textDrafts[convId] = draft }
+            if model.paired, !draft.isEmpty { model.textDrafts[convId] = draft }
+            if model.paired, !restoringAnchor {
+                let anchor = atBottom ? nil : position.viewID(type: String.self)
+                model.chatReadingAnchors[convId] = anchor.flatMap { candidate in
+                    items.contains { $0.id == candidate } ? candidate : nil
+                }
+            }
+            settling?.cancel()
         }
         .onChange(of: focus) { if focus != .unfocused { model.setVisible(convId) } }
         .onChange(of: model.conversations[convId]?.latestReply?.id) { readIfActive() }
@@ -144,7 +165,7 @@ struct ChatView: View {
         .navigationTitle(model.conversations[convId]?.displayTitle ?? String(localized: "New Conversation"))
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarStaysVisible()
-        .statusBanner(StatusBanner(model: model, convId: convId))
+        .statusBanner(StatusBanner(model: model, convId: convId), model: model)
         .navigationSubtitleIfAvailable(model.state == .ready || model.outage != nil ? "" : model.state.label)
     }
 }
@@ -191,6 +212,7 @@ extension ChatView {
             onRequestHandled: { model.composeRequest = nil },
             onFiles: attach, onImages: attachImages, onPasteData: attachPasteData) {
             model.send(Self.message(draft, automation: automation), attachments: files, in: convId, replyingTo: replyingTo)
+            scrollToEnd()
             draft = ""
             files = []
             automation = nil
@@ -240,6 +262,11 @@ extension ChatView {
         return Quote(id: to.messageId, text: ChatItem.firstLine(to.text ?? ""), loaded: false)
     }
 
+    private func resend(_ item: ChatItem) -> (() -> Void)? {
+        guard item.offersResend, let original = item.failedMessageId else { return nil }
+        return { model.resendUserMessage(in: convId, originalMessageId: original, collapsing: item.id) }
+    }
+
     private func show(_ id: String) {
         withAnimation { position.scrollTo(id: id, anchor: .center) }
         highlighted = id
@@ -248,11 +275,25 @@ extension ChatView {
     static let endId = "chat.end"
 
     private func scrollToEnd() {
+        restoringAnchor = false
+        model.chatReadingAnchors[convId] = nil
         position.scrollTo(id: Self.endId, anchor: .bottom)
+    }
+
+    private func restoreReadingAnchor(in items: [ChatItem]) -> Bool {
+        guard let anchor = model.chatReadingAnchors[convId], items.contains(where: { $0.id == anchor }) else { return false }
+        opening = false
+        restoringAnchor = true
+        position.scrollTo(id: anchor, anchor: .top)
+        return true
     }
 
     private func settle() {
         guard phase == .idle, let edge else { return }
+        if restoringAnchor {
+            restoringAnchor = false
+            return
+        }
         if edge.needsSettle(following: atBottom || opening) {
             scrollToEnd()
         } else if opening {
@@ -302,6 +343,9 @@ struct ItemRow: View {
     var onReply: ((ChatItem) -> Void)?
     var onReact: ((String) -> Void)?
     var onQuote: (String) -> Void = { _ in }
+    var onResend: (() -> Void)?
+    var resendEnabled = false
+    var convId = ""
     @State private var selecting = false
     @State private var choosingEmoji = false
     @State private var hovering = false
@@ -355,8 +399,8 @@ struct ItemRow: View {
                 DeliveryMark(delivery: delivery)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(Text(delivery.word))
-                if let rejected = item.rejected {
-                    Text(rejected)
+                ForEach([item.rejected, item.notice].compactMap(\.self), id: \.self) { line in
+                    Text(line)
                         .textStyle(.caption)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.trailing)
@@ -375,7 +419,9 @@ struct ItemRow: View {
         VStack(alignment: .leading, spacing: LayoutMetrics.tight) {
             quoteHeader
             let parts = Presentation.parts(text: item.text, card: item.presentation)
-            if parts.contains(.text) {
+            if item.signIn != nil {
+                SignInCard(model: model, item: item, convId: convId).contextMenu { reply; react; copy; selectText }
+            } else if parts.contains(.text) {
                 MarkdownBlocks(item.text)
                     .padding(LayoutMetrics.stack)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -400,13 +446,45 @@ struct ItemRow: View {
         .onAppear { if let card = item.presentation { Diagnostics.count(card, id: item.id) } }
     }
 
-    private var error: some View {
-        Label { Text(item.text) } icon: {
-            Image(systemName: "exclamationmark.triangle").foregroundStyle(YorozuPalette.warning)
+    @ViewBuilder private var error: some View {
+        if item.resent == true {
+            Label("Resent", systemImage: "arrow.clockwise")
+                .textStyle(.footnote)
+                .foregroundStyle(.secondary)
+        } else {
+            let note = item.failureNote
+            VStack(alignment: .leading, spacing: LayoutMetrics.tight) {
+                Label {
+                    if let note {
+                        Text((try? AttributedString(markdown: note.sentence)) ?? AttributedString(note.sentence))
+                    } else {
+                        Text(item.text)
+                    }
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle").foregroundStyle(YorozuPalette.warning)
+                }
+                if let command = note?.command {
+                    HStack(spacing: LayoutMetrics.inner) {
+                        Text(verbatim: command).monospaced().textSelection(.enabled)
+                        Button(String(localized: "Copy"), systemImage: "doc.on.doc") { UIPasteboard.general.string = command }
+                            .buttonStyle(.borderless)
+                    }
+                }
+                if note != nil, let raw = item.rawMessage {
+                    DisclosureGroup(String(localized: "Details")) {
+                        Text(verbatim: raw).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                if let onResend {
+                    Button(String(localized: "Resend"), systemImage: "arrow.clockwise", action: onResend)
+                        .buttonStyle(.borderless)
+                        .disabled(!resendEnabled)
+                }
+            }
+            .textStyle(.footnote)
+            .foregroundStyle(.secondary)
+            .textSelection(.enabled)
         }
-        .textStyle(.footnote)
-        .foregroundStyle(.secondary)
-        .textSelection(.enabled)
     }
 
     @ViewBuilder private var quoteHeader: some View {

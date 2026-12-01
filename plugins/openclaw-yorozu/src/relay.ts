@@ -7,11 +7,13 @@ import { computeBackoff, sleepWithAbort } from "openclaw/plugin-sdk/runtime-env"
 import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import { WebSocket, WebSocketServer } from "openclaw/plugin-sdk/websocket-runtime";
 import { receiveUpload, receiveUploadStatus, serveDownload } from "./attachments.js";
-import { getDevice, listDevices, putDevice, removeDevice } from "./devices.js";
+import { getDevice, listDevices, mutateDevices, putDevice, removeDevice } from "./devices.js";
 import { serveBonjour } from "./bonjour.js";
+import { authCapabilities, watchAuthHealth, type AuthHealth, type AuthSource } from "./authhealth.js";
 import { watchDirect } from "./hints.js";
 import { bindAddresses, serveDirect, type DirectListener } from "./direct.js";
 import {
+  BROWSER_INVITE,
   DIRECT,
   LIVE_ACTIVITY_PUSH,
   PUSH_PROXY,
@@ -20,17 +22,18 @@ import {
   type DeviceList,
   type DevicePatch,
   type Event,
-  type Message,
   type Reaction,
   type PeerInfo,
 } from "./envelope.js";
-import { CLOSE, Hub, type HubOptions, type Link, type Request } from "./hub.js";
+import { Hub, type HubOptions, type Link, type Request } from "./hub.js";
+import { inOrderAcks, keyedQueue } from "./keyed-queue.js";
 import type { HostKeys } from "./keys.js";
 import { ActivityStore } from "./activitystore.js";
 import { ActivityWatch } from "./activitywatch.js";
 import type { OwnerTurnChange } from "./liveactivity.js";
 import { LocalPairingFile, localPairingPath } from "./localpair.js";
 import { Announcer, mintCode, pairer, pairingQuery, PendingPairings } from "./pairing.js";
+import { RelaySession } from "./relay-session.js";
 import { firstLine, previewKey, previewPlaintext, pushTitle, sealPreview, threadRef } from "./push.js";
 import { listCursors, mergeCursor } from "./reads.js";
 import { b64u, decodeFrame, fingerprint, signFrame } from "./wire.js";
@@ -51,13 +54,18 @@ export type RelayHostOptions = {
   log?: ChannelGatewayContext["log"];
   onStatus: (status: Status) => void;
   claim?: HubOptions["claim"];
-  onMessage: (message: Message) => void;
+  report?: HubOptions["report"];
+  reported?: HubOptions["reported"];
+  onMessage: HubOptions["onMessage"];
   liveTurn?: (convId: string) => Readonly<{ steps: number; startedAt: number }> | undefined;
   onReaction: (reaction: Reaction) => void;
   onRequest?: (event: Event) => Promise<Event | undefined>;
   mediaMaxBytes: number;
   agent?: string;
   hostVersion?: string;
+  authHealth?: AuthSource;
+  ownerAllowFrom?: readonly (string | number)[];
+  signInSessionKey?: string;
   directPort?: number;
   directBonjour?: boolean;
 };
@@ -71,6 +79,9 @@ export type Pairing = {
   directOnly: boolean;
 };
 
+const browserEnabled = () => process.env.YOROZU_BROWSER_EPHEMERAL === "1";
+const BROWSER_PREVIEW_RELAY = "wss://yorozu-browser-test-relay.yumi-f4f.workers.dev/";
+const BROWSER_PREVIEW_ORIGIN = "https://yorozu-v4-staging.yumi-f4f.workers.dev";
 const PAIR_WEB_LINK = "https://yorozu.yumi.to/pair";
 const MINT_TIMEOUT_MS = 10_000;
 
@@ -85,6 +96,7 @@ let host: {
   broadcast: (events: Event[]) => number;
   notify: ((convId: string, messageId: string, text: string) => Promise<void>) | null;
   activityTurn: (convId: string, change: OwnerTurnChange) => void;
+  authHealth?: ReturnType<typeof watchAuthHealth>;
 } | null = null;
 
 export function broadcast(events: Event[]): number {
@@ -95,26 +107,36 @@ export function activityTurn(convId: string, change: OwnerTurnChange): void {
   host?.activityTurn(convId, change);
 }
 
+export function requestAuthHealthCheck(): void {
+  host?.authHealth?.check();
+}
+
+export function modelCallEnded(event: Parameters<ReturnType<typeof watchAuthHealth>["modelCallEnded"]>[0]): void {
+  host?.authHealth?.modelCallEnded(event);
+}
+
 export async function notifyReply(convId: string, messageId: string, text: string): Promise<void> {
   await host?.notify?.(convId, messageId, text);
 }
 
-export async function beginPairing(): Promise<Pairing> {
-  const { link, webLink, fingerprint, expiresAt, directOnly } = await mintPairing();
+export async function beginPairing(browser = false): Promise<Pairing> {
+  const { link, webLink, fingerprint, expiresAt, directOnly } = await mintPairing(false, browser);
   return { link, webLink, fingerprint, expiresAt, directOnly, devices: (await listDevices()).length };
 }
 
-async function mintPairing(directOnly = false): Promise<Omit<Pairing, "devices"> & { secret: string }> {
+async function mintPairing(directOnly = false, browser = false): Promise<Omit<Pairing, "devices"> & { secret: string }> {
   if (!host) throw new Error("the yorozu channel reaches neither its relay nor its direct listener; check `openclaw channels status`");
   const { relayUrl, keys } = host;
-  const hints = host.hints();
+  if (browser && (!browserEnabled() || !host.mint)) throw new Error("browser pairing is disabled or the relay is offline");
+  const hints = browser ? undefined : host.hints();
   const code = await mintCode(directOnly ? null : host.mint, hints, directOnly ? undefined : host.log);
   const { token, expiresAt } = code;
-  const secret = pending.add(expiresAt);
-  const query = pairingQuery({ relayUrl, hostStatic: keys.static.publicKey, token, room: keys.room, secret, hints });
+  const browserOrigin = new URL(relayUrl).href === BROWSER_PREVIEW_RELAY ? BROWSER_PREVIEW_ORIGIN : "https://app.yorozu.yumi.to";
+  const secret = pending.add(expiresAt, Date.now(), browser);
+  const query = pairingQuery({ relayUrl, hostStatic: keys.static.publicKey, token, room: keys.room, secret, hints, browser }) + (browser ? '&exp=' + expiresAt : '');
   return {
     link: `yorozu://pair?${query}`,
-    webLink: `${PAIR_WEB_LINK}#${query}`,
+    webLink: browser ? browserOrigin + "/#pair=" + encodeURIComponent("yorozu://pair?" + query) : `${PAIR_WEB_LINK}#${query}`,
     fingerprint: fingerprint(keys.static.publicKey),
     expiresAt,
     directOnly: code.directOnly,
@@ -123,9 +145,11 @@ async function mintPairing(directOnly = false): Promise<Omit<Pairing, "devices">
 }
 
 export async function unpairDevice(deviceKey: string): Promise<boolean> {
-  const removed = await removeDevice(deviceKey);
-  host?.forget([deviceKey]);
-  return removed;
+  return mutateDevices(async () => {
+    const removed = await removeDevice(deviceKey);
+    host?.forget([deviceKey]);
+    return removed;
+  });
 }
 
 export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
@@ -142,27 +166,27 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
   const url = new URL(opts.relayUrl);
   url.searchParams.set("room", keys.room);
 
-  let relaySend: ((raw: string) => void) | null = null;
+  const relaySession = new RelaySession();
   const announceOptions = {
     allowlist: async () => (await listDevices()).map((d) => d.signingPub),
-    relaySend: () => relaySend,
+    relaySend: () => relaySession.send,
     log,
   };
   const announcer = new Announcer(announceOptions);
-  let relayFrames: ((payloads: string[]) => void) | null = null;
-  let relayPushProxy = false;
   let direct: DirectListener | null = null;
   let hints: DirectHints | undefined;
   let stopWatching: (() => Promise<void>) | undefined;
+  let health: AuthHealth | undefined;
+  const healthCapabilities = authCapabilities(!!opts.authHealth, opts.ownerAllowFrom);
   let bonjour: Awaited<ReturnType<typeof serveBonjour>> | undefined;
   let closeLocal: (() => Promise<void>) | undefined;
-  const relayLink: Link = { path: "relay", send: (payloads) => relayFrames?.(payloads) };
+  const relayLink: Link = { path: "relay", send: (payloads) => relaySession.frames?.(payloads) };
 
   const activities = new ActivityWatch({
     liveTurn: opts.liveTurn ?? (() => undefined),
     store: new ActivityStore(path.join(resolveStateDir(), "yorozu", "live-activities.json"), acquireFileLock),
     warn: (message) => log?.warn(message),
-    send: (raw) => relaySend?.(raw),
+    send: (raw) => relaySession.send?.(raw),
     now: () => Date.now(),
     setTimer: (callback, delay) => setTimeout(callback, delay).unref(),
     clearTimer: (timer) => clearTimeout(timer),
@@ -187,11 +211,13 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
     const device = await getDevice(patch.id);
     if (!device) return { kind: "device_list", data: { error: "unknown device" } };
     if (patch.removed) {
-      await removeDevice(patch.id);
-      me!.forget([patch.id]);
+      await unpairDevice(patch.id);
       log?.info("yorozu: device removed from Settings");
     } else if (patch.push !== undefined && (device.push !== false) !== patch.push) {
-      await putDevice({ ...device, push: patch.push });
+      await mutateDevices(async () => {
+        const current = await getDevice(patch.id);
+        if (current && !current.browser) await putDevice({ ...current, push: patch.push });
+      });
     }
     return deviceList(deviceKey);
   };
@@ -201,7 +227,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
     const connected = hub.direct();
     const devices = [...(marked ?? [])].filter((key) => key !== reader && !connected.has(key));
     if (!devices.length) return;
-    relaySend?.(JSON.stringify({ type: "notify", class: "sync", threadRef: threadRef(convId), devices }));
+    relaySession.send?.(JSON.stringify({ type: "notify", class: "sync", threadRef: threadRef(convId), devices }));
   };
 
   async function dispatch({ deviceKey, event, reply, refuse }: Request): Promise<boolean> {
@@ -228,8 +254,8 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
         activities.report(deviceKey, event.data);
         return true;
       case "push_token":
-        if (relayPushProxy && relaySend) relaySend(JSON.stringify({ type: "push", device: deviceKey, token: event.data.token }));
-        else log?.info(`yorozu: push token dropped (the relay is ${relaySend ? "without pushProxy" : "unreachable"})`);
+        if (relaySession.pushProxy && relaySession.send) relaySession.send(JSON.stringify({ type: "push", device: deviceKey, token: event.data.token }));
+        else log?.info(`yorozu: push token dropped (the relay is ${relaySession.send ? "without pushProxy" : "unreachable"})`);
         return true;
       case "error":
         log?.info(`yorozu: device error ${event.data.code}`);
@@ -243,12 +269,13 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
       case "pair_invite":
         void (async () => {
           let answer: Event;
+          const { target, requestId } = event.data;
           try {
-            const { link, webLink, fingerprint, expiresAt } = await beginPairing();
-            answer = { kind: "pair_invite", data: { link, webLink, fingerprint, expiresAt } };
+            const { link, webLink, fingerprint, expiresAt } = await beginPairing(target === "browser");
+            answer = { kind: "pair_invite", data: { target, requestId, link, webLink, fingerprint, expiresAt } };
             log?.info("yorozu: pairing code made for a paired device");
           } catch (error) {
-            answer = { kind: "pair_invite", data: { error: error instanceof Error ? error.message : String(error) } };
+            answer = { kind: "pair_invite", data: { target, requestId, error: error instanceof Error ? error.message : String(error) } };
           }
           reply([answer]);
         })();
@@ -267,6 +294,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
     }
   }
 
+  const perDevice = keyedQueue((error) => log?.warn(`yorozu: relay message failed: ${String(error)}`));
   const hub: Hub = new Hub({
     keys,
     log,
@@ -274,32 +302,56 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
       ...peerInfo,
       capabilities: [
         ...peerInfo.capabilities,
+        ...(browserEnabled() ? [BROWSER_INVITE] : []),
         ...(activities.liveActivity ? [LIVE_ACTIVITY_PUSH] : []),
         ...(direct?.listening ? [DIRECT] : []),
-        ...(relayPushProxy ? [PUSH_PROXY] : []),
+        ...(relaySession.pushProxy ? [PUSH_PROXY] : []),
+        ...healthCapabilities,
       ],
     }),
     directHints: () => direct?.listening ? hints : undefined,
+    authHealth: () => health,
     staticKeyOf: (deviceKey) => getDevice(deviceKey).then(
-      (device) => device ? { staticPub: device.staticPub } : { absent: true },
+      (device) => device ? device.browser ? { browser: true } : { staticPub: device.staticPub } : { absent: true },
       () => ({ unread: true }),
     ),
     pair: pairer({
       pending,
-      put: putDevice,
+      put: (device) => mutateDevices(async () => {
+        if ((await getDevice(device.signingPub))?.browser) throw new Error("mode mismatch");
+        return putDevice(device);
+      }),
       forget: (deviceKeys) => me!.forget(deviceKeys),
       ...announceOptions,
     }, announcer),
-    refused: (deviceKey) => relaySend?.(JSON.stringify({ type: "revoke", pubkey: deviceKey })),
+    browser: browserEnabled() ? {
+      canPair: (accepted, now) => pending.acceptsBrowser(accepted.payload.proof, b64u(accepted.deviceStatic), b64u(accepted.deviceSigningKey), now),
+      authorize: (accepted, wasKnown, stillPending) => mutateDevices(async () => {
+        const signingPub = b64u(accepted.deviceSigningKey);
+        const existing = await getDevice(signingPub);
+        if (!stillPending()) return false;
+        if (wasKnown) return existing?.browser === true;
+        if (existing || !pending.spend(accepted.payload.proof, b64u(accepted.deviceStatic), signingPub, Date.now(), true)) return false;
+        const evicted = await putDevice({ browser: true, signingPub, pairedAt: Date.now(), push: false });
+        me.forget(evicted);
+        announcer.announce();
+        return true;
+      }),
+    } : undefined,
+    refused: (deviceKey) => relaySession.send?.(JSON.stringify({ type: "revoke", pubkey: deviceKey })),
     onPeer: async ({ deviceKey, event, reply }) => {
       if (event.kind !== "peer_info") return;
       const name = event.data.name?.trim().slice(0, 64);
-      const device = name ? await getDevice(deviceKey) : undefined;
-      if (device && name && device.name !== name) await putDevice({ ...device, name });
+      if (name) await mutateDevices(async () => {
+        const device = await getDevice(deviceKey);
+        if (device && device.name !== name) await putDevice({ ...device, name });
+      });
       const cursors = await listCursors();
       if (cursors.length) reply(cursors.map((data) => ({ kind: "read_cursor", data })));
     },
     claim: opts.claim,
+    report: opts.report,
+    reported: opts.reported,
     onMessage: opts.onMessage,
     dispatch,
   });
@@ -314,13 +366,20 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
     notify: null,
     forget: (deviceKeys) => {
       for (const key of deviceKeys) {
-        hub.end(key, { code: CLOSE.unauthorized, reason: "revoked" });
+        hub.revoke(key);
         activities.forget(key, false);
-        relaySend?.(JSON.stringify({ type: "revoke", pubkey: key }));
+        relaySession.send?.(JSON.stringify({ type: "revoke", pubkey: key }));
       }
     },
     activityTurn: (convId, change) => activities.turn(convId, change),
   });
+
+  if (opts.authHealth) {
+    me.authHealth = watchAuthHealth({ source: opts.authHealth, log, signInSessionKey: opts.signInSessionKey, changed: (next) => {
+      health = next;
+      hub.broadcast([{ kind: "auth_health", data: next }]);
+    } });
+  }
 
   if (opts.directPort !== undefined) {
     const local = new LocalPairingFile({
@@ -370,6 +429,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
       let registered = false;
       let pongDue = false;
       let queue = Promise.resolve();
+      const acks = inOrderAcks((seq) => send(JSON.stringify({ type: "ack", seq })));
       const minting: { resolve: (t: { token: string; expiresAt: number }) => void; reject: (e: Error) => void }[] = [];
 
       const send = (raw: string): void => {
@@ -399,7 +459,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
         const body = firstLine(text);
         if (!body) return;
         const watching = hub.watching(convId);
-        const devices = (await listDevices()).filter((device) => device.push !== false && !watching.has(device.signingPub));
+        const devices = (await listDevices()).filter((device) => !device.browser && device.push !== false && !watching.has(device.signingPub));
         if (!devices.length) return log?.info("yorozu: notify skipped (every device has the app open or push off)");
         const marked = alerted.get(convId) ?? new Set<string>();
         for (const device of devices) marked.add(device.signingPub);
@@ -408,7 +468,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
         const plaintext = previewPlaintext({ b: body, c: "reply", e: threadRef(messageId), t: title, v: convId });
         const previews: Record<string, { n: string; c: string }> = {};
         for (const device of devices) {
-          const key = plaintext && previewKey(keys.static.privateKey, device.staticPub);
+          const key = plaintext && device.staticPub && previewKey(keys.static.privateKey, device.staticPub);
           if (key) previews[device.signingPub] = sealPreview(key, plaintext);
         }
         send(
@@ -448,9 +508,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
           case "registered": {
             registered = true;
             const generation = activities.relayConnecting({ liveActivity: msg.liveActivity, activityTimestamp: msg.activityTimestamp });
-            relaySend = send;
-            relayFrames = sendFrames;
-            relayPushProxy = msg.pushProxy === true;
+            relaySession.registered({ send, frames: sendFrames, pushProxy: msg.pushProxy === true });
             me.notify = notifyHere;
             me.mint = () =>
               new Promise((resolve, reject) => {
@@ -477,15 +535,24 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
             pongDue = false;
             return;
           case "frame": {
-            if (typeof msg.payload === "string" && typeof msg.sig === "string") {
-              const frame = decodeFrame(msg.payload);
-              if (frame?.type === "init") await hub.handshake(msg.payload, msg.sig, relayLink);
-              else if (frame?.type === "box") {
-                const opened = hub.open(frame, relayLink);
-                if (opened) await hub.handle(opened);
+            const seq = Number.isSafeInteger(msg.seq) ? msg.seq as number : undefined;
+            if (seq !== undefined) acks.take(seq);
+            let handled: Promise<void> | undefined;
+            try {
+              if (typeof msg.payload === "string" && typeof msg.sig === "string") {
+                const frame = decodeFrame(msg.payload);
+                if (frame?.type === "init") await hub.handshake(msg.payload, msg.sig, relayLink);
+                else if (frame?.type === "box") {
+                  const opened = hub.open(frame, relayLink);
+                  if (opened) handled = perDevice(opened.deviceKey, () => hub.handle(opened));
+                }
+              }
+            } finally {
+              if (seq !== undefined) {
+                if (handled) void handled.then(() => acks.done(seq));
+                else acks.done(seq);
               }
             }
-            if (Number.isSafeInteger(msg.seq)) send(JSON.stringify({ type: "ack", seq: msg.seq }));
             return;
           }
           case "token": {
@@ -531,9 +598,9 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
         clearInterval(heartbeat);
         signal.removeEventListener("abort", stop);
         if (registered) {
-          relaySend = null;
+          relaySession.closed();
+          hub.browserRelayDown(relayLink);
           activities.relayDown();
-          relayFrames = null;
           me.mint = null;
           me.notify = null;
           for (const waiter of minting.splice(0)) waiter.reject(new Error("the relay connection closed"));
@@ -557,6 +624,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
     await sleepWithAbort(delay, signal).catch(() => {});
   }
   } finally {
+    me?.authHealth?.stop();
     for (const close of [() => activities.stop(), () => stopWatching?.(), () => bonjour?.close(),
       () => direct?.close(), () => closeLocal?.()]) {
       try { await close(); } catch (error) {

@@ -5,7 +5,7 @@ import { yorozuPlugin } from "./src/channel.js";
 import { listDevices } from "./src/devices.js";
 import { isId } from "./src/envelope.js";
 import { prepareToolPresentation } from "./src/presentation.js";
-import { beginPairing, unpairDevice } from "./src/relay.js";
+import { beginPairing, modelCallEnded, unpairDevice } from "./src/relay.js";
 import { yorozuRuntime } from "./src/runtime.js";
 import { prefix } from "./src/sessions.js";
 
@@ -53,7 +53,8 @@ export default defineChannelPluginEntry({
       return presentation !== params.presentation ? { params: { ...params, presentation } } : undefined;
     });
     const admin = { scope: "operator.admin" } as const;
-    api.registerGatewayMethod("yorozu.pair.begin", method(beginPairing), admin);
+    api.registerGatewayMethod("yorozu.pair.begin", method(() => beginPairing()), admin);
+    api.registerGatewayMethod("yorozu.pair.browser", method(() => beginPairing(true)), admin);
     api.registerGatewayMethod(
       "yorozu.devices.list",
       method(async () => ({
@@ -73,5 +74,10 @@ export default defineChannelPluginEntry({
       admin,
     );
     api.on("before_prompt_build", (_event, ctx) => (ownSession(ctx) ? { appendSystemContext: CARD_GUIDANCE } : undefined));
+    try {
+      api.on("model_call_ended", modelCallEnded);
+    } catch {
+      api.logger.warn("yorozu: model call hook unavailable");
+    }
   },
 });

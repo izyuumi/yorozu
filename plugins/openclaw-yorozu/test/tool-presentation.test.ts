@@ -17,9 +17,9 @@ const registrations: string[] = [];
   on(name: string, handler: unknown) { assert.ok(!hooks.has(name)); hooks.set(name, handler); registrations.push(name); },
   registerGatewayMethod(name: string) { registrations.push(name); },
 });
-assert.deepEqual([...hooks.keys()].sort(), ["before_prompt_build", "before_tool_call"]);
+assert.deepEqual([...hooks.keys()].sort(), ["before_prompt_build", "before_tool_call", "model_call_ended"]);
 assert.deepEqual(registrations, [
-  "before_tool_call", "yorozu.pair.begin", "yorozu.devices.list", "yorozu.devices.remove", "before_prompt_build",
+  "before_tool_call", "yorozu.pair.begin", "yorozu.pair.browser", "yorozu.devices.list", "yorozu.devices.remove", "before_prompt_build", "model_call_ended",
 ]);
 const hook = hooks.get("before_tool_call") as Hook;
 const promptHook = hooks.get("before_prompt_build") as PromptHook;

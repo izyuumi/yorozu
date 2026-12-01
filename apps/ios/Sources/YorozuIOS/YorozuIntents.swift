@@ -32,7 +32,10 @@ struct ConversationEntity: IndexedEntity {
     }
 
     func lines(matching query: String) -> [String] {
-        recentText.split(separator: "\n").map(String.init).filter { $0.localizedCaseInsensitiveContains(query) }
+        let search = ConversationSearch(query)
+        let lines = recentText.split(separator: "\n").map { ConversationSearch.plain(String($0)) }
+        let every = lines.filter(search.matches)
+        return every.isEmpty ? lines.filter(search.matchesAny) : every
     }
 }
 
@@ -53,7 +56,7 @@ struct ConversationQuery: EntityStringQuery {
 
     @MainActor private func recent() -> [ConversationEntity] {
         guard !model.isDemo else { return [] }
-        return model.conversations.values.filter { $0.archived != true }.sorted { $0.updatedAt > $1.updatedAt }
+        return model.indexable.sorted { $0.updatedAt > $1.updatedAt }
             .prefix(50).map(ConversationEntity.init)
     }
 }
@@ -168,13 +171,15 @@ struct SearchYorozuIntent: AppIntent {
 }
 
 extension AppModel {
+    var indexable: [Conversation] {
+        let hidden = hostSignInId
+        return conversations.values.filter { $0.archived != true && $0.id != hidden }
+    }
+
     func search(_ query: String) -> [Conversation] {
-        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return [] }
-        return conversations.values.filter { conversation in
-            conversation.archived != true && (conversation.displayTitle.localizedCaseInsensitiveContains(query)
-                || conversation.items.contains { $0.summary.localizedCaseInsensitiveContains(query) })
-        }.sorted { $0.updatedAt > $1.updatedAt }
+        let search = ConversationSearch(query)
+        guard !search.isEmpty else { return [] }
+        return indexable.filter { search.matches($0) }.sorted { $0.updatedAt > $1.updatedAt }
     }
 }
 
@@ -218,7 +223,7 @@ final class SpotlightIndexer {
             indexed = [:]
             return
         }
-        let current = model.conversations.values.filter { $0.archived != true }
+        let current = model.indexable
         let marks = Dictionary(uniqueKeysWithValues: current.map {
             ($0.id, "\($0.displayTitle)|\($0.items.last?.id ?? "")|\($0.items.count)")
         })

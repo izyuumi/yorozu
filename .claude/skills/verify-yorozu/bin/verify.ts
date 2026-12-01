@@ -1,0 +1,990 @@
+import { spawn, spawnSync, type SpawnSyncOptionsWithStringEncoding } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import {
+  closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync,
+  readdirSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync,
+} from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir, userInfo } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { fixedReply, loopback, model } from "./services.ts";
+
+const root = realpathSync(resolve(import.meta.dirname, "../../../.."));
+const runner = join(root, ".claude/skills/verify-yorozu/runner");
+const plugin = join(root, "plugins/openclaw-yorozu");
+const profile = "yorozu-verify";
+const state = join(userInfo().homedir, ".openclaw-yorozu-verify");
+const configPath = join(state, "openclaw.json");
+const owner = join(state, "verify-run.json");
+const port = 19422;
+const bundle = "to.yumi.yorozu.ios";
+const simulatorType = "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max";
+const base = join(realpathSync(tmpdir()), profile);
+const features = new Set(["pair-a-device", "send-and-reply", "resend-after-reconnect", "offline-banner", "conversations", "sign-in"]);
+const signInModel = "openai/gpt-6.1-sol";
+
+type Run = { id: string; root: string; starter: ProcessRecord };
+type ProcessRecord = { pid: number; started: string };
+type Service = "relay" | "reply" | "gateway";
+type Endpoint = { port: number; pid: number };
+type Device = { name: string; udid: string; state: string };
+type Step = { action: string; target?: string; text?: string; seconds?: number };
+type History = {
+  sessionKey: string;
+  messages: { role: string; content: unknown; __openclaw?: { transport?: { messageId?: string } } }[];
+};
+type Attachment = { exportedFileName: string; suggestedHumanReadableName: string };
+type VerificationConfig = {
+  gateway?: { bind?: string; port?: number };
+  channels?: { yorozu?: { relayUrl?: string; direct?: { enabled?: boolean } } };
+  commands?: { ownerAllowFrom?: string[] };
+  agents?: { defaults?: { model?: { primary?: string; fallbacks?: string[] } } };
+};
+
+let run = "";
+let current: Run;
+let ownsProfile = false;
+
+function requireThat(ok: unknown, message: string): asserts ok {
+  if (!ok) throw new Error(message);
+}
+
+function json<T>(path: string): T {
+  return JSON.parse(readFileSync(path, "utf8"));
+}
+
+function save(path: string, value: unknown) {
+  writeFileSync(path + ".tmp", JSON.stringify(value, null, 2) + "\n");
+  renameSync(path + ".tmp", path);
+}
+
+function file(name: string) {
+  return join(run, name);
+}
+
+function readLog(name: string) {
+  const path = file(name);
+  return existsSync(path) ? readFileSync(path) : Buffer.alloc(0);
+}
+
+function command(executable: string, args: string[], options: Partial<SpawnSyncOptionsWithStringEncoding> = {}) {
+  return spawnSync(executable, args, {
+    cwd: root, timeout: 60_000, encoding: "utf8", maxBuffer: 16 * 1024 * 1024, ...options,
+  });
+}
+
+function checked(result: ReturnType<typeof command>, label: string) {
+  requireThat(result.status === 0, label + " failed: " + (result.error?.message ?? result.stderr?.trim() ?? result.signal ?? ("exit " + String(result.status))));
+  return result.stdout?.trim() ?? "";
+}
+
+function exec(executable: string, ...args: string[]) {
+  return checked(command(executable, args), executable + " " + args.slice(0, 2).join(" "));
+}
+
+function logged(name: string, executable: string, args: string[], options: Partial<SpawnSyncOptionsWithStringEncoding> = {}) {
+  const fd = openSync(file(name), "a");
+  try {
+    checked(command(executable, args, { ...options, stdio: ["ignore", fd, fd] }), executable + " (see " + file(name) + ")");
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function clayEnv() {
+  const home = file("home");
+  return {
+    PATH: process.env.PATH,
+    HOME: home,
+    OPENCLAW_HOME: home,
+    OPENCLAW_PROFILE: profile,
+    OPENCLAW_STATE_DIR: state,
+    OPENCLAW_CONFIG_PATH: configPath,
+    OPENCLAW_GATEWAY_PORT: String(port),
+    OPENCLAW_NO_RESPAWN: "1",
+    OPENCLAW_DISABLE_BONJOUR: "1",
+    OPENCLAW_DISABLE_UPDATE_CHECK: "1",
+    NO_COLOR: "1",
+    TMPDIR: file("tmp"),
+  };
+}
+
+function openclaw(...args: string[]) {
+  return checked(command("openclaw", ["--profile", profile, ...args], {
+    env: clayEnv(), cwd: run, timeout: 25_000,
+  }), "openclaw " + args.slice(0, 2).join(" "));
+}
+
+function gatewayCall<T>(method: string, params: object = {}): T {
+  assertGateway();
+  return JSON.parse(openclaw("gateway", "call", method, "--params", JSON.stringify(params), "--json", "--timeout", "5000"));
+}
+
+function processStart(pid: number) {
+  if (!Number.isSafeInteger(pid) || pid <= 1) return "";
+  const result = command("/bin/ps", ["-p", String(pid), "-o", "lstart=", "-o", "stat="]);
+  const line = checked(result.status === 1 && !result.stderr?.trim() ? { ...result, status: 0 } : result, "ps");
+  const match = line.match(/^(.*\S)\s+(\S+)$/);
+  return match && !match[2].startsWith("Z") ? match[1] : "";
+}
+
+function processListing(pid: number) {
+  const match = exec("pgrep", "-lf", "openclaw-gateway").split("\n")
+    .find((line) => line === String(pid) || line.startsWith(String(pid) + " "));
+  requireThat(match, "Gateway process listing is missing");
+  return " " + match + " ";
+}
+
+function alive(record: ProcessRecord) {
+  return Boolean(record.started) && processStart(record.pid) === record.started;
+}
+
+function serviceRecord(name: Service) {
+  const path = file(name + ".process.json");
+  return existsSync(path) ? json<ProcessRecord>(path) : undefined;
+}
+
+function start(name: Service, executable: string, args: string[], env: NodeJS.ProcessEnv) {
+  const known = serviceRecord(name);
+  requireThat(!known || !alive(known), name + " is already running");
+  const offset = readLog(name + ".log").length;
+  const fd = openSync(file(name + ".log"), "a");
+  try {
+    const child = spawn(executable, args, {
+      cwd: run, env, detached: true, stdio: ["ignore", fd, fd],
+    });
+    child.on("error", (error) => console.error(error.message));
+    requireThat(child.pid, "Could not start " + name);
+    try {
+      const started = processStart(child.pid);
+      requireThat(started, "Could not identify " + name + " process");
+      save(file(name + ".process.json"), { pid: child.pid, started });
+    } catch (error) {
+      child.kill("SIGTERM");
+      throw error;
+    }
+    child.unref();
+    return { pid: child.pid, offset };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+async function stop(name: Service) {
+  const record = serviceRecord(name);
+  if (!record || !alive(record)) return;
+  const waitForExit = async (signal: NodeJS.Signals, ms: number) => {
+    if (alive(record)) {
+      try {
+        process.kill(record.pid, signal);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+      }
+    }
+    const deadline = Date.now() + ms;
+    while (alive(record) && Date.now() < deadline) await delay(100);
+  };
+  await waitForExit("SIGTERM", 10_000);
+  if (alive(record)) await waitForExit("SIGKILL", 3_000);
+  requireThat(!alive(record), "Could not stop recorded " + name + " pid " + record.pid);
+}
+
+async function until(check: () => boolean, message: string, seconds = 30) {
+  const deadline = Date.now() + seconds * 1000;
+  while (true) {
+    if (check()) return;
+    requireThat(Date.now() < deadline, message);
+    await delay(250);
+  }
+}
+
+function listeners(listenPort: number) {
+  const result = command("/usr/sbin/lsof", ["-nP", "-iTCP:" + listenPort, "-sTCP:LISTEN", "-Fp"]);
+  if (result.status === 1 && !result.stderr?.trim()) return [];
+  const output = checked(result, "lsof");
+  return [...new Set([...output.matchAll(/^p(\d+)$/gm)].map((match) => Number(match[1])))];
+}
+
+function ownsPort(record: ProcessRecord | undefined, listenPort: number) {
+  if (!record || !alive(record)) return false;
+  const pids = listeners(listenPort);
+  return pids.length === 1 && pids[0] === record.pid;
+}
+
+function relayURL() {
+  return "ws://" + loopback + ":" + json<Endpoint>(file("relay.json")).port;
+}
+
+async function startEndpoint(name: "relay" | "reply", preferred = 0) {
+  const receipt = file(name + ".json");
+  const ready = file(name + ".ready.json");
+  rmSync(ready, { force: true });
+  const recorded = start(name, process.execPath, [join(import.meta.dirname, "services.ts"), name, ready, String(preferred)], {
+    PATH: process.env.PATH, HOME: file("home"), TMPDIR: file("tmp"),
+  });
+  await until(() => {
+    requireThat(alive(serviceRecord(name)!), name + " exited. See " + file(name + ".log"));
+    return existsSync(ready);
+  }, name + " never bound its port. See " + file(name + ".log"));
+  const endpoint = json<Endpoint>(ready);
+  requireThat(endpoint.pid === recorded.pid && (!preferred || endpoint.port === preferred)
+    && ownsPort(serviceRecord(name), endpoint.port), name + " receipt does not match its listener");
+  renameSync(ready, receipt);
+  return endpoint;
+}
+
+function assertGateway() {
+  requireThat(ownsPort(serviceRecord("gateway"), port), "Port 19422 is not owned by this run's gateway");
+}
+
+function registration() {
+  const log = readLog("gateway.log");
+  const { relayOffset, gatewayOffset } = json<{ relayOffset: number; gatewayOffset: number }>(file("registration.json"));
+  const gatewayLines = log.subarray(gatewayOffset).toString().split("\n");
+  const relayLog = readLog("relay.log").subarray(relayOffset).toString();
+  const relay = json<Endpoint>(file("relay.json"));
+  const gateway = serviceRecord("gateway");
+  if (!gateway || !ownsPort(serviceRecord("relay"), relay.port)) return false;
+  const sockets = command("/usr/sbin/lsof", ["-nP", "-a", "-p", String(gateway.pid), "-iTCP", "-sTCP:ESTABLISHED", "-Fn"]);
+  const remote = "->" + loopback + ":" + relay.port;
+  return Boolean(gatewayLines.findLast((line) => line.includes("registered at relay")))
+    && !log.includes("relay.yumi.to")
+    && relayLog.includes('"ev":"registered"')
+    && (sockets.stdout ?? "").split("\n").some((line) => line.endsWith(remote));
+}
+
+async function waitForGateway() {
+  await until(() => {
+    requireThat(alive(serviceRecord("gateway")!), "Gateway exited. See " + file("gateway.log"));
+    return ownsPort(serviceRecord("gateway"), port) && registration();
+  }, "Gateway did not register at the local relay. See " + file("gateway.log"), 90);
+  assertGateway();
+  const status = JSON.parse(openclaw("channels", "status", "--json", "--timeout", "10000"));
+  requireThat(status.channelAccounts?.yorozu?.some((account: { running: boolean }) => account.running),
+    "channels status did not report Yorozu running");
+}
+
+async function startGateway() {
+  requireThat(listeners(port).length === 0, "Port 19422 is already in use");
+  isolatedGatewayConfig();
+  const relayOffset = readLog("relay.log").length;
+  const result = start("gateway", "openclaw", ["--profile", profile, "gateway", "run", "--port", String(port)], clayEnv());
+  save(file("registration.json"), {
+    gatewayOffset: result.offset,
+    relayOffset,
+  });
+  await waitForGateway();
+}
+
+function initialConfig(reply: Endpoint) {
+  return {
+    gateway: { mode: "local", bind: "loopback", port, auth: { mode: "token", token: randomBytes(32).toString("hex") } },
+    agents: { defaults: {
+      workspace: file("workspace"), model: { primary: model, fallbacks: [] }, models: { [model]: {} },
+      skipBootstrap: true, typingMode: "instant",
+    } },
+    models: {
+      mode: "replace",
+      providers: {
+        "yorozu-fixed": {
+          api: "openai-completions", apiKey: "yorozu-verify-fixture", baseUrl: "http://" + loopback + ":" + reply.port + "/v1",
+          request: { allowPrivateNetwork: true },
+          models: [{ id: "reply", name: "Yorozu fixed reply", contextWindow: 32768, maxTokens: 4096, compat: { supportsTools: false } }],
+        },
+      },
+    },
+    plugins: { slots: { memory: "none" } },
+    discovery: { mdns: { mode: "off" } },
+    tools: { profile: "minimal" },
+    update: { checkOnStart: false },
+  };
+}
+
+function isolatedGatewayConfig() {
+  const config = json<VerificationConfig>(configPath);
+  const channel = config.channels?.yorozu;
+  requireThat(config.gateway?.bind === "loopback" && config.gateway.port === port
+    && channel?.relayUrl === relayURL() && channel.direct?.enabled === false, "Gateway config is not isolated");
+  return config;
+}
+
+function signInConfig() {
+  assertGateway();
+  requireThat(lstatSync(configPath).isFile() && !lstatSync(configPath + ".tmp", { throwIfNoEntry: false }),
+    "Verification config is not a regular file or has a pending write");
+  return isolatedGatewayConfig();
+}
+
+async function saveAndReload(config: VerificationConfig, field: RegExp) {
+  const offset = readLog("gateway.log").length;
+  save(configPath, config);
+  await until(() => readLog("gateway.log").subarray(offset).toString().split("\n").some((line) => {
+    const applied = /config hot reload applied \(([^)]+)\)/.exec(line);
+    return applied?.[1].split(", ").some((path) => field.test(path));
+  }), "Gateway did not confirm the sign-in config hot reload");
+}
+
+async function setSignInOwner(enabled: boolean) {
+  const config = signInConfig();
+  const previous = config.commands?.ownerAllowFrom ?? [];
+  const owners = previous.filter((entry) => entry.trim().replace(/^yorozu:/i, "") !== "owner");
+  if (!owners.some((entry) => entry.includes(":") && !/^yorozu:/i.test(entry.trim()))) {
+    owners.push("telegram:verify-fixture");
+  }
+  if (enabled) owners.push("yorozu:owner");
+  if (JSON.stringify(owners) === JSON.stringify(previous)) return;
+  config.commands = { ...config.commands, ownerAllowFrom: owners };
+  await saveAndReload(config, /^commands(?:\.ownerAllowFrom(?:\.|$)|$)/);
+}
+
+async function setSignInAuth(broken: boolean) {
+  const config = signInConfig();
+  const chain = config.agents?.defaults?.model;
+  requireThat(chain?.primary === model && Array.isArray(chain.fallbacks), "Verification model chain is not isolated");
+  for (const path of [
+    "state", "state/openclaw.sqlite", "agents", "agents/main", "agents/main/agent", "agents/main/agent/openclaw-agent.sqlite",
+  ]) {
+    requireThat(!lstatSync(join(state, path), { throwIfNoEntry: false })?.isSymbolicLink(),
+      "Verification auth store path contains a symbolic link");
+  }
+  const entry = realpathSync(exec("which", "openclaw"));
+  const sdk = createRequire(entry).resolve("openclaw/plugin-sdk/provider-auth");
+  const result = command(process.execPath, ["--input-type=module", "-e", `
+const { updateAuthProfileStoreWithLock } = await import(process.argv[1]);
+const profileId = "openai:yorozu-verify";
+const marker = (kind) => "openclaw-oauth-refresh-fence:v1:" + "0".repeat(32) + ":failed:" + kind + ":" + "0".repeat(64);
+const store = await updateAuthProfileStoreWithLock({
+  stateDir: process.env.OPENCLAW_STATE_DIR,
+  profileId,
+  sharedStoreWrite: true,
+  updater: ({ profiles }) => {
+    if (process.argv[2] === "broken-openai") {
+      profiles[profileId] = { type: "oauth", provider: "openai", access: marker("access"), refresh: marker("refresh"), expires: 1 };
+      return true;
+    }
+    if (!Object.hasOwn(profiles, profileId)) return false;
+    delete profiles[profileId];
+    return true;
+  },
+});
+if (!store) process.exitCode = 1;
+`, sdk, broken ? "broken-openai" : "clear"], { env: clayEnv(), cwd: run });
+  requireThat(result.status === 0, "OpenClaw SDK could not update the verification auth store");
+  const fallbacks = chain.fallbacks.filter((ref) => ref !== signInModel);
+  if (broken) fallbacks.push(signInModel);
+  if (JSON.stringify(fallbacks) === JSON.stringify(chain.fallbacks)) return;
+  chain.fallbacks = fallbacks;
+  await saveAndReload(config, /^agents\.defaults\.model\.fallbacks(?:\.|$)/);
+}
+
+function sim(...args: string[]) {
+  return exec("xcrun", "simctl", ...args);
+}
+
+function devices(): Device[] {
+  const list = JSON.parse(sim("list", "devices", "-j")) as { devices: Record<string, Device[]> };
+  return Object.values(list.devices).flat();
+}
+
+function runDevice() {
+  const receipt = file("simulator.json");
+  if (!existsSync(file("create-simulator.json"))) return;
+  const name = profile + "-" + current.id;
+  const candidates = devices().filter((device) => device.name === name);
+  requireThat(candidates.length <= 1, "Multiple simulators named " + name);
+  const device = candidates[0];
+  if (device && existsSync(receipt)) requireThat(device.udid === json<Device>(receipt).udid, "Simulator UDID changed");
+  return device;
+}
+
+function bootedDevice() {
+  const target = runDevice();
+  requireThat(target?.state === "Booted" && existsSync(file("simulator.json")), "Recorded simulator is not booted");
+  return target;
+}
+
+function bootSimulator() {
+  type Runtime = { platform: string; version: string; identifier: string; supportedDeviceTypes: { identifier: string }[] };
+  const { runtimes } = JSON.parse(sim("list", "runtimes", "available", "-j")) as { runtimes: Runtime[] };
+  const runtime = runtimes.filter((entry) => entry.platform === "iOS"
+    && entry.supportedDeviceTypes?.some((device) => device.identifier === simulatorType))
+    .sort((a, b) => b.version.localeCompare(a.version, "en", { numeric: true }))[0];
+  requireThat(runtime, "No installed iOS simulator runtime supports iPhone 17 Pro Max");
+  const name = profile + "-" + current.id;
+  requireThat(!devices().some((device) => device.name === name), "Simulator name already exists");
+  save(file("create-simulator.json"), { name });
+  const udid = sim("create", name, simulatorType, runtime.identifier);
+  requireThat(/^[\da-f-]{36}$/i.test(udid), "simctl create did not return a UDID");
+  save(file("simulator.json"), { name, udid });
+  sim("boot", udid);
+  checked(command("xcrun", ["simctl", "bootstatus", udid, "-b"], { timeout: 180_000 }), "simulator bootstatus");
+  sim("spawn", udid, "defaults", "write", "-g", "AppleLanguages", "-array", "en-US");
+  sim("spawn", udid, "defaults", "write", "-g", "AppleLocale", "-string", "en_US");
+  sim("shutdown", udid);
+  sim("boot", udid);
+  checked(command("xcrun", ["simctl", "bootstatus", udid, "-b"], { timeout: 180_000 }), "simulator bootstatus");
+  return udid;
+}
+
+function hash(path: string) {
+  return createHash("sha256").update(readFileSync(path)).digest("hex");
+}
+
+function appBuild(path: string) {
+  const info = JSON.parse(exec("plutil", "-convert", "json", "-o", "-", join(path, "Info.plist")));
+  requireThat(info.CFBundleIdentifier === bundle && typeof info.CFBundleExecutable === "string", "Wrong iOS app bundle");
+  return {
+    executable: hash(join(path, info.CFBundleExecutable)),
+    info: hash(join(path, "Info.plist")),
+  };
+}
+
+function head() {
+  return exec("git", "rev-parse", "HEAD");
+}
+
+function appPath() {
+  return file("app-build/Build/Products/Debug-iphonesimulator/Yorozu.app");
+}
+
+function launch(udid: string) {
+  sim("launch", udid, bundle, "-AppleLanguages", "(en)", "-AppleLocale", "en_US");
+}
+
+function deleteSimulator() {
+  const device = runDevice();
+  if (!device) return;
+  if (device.state !== "Shutdown") command("xcrun", ["simctl", "shutdown", device.udid]);
+  sim("delete", device.udid);
+}
+
+function build(udid: string) {
+  const builtHead = head();
+  const env = { ...process.env, TUIST_VOICE_INPUT: "0" };
+  delete (env as NodeJS.ProcessEnv).SDKROOT;
+  const signing = ["CODE_SIGN_IDENTITY=-", "CODE_SIGN_STYLE=Manual", "DEVELOPMENT_TEAM="];
+  const destination = ["-destination", "platform=iOS Simulator,id=" + udid];
+  logged("build.log", "tuist", ["generate", "--no-open", "--path", "apps/ios"], { env, timeout: 300_000 });
+  logged("build.log", "xcodebuild", [
+    "build", "-workspace", "apps/ios/Yorozu.xcworkspace", "-scheme", "YorozuIOS", "-configuration", "Debug",
+    "-destination", "generic/platform=iOS Simulator", "-derivedDataPath", file("app-build"),
+    "-clonedSourcePackagesDirPath", file("packages"), "-skipPackagePluginValidation", "-quiet", ...signing,
+  ], { env, timeout: 1_200_000 });
+  requireThat(head() === builtHead, "HEAD changed during the simulator build");
+  sim("install", udid, appPath());
+  save(file("app.json"), { head: builtHead, ...appBuild(appPath()) });
+  logged("build.log", "tuist", ["generate", "--no-open", "--path", runner], { env, timeout: 300_000 });
+  logged("build.log", "xcodebuild", [
+    "build-for-testing", "-workspace", join(runner, "VerifyYorozu.xcworkspace"), "-scheme", "VerifyYorozu", "-configuration", "Debug",
+    ...destination, "-derivedDataPath", file("runner-build"), "-parallel-testing-enabled", "NO", "-quiet", ...signing,
+  ], { env, timeout: 600_000 });
+}
+
+function prepareRun() {
+  requireThat(process.versions.node.split(".")[0] === "26", "Node 26 is required");
+  requireThat(!existsSync(state), "Verification profile already exists. Use its worktree and bin/down");
+  requireThat(listeners(port).length === 0, "Port 19422 is already in use");
+  createRequire(join(root, "apps/relay/package.json")).resolve("ws");
+  mkdirSync(base, { recursive: true, mode: 0o700 });
+  const dir = lstatSync(base);
+  requireThat(dir.isDirectory() && dir.uid === process.getuid?.() && !(dir.mode & 0o077), "Run base must be a private directory");
+  run = mkdtempSync(join(base, "run-"));
+  current = { id: basename(run), root, starter: { pid: process.pid, started: processStart(process.pid) } };
+  requireThat(current.starter.started, "Could not identify bin/up process");
+  mkdirSync(file("evidence"));
+  mkdirSync(state, { mode: 0o700 });
+  try {
+    writeFileSync(owner, JSON.stringify(current), { flag: "wx" });
+  } catch (error) {
+    rmSync(owner, { force: true });
+    rmdirSync(state);
+    throw error;
+  }
+  ownsProfile = true;
+  console.log("run id=" + current.id + "\nRUN=" + run);
+  for (const dir of ["home", "tmp", "workspace"]) mkdirSync(file(dir));
+}
+
+async function up() {
+  prepareRun();
+  await startEndpoint("relay");
+  const reply = await startEndpoint("reply");
+  save(configPath, initialConfig(reply));
+  logged("setup.log", "openclaw", ["--profile", profile, "plugins", "install", "--link", plugin, "--force", "--accept-capabilities"],
+    { env: clayEnv(), cwd: run, timeout: 300_000 });
+  openclaw("config", "set", "channels.yorozu", JSON.stringify({ enabled: true, relayUrl: relayURL(), direct: { enabled: false } }), "--strict-json");
+  await startGateway();
+  const udid = bootSimulator();
+  build(udid);
+  launch(udid);
+  runUI(udid, [{ action: "ready" }], file("evidence"), "ready");
+  save(file("ready.json"), { udid });
+  console.log("Ready. Evidence: " + file("evidence"));
+}
+
+function loadRun() {
+  requireThat(existsSync(state), "No active verification profile. Run bin/up");
+  requireThat(lstatSync(state).isDirectory() && realpathSync(state) === state, "Verification profile is not a regular directory");
+  current = json<Run>(owner);
+  requireThat(current.root === root && /^run-[a-zA-Z0-9]{6}$/.test(current.id), "Verification profile belongs to another worktree or run");
+  run = join(base, current.id);
+  requireThat(realpathSync(run) === run, "Run directory moved");
+}
+
+function doctor() {
+  loadRun();
+  const checks: [string, () => boolean][] = [
+    ["recorded relay pid and port", () => {
+      const relay = json<Endpoint>(file("relay.json"));
+      const record = serviceRecord("relay");
+      return record?.pid === relay.pid && ownsPort(record, relay.port)
+        && command("/usr/bin/nc", ["-z", "-w", "2", loopback, String(relay.port)]).status === 0;
+    }],
+    ["port 19422 and isolated gateway profile", () => {
+      assertGateway();
+      const info = processListing(serviceRecord("gateway")!.pid);
+      return info.includes(" OPENCLAW_PROFILE=" + profile + " ")
+        && info.includes(" OPENCLAW_STATE_DIR=" + state + " ");
+    }],
+    ["Yorozu plugin linked from this worktree", () => {
+      const config = json<{ plugins?: { load?: { paths?: string[] } } }>(configPath);
+      return Boolean(config.plugins?.load?.paths?.includes(plugin))
+        && readLog("gateway.log").includes("yorozu started");
+    }],
+    ["latest gateway registration is on the local relay", () => {
+      const config = json<{ channels?: { yorozu?: { relayUrl?: string } } }>(configPath);
+      return config.channels?.yorozu?.relayUrl === relayURL() && registration();
+    }],
+    ["booted simulator and installed app built from current HEAD", () => {
+      const device = bootedDevice();
+      const built = json<{ head: string; executable: string; info: string }>(file("app.json"));
+      const installed = appBuild(sim("get_app_container", device.udid, bundle, "app"));
+      return built.head === head() && built.executable === installed.executable && built.info === installed.info;
+    }],
+  ];
+  for (const [label, condition] of checks) {
+    try {
+      if (!condition()) {
+        console.log("FAIL " + label);
+        process.exitCode = 1;
+        return;
+      }
+    } catch (error) {
+      console.log("FAIL " + label + " (" + String(error).replace(/\s+/g, " ") + ")");
+      process.exitCode = 1;
+      return;
+    }
+    console.log("OK " + label);
+  }
+}
+
+
+function openURLOnceTestingStarts(udid: string, link: string) {
+  const log = file("runner.log");
+  const readyPath = file("ui-ready");
+  rmSync(readyPath, { force: true });
+  const child = spawn(process.execPath, ["--input-type=module", "-e", `
+import { appendFileSync, existsSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+const log = process.env.YOROZU_VERIFY_LOG;
+const readyPath = process.env.YOROZU_VERIFY_UI_READY;
+const udid = process.env.YOROZU_VERIFY_UDID;
+const link = process.env.YOROZU_VERIFY_LINK;
+const deadline = Date.now() + 120_000;
+function ready() {
+  return Boolean(readyPath && existsSync(readyPath));
+}
+function open() {
+  const result = spawnSync("xcrun", ["simctl", "openurl", udid, link], { encoding: "utf8" });
+  appendFileSync(log, "\\nopenurl status=" + (result.status ?? result.error) + "\\n");
+  process.exit(result.status === 0 ? 0 : 1);
+}
+function tick() {
+  if (ready()) { setTimeout(open, 500); return; }
+  if (Date.now() > deadline) {
+    appendFileSync(log, "\\nopenurl timeout\\n");
+    process.exit(2);
+  }
+}
+setInterval(tick, 200);
+tick();
+`], {
+    env: {
+      ...process.env,
+      YOROZU_VERIFY_LOG: log,
+      YOROZU_VERIFY_UI_READY: readyPath,
+      YOROZU_VERIFY_UDID: udid,
+      YOROZU_VERIFY_LINK: link,
+    },
+    detached: true,
+    stdio: "ignore",
+  });
+  child.unref();
+  return child;
+}
+
+type TestTarget = {
+  EnvironmentVariables?: Record<string, string>;
+  TestingEnvironmentVariables?: Record<string, string>;
+};
+
+function testTargets(config: Record<string, unknown>): TestTarget[] {
+  const configurations = config.TestConfigurations;
+  if (Array.isArray(configurations)) {
+    return configurations.flatMap((entry) => {
+      if (!entry || typeof entry !== "object") return [];
+      const listed = (entry as { TestTargets?: unknown }).TestTargets;
+      return Array.isArray(listed) ? listed as TestTarget[] : [];
+    });
+  }
+  return Object.entries(config)
+    .filter(([name]) => name !== "__xctestrun_metadata__")
+    .map(([, target]) => target)
+    .filter((target): target is TestTarget => !!target && typeof target === "object");
+}
+
+function runUI(udid: string, steps: Step[], evidence: string, prefix: string, openURL?: string) {
+  const products = file("runner-build/Build/Products");
+  const template = readdirSync(products).find((name) => name.endsWith(".xctestrun") && name !== "Drive.xctestrun");
+  requireThat(template, "Missing XCUITest run configuration");
+  const config = JSON.parse(exec("plutil", "-convert", "json", "-o", "-", join(products, template)));
+  const targets = testTargets(config);
+  requireThat(targets.length === 1, "Expected one XCUITest target in the run configuration");
+  const variables = { YOROZU_VERIFY_STEPS: JSON.stringify(steps), YOROZU_VERIFY_UI_READY: file("ui-ready") };
+  targets[0].EnvironmentVariables = { ...targets[0].EnvironmentVariables, ...variables };
+  targets[0].TestingEnvironmentVariables = { ...targets[0].TestingEnvironmentVariables, ...variables };
+  const testRun = join(products, "Drive.xctestrun");
+  save(testRun, config);
+  exec("plutil", "-convert", "xml1", testRun);
+
+  const opener = openURL ? openURLOnceTestingStarts(udid, openURL) : undefined;
+  const temp = mkdtempSync(file("xcresult-"));
+  const result = join(temp, "Drive.xcresult");
+  const exported = join(temp, "attachments");
+  const screenshots: Attachment[] = [];
+  let clipboardCode: string | undefined;
+  let testError: unknown;
+  try {
+    try {
+      logged("runner.log", "xcodebuild", [
+        "test-without-building", "-xctestrun", testRun, "-destination", "platform=iOS Simulator,id=" + udid,
+        "-parallel-testing-enabled", "NO", "-resultBundlePath", result, "-quiet",
+      ], { timeout: 240_000 });
+    } catch (error) {
+      testError = error;
+    }
+    if (existsSync(result)) {
+      const exportResult = command("xcrun", ["xcresulttool", "export", "attachments", "--path", result, "--output-path", exported]);
+      if (exportResult.status !== 0 && testError) throw testError;
+      checked(exportResult, "xcresulttool export");
+      const results = json<{ attachments: Attachment[] }[]>(join(exported, "manifest.json"));
+      let index = 0;
+      for (const attachment of results.flatMap((entry) => entry.attachments)) {
+        const source = join(exported, attachment.exportedFileName);
+        const label = attachment.suggestedHumanReadableName.split(/[_\.]/)[0];
+        if (label === "ui") {
+          copyFileSync(source, join(evidence, prefix + "-ui.json"));
+          copyFileSync(source, join(evidence, "ui.json"));
+        } else if (label === "clipboard-code" && steps.some(({ action }) => action === "clipboard-code")) {
+          clipboardCode = readFileSync(source, "utf8");
+        } else if (["screen", "pairing-prompt", "delivered", "typing"].includes(label)) {
+          const name = prefix + "-" + String(++index).padStart(2, "0") + "-" + label + ".png";
+          copyFileSync(source, join(evidence, name));
+          screenshots.push({ ...attachment, exportedFileName: name });
+        }
+      }
+    }
+    if (testError) throw testError;
+    requireThat(screenshots.length > 0 && existsSync(join(evidence, prefix + "-ui.json")), "XCUITest did not export drive evidence");
+    return { screenshots, clipboardCode };
+  } finally {
+    if (opener?.pid) {
+      try { process.kill(opener.pid, "SIGTERM"); } catch {}
+    }
+    rmSync(temp, { recursive: true, force: true });
+  }
+}
+
+function transcript(): History[] {
+  const { sessions } = gatewayCall<{ sessions: { key: string }[] }>("sessions.list", { limit: 100 });
+  return sessions.filter(({ key }) => /:yorozu:.*:thread:/.test(key)).map(({ key }) => {
+    const { messages } = gatewayCall<History>("chat.history", { sessionKey: key, limit: 100 });
+    return { sessionKey: key, messages };
+  });
+}
+
+function hasText(content: unknown, text: string): boolean {
+  if (typeof content === "string") {
+    const actual = content.trim();
+    return actual === text.trim() || actual.endsWith("\n" + text.trim());
+  }
+  if (Array.isArray(content)) {
+    return content.some((block) => block?.type === "text" && hasText(block.text, text));
+  }
+  return false;
+}
+
+function sendProof(text: string, history: History[], gateway: string, allLogs: string) {
+  const starts = [...gateway.matchAll(/(?:yorozu: |\[yorozu\] )run started (\S+)/g)].map((match) => match[1]);
+  const messageId = starts[0];
+  requireThat(starts.length === 1
+    && [...allLogs.matchAll(/(?:yorozu: |\[yorozu\] )run started (\S+)/g)].filter((match) => match[1] === messageId).length === 1,
+    "Expected exactly one host run for the sent message");
+  const turns = history.flatMap(({ sessionKey, messages }) => messages.flatMap((row, index) => {
+    if (row.role !== "user" || row.__openclaw?.transport?.messageId !== messageId) return [];
+    const reply = messages.slice(index + 1).find(({ role }) => role === "user" || role === "assistant");
+    return [{ sessionKey, row, reply }];
+  }));
+  requireThat(turns.length === 1 && hasText(turns[0].row.content, text)
+    && turns[0].reply?.role === "assistant" && hasText(turns[0].reply.content, fixedReply),
+    "Expected one user row and the fixed reply in the Yorozu transcript");
+  return { messageId, sessionKey: turns[0].sessionKey };
+}
+
+function pairCode() {
+  assertGateway();
+  const output = openclaw("yorozu", "pair");
+  const link = output.match(/\bopen:\s+(yorozu:\/\/pair\?\S+)/)?.[1];
+  const fingerprint = output.match(/Host fingerprint: ([\dA-F]{4}(?: [\dA-F]{4}){3})/)?.[1];
+  requireThat(link && fingerprint && !output.includes("this code pairs only over the direct path"), "Missing relay pairing link or fingerprint");
+  const payload = new URL(link);
+  requireThat(payload.searchParams.get("relay") === relayURL(), "Pairing link does not point to this run's relay");
+  return { link, fingerprint };
+}
+
+async function drive([action, ...args]: string[]) {
+  if (action === "owner" || action === "auth") {
+    requireThat((process.env.OPENCLAW_STATE_DIR ?? state) === state,
+      "Sign-in drive requires the isolated verification state directory");
+  }
+  loadRun();
+  requireThat(existsSync(file("ready.json")), "Run is not ready");
+  let { udid } = bootedDevice();
+  const subaction = args[0];
+  const name = action === "relay" || action === "gateway" ? action + "-" + subaction : action;
+  const feature = process.env.YOROZU_VERIFY_FEATURE ?? ({
+    pair: "pair-a-device", "pair-code": "pair-a-device", devices: "pair-a-device", "fresh-device": "pair-a-device",
+    send: subaction === "--queued" ? "resend-after-reconnect" : "send-and-reply",
+    relay: "offline-banner", background: "offline-banner", foreground: "offline-banner",
+    "fast-flips": "offline-banner", gateway: "resend-after-reconnect",
+    owner: "sign-in", auth: "sign-in", "clipboard-matches": "sign-in",
+  } as Record<string, string>)[action] ?? "conversations";
+  requireThat(features.has(feature), "Unknown YOROZU_VERIFY_FEATURE");
+  requireThat(/^[a-z-]+$/.test(name), "Unknown drive action");
+  const evidence = file("evidence/" + feature);
+  mkdirSync(evidence, { recursive: true });
+  const index = readdirSync(evidence).filter((name) => /^\d+-.*-action\.json$/.test(name)).length + 1;
+  const prefix = String(index).padStart(2, "0") + "-" + name;
+  const gatewayOffset = readLog("gateway.log").length;
+  const gatewayExcerpt = () => readLog("gateway.log").subarray(gatewayOffset).toString();
+  const actionFile = join(evidence, prefix + "-action.json");
+  const details: Record<string, unknown> = { action, args, feature, udid };
+  let steps: Step[] = [{ action: "observe" }];
+
+  try {
+    switch (action) {
+      case "pair":
+      case "pair-code": {
+        requireThat(args.length === 0, "Usage: drive " + action);
+        const code = pairCode();
+        save(join(evidence, prefix + "-code.json"), code);
+        if (action === "pair") {
+          details.openURL = code.link;
+          steps = [{ action, target: loopback, text: code.fingerprint }];
+        } else {
+          Object.assign(details, code);
+        }
+        break;
+      }
+      case "devices":
+        requireThat(args.length === 0, "Usage: drive devices");
+        assertGateway();
+        details.devices = openclaw("yorozu", "devices");
+        break;
+      case "fresh-device":
+        requireThat(args.length === 0, "Usage: drive fresh-device");
+        deleteSimulator();
+        rmSync(file("simulator.json"), { force: true });
+        udid = bootSimulator();
+        sim("install", udid, appPath());
+        launch(udid);
+        details.udid = udid;
+        steps = [{ action: "ready" }];
+        break;
+      case "relaunch":
+        requireThat(args.length === 0, "Usage: drive relaunch");
+        sim("terminate", udid, bundle);
+        launch(udid);
+        steps = [{ action: "wait", target: "conversations.new", seconds: 30 }];
+        break;
+      case "send": {
+        const queued = subaction === "--queued";
+        requireThat(args.length === (queued ? 2 : 1) && args.at(-1)?.trim(), "Usage: drive send [--queued] <text>");
+        if (queued) requireThat(!ownsPort(serviceRecord("relay"), json<Endpoint>(file("relay.json")).port), "Stop the relay before queueing a message");
+        const text = args.at(-1)!;
+        steps = [{ action: queued ? "queue" : "send", text, target: fixedReply }];
+        break;
+      }
+      case "tap":
+      case "press":
+        requireThat(args.length === 1 && subaction, "Usage: drive " + action + " <selector>");
+        steps = [{ action, target: subaction }];
+        break;
+      case "type":
+        requireThat(args.length === 2 && subaction && args[1], "Usage: drive type <selector> <text>");
+        steps = [{ action, target: subaction, text: args[1] }];
+        break;
+      case "wait":
+      case "absent": {
+        const seconds = args[1] === undefined ? 15 : Number(args[1]);
+        requireThat(args.length <= 2 && subaction && seconds > 0 && seconds <= 120,
+          "Usage: drive " + action + " <selector> [seconds, up to 120]");
+        steps = [{ action, target: subaction, seconds }];
+        break;
+      }
+      case "background":
+      case "foreground":
+      case "fast-flips":
+        requireThat(args.length === 0, "Usage: drive " + action);
+        steps = [{ action }];
+        break;
+      case "relay":
+        requireThat(args.length === 1 && ["down", "up"].includes(subaction), "Usage: drive relay down|up");
+        if (subaction === "down") {
+          await stop("relay");
+        } else {
+          const start = readLog("relay.log").length;
+          await startEndpoint("relay", json<Endpoint>(file("relay.json")).port);
+          save(file("registration.json"), { gatewayOffset, relayOffset: start });
+          await waitForGateway();
+        }
+        break;
+      case "gateway":
+        requireThat(args.length === 1 && subaction === "restart", "Usage: drive gateway restart");
+        await stop("gateway");
+        await startGateway();
+        break;
+      case "owner":
+        requireThat(args.length === 1 && ["on", "off"].includes(subaction), "Usage: drive owner on|off");
+        await setSignInOwner(subaction === "on");
+        break;
+      case "auth":
+        requireThat(args.length === 1 && ["broken-openai", "clear"].includes(subaction), "Usage: drive auth broken-openai|clear");
+        await setSignInAuth(subaction === "broken-openai");
+        break;
+      case "clipboard-matches":
+        requireThat(args.length === 1 && subaction, "Usage: drive clipboard-matches <accessibility id>");
+        steps = [{ action: "clipboard-code", target: subaction }];
+        break;
+      case "screenshot":
+        requireThat(args.length === 1 && /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(subaction), "Usage: drive screenshot <name>");
+        details.screenshot = file("evidence/" + subaction + ".png");
+        sim("io", udid, "screenshot", String(details.screenshot));
+        copyFileSync(String(details.screenshot), join(evidence, prefix + "-" + subaction + ".png"));
+        break;
+      default:
+        throw new Error("Unknown drive action " + action);
+    }
+
+    const ui = runUI(udid, steps, evidence, prefix, typeof details.openURL === "string" ? details.openURL : undefined);
+    details.screenshots = ui.screenshots.map(({ exportedFileName }) => exportedFileName);
+    if (action === "clipboard-matches") {
+      requireThat(ui.clipboardCode && /^[A-Z0-9][A-Z0-9-]{3,15}$/.test(ui.clipboardCode), "Expected a sign-in code on screen");
+      const paste = command("xcrun", ["simctl", "pbpaste", udid]);
+      requireThat(paste.status === 0, "Could not read the simulator clipboard");
+      const match = paste.stdout === ui.clipboardCode;
+      save(actionFile, { ok: match, ...details });
+      console.log(match ? "match" : "mismatch");
+      if (!match) process.exitCode = 1;
+      return;
+    }
+    if (action === "pair") {
+      let devices: { devices: unknown[] } = { devices: [] };
+      await until(() => {
+        devices = gatewayCall<typeof devices>("yorozu.devices.list");
+        return devices.devices.length > 0;
+      }, "Gateway did not record the paired device");
+      save(join(evidence, prefix + "-devices.json"), devices);
+      requireThat(devices.devices.length === 1, "Expected exactly one device on a fresh run");
+      requireThat(/\[(?:yorozu)\] session open over relay/.test(gatewayExcerpt()) || gatewayExcerpt().includes("yorozu: session open over relay"), "Gateway did not log the paired relay session");
+    }
+
+    const history = transcript();
+    save(join(evidence, prefix + "-transcript.json"), history);
+    save(join(evidence, "transcript.json"), history);
+    if (action === "send" && subaction !== "--queued") {
+      Object.assign(details, sendProof(subaction, history, gatewayExcerpt(), readLog("gateway.log").toString()));
+    }
+    const result = { ok: true, evidence, ...details };
+    save(actionFile, result);
+    console.log(JSON.stringify(result));
+  } catch (error) {
+    save(actionFile, { ok: false, ...details, error: String(error) });
+    throw error;
+  } finally {
+    const excerpt = gatewayExcerpt();
+    writeFileSync(join(evidence, prefix + "-gateway.log"), excerpt);
+    writeFileSync(join(evidence, "gateway.log"), excerpt);
+    writeFileSync(join(evidence, "relay.log"), readLog("relay.log"));
+  }
+}
+
+async function down() {
+  if (!existsSync(state)) {
+    console.log("No active verification profile");
+    return;
+  }
+  loadRun();
+  requireThat(!alive(current.starter), "Wait for bin/up to finish before running bin/down");
+  const failures: unknown[] = [];
+  for (const name of ["gateway", "relay", "reply"] as const) {
+    try {
+      await stop(name);
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  try {
+    deleteSimulator();
+  } catch (error) {
+    failures.push(error);
+  }
+  console.log("Evidence: " + file("evidence"));
+  if (failures.length) throw new Error(failures.map(String).join("\n"));
+  loadRun();
+  rmSync(state, { recursive: true });
+}
+
+if (import.meta.main) {
+  process.umask(0o077);
+  const [action, ...args] = process.argv.slice(2);
+  try {
+    switch (action) {
+      case "up":
+        requireThat(!args.length, "Usage: bin/up");
+        process.once("SIGINT", () => process.exit(130));
+        process.once("SIGTERM", () => process.exit(143));
+        await up();
+        break;
+      case "doctor":
+        requireThat(!args.length, "Usage: bin/doctor");
+        doctor();
+        break;
+      case "drive":
+        await drive(args);
+        break;
+      case "down":
+        requireThat(!args.length, "Usage: bin/down");
+        await down();
+        break;
+      default:
+        throw new Error("Use bin/up, bin/doctor, bin/drive or bin/down");
+    }
+  } catch (error) {
+    if (action === "drive" && args[0] !== "clipboard-matches") console.log(JSON.stringify({ ok: false, error: String(error) }));
+    else console.error(String(error));
+    if (action === "up" && ownsProfile) console.error("Run bin/down to clean up any resources started by this run.");
+    process.exitCode = 1;
+  }
+}

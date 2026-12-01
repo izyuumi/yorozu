@@ -3,6 +3,7 @@ export const host = {
   transcripts: new Map(),
   stores: new Map(),
   sent: [],
+  notifications: [],
   reactions: new Map(),
   cap: undefined,
   run: undefined,
@@ -11,6 +12,7 @@ export const host = {
   register: undefined,
   entries: undefined,
   calls: undefined,
+  loads: undefined,
   lookup: undefined,
   delete: undefined,
   batches: [],
@@ -24,12 +26,16 @@ export const host = {
   skillCommands: undefined,
   pluginMatch: undefined,
   claimThrows: false,
+  runStart: undefined,
+  skillCalls: [],
+  skillPrepare: undefined,
 };
 
-const openKeyedStore = ({ namespace, maxEntries }) => {
+const openKeyedStore = ({ namespace, maxEntries, retention }) => {
   const rows = host.stores.get(namespace) ?? host.stores.set(namespace, new Map()).get(namespace);
   return {
     register: async (key, value, opts) => {
+      if (retention === "retained" && opts?.ttlMs !== undefined) throw new Error("Retained plugin state does not accept a TTL.");
       if (typeof host.register === "function") await host.register(namespace, key, value);
       if (host.register === "reject") throw new Error("store down");
       if (host.register === "hang") await new Promise(() => {});
@@ -75,12 +81,20 @@ export const resolveAgentRoute = ({ defaultAgentId, accountId }) => ({
 export const resolveThreadSessionKeys = ({ baseSessionKey, threadId }) => ({ sessionKey: `${baseSessionKey}:thread:${threadId}` });
 export const getSessionEntry = ({ sessionKey }) => host.sessions.get(sessionKey);
 export const listSessionEntries = () => [...host.sessions].map(([sessionKey, entry]) => ({ sessionKey, entry }));
-export const loadTranscriptEventsSync = ({ sessionId }) => host.transcripts.get(sessionId) ?? [];
+export const loadTranscriptEventsSync = ({ sessionId }) => {
+  host.loads?.push(sessionId);
+  return host.transcripts.get(sessionId) ?? [];
+};
 export const patchSessionEntry = async ({ sessionKey, update }) => {
   const entry = host.sessions.get(sessionKey);
   const patch = entry && update(entry);
   if (patch) host.sessions.set(sessionKey, { ...entry, ...patch });
 };
+export const getSessionEntryAsync = async (params) => getSessionEntry(params);
+export const listSessionEntriesAsync = async (params) => listSessionEntries(params);
+export const loadTranscriptEvents = async (params) => loadTranscriptEventsSync(params);
+export const readTranscriptStatsAsync = async ({ sessionId }) => ({ maxSeq: (host.transcripts.get(sessionId) ?? []).length });
+export const prepareSessionEntryPatch = ({ prepare, ...params }) => patchSessionEntry({ ...params, update: prepare });
 export const deleteSessionEntry = async ({ sessionKey }) => void host.sessions.delete(sessionKey);
 export const generateConversationLabel = async () => null;
 export const buildChannelInboundEventContext = (context) => context;
@@ -90,7 +104,14 @@ export const createTypingCallbacks = () => ({});
 export const runChannelInboundEvent = async ({ adapter }) => {
   const turn = adapter.resolveTurn();
   host.calls?.push({ kind: "dispatch", messageId: turn.ctxPayload.messageId });
-  const start = () => turn.replyOptions?.onAgentRunStart?.("run");
+  const options = turn.replyOptions ?? {};
+  const prepared = () => options.onPreparedAgentRunStart?.({ runId: "run", transcriptStart: null });
+  const legacy = () => options.onAgentRunStart?.("run");
+  const contract = host.runStart ?? (options.onPreparedAgentRunStart ? "prepared" : "legacy");
+  const start = () => {
+    if (contract !== "legacy") prepared();
+    if (contract !== "prepared") legacy();
+  };
   if (!host.queued) start();
   const dispatchResult = await host.run?.(turn.delivery.deliver, start, turn.ctxPayload);
   return { dispatched: true, dispatchResult };
@@ -110,7 +131,7 @@ export const renderMessagePresentationChartFallbackText = (b) => `${b.title}`;
 export const channelReadyPatch = () => ({});
 export const channelStoppedPatch = () => ({});
 
-export const loadHostKeys = async () => ({ room: "room" });
+export const loadHostKeys = async () => ({ room: "room", static: { publicKey: Buffer.alloc(32) } });
 export const listCronJobs = async () => [];
 export const announceGatewayState = async () => {};
 export const runRelayHost = async (options) => {
@@ -135,8 +156,19 @@ const claimCheck = () => {
   if (host.claimThrows) throw Object.assign(new Error("claim check down"), { code: "CLAIM_DOWN" });
 };
 export const listSkillCommandsForAgents = () => {
+  host.skillCalls.push("list");
   claimCheck();
   return host.skillCommands ?? [];
+};
+const prepareSkillCommands = async () => {
+  host.skillCalls.push("prepare");
+  if (host.skillPrepare === "hang") await new Promise(() => {});
+  claimCheck();
+  return host.skillCommands ?? [];
+};
+export let prepareSkillCommandsForAgents = prepareSkillCommands;
+export const offerPrepareSkillCommands = (offered) => {
+  prepareSkillCommandsForAgents = offered ? prepareSkillCommands : undefined;
 };
 export const listChatCommands = ({ skillCommands = [] } = {}) => {
   claimCheck();
@@ -158,12 +190,15 @@ export const userReaction = () => {};
 export const yorozuRuntime = { getRuntime: () => ({ state: { openKeyedStore }, channel: { reply: {} } }) };
 export const broadcast = (events) => host.sent.push(...events);
 export const activityTurn = () => {};
-export const notifyReply = async () => {};
+export const requestAuthHealthCheck = () => {};
+export const modelCallEnded = () => {};
+export const notifyReply = async (...args) => { host.notifications.push(args); };
 export const noteFirstMessage = async () => {};
 export const isTemporary = () => false;
 export const park = async () => false;
-export const messageTime = (_convId, _rev, read, fallback) => read() ?? fallback;
-export const revOf = (_agent, _sessionKey, sessionId) => (host.transcripts.get(sessionId) ?? []).length;
+export const requeue = (message) => openKeyedStore({ namespace: "retry" }).register(message.messageId, { message, attempt: 1, due: Date.now() });
+export const messageTime = async (_convId, _rev, read, fallback) => (await read()) ?? fallback;
+export const revOf = async (_agent, _sessionKey, sessionId) => (host.transcripts.get(sessionId) ?? []).length;
 export const stageOutbound = async (urls) => host.stage?.(urls) ?? { attachments: [], failures: [] };
 export const uploadedFiles = async () => [];
 export const attachmentAt = () => undefined;
