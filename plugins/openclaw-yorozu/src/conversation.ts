@@ -490,10 +490,44 @@ const deliveryConv = (threadId: string | number | null | undefined): string => {
 
 const quoted = (messageId: string, replyTo?: ReplyTo) => (replyTo ? { replyTo: noteReply(messageId, replyTo) } : {});
 
-export function sendConversationText(params: { threadId?: string | number | null; text: string; replyTo?: ReplyTo }): string {
+type Delivery = {
+  cfg?: OpenClawConfig;
+  accountId?: string | null;
+  agent?: string;
+  log?: ChannelGatewayContext["log"];
+};
+
+// The card-store key for a reply sent outside the turn's own deliver: under the running turn, else under the session's media prefix.
+async function deliveryKey(
+  params: Delivery,
+  convId: string,
+  messageId: string,
+  turn: ReturnType<typeof runningTurns.get>,
+  outsideTurn: boolean,
+): Promise<string | undefined> {
+  if (turn) {
+    const sessionId = await liveSessionId(turn.agentId, turn.sessionKey);
+    return sessionId && turnCardKey(sessionId, turn.messageId, messageId);
+  }
+  if (!outsideTurn) return undefined;
+  const route = resolveOwnerRoute(params.cfg ?? {}, params.agent ?? "main", params.accountId);
+  const { sessionKey } = resolveThreadSessionKeys({ baseSessionKey: route.sessionKey, threadId: convId });
+  const sessionId = await liveSessionId(route.agentId, sessionKey);
+  return sessionId && mediaCards(sessionId) + messageId;
+}
+
+export async function sendConversationText(params: Delivery & { threadId?: string | number | null; text: string; replyTo?: ReplyTo }): Promise<string> {
   const convId = deliveryConv(params.threadId);
   const messageId = randomUUID();
-  broadcast([{ kind: "reply", data: { convId, messageId, text: params.text, ts: Date.now(), ...quoted(messageId, params.replyTo) } }]);
+  const reply: Event = { kind: "reply", data: { convId, messageId, text: params.text, ts: Date.now(), ...quoted(messageId, params.replyTo) } };
+  broadcast([reply]);
+  // OpenClaw writes no delivery mirror for a message-tool send, so history has only this record; it must exist before the toolResult.
+  try {
+    const key = await deliveryKey(params, convId, messageId, runningTurns.get(convId), true);
+    if (key) await storeCard(convId, key, { reply: replyChunks([reply]), mirrorText: params.text });
+  } catch (error) {
+    params.log?.warn(`yorozu: a text reply was not stored (${errorTag(error)}); history will not show it`);
+  }
   return messageId;
 }
 
@@ -547,16 +581,8 @@ export async function sendConversationMedia(params: {
     data: { convId, messageId, text, ts: Date.now(), ...(attachments.length ? { attachments } : {}), ...quoted(messageId, params.replyTo) },
   };
   broadcast([reply]);
-  let sessionId: string | undefined;
-  if (turn) {
-    sessionId = await liveSessionId(turn.agentId, turn.sessionKey);
-  } else if (urls.length) {
-    const route = resolveOwnerRoute(params.cfg ?? {}, params.agent ?? "main", params.accountId);
-    const { sessionKey } = resolveThreadSessionKeys({ baseSessionKey: route.sessionKey, threadId: convId });
-    sessionId = await liveSessionId(route.agentId, sessionKey);
-  }
-  if (sessionId) {
-    const key = turn ? turnCardKey(sessionId, turn.messageId, messageId) : mediaCards(sessionId) + messageId;
+  const key = await deliveryKey(params, convId, messageId, turn, urls.length > 0);
+  if (key) {
     void storeCard(convId, key, {
       reply: replyChunks([reply]), attachments, ...mirror,
     }).catch((error: unknown) => params.log?.warn(`yorozu: a media reply was not stored (${errorTag(error)}); history will not show it`));
@@ -593,7 +619,7 @@ export async function sendConversationPayload(params: {
       if (!blocks.length && text) blocks.push(text);
       for (const block of blocks) {
         const chunks = chunkMarkdownText(block, limit);
-        for (const chunk of chunks.length || !block ? chunks : [block]) sent.push(sendConversationText({ threadId, text: chunk, replyTo }));
+        for (const chunk of chunks.length || !block ? chunks : [block]) sent.push(await sendConversationText({ ...params, threadId, text: chunk, replyTo }));
       }
     }
     return sent[0] ?? "";

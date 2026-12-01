@@ -979,7 +979,7 @@ test("a sendPayload card replaces every mirror chunk with its live chunks; unmir
       assert.deepEqual(items.map((item) => ["text" in item && item.text, "presentation" in item]), [["Here are", false], [" the cos", false], ["ts.", true]]);
       assert.deepEqual(items, asItems(live, 2));
     } else {
-      assert.deepEqual(items, [{ kind: "agent", id: mirror, seq: 2, ts: 1_700_000_002_000, text: "Done." }, ...asItems(live, 2)]);
+      assert.deepEqual(items, [...asItems(live, 1), { kind: "agent", id: mirror, seq: 2, ts: 1_700_000_002_000, text: "Done." }], "at its message call, as it went out");
     }
   }
 });

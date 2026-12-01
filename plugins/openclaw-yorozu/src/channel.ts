@@ -250,9 +250,17 @@ export const yorozuPlugin: ChannelPlugin<YorozuAccount> = createChatChannelPlugi
     chunker: chunkMarkdownText,
     chunkerMode: "markdown",
     textChunkLimit: DEFAULT_CHUNK_LIMIT,
-    sendText: async ({ cfg, threadId, text, replyToId }) => ({
+    sendText: async ({ cfg, accountId, threadId, text, replyToId }) => ({
       channel: CHANNEL_ID,
-      messageId: sendConversationText({ threadId, text, replyTo: await deliveryReplyTo(cfg, threadId, replyToId) }),
+      messageId: await sendConversationText({
+        cfg,
+        accountId,
+        agent: resolveAccount(cfg).agent,
+        threadId,
+        text,
+        replyTo: await deliveryReplyTo(cfg, threadId, replyToId),
+        log: outboundLog,
+      }),
     }),
     sendMedia: async ({ cfg, accountId, threadId, text, mediaUrl, mediaAccess, mediaLocalRoots, mediaReadFile, replyToId }) => ({
       channel: CHANNEL_ID,
