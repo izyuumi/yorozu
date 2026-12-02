@@ -20,6 +20,9 @@ elif ! grep -q 'did not match any packages' <<<"$tree_err"; then
   exit 1
 fi
 
+echo "== desktop Keychain and update identifiers"
+bash ci/identifier-guard.sh
+
 echo "== fmt"
 cargo fmt --all --check
 
