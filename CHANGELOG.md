@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.17.0
+
+### Features
+
+- **in-app-llm-login:** ChatGPT sign-in from the app (phase 1) (#797)
+- **auth-health:** show a banner when a host sign-in is expired (#789)
+- show failed-turn reasons and a Resend button (#788)
+- **client:** polish pairing and chat across platforms (#776)
+- **ui:** ship the reviewed Yorozu browser chat
+- **client:** search words and phrases across conversations (#768)
+- **plugin:** durable run ledger with boot ids and restart counts (sync-restart 01) (#751)
+
+### Fixes
+
+- **ios:** keep a split, history cursors, and IME composition intact (#738)
+- **browser:** bump vite to 7.3.7 to clear the esbuild advisory (#777)
+- **openclaw-yorozu:** persist message-tool and sendText replies for history (#798)
+- **plugin:** restore automation-result media after history load (#796)
+- **plugin:** restore leftover message-tool images after history load (#795)
+- **ios:** show the Mac pairing QR by default (#779)
+
 ## 0.16.2
 
 ### Fixes
