@@ -31,7 +31,7 @@ function autoUpdateBlockers(cfg: OpenClawConfig): string[] {
 }
 
 async function post(cfg: OpenClawConfig, agent: string, accountId: string, text: string): Promise<boolean> {
-  const convId = listConversations(agent).conversations.find((c) => !c.archived)?.convId;
+  const convId = (await listConversations(agent)).conversations.find((c) => !c.archived)?.convId;
   if (!convId) return false;
   const route = resolveOwnerRoute(cfg, agent, accountId);
   const { sessionKey } = resolveThreadSessionKeys({ baseSessionKey: route.sessionKey, threadId: convId });

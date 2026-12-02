@@ -57,7 +57,9 @@ openclaw config get commands.ownerAllowFrom
 openclaw config set commands.ownerAllowFrom '[<existing entries>, "yorozu:owner"]' --strict-json
 ```
 
-This gives every paired device the owner's authority over the agent.
+This gives every paired device the owner's authority over the agent, a lost one included (unpair it to revoke that), and every Yorozu turn OpenClaw's owner-only agent tools and commands, which content the agent reads can try to drive ([ADR 0037](adr/0037-yorozu-chats-as-openclaw-owner.md)).
+
+The entry also enables in-app model sign-in: with it, the plugin lists `auth-login`, and on iPhone, iPad and Mac the sign-in banner and Settings › Host › Model sign-in get **Sign in** for ChatGPT, which runs OpenClaw's `/login codex` in the "Host sign-in" conversation ([design](designs/in-app-llm-login.md)). Without it there is no Sign in button, and a typed `/login` gets OpenClaw's refusal. Adding or changing the entry hot-reloads without a Gateway restart, but restarts every channel account once, so connected devices reconnect. Removing it turns sign-in off at the next channel start.
 
 ### OpenClaw updates
 
