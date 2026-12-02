@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 public enum WireEvent: Equatable, Sendable {
@@ -30,6 +31,7 @@ public enum WireEvent: Equatable, Sendable {
     case liveActivity(ActivityReport)
     case pushToken(PushToken)
     case directHints(DirectHints)
+    case authHealth(AuthHealth)
     case unknown(kind: String, data: JSONValue?)
 
     public var kind: String {
@@ -62,6 +64,7 @@ public enum WireEvent: Equatable, Sendable {
         case .liveActivity: "live_activity"
         case .pushToken: "push_token"
         case .directHints: "direct_hints"
+        case .authHealth: "auth_health"
         case .unknown(let kind, _): kind
         }
     }
@@ -72,6 +75,15 @@ public enum WireEvent: Equatable, Sendable {
     }
 
     public static func newId() -> String { UUID().uuidString.lowercased() }
+
+    public static func resendId(of originalId: String) -> String {
+        var bytes = Array(SHA256.hash(data: Data("resend:\(originalId)".utf8)).prefix(16))
+        bytes[6] = bytes[6] & 0x0f | 0x40
+        bytes[8] = bytes[8] & 0x3f | 0x80
+        return bytes.enumerated().map { index, byte in
+            ([4, 6, 8, 10].contains(index) ? "-" : "") + String(format: "%02x", byte)
+        }.joined()
+    }
 
     public func encoded() throws -> Data {
         let encoder = JSONEncoder()
@@ -125,7 +137,6 @@ public struct Message: Codable, Equatable, Sendable {
     }
 }
 
-/// The message a `message`, `reply` or history item answers; capability `replies`.
 public struct ReplyTo: Codable, Equatable, Sendable {
     public static let capability = "replies"
     public static let maxText = 2000
@@ -139,7 +150,6 @@ public struct ReplyTo: Codable, Equatable, Sendable {
     }
 }
 
-/// One person's reaction on a message, both ways; capability `reactions`. The plugin sets `by`.
 public struct Reaction: Codable, Equatable, Sendable {
     public static let capability = "reactions"
     public static let maxEmoji = 32
@@ -158,7 +168,6 @@ public struct Reaction: Codable, Equatable, Sendable {
         self.remove = remove ? true : nil
     }
 
-    /// A `by` this client doesn't know reads as absent, so the reaction still decodes (and is ignored).
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         convId = try c.decode(String.self, forKey: .convId)
@@ -169,7 +178,6 @@ public struct Reaction: Codable, Equatable, Sendable {
     }
 }
 
-/// The reactions on a message, one emoji per person.
 public struct Reactions: Codable, Equatable, Sendable {
     public var user: String?
     public var agent: String?
@@ -208,9 +216,10 @@ public struct Reply: Codable, Equatable, Sendable {
     public var attachments: [Attachment]?
     public var replyTo: ReplyTo?
     public var presentation: Presentation?
+    public var signIn: SignIn?
 
     public init(convId: String, messageId: String, text: String, ts: Int64, attachments: [Attachment]? = nil, replyTo: ReplyTo? = nil,
-        presentation: Presentation? = nil) {
+        presentation: Presentation? = nil, signIn: SignIn? = nil) {
         self.convId = convId
         self.messageId = messageId
         self.text = text
@@ -218,9 +227,9 @@ public struct Reply: Codable, Equatable, Sendable {
         self.attachments = attachments
         self.replyTo = replyTo
         self.presentation = presentation
+        self.signIn = signIn
     }
 
-    /// A card this client can't read is dropped; the reply keeps the rest.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         convId = try c.decode(String.self, forKey: .convId)
@@ -230,11 +239,35 @@ public struct Reply: Codable, Equatable, Sendable {
         attachments = try c.decodeIfPresent([Attachment].self, forKey: .attachments)
         replyTo = try c.decodeIfPresent(ReplyTo.self, forKey: .replyTo)
         presentation = try c.decodeIfPresent(LossyPresentation.self, forKey: .presentation)?.value
+        signIn = (try? c.decodeIfPresent(SignIn.self, forKey: .signIn)) ?? nil
     }
 }
 
-/// A read-only card next to the text of a `reply` or an agent history item; capability `presentation`.
-/// The reader is tolerant: a block of an unknown type, or one that fails a check, decodes as `.unknown` with its `alt`.
+public struct SignIn: Codable, Equatable, Sendable {
+    public var url: String
+    public var code: String
+    public var expiresIn: Int
+
+    public init(url: String, code: String, expiresIn: Int) {
+        self.url = url
+        self.code = code
+        self.expiresIn = expiresIn
+    }
+
+    private enum Keys: String, CodingKey { case url, code, expiresIn }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        url = try c.decode(String.self, forKey: .url)
+        code = try c.decode(String.self, forKey: .code)
+        expiresIn = try c.decode(Int.self, forKey: .expiresIn)
+        guard let parts = URLComponents(string: url), parts.scheme == "https", parts.host == "auth.openai.com", parts.user == nil,
+              parts.port == nil, code.range(of: "^[A-Z0-9][A-Z0-9-]{3,15}\\z", options: .regularExpression) != nil, expiresIn >= 0 else {
+            throw DecodingError.dataCorrupted(.init(codingPath: c.codingPath, debugDescription: "sign-in code"))
+        }
+    }
+}
+
 public struct Presentation: Codable, Equatable, Sendable {
     public static let capability = "presentation"
     public static let maxBytes = 64 * 1024
@@ -258,7 +291,6 @@ public struct Presentation: Codable, Equatable, Sendable {
             }
         }
 
-        /// The cell as the plugin's `alt` writes it (JavaScript's `String(n)`): no locale grouping, every digit sent.
         public var text: String {
             switch self {
             case .string(let v): v
@@ -266,9 +298,7 @@ public struct Presentation: Codable, Equatable, Sendable {
             }
         }
 
-        /// ECMAScript Number::toString on Swift's shortest round-trip digits; `v` is finite (the table check).
         static func javaScript(_ v: Double) -> String {
-            // "2026.0", "1e-07", "1.2345678901234568e+20": digits and where the point goes (value = 0.digits × 10^point).
             let parts = v.magnitude.description.split(separator: "e")
             let mantissa = parts[0].split(separator: ".", omittingEmptySubsequences: false)
             var digits = Array(mantissa.joined())
@@ -305,7 +335,6 @@ public struct Presentation: Codable, Equatable, Sendable {
             self.rowHeaderColumnIndex = rowHeaderColumnIndex
         }
 
-        /// The row header column, when the index names one.
         public var rowHeader: Int? { rowHeaderColumnIndex.flatMap { headers.indices.contains($0) ? $0 : nil } }
 
         var valid: Bool {
@@ -352,7 +381,6 @@ public struct Presentation: Codable, Equatable, Sendable {
         case chart(Chart, alt: String?)
         case unknown(alt: String?)
 
-        /// The block as plain text: what draws when the block itself can't, and what assistive technology can read.
         public var alt: String? {
             switch self {
             case .text(let text), .context(let text): text
@@ -421,21 +449,16 @@ public struct Presentation: Codable, Equatable, Sendable {
         blocks = try c.decode([Block].self, forKey: .blocks)
     }
 
-    /// The blocks to draw: one that fell back to an empty or missing `alt` is skipped.
     public var drawn: [Block] {
         blocks.filter { if case .unknown(let alt) = $0 { alt?.isEmpty == false } else { true } }
     }
 
-    /// False when nothing but dividers is left to draw: the bubble shows the message's text.
     public var renders: Bool { drawn.contains { $0 != .divider } }
 
-    /// How many blocks fell back to their `alt` or were skipped.
     public var fellBack: Int { blocks.count { if case .unknown = $0 { true } else { false } } }
 
     public static let maxFallbackBytes = 32768
 
-    /// The text the plugin sends with a card-only reply (its `fallback()`): the title and each block's non-empty `alt`,
-    /// joined by blank lines, cut by Unicode scalar to `maxFallbackBytes` of UTF-8 with the marker last.
     public var fallbackText: String {
         let marker = "…(truncated)", limit = Self.maxFallbackBytes - marker.utf8.count
         var result = String.UnicodeScalarView(), size = 0
@@ -450,21 +473,16 @@ public struct Presentation: Codable, Equatable, Sendable {
         return String(result)
     }
 
-    /// True when `text` is only this card's fallback, so the card alone says it.
     public func isFallback(for text: String) -> Bool { !text.isEmpty && text == fallbackText }
 
     public enum Part: Equatable, Sendable { case text, card }
 
-    /// What an agent reply shows, in order: its text bubble, then its card. A card never hides text, except the
-    /// card's own fallback text (a card-only reply); a card that doesn't render leaves the text alone.
     public static func parts(text: String, card: Presentation?) -> [Part] {
         guard let card, card.renders else { return text.isEmpty ? [] : [.text] }
         return card.isFallback(for: text) || text.isEmpty ? [.card] : [.text, .card]
     }
 }
 
-/// A card over `Presentation.maxBytes`, or one that isn't a card, decodes as nil. The decoder hands over no bytes, so
-/// the size is the card's compact JSON, which is how the plugin sends it.
 private struct LossyPresentation: Decodable {
     let value: Presentation?
 
@@ -481,19 +499,26 @@ private struct LossyPresentation: Decodable {
 
 public struct ErrorInfo: Codable, Equatable, Sendable {
     public static let hashMismatch = "hash_mismatch"
+    public static let reasonCapability = "failure-reasons"
+    public static let sessionReportCapability = "session-report"
 
     public var code: String
     public var message: String
     public var convId: String?
     public var messageId: String?
     public var attachmentId: String?
+    public var reason: String?
+    public var provider: String?
 
-    public init(code: String, message: String, convId: String? = nil, messageId: String? = nil, attachmentId: String? = nil) {
+    public init(code: String, message: String, convId: String? = nil, messageId: String? = nil, attachmentId: String? = nil,
+                reason: String? = nil, provider: String? = nil) {
         self.code = code
         self.message = message
         self.convId = convId
         self.messageId = messageId
         self.attachmentId = attachmentId
+        self.reason = reason
+        self.provider = provider
     }
 }
 
@@ -542,7 +567,6 @@ public struct Upload: Codable, Equatable, Sendable {
     public var index: Int
     public var count: Int
     public var data: String
-    /// The whole file's SHA-256, lowercase hex; sent only to a plugin listing `resume`.
     public var sha256: String?
 
     public init(attachmentId: String, name: String, mime: String, size: Int, index: Int, count: Int, data: String,
@@ -717,7 +741,6 @@ public struct HistoryItem: Codable, Equatable, Sendable {
         self.presentation = presentation
     }
 
-    /// A call whose status this client doesn't know is dropped, and so is a card it can't read; the item keeps the rest.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         kind = try c.decode(Kind.self, forKey: .kind)
@@ -798,28 +821,108 @@ public struct DevicePatch: Codable, Equatable, Sendable {
 
 public enum Invite {
     public static let capability = "invite"
+    public static let browserCapability = "pair-browser-invite"
 }
 
-/// #532: listed by the plugin only while its direct listener is listening; the probe and the race are in `Direct.swift`.
 public enum Direct {
     public static let capability = "direct"
 }
 
-/// #532: listed by the plugin only while its relay offers `pushProxy`; a client on the direct path then sends its APNs
-/// token in the session (`push_token`), and the plugin registers it at the relay for that device.
 public enum PushProxy {
     public static let capability = "push-proxy"
 }
 
-/// Client → plugin, only over a direct session and only to a plugin listing `push-proxy` (#532); `token` is hex.
+public struct AuthHealth: Codable, Equatable, Sendable {
+    public static let capability = "auth-health"
+    public static let loginCapability = "auth-login"
+    public static let maxProviders = 8
+
+    public struct Provider: Codable, Hashable, Sendable {
+        public static let expired = "expired"
+        public static let oldProfileFirst = "old-profile-first"
+
+        public struct Login: Codable, Hashable, Sendable {
+            public static let chat = "chat"
+
+            public var kind: String
+            public var command: String
+
+            public init(kind: String = Login.chat, command: String) {
+                self.kind = kind
+                self.command = command
+            }
+        }
+
+        public var id: String
+        public var status: String
+        public var label: String?
+        public var login: Login?
+        public var hostHint: String?
+        public var hostStep: String?
+
+        public init(id: String, status: String = Provider.expired, label: String? = nil, login: Login? = nil, hostHint: String? = nil,
+            hostStep: String? = nil) {
+            self.id = id
+            self.status = status
+            self.label = label
+            self.login = login
+            self.hostHint = hostHint
+            self.hostStep = hostStep
+        }
+
+        static func line(_ value: JSONValue?, max: Int = 200) -> String? {
+            guard case .string(let text)? = value, !text.isEmpty, text.count <= max,
+                  text.trimmingCharacters(in: .whitespaces) == text,
+                  text.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) && !CharacterSet.newlines.contains($0) }) else { return nil }
+            return text
+        }
+
+        init(id: String, status: String, fields: [String: JSONValue]) {
+            self.init(id: id, status: status, label: Self.line(fields["label"], max: 64), hostHint: Self.line(fields["hostHint"]))
+            if case .object(let login)? = fields["login"], case .string(Login.chat)? = login["kind"], let command = Self.line(login["command"]) {
+                self.login = Login(command: command)
+            }
+            if case .string(Self.oldProfileFirst)? = fields["hostStep"] { hostStep = Self.oldProfileFirst }
+        }
+
+        public static func isValidId(_ id: String) -> Bool {
+            id.range(of: "^[a-z0-9][a-z0-9._-]{0,63}\\z", options: .regularExpression) != nil
+        }
+
+        public var command: String { "openclaw models auth login --provider \(id)" }
+    }
+
+    public var providers: [Provider]
+
+    public init(providers: [Provider] = []) {
+        self.providers = providers
+    }
+
+    private enum Keys: String, CodingKey { case providers }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        let raw = try c.decode([JSONValue].self, forKey: .providers)
+        var seen = Set<String>()
+        providers = Array(raw.compactMap { value -> Provider? in
+            guard case .object(let fields) = value, case .string(let id)? = fields["id"], case .string(let status)? = fields["status"],
+                  status == Provider.expired, Provider.isValidId(id), seen.insert(id).inserted else { return nil }
+            return Provider(id: id, status: status, fields: fields)
+        }.sorted { $0.id < $1.id }.prefix(Self.maxProviders))
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Keys.self)
+        try c.encode(providers, forKey: .providers)
+    }
+}
+
 public struct PushToken: Codable, Equatable, Sendable {
     public var token: String
 
     public init(token: String) { self.token = token }
 }
 
-/// Plugin → client, only to a client listing `direct` (#532): where the plugin's direct listener can be reached, sent
-/// right after the client's `peer_info` and again whenever its addresses change. Invalid addresses are dropped.
 public struct DirectHints: Codable, Equatable, Sendable {
     public struct Lan: Codable, Equatable, Sendable {
         public var address: String
@@ -866,6 +969,10 @@ public struct DirectHints: Codable, Equatable, Sendable {
 }
 
 public struct PairInvite: Codable, Equatable, Sendable {
+    public enum Target: String, Codable, Sendable { case browser }
+
+    public var target: Target?
+    public var requestId: String?
     public var link: String?
     public var webLink: String?
     public var fingerprint: String?
@@ -875,10 +982,6 @@ public struct PairInvite: Codable, Equatable, Sendable {
     public init() {}
 }
 
-/// The device's Live Activity, client → plugin; capability `liveActivityPush`, which the plugin lists only while its
-/// relay can push. `pushToken` (hex) is the activity's ActivityKit token, absent once the activity ended. `jobs` is the
-/// activity's whole content state with times in epoch milliseconds; `turns` maps the token of each running turn job to
-/// its conversation, so the plugin can count that turn's steps and end it while the app is suspended.
 public struct ActivityReport: Codable, Equatable, Sendable {
     public static let capability = "liveActivityPush"
 
@@ -1048,6 +1151,8 @@ extension WireEvent: Codable {
             if let v = data(PushToken.self) { self = .pushToken(v); return }
         case "direct_hints":
             if let v = data(DirectHints.self) { self = .directHints(v); return }
+        case "auth_health":
+            if let v = data(AuthHealth.self) { self = .authHealth(v); return }
         default:
             break
         }
@@ -1086,6 +1191,7 @@ extension WireEvent: Codable {
         case .liveActivity(let v): try c.encode(v, forKey: .data)
         case .pushToken(let v): try c.encode(v, forKey: .data)
         case .directHints(let v): try c.encode(v, forKey: .data)
+        case .authHealth(let v): try c.encode(v, forKey: .data)
         case .unknown(_, let v): try c.encodeIfPresent(v, forKey: .data)
         }
     }

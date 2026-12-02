@@ -4,10 +4,7 @@ import WidgetKit
 #endif
 
 extension WidgetSnapshot {
-    /// The app's view of the conversations: titles, pins and `Conversation.unreadCount`, and the latest
-    /// reply's first line only when `previews` is on. Archived conversations stay out of the rows but
-    /// count toward the total, as on the app badge.
-    init(conversations: [Conversation], previews: Bool, accent: String?, live: Bool, seen: [String] = []) {
+    init(conversations: [Conversation], previews: Bool, accent: String?, live: Bool, seen: [String] = [], hiding: String? = nil) {
         let shown = conversations.filter { $0.archived != true }
         let rows = shown.map { conversation in
             Row(id: conversation.id, title: conversation.displayTitle, pinned: conversation.pinnedAt != nil,
@@ -17,7 +14,8 @@ extension WidgetSnapshot {
         let pinOrder = Dictionary(uniqueKeysWithValues: shown.map { ($0.id, $0.pinnedAt ?? 0) })
         let pinned = rows.filter(\.pinned).sorted { (pinOrder[$0.id] ?? 0, $0.id) > (pinOrder[$1.id] ?? 0, $1.id) }
         let latest = previews
-            ? shown.compactMap { conversation in conversation.latestReply.map { (conversation.id, $0) } }.max { $0.1.ts < $1.1.ts }
+            ? shown.filter { $0.id != hiding }.compactMap { conversation in conversation.latestReply.map { (conversation.id, $0) } }
+                .max { $0.1.ts < $1.1.ts }
             : nil
         self.init(rows: Self.ordered(pinned + rows.filter { !$0.pinned }),
             unread: conversations.reduce(0) { $0 + $1.unreadCount },
@@ -32,9 +30,6 @@ extension WidgetSnapshot {
 }
 
 enum WidgetPublisher {
-    /// Writes the snapshot when its bytes changed (the notification service may have counted a reply the
-    /// app has since loaded, so the file, not a copy in memory, is the comparison) and asks WidgetKit to
-    /// redraw. iPhone and iPad only: the Mac app is signed without the App Group.
     static func publish(_ snapshot: WidgetSnapshot) {
         #if os(iOS)
         var stored = snapshot

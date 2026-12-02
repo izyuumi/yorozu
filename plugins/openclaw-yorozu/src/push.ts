@@ -42,7 +42,6 @@ export function previewPlaintext(preview: Preview): Buffer | null {
 }
 
 export function sealPreview(key: Uint8Array, plaintext: Uint8Array): { n: string; c: string } {
-  // Always a fresh nonce: a repeated one under the same key breaks ChaCha20-Poly1305.
   const nonce = randomBytes(12);
   const cipher = createCipheriv("chacha20-poly1305", key, nonce, { authTagLength: 16 });
   const sealed = Buffer.concat([cipher.update(plaintext), cipher.final(), cipher.getAuthTag()]);
@@ -59,4 +58,4 @@ export async function noteFirstMessage(convId: string, text: string): Promise<vo
 }
 
 export const pushTitle = async (convId: string): Promise<string | undefined> =>
-  conversationTitle(convId) ?? (await titles().lookup(convId))?.title;
+  (await conversationTitle(convId)) ?? (await titles().lookup(convId))?.title;

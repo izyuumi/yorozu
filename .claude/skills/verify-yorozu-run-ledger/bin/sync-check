@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+result=0
+
+sync_commit() {
+  local ref=$1 file=$2 sync
+  sync=$(git show "$ref:$file" | sed -n "s/^Last confirmed in sync at \`\\([[:xdigit:]]*\\)\`.*$/\\1/p") || return 1
+  if [[ ! $sync =~ ^[[:xdigit:]]{7,40}$ ]]; then
+    printf 'Invalid sync commit in %s at %s\n' "$file" "$ref" >&2
+    return 1
+  fi
+  git rev-parse --verify "$sync^{commit}"
+}
+
+check_skill() {
+  local skill=$1 strict_a=$2 strict_b=$3
+  shift 3
+  local file=.claude/skills/$skill/SKILL.md
+  local sync strict shared
+  sync=$(sync_commit HEAD "$file")
+  git merge-base --is-ancestor "$sync" HEAD
+
+  strict=$(git diff --name-only "$sync" HEAD -- "$strict_a" "$strict_b")
+  if [[ -n $strict ]]; then
+    printf '::error file=%s::Re-check %s with /maintain-formal-verification-skill and advance its sync commit.\n' "$file" "$skill"
+    printf '%s\n' "$strict"
+    result=1
+  fi
+  for shared in "$@"; do
+    if [[ -n $(git diff --name-only "$sync" HEAD -- "$shared") ]]; then
+      printf '::warning file=%s::Review %s coverage if this change affects its model.\n' "$shared" "$skill"
+    fi
+  done
+}
+
+check_skill verify-yorozu-run-ledger \
+  plugins/openclaw-yorozu/src/ledger.ts plugins/openclaw-yorozu/src/runs.ts \
+  plugins/openclaw-yorozu/src/hub.ts plugins/openclaw-yorozu/src/conversation.ts
+check_skill verify-yorozu-outage-memory \
+  apps/ios/Sources/Client/OutageMemory.swift packages/YorozuWire/Sources/YorozuWire/Direct.swift \
+  apps/ios/Sources/Client/AppModel.swift
+exit "$result"
