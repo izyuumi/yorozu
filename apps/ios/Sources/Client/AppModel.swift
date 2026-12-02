@@ -15,9 +15,7 @@ final class AppModel {
     private(set) var conversations: [String: Conversation] = [:]
     private(set) var typing: Set<String> = []
     private var outageMemory = OutageMemory()
-    /// The last relay outage (`.offline` or `.hostOffline`), kept while reconnecting until the state is `.ready` again.
     var outage: RelayConnection.State? { outageMemory.outage }
-    /// Conversations whose running turn has sent no reply or tool event for `stallTimeout`.
     private(set) var stalled: Set<String> = []
     private(set) var loadingOlder: Set<String> = []
     var pairingEntry = PairingEntry()
@@ -26,16 +24,21 @@ final class AppModel {
         set { pairingEntry.pendingPairing = newValue }
     }
     var pairingError: String?
-    /// The save error while storage lags the in-memory pairing; `resume` retries the save.
     private var pairingSaveError: String?
     var requestedConversation: String?
-    /// What a widget or control asked the opened conversation's composer to do.
+    struct MessageRequest: Equatable {
+        let convId: String
+        let messageId: String
+    }
+
+    var requestedMessage: MessageRequest?
     var composeRequest: ComposeRequest?
     private(set) var foreground: String?
     private(set) var crons: [CronJob]?
     private(set) var cronsError: String?
     var automationDrafts: [String: CronJob] = [:]
     @ObservationIgnored var textDrafts: [String: String] = [:]
+    @ObservationIgnored var chatReadingAnchors: [String: String] = [:]
     @ObservationIgnored private var onScreen: Set<String> = []
     private(set) var devices: [DeviceInfo]?
     private(set) var devicesError: String?
@@ -44,18 +47,23 @@ final class AppModel {
     var pendingDevice: DeviceCode?
     var deviceAdding: DeviceAdding?
     var deviceCode: DeviceCode?
+    var deviceCodeSpent = false
+    var showsDeviceCode: Bool {
+        DeviceCodeOffer(code: deviceCode, spent: deviceCodeSpent)
+            .isVisible(pendingHostPairing: pendingPairing != nil, connecting: connecting)
+    }
 
     @ObservationIgnored private var connection: (any ClientTransport)?
     @ObservationIgnored private var listener: Task<Void, Never>?
-    @ObservationIgnored private var typingTimers: [String: Task<Void, Never>] = [:]
-    @ObservationIgnored private var stallTimers: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private(set) var typingTimers: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private(set) var stallTimers: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var heldSince: [String: ContinuousClock.Instant] = [:]
     @ObservationIgnored private let cache: ConversationCache
     @ObservationIgnored private let storage: any PairingStorage
     @ObservationIgnored private let migration: PairingMigration.State
     @ObservationIgnored private let makeTransport: Transport
     @ObservationIgnored private let pendingShares: () -> [(share: ShareInbox.Share, folder: URL)]
     @ObservationIgnored private let authorizeNotifications: NotificationAuthorizer
-    /// Mirrors its `loadingOlder` into the observed property, so queue churn alone redraws nothing.
     @ObservationIgnored private var queue = RequestQueue() {
         didSet { if loadingOlder != queue.loadingOlder { loadingOlder = queue.loadingOlder } }
     }
@@ -63,17 +71,24 @@ final class AppModel {
     @ObservationIgnored private var unplacedReads: [String: ReadCursor] = [:]
     @ObservationIgnored private var badge: Int?
     private(set) var hostInfo: PeerInfo?
-    /// The path the session runs on (#532), and when it last switched to a different one; nil while disconnected.
+    private(set) var signInBanner: [AuthHealth.Provider] = []
+    private(set) var signInSettings: [AuthHealth.Provider]?
+    private(set) var signInCopied: Set<String> = []
+    private(set) var signInCancelled: Set<String> = []
+    @ObservationIgnored private var signInTitlePending = false
+    @ObservationIgnored private var signIn: SignInHealth
+    @ObservationIgnored private let dateNow: @MainActor () -> Date
+    @ObservationIgnored private var signInRecheck: Task<Void, Never>?
+    @ObservationIgnored private var signInExpiry: Task<Void, Never>?
+    private var signInExpired = 0
+    @ObservationIgnored var signInAfter: @MainActor @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) }
     private(set) var route: DirectRoute?
     private(set) var routeChangedAt: Date?
-    /// Observable copies of `LocalNetwork.allowed`, `.explained` and `.denied`, which live in user defaults (the racer reads them there).
     private(set) var localNetworkAllowed = LocalNetwork.allowed
     private(set) var localNetworkExplained = LocalNetwork.explained
     private(set) var localNetworkDenied = LocalNetwork.denied
-    /// While pairing (#532 step 5): the relay couldn't be reached, and the code's hints name LAN addresses.
     private(set) var pairingRelayUnreachable = false
     private(set) var pairingLANHints = false
-    /// Counts opened sessions, so the Live Activity can report itself again to a host that may have restarted.
     private(set) var sessionsOpened = 0
     let transfers = Transfers()
     @ObservationIgnored private var outboxPumping = false
@@ -88,7 +103,6 @@ final class AppModel {
 
     @ObservationIgnored private var connectionGeneration = 0
     @ObservationIgnored private var pairingUnread = false
-    /// Live, or the memory-only demo; `saved` is nil when the demo started at launch, before any live state loaded.
     private var runtime = Runtime.live
     private enum Runtime { case live, demo(saved: LiveSnapshot?) }
     private struct LiveSnapshot {
@@ -100,8 +114,11 @@ final class AppModel {
     private static let logger = Logger(subsystem: "to.yumi.yorozu", category: "Demo")
     private static let connectionLog = Logger(subsystem: "to.yumi.yorozu", category: "Connection")
 
-    static let typingTimeout: Duration = .seconds(30)
-    static let stallTimeout: Duration = .seconds(5 * 60)
+    @ObservationIgnored var typingTimeout: Duration = .seconds(30)
+    @ObservationIgnored var stallTimeout: Duration = .seconds(5 * 60)
+    @ObservationIgnored var awaitingWindow: Int64 = 10 * 60 * 1000
+    @ObservationIgnored var now: () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) }
+    @ObservationIgnored var clock: () -> ContinuousClock.Instant = { .now }
     static let requestTimeout: Duration = .seconds(30)
 
     typealias Transport = @MainActor (Pairing, PeerInfo) throws -> any ClientTransport
@@ -113,8 +130,10 @@ final class AppModel {
         shares: @escaping () -> [(share: ShareInbox.Share, folder: URL)] = { ShareInbox.pending() },
         notifications: @escaping NotificationAuthorizer = {
             _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
-        }) {
+        }, defaults: UserDefaults = .standard, dateNow: @escaping @MainActor () -> Date = { Date() }) {
         self.storage = storage
+        signIn = SignInHealth(defaults: defaults)
+        self.dateNow = dateNow
         self.migration = migration
         self.cache = cache
         makeTransport = transport
@@ -146,7 +165,6 @@ final class AppModel {
         bootLive()
     }
 
-    /// A normal launch's live start; leaving a demo that began at launch runs it too.
     private func bootLive() {
         PairingMigration.run(storage: storage, state: migration)
         loadPairing()
@@ -180,7 +198,6 @@ final class AppModel {
                 lanHints: pairingLANHints, explained: localNetworkExplained, denied: localNetworkDenied)
     }
 
-    /// The explainer's Continue and Settings' toggle: LAN candidates and Bonjour, after the system's prompt on iOS.
     func allowLocalNetwork() async {
         LocalNetwork.allowed = true
         localNetworkAllowed = true
@@ -189,7 +206,6 @@ final class AppModel {
         localNetworkChanged()
     }
 
-    /// The explainer's Not Now: it doesn't come back; Settings › Host can still turn it on.
     func explainLocalNetwork() {
         LocalNetwork.explained = true
         localNetworkExplained = true
@@ -201,10 +217,8 @@ final class AppModel {
         localNetworkChanged()
     }
 
-    /// The racer's own probes update the stored denial too.
     func readLocalNetwork() { localNetworkDenied = LocalNetwork.denied }
 
-    /// Back from Settings: an owner who turned Local Network on there gets LAN without a relaunch.
     func recheckLocalNetwork() async {
         readLocalNetwork()
         guard LocalNetwork.allowed, LocalNetwork.denied else { return }
@@ -224,8 +238,20 @@ final class AppModel {
         }
         guard !isDemo else { return String(localized: "Exit demo mode before pairing with a host.") }
         if let code = DeviceCode.decode(text) {
-            guard inviteAvailable else {
+            guard paired else {
                 return String(localized: "Scan this code with Yorozu on an iPhone or iPad that is already paired.")
+            }
+            guard hostReady else { return Self.stillConnecting }
+            guard inviteAvailable else {
+                return String(localized: "Your host’s Yorozu plugin can’t add devices. Update it on your host first.")
+            }
+            if code.target == .browser {
+                guard hostInfo?.capabilities.contains(Invite.browserCapability) == true else {
+                    return String(localized: "Your host’s Yorozu plugin is older than this browser, or browser pairing is off. Update the plugin and set YOROZU_BROWSER_EPHEMERAL=1 on the host.")
+                }
+                guard let relay = pairing?.pairing.relayUrl, code.matchesRelay(relay) else {
+                    return String(localized: "This browser code does not use your host’s relay.")
+                }
             }
             pendingDevice = code
             return nil
@@ -243,7 +269,10 @@ final class AppModel {
         guard !isDemo else { return }
         pendingPairing = nil
         disconnect()
+        clearTurns()
         if let room = pairing?.pairing.roomId { forgetDirectPath(room: room) }
+        textDrafts = [:]
+        chatReadingAnchors = [:]
         cache.wipe()
         AttachmentFiles.wipe()
         conversations = [:]
@@ -258,7 +287,6 @@ final class AppModel {
             return
         }
         pairingEntry.text = ""
-        // The code's direct hints go where the host's later ones go (#532 step 5): the racer reads them there.
         if let hints, let room = payload.roomId { DirectHintStore().save(hints, room: room) }
         pairingRelayUnreachable = false
         pairing = new
@@ -267,12 +295,10 @@ final class AppModel {
         connect()
     }
 
-    /// Handles Cancel in the “Pair with this host?” alert.
     func dismissPendingPairing() {
         pairingEntry.cancel()
     }
 
-    /// Handles Cancel in the “Pairing…” section.
     func cancelPairing() {
         pairingEntry.cancel()
         if connecting { unpair() }
@@ -283,9 +309,12 @@ final class AppModel {
         disconnect()
         if let room = pairing?.pairing.roomId { forgetDirectPath(room: room) }
         try? Pairing.remove(storage: storage)
+        migration.legacyFallback = false
         #if os(iOS)
         PreviewKeychain.clear()
         #endif
+        textDrafts = [:]
+        chatReadingAnchors = [:]
         cache.wipe()
         AttachmentFiles.wipe()
         ShareInbox.clear()
@@ -293,7 +322,7 @@ final class AppModel {
         pairing = nil
         pairingSaveError = nil
         conversations = [:]
-        typing = []
+        clearTurns()
         unplacedReads = [:]
         updateBadge()
         crons = nil
@@ -301,6 +330,97 @@ final class AppModel {
         devices = nil
         devicesError = nil
         notice = nil
+        signIn.forget()
+        signInCopied = []
+        signInCancelled = []
+        signInTitlePending = false
+        refreshSignIn()
+    }
+
+    func dismissSignIn() {
+        signIn.dismiss(now: dateNow())
+        refreshSignIn()
+    }
+
+    private func refreshSignIn() {
+        signInRecheck?.cancel()
+        signInRecheck = nil
+        let capable = state == .ready && hostInfo?.capabilities.contains(AuthHealth.capability) == true
+        let now = dateNow()
+        let next = capable ? signIn.visible(now: now) : []
+        if next != signInBanner { signInBanner = next }
+        let listed = capable ? signIn.providers ?? [] : nil
+        if listed != signInSettings { signInSettings = listed }
+        guard capable, let until = signIn.hiddenUntil(now: now) else { return }
+        let after = signInAfter
+        signInRecheck = Task { [weak self] in
+            await after(until.timeIntervalSince(now))
+            guard !Task.isCancelled else { return }
+            self?.refreshSignIn()
+        }
+    }
+
+    var hostSignInId: String? { pairing.map { SignInHealth.conversationId(hostKey: $0.pairing.macPubkey) } }
+
+    var loginAvailable: Bool { hostInfo?.capabilities.contains(AuthHealth.loginCapability) == true }
+
+    func signInAction(_ provider: AuthHealth.Provider) -> SignInHealth.Action {
+        SignInHealth.action(provider, canLogin: loginAvailable)
+    }
+
+    private var signInWaiting: Bool {
+        _ = signInExpired
+        guard let id = hostSignInId else { return false }
+        return conversations[id]?.items.contains { signInCard($0, in: id)?.waiting == true } == true
+    }
+
+    private func scheduleSignInExpiry() {
+        guard let id = hostSignInId, let expiresAt = conversations[id]?.items.compactMap(\.signIn?.expiresAt).max() else { return }
+        let left = expiresAt - now()
+        guard left > 0 else { return }
+        signInExpiry?.cancel()
+        let after = signInAfter
+        signInExpiry = Task { [weak self] in
+            await after(TimeInterval(left) / 1000)
+            guard !Task.isCancelled else { return }
+            self?.signInExpired += 1
+        }
+    }
+
+    var canStartSignIn: Bool { hostReady && hostSignInId != nil && !signInWaiting }
+
+    func startSignIn(_ provider: AuthHealth.Provider) {
+        guard case .signIn(let command) = signInAction(provider), canStartSignIn, let id = hostSignInId else { return }
+        send(command, in: id)
+        signInTitlePending = true
+        requestedConversation = id
+    }
+
+    func signInCard(_ item: ChatItem, in convId: String) -> SignInHealth.Card? {
+        SignInHealth.card(item, in: conversations[convId], now: now(), cancelled: signInCancelled.contains(item.id))
+    }
+
+    func copyCodeAndOpen(_ item: ChatItem, copy: (String) -> Void, open: (URL) -> Void) {
+        guard let code = item.signIn, let url = URL(string: code.url) else { return }
+        copy(code.code)
+        open(url)
+        signInCopied.insert(item.id)
+    }
+
+    func cancelSignIn(_ item: ChatItem, in convId: String) {
+        guard item.signIn != nil, !signInCancelled.contains(item.id) else { return }
+        signInCancelled.insert(item.id)
+        send("/stop", in: convId)
+    }
+
+    func signInAgain(_ item: ChatItem, in convId: String) {
+        guard let items = conversations[convId]?.items, let index = items.firstIndex(where: { $0.id == item.id }) else { return }
+        let typed = items[..<index].last { $0.kind == .user && SignInHealth.isSignInTurn($0.text) }?.text
+        let listed = signInSettings?.lazy.compactMap { if case .signIn(let command) = self.signInAction($0) { command } else { nil } }.first
+        guard let command = typed ?? listed, hostReady else { return }
+        if signInCard(item, in: convId) == .expired { send("/stop", in: convId) }
+        send(command, in: convId)
+        signInTitlePending = true
     }
 
     private func forgetDirectPath(room: String) {
@@ -352,15 +472,21 @@ final class AppModel {
         }
         guard pairing != nil else { return }
         for conversation in cache.loadAll() { conversations[conversation.id] = conversation }
+        scheduleSignInExpiry()
     }
 
-    private func resetTransientState() {
+    private func clearTurns() {
         for timer in typingTimers.values { timer.cancel() }
         typingTimers = [:]
         typing = []
+        heldSince = [:]
         for timer in stallTimers.values { timer.cancel() }
         stallTimers = [:]
         stalled = []
+    }
+
+    private func resetTransientState() {
+        clearTurns()
         inFlightTimer?.cancel()
         inFlightTimer = nil
         queue = RequestQueue()
@@ -370,10 +496,12 @@ final class AppModel {
         pendingPairing = nil
         pairingError = nil
         requestedConversation = nil
+        requestedMessage = nil
         composeRequest = nil
         visible = nil
         onScreen = []
         textDrafts = [:]
+        chatReadingAnchors = [:]
         foreground = nil
         activeSent = false
         automationDrafts = [:]
@@ -391,7 +519,8 @@ final class AppModel {
         guard !isDemo, let pairing else { return }
         let local = PeerInfo(app: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0",
             name: DeviceModel.name, capabilities: [Attachment.capability, Devices.capability, ReplyTo.capability, Reaction.capability,
-                Attachment.resumeCapability, Direct.capability, UnversionedWire.capability, Presentation.capability])
+                Attachment.resumeCapability, Direct.capability, UnversionedWire.capability, Presentation.capability,
+                AuthHealth.capability, AuthHealth.loginCapability, ErrorInfo.reasonCapability, ErrorInfo.sessionReportCapability])
         let connection: any ClientTransport
         do {
             connection = try makeTransport(pairing, local)
@@ -413,8 +542,6 @@ final class AppModel {
         listen(to: connection)
     }
 
-    /// The relay races the plugin's direct listener (#532): loopback on the Mac, the plugin's hints and Bonjour; with no
-    /// usable candidate the race is relay-only. The racer keeps the `direct_hints` it receives.
     static func race(pairing: Pairing, local: PeerInfo) throws -> any ClientTransport {
         try RacingConnection(pairing: pairing.pairing, identity: pairing.identity, relayKnows: pairing.relayKnows, local: local,
             unversionedWire: pairing.unversionedWire == true)
@@ -451,6 +578,8 @@ final class AppModel {
         outageMemory.reset()
         route = nil
         routeChangedAt = nil
+        signIn.sessionLost()
+        refreshSignIn()
     }
 
     func resume() {
@@ -466,7 +595,6 @@ final class AppModel {
         Task { await connection.reconnect() }
     }
 
-    /// #532 item 8: the race starts on the way back to the foreground, before the scene is active; `resume` then joins it.
     func prewarm() {
         lifecycle.becomeInactive()
         guard !isDemo else { return }
@@ -518,6 +646,9 @@ final class AppModel {
         if active { lifecycle.becomeActive() } else { lifecycle.becomeInactive() }
         updateForeground()
         publishWidgets()
+        guard active else { return }
+        refreshSignIn()
+        if signInWaiting, let id = hostSignInId { open(id) }
     }
 
     func setVisible(_ convId: String?, leaving: String? = nil) {
@@ -610,7 +741,12 @@ final class AppModel {
         case .state(let new):
             Self.connectionLog.info("state \(String(describing: new), privacy: .public)")
             state = new
-            if new != .ready { transfers.sessionLost() }
+            if new != .ready {
+                transfers.sessionLost()
+                signIn.sessionLost()
+                for convId in typing { holdTyping(convId) }
+            }
+            refreshSignIn()
             outageMemory.apply(new)
             switch new {
             case .pairingFailed:
@@ -635,7 +771,10 @@ final class AppModel {
             let unversionedWire = host.capabilities.contains(UnversionedWire.capability)
             if pairing?.unversionedWire != unversionedWire { updatePairing { $0.unversionedWire = unversionedWire } }
             hostInfo = host
+            signIn.sessionLost()
+            refreshSignIn()
             sessionsOpened += 1
+            for convId in typing { setTyping(convId, true) }
             transfers.resumable = host.capabilities.contains(Attachment.resumeCapability)
             if !paired { updatePairing { $0.paired = true; $0.pairedAt = Date(); $0.pairing.secret = nil } }
             requestNotifications()
@@ -670,7 +809,6 @@ final class AppModel {
             if pairingSaveError != nil, pairingError == pairingSaveError { pairingError = nil }
             pairingSaveError = nil
         } catch {
-            // Kept in memory: a pairing whose first session completed is not dropped over a failed write.
             Self.connectionLog.error("pairing save failed: \(String(describing: error), privacy: .public)")
             pairingSaveError = String(localized: "Couldn’t save the pairing: \(error.localizedDescription)")
             pairingError = pairingSaveError
@@ -679,11 +817,38 @@ final class AppModel {
 
     func send(_ text: String, attachments: [ChatAttachment] = [], in convId: String, messageId: String = WireEvent.newId(),
         replyingTo target: ChatItem? = nil) {
+        send(text, attachments: attachments, in: convId, messageId: messageId,
+            storedReplyTo: target.map { ReplyTo(messageId: $0.id, text: $0.summary) })
+    }
+
+    func canResend(in convId: String, originalMessageId: String) -> Bool {
+        hostReady && conversations[convId]?.items.contains { $0.id == originalMessageId && $0.kind == .user } == true
+    }
+
+    func resendUserMessage(in convId: String, originalMessageId: String, collapsing itemId: String) {
+        guard canResend(in: convId, originalMessageId: originalMessageId), var conversation = conversations[convId],
+              let original = conversation.items.first(where: { $0.id == originalMessageId && $0.kind == .user }) else { return }
+        let files = (original.attachments ?? []).filter { $0.failure == nil }
+        guard !original.text.isEmpty || !files.isEmpty else { return }
+        let messageId = WireEvent.resendId(of: originalMessageId)
+        if let index = conversation.items.firstIndex(where: { $0.id == itemId }) {
+            conversation.items[index].resent = true
+            store(conversation)
+        }
+        guard !conversation.items.contains(where: { $0.id == messageId }) else { return }
+        let dropped = (original.attachments?.count ?? 0) - files.count
+        send(original.text, attachments: files, in: convId, messageId: messageId, storedReplyTo: original.replyTo,
+            notice: dropped == 0 ? nil : dropped == 1 ? String(localized: "1 attachment wasn’t resent")
+                : String(localized: "\(dropped) attachments weren’t resent"))
+    }
+
+    private func send(_ text: String, attachments: [ChatAttachment], in convId: String, messageId: String, storedReplyTo: ReplyTo?,
+        notice: String? = nil) {
         guard !isDemo || attachments.isEmpty else { return }
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !attachments.isEmpty, WireEvent.isId(convId), WireEvent.isId(messageId) else { return }
-        var item = ChatItem(id: messageId, kind: .user, text: text, ts: Self.now, status: .queued,
-            attachments: attachments.isEmpty ? nil : attachments, replyTo: target.map { ReplyTo(messageId: $0.id, text: $0.summary) })
+        var item = ChatItem(id: messageId, kind: .user, text: text, ts: now(), status: .queued,
+            attachments: attachments.isEmpty ? nil : attachments, replyTo: storedReplyTo, notice: notice)
         if attachments.count > Attachment.maxPerMessage {
             item.rejected = String(localized: "A message can carry up to \(Attachment.maxPerMessage) attachments.")
         }
@@ -695,16 +860,13 @@ final class AppModel {
     var mediaMaxBytes: Int { hostInfo?.mediaMaxBytes ?? Attachment.defaultMaxBytes }
     var repliesAvailable: Bool { !isDemo && (hostInfo.map { $0.capabilities.contains(ReplyTo.capability) } ?? true) }
     var reactionsAvailable: Bool { !isDemo && hostInfo?.capabilities.contains(Reaction.capability) == true }
-    /// The host can keep the Live Activity current through counts-only relay pushes.
     var liveActivityPushAvailable: Bool { !isDemo && hostInfo?.capabilities.contains(ActivityReport.capability) == true }
 
-    /// Tells the host about the Live Activity over the encrypted session; true when it went out.
     func report(_ report: ActivityReport) async -> Bool {
         guard let connection, liveActivityPushAvailable else { return false }
         return await connection.send(.liveActivity(report))
     }
 
-    /// One reaction per person: picking the one the message already has removes it.
     func react(_ emoji: String, to item: ChatItem, in convId: String) {
         guard let connection, reactionsAvailable, WireEvent.isId(convId), WireEvent.isId(item.id) else { return }
         let reaction = Reaction(convId: convId, messageId: item.id, emoji: emoji, remove: item.reactions?.user == emoji)
@@ -803,7 +965,8 @@ final class AppModel {
         case .typing(let t):
             setTyping(t.convId, t.active)
         case .reply(let reply):
-            if !inView(reply.convId), conversations[reply.convId]?.items.contains(where: { $0.id == reply.messageId }) != true {
+            let hostSignIn = reply.convId == hostSignInId
+            if !hostSignIn, !inView(reply.convId), conversations[reply.convId]?.items.contains(where: { $0.id == reply.messageId }) != true {
                 let title = noticeTitle(reply.convId, hint: "")
                 let text = reply.text.isEmpty ? (reply.attachments?.first.map { "📎 \($0.name)" } ?? "") : reply.text
                 if active {
@@ -815,9 +978,17 @@ final class AppModel {
                 }
             }
             let files = ChatAttachment.list(reply.attachments)
+            let receivedAt = now()
             append(ChatItem(id: reply.messageId, kind: .agent, text: reply.text, ts: reply.ts, attachments: files, replyTo: reply.replyTo,
-                presentation: reply.presentation), to: reply.convId)
+                presentation: reply.presentation, signIn: reply.signIn.map {
+                    ChatItem.SignInCode(url: $0.url, code: $0.code, expiresAt: receivedAt + Int64($0.expiresIn) * 1000)
+                }), to: reply.convId)
+            if hostSignIn, reply.signIn != nil { scheduleSignInExpiry() }
             progressed(reply.convId)
+            if hostSignIn, signInTitlePending {
+                signInTitlePending = false
+                if conversations[reply.convId]?.title?.isEmpty != false { rename(reply.convId, to: SignInHealth.conversationTitle) }
+            }
         case .reaction(let reaction):
             receive(reaction)
         case .uploadAck, .uploadState, .chunk:
@@ -834,11 +1005,12 @@ final class AppModel {
                 error.messageId.map({ queue.fail(messageId: $0) }) ?? queue.fail() { settle() }
             guard let convId = error.convId, WireEvent.isId(convId), let messageId = error.messageId else { return }
             reject(messageId, in: convId, error.message)
-            let id = "error:\(messageId)"
-            let text = error.code == "run_failed"
-                ? String(localized: "The agent run failed: \(error.message)")
-                : String(localized: "The host couldn’t handle this: \(error.message)")
-            append(ChatItem(id: id, kind: .error, text: text, ts: Self.now), to: convId)
+            if error.code == ChatItem.runFailed {
+                upsertFailure(ChatItem.failedRow(error, messageId: messageId, ts: now()), in: convId)
+            } else {
+                append(ChatItem(id: "error:\(messageId)", kind: .error, text: String(localized: "The host couldn’t handle this: \(error.message)"),
+                    ts: now(), errorCode: error.code, rawMessage: error.message), to: convId)
+            }
             setTyping(convId, false)
         case .convList(let list):
             guard let summaries = list.conversations else { return }
@@ -884,8 +1056,13 @@ final class AppModel {
             devicesError = list.error
         case .pairInvite(let answer):
             guard answer.link != nil || answer.error != nil else { return }
-            invite = answer
-            if case .asking(let code) = deviceAdding { deliver(answer, to: code) }
+            if answer.target == nil { invite = answer }
+            if case .asking(let code) = deviceAdding, answer.target == code.target,
+               code.target == nil || answer.requestId == code.box { deliver(answer, to: code) }
+        case .authHealth(let health):
+            guard hostInfo?.capabilities.contains(AuthHealth.capability) == true else { return }
+            signIn.receive(health)
+            refreshSignIn()
         case .peerInfo, .message, .upload, .uploadStatus, .download, .foreground, .historyRequest, .convPatch, .devicePatch, .liveActivity, .pushToken, .directHints, .unknown:
             break
         }
@@ -947,10 +1124,19 @@ final class AppModel {
 
     var inviteAvailable: Bool { !isDemo && hostInfo?.capabilities.contains(Invite.capability) == true }
 
-    func requestInvite() {
+    var hostReady: Bool { connection != nil && state == .ready && hostInfo != nil }
+
+    static var stillConnecting: String {
+        String(localized: "Yorozu is still connecting to your host. Try again once it’s connected.")
+    }
+
+    func requestInvite(target: PairInvite.Target? = nil, requestId: String? = nil) {
         guard !isDemo else { return }
-        invite = nil
-        transmit(.pairInvite(PairInvite()))
+        if target == nil { invite = nil }
+        var request = PairInvite()
+        request.target = target
+        request.requestId = requestId
+        transmit(.pairInvite(request))
     }
 
     func setPush(_ on: Bool, for id: String) {
@@ -989,7 +1175,7 @@ final class AppModel {
 
     private func history(_ page: History) {
         guard WireEvent.isId(page.convId) else { return }
-        let now = Self.now
+        let now = self.now()
         var conversation = conversations[page.convId] ?? Conversation(id: page.convId, createdAt: now, updatedAt: 0,
             read: unplacedReads.removeValue(forKey: page.convId))
         conversation.merge(page.items.map(ChatItem.init))
@@ -1004,7 +1190,6 @@ final class AppModel {
             if page.after != nil && page.more {
                 enqueue(.historyRequest(HistoryRequest(convId: page.convId, after: conversation.newestSeq)), first: true)
             } else if page.rev > 0 || !page.items.isEmpty {
-                // An empty page with rev 0 means the host has no session yet; a rev would let the list prune the thread.
                 conversation.rev = page.rev
             }
         }
@@ -1026,7 +1211,6 @@ final class AppModel {
         store(conversation)
     }
 
-    /// Deletes a message still waiting in the outbox (clock mark), before it reaches the relay.
     func discard(_ messageId: String) {
         guard var conversation = conversations.values.first(where: { $0.items.contains { $0.id == messageId } }),
               let index = conversation.items.firstIndex(where: { $0.id == messageId && $0.kind == .user && $0.status == .queued }) else { return }
@@ -1048,7 +1232,7 @@ final class AppModel {
 
     private func append(_ item: ChatItem, to convId: String) {
         guard WireEvent.isId(convId) else { return }
-        let now = Self.now
+        let now = self.now()
         var conversation = conversations[convId]
             ?? Conversation(id: convId, createdAt: now, updatedAt: now, read: unplacedReads.removeValue(forKey: convId))
         guard !conversation.items.contains(where: { $0.id == item.id }) else { return }
@@ -1057,11 +1241,24 @@ final class AppModel {
         store(conversation)
     }
 
+    private func upsertFailure(_ item: ChatItem, in convId: String) {
+        guard var conversation = conversations[convId], let index = conversation.items.firstIndex(where: { $0.id == item.id }) else {
+            return append(item, to: convId)
+        }
+        guard conversation.items[index].resent != true else { return }
+        conversation.items[index].text = item.text
+        conversation.items[index].errorCode = item.errorCode
+        conversation.items[index].reason = item.reason
+        conversation.items[index].provider = item.provider
+        conversation.items[index].rawMessage = item.rawMessage
+        store(conversation)
+    }
+
     private func tool(_ tool: Tool) {
         let id = "tools:\(tool.messageId)"
         var conversation = conversations[tool.convId]
         if conversation?.items.contains(where: { $0.id == id }) != true {
-            append(ChatItem(id: id, kind: .tools, text: "", ts: Self.now, tools: []), to: tool.convId)
+            append(ChatItem(id: id, kind: .tools, text: "", ts: now(), tools: []), to: tool.convId)
             conversation = conversations[tool.convId]
         }
         guard var conversation, let index = conversation.items.firstIndex(where: { $0.id == id }) else { return }
@@ -1077,6 +1274,7 @@ final class AppModel {
     }
 
     private func store(_ conversation: Conversation) {
+        let conversation = conversation.withResentMarked
         conversations[conversation.id] = conversation
         if !isDemo { cache.save(conversation) }
         updateBadge()
@@ -1100,7 +1298,7 @@ final class AppModel {
                 do {
                     files.append(try AttachmentStaging.stage(file: folder.appending(path: name), limit: mediaMaxBytes))
                 } catch {
-                    append(ChatItem(id: "error:\(messageId)", kind: .error, text: error.localizedDescription, ts: Self.now), to: convId)
+                    append(ChatItem(id: "error:\(messageId)", kind: .error, text: error.localizedDescription, ts: now()), to: convId)
                     continue
                 }
             }
@@ -1121,10 +1319,8 @@ final class AppModel {
         ShareInbox.publish(.init(conversations: Array(rows), maxBytes: mediaMaxBytes))
     }
 
-    /// Conversations whose turn has no answer yet: the agent is typing, or the owner's last message went
-    /// out in the last `awaitingWindow` with nothing after it.
     var awaitingReply: [String] {
-        let since = Self.now - Self.awaitingWindow
+        let since = now() - awaitingWindow
         return conversations.values.filter { conversation in
             if typing.contains(conversation.id) { return true }
             guard let last = conversation.items.last(where: { $0.kind != .tools }), last.kind == .user, last.rejected == nil else { return false }
@@ -1132,24 +1328,18 @@ final class AppModel {
         }.map(\.id)
     }
 
-    private static let awaitingWindow: Int64 = 10 * 60 * 1000
-
-    /// The widgets' snapshot (`WidgetSnapshot`); nothing in demo mode or before pairing.
     func publishWidgets() {
         guard !isDemo, pairing != nil else { return }
         WidgetPublisher.publish(WidgetSnapshot(conversations: Array(conversations.values), previews: WidgetStore.previews,
-            accent: UserDefaults.standard.string(forKey: Accent.key), live: active))
+            accent: UserDefaults.standard.string(forKey: Accent.key), live: active, hiding: hostSignInId))
     }
 
-    /// An explicit new conversation: allocates an id and requests text (not voice) composer focus.
     func newConversationId() -> String {
         let id = WireEvent.newId()
         composeRequest = ComposeRequest(convId: id, talk: false)
         return id
     }
 
-    /// Opens what a widget, a control or a Lock Screen accessory asked for. Without a pairing the app just comes forward.
-    /// Demo mode opens only new conversations: it writes no snapshot, so no link names one of its conversations.
     func open(_ link: WidgetLink) {
         guard isDemo || pairing != nil else { return }
         switch link {
@@ -1176,7 +1366,7 @@ final class AppModel {
     }
 
     func setPinned(_ convId: String, _ pinned: Bool) {
-        patch(ConvPatch(convId: convId, pinned: pinned)) { $0.pinnedAt = pinned ? $0.pinnedAt ?? Self.now : nil }
+        patch(ConvPatch(convId: convId, pinned: pinned)) { $0.pinnedAt = pinned ? $0.pinnedAt ?? self.now() : nil }
     }
 
     @discardableResult
@@ -1203,7 +1393,7 @@ final class AppModel {
     private func apply(_ update: ConvUpdate) {
         if update.deleted == true { return forget(update.convId) }
         var conversation = conversations[update.convId]
-            ?? Conversation(id: update.convId, createdAt: Self.now, updatedAt: Self.now, read: unplacedReads.removeValue(forKey: update.convId))
+            ?? Conversation(id: update.convId, createdAt: now(), updatedAt: now(), read: unplacedReads.removeValue(forKey: update.convId))
         conversation.title = update.title
         conversation.archived = update.archived == true ? true : nil
         conversation.pinnedAt = update.pinnedAt
@@ -1216,6 +1406,8 @@ final class AppModel {
     private func forget(_ convId: String) {
         guard let gone = conversations.removeValue(forKey: convId) else { return }
         deleted = convId
+        textDrafts[convId] = nil
+        chatReadingAnchors[convId] = nil
         if !isDemo { cache.remove(convId) }
         let waiting = Set(ShareInbox.pending().map { $0.folder.lastPathComponent.lowercased() })
         let retained = gone.items.filter { $0.kind == .user && ($0.status ?? .queued) < .delivered && waiting.contains($0.id) }
@@ -1303,32 +1495,60 @@ final class AppModel {
         typingTimers[convId] = nil
         guard active else {
             typing.remove(convId)
+            heldSince[convId] = nil
             stallTimers.removeValue(forKey: convId)?.cancel()
             stalled.remove(convId)
             return
         }
         typing.insert(convId)
+        heldSince[convId] = nil
         if stallTimers[convId] == nil { progressed(convId) }
+        armTypingTimer(convId)
+    }
+
+    private func armTypingTimer(_ convId: String) {
+        typingTimers[convId]?.cancel()
+        let timeout = typingTimeout
         typingTimers[convId] = Task { [weak self] in
-            try? await Task.sleep(for: Self.typingTimeout)
+            try? await Task.sleep(for: timeout)
             guard !Task.isCancelled else { return }
-            self?.setTyping(convId, false)
+            self?.typingTimerFired(convId)
         }
     }
 
-    /// Restarts the stall clock of a running turn; typing keepalives alone don't count as progress.
+    func typingTimerFired(_ convId: String) {
+        guard typing.contains(convId) else { return }
+        if state != .ready, clock() - holdTyping(convId) < .milliseconds(awaitingWindow) {
+            armTypingTimer(convId)
+        } else {
+            setTyping(convId, false)
+        }
+    }
+
+    @discardableResult
+    private func holdTyping(_ convId: String) -> ContinuousClock.Instant {
+        if let since = heldSince[convId] { return since }
+        let since = clock()
+        heldSince[convId] = since
+        return since
+    }
+
     private func progressed(_ convId: String) {
         guard typing.contains(convId) else { return }
         stallTimers[convId]?.cancel()
         stalled.remove(convId)
+        let timeout = stallTimeout
         stallTimers[convId] = Task { [weak self] in
-            try? await Task.sleep(for: Self.stallTimeout)
+            try? await Task.sleep(for: timeout)
             guard !Task.isCancelled else { return }
-            self?.stalled.insert(convId)
+            self?.stallTimerFired(convId)
         }
     }
 
-    private static var now: Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
+    func stallTimerFired(_ convId: String) {
+        guard typing.contains(convId) else { return }
+        stalled.insert(convId)
+    }
 }
 
 extension RelayConnection.State {
@@ -1347,7 +1567,6 @@ extension RelayConnection.State {
 
 struct ComposeRequest: Equatable {
     let convId: String
-    /// Start voice input; otherwise focus the text field.
     let talk: Bool
 }
 

@@ -2,7 +2,6 @@ import Foundation
 import Testing
 @testable import YorozuWire
 
-/// Tolerant readers (OWNER_DECISIONS.md, Versioning rules): unknown kinds, fields and enum values never fail a decode.
 struct WireEventTolerantTests {
     let conv = "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b"
     let msg = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
@@ -21,6 +20,30 @@ struct WireEventTolerantTests {
             """)
         guard case .peerInfo(let info) = peer else { Issue.record("not peer_info: \(peer)"); return }
         #expect(info.capabilities == ["resume", "someday"])
+    }
+
+    @Test func failureReasonsAndUnknownErrorKeysDecode() throws {
+        let event = try decode("""
+            {"kind":"error","data":{"code":"run_failed","message":"Couldn't sign in to openai.","convId":"\(conv)","messageId":"\(msg)","reason":"signin_expired","provider":"openai","someday":{"a":1}}}
+            """)
+        #expect(event == .error(ErrorInfo(code: "run_failed", message: "Couldn't sign in to openai.", convId: conv, messageId: msg,
+                                          reason: "signin_expired", provider: "openai")))
+        let plain = try decode("""
+            {"kind":"error","data":{"code":"run_failed","message":"boom","messageId":"\(msg)"}}
+            """)
+        guard case .error(let info) = plain else { Issue.record("not error: \(plain)"); return }
+        #expect(info.reason == nil && info.provider == nil && info.message == "boom")
+    }
+
+    @Test func resendIdMatchesItsVector() {
+        let original = "22222222-2222-4222-8222-222222222222"
+        let resend = WireEvent.resendId(of: original)
+        #expect(resend == "2d08bbd9-1819-4742-ac9d-e1cf9daebe20")
+        #expect(WireEvent.isId(resend))
+        #expect(Array(resend)[14] == "4")
+        #expect("89ab".contains(Array(resend)[19]))
+        #expect(WireEvent.resendId(of: original) == resend)
+        #expect(WireEvent.resendId(of: resend) != resend)
     }
 
     @Test func unknownKindIsUnknown() throws {

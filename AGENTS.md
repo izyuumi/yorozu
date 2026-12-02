@@ -28,6 +28,15 @@ scripts/build_native.sh --restart               # the same, relaunched
 
 The client app (`apps/ios`: iPhone, iPad and Mac) compiles only through its Tuist-generated Xcode project: `build_native.sh` for the Mac app in `/Applications`, the compile checks in [docs/release.md](docs/release.md#compile-checks) otherwise. The plugin typechecks per [its README](plugins/openclaw-yorozu/README.md#typecheck).
 
+## Verify
+
+Prove app, wire, plugin and relay changes with `/verify-yorozu` on the isolated simulator stack. When files covered by a formal skill change, run its check:
+
+- Run ledger: `.claude/skills/verify-yorozu-run-ledger/bin/check`
+- Offline banner: `.claude/skills/verify-yorozu-outage-memory/bin/check`
+
+Never weaken a model invariant or a feature recipe to make a check pass.
+
 ## Docs
 
 Read these yourself when their topic comes up; nobody will paste them in. When the owner asks about the app, its state, plans or behaviour, or before starting any work, first read docs/status.md and OWNER_DECISIONS.md. Read the others when their area is involved. Open owner steps are in the newest comment of the latest open queue issue (`gh issue list --label projectx`).

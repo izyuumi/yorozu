@@ -2,15 +2,10 @@ import { createHash } from "node:crypto";
 import type { ChannelGatewayContext } from "openclaw/plugin-sdk/channel-contract";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/channel-core";
 import { chunkMarkdownText, resolveTextChunkLimit } from "openclaw/plugin-sdk/reply-runtime";
-import {
-  getSessionEntry,
-  listSessionEntries,
-  loadTranscriptEventsSync,
-} from "openclaw/plugin-sdk/session-store-runtime";
 import { messageTime, revOf } from "./activity.js";
 import { attachmentAt, attachmentsOf } from "./attachments.js";
-import { cardKey, errorTag, turnCards, type StoredCard } from "./cards.js";
-import { DEFAULT_CHUNK_LIMIT } from "./conversation.js";
+import { cardKey, errorTag, mediaCards, turnCards, type StoredCard } from "./cards.js";
+import { redactLoginCompletion, rewriteLoginHeading } from "./signin.js";
 import {
   isId,
   type Attachment,
@@ -26,24 +21,30 @@ import {
 import { cardKeys, storedCard } from "./presentations.js";
 import { reactionsOf } from "./reactions.js";
 import { replyOf } from "./replies.js";
+import { sessionEntries, sessionEntry, transcriptEvents } from "./session-store.js";
 import { prefix, titleOf } from "./sessions.js";
 
 const CHANNEL_ID = "yorozu";
+export const DEFAULT_CHUNK_LIMIT = 4000;
 const PAGE_ITEMS = 60;
 const PAGE_BYTES = 192 * 1024;
 const ITEM_CHARS = 60_000;
 const LIST_MAX = 2000;
 const CACHE_MAX = 8;
-// `cards`: the card key of each agent message's last chunk, by item id. `turns`: the key prefix of a turn's other
-// cards (`turnCards`), by the `seq` of the turn's last items. `turnOf`: that prefix by the `seq` of each of the
-// turn's items. `replies`: by prefix, the turn's agent messages and their chunk count, full text and card key.
-type TurnReply = { eventId: string; seq: number; chunks: number; text: string; key: string };
+const MEDIA_MIRROR_WINDOW_MS = 30_000;
+type TranscriptReply = { eventId: string; seq: number; ts: number; chunks: number; text: string; key: string; deliveryMirror: boolean };
+const MESSAGE_TOOL = "message";
+const MESSAGE_CALL_WINDOW_MS = 10 * 60_000;
+const MESSAGE_RESULT_SLACK_MS = 1_000;
+type ReplyChunks = NonNullable<StoredCard["reply"]>;
+type MessageCall = { seq: number; ts: number; turn?: string; resultSeq?: number; resultTs?: number };
 type Built = {
   items: HistoryItem[];
   cards: Map<string, string>;
   turns: Map<number, string>;
-  turnOf: Map<number, string>;
-  replies: Map<string, TurnReply[]>;
+  replies: Map<string, TranscriptReply[]>;
+  deliveryMirrors: TranscriptReply[];
+  messageCalls: MessageCall[];
 };
 const cache = new Map<string, Built & { sessionId: string; rev: number }>();
 
@@ -54,7 +55,7 @@ export async function answerRequest(
   log?: ChannelGatewayContext["log"],
 ): Promise<Event | undefined> {
   try {
-    if (request.kind === "conv_list") return { kind: "conv_list", data: listConversations(agent) };
+    if (request.kind === "conv_list") return { kind: "conv_list", data: await listConversations(agent) };
     if (request.kind === "history") return { kind: "history", data: await historyPage(cfg, agent, request.data, log) };
   } catch (error) {
     log?.warn(`yorozu: ${request.kind} failed: ${String(error)}`);
@@ -64,18 +65,18 @@ export async function answerRequest(
   return undefined;
 }
 
-export function listConversations(agent: string): ConvList {
+export async function listConversations(agent: string): Promise<ConvList> {
   const start = prefix(agent);
   const conversations: ConvSummary[] = [];
-  for (const { sessionKey, entry } of listSessionEntries({ agentId: agent, readOnly: true })) {
+  for (const { sessionKey, entry } of await sessionEntries(agent)) {
     const convId = sessionKey.startsWith(start) ? sessionKey.slice(start.length) : "";
     if (!isId(convId) || !entry.sessionId) continue;
     const title = titleOf(entry);
-    const rev = revOf(agent, sessionKey, entry.sessionId);
+    const rev = await revOf(agent, sessionKey, entry.sessionId);
     const sessionId = entry.sessionId;
     conversations.push({
       convId,
-      updatedAt: messageTime(convId, rev, () => lastMessageTime(agent, sessionKey, sessionId), entry.updatedAt ?? 0),
+      updatedAt: await messageTime(convId, rev, () => lastMessageTime(agent, sessionKey, sessionId), entry.updatedAt ?? 0),
       rev,
       ...(title ? { title } : {}),
       ...(entry.archivedAt !== undefined ? { archived: true as const } : {}),
@@ -94,23 +95,12 @@ export async function historyPage(
 ): Promise<History> {
   const { convId, before, after } = request;
   const empty: History = { convId, items: [], more: false, rev: 0, ...(before !== undefined ? { before } : {}), ...(after !== undefined ? { after } : {}) };
-  const built = itemsOf(cfg, agent, convId);
+  const built = await itemsOf(cfg, agent, convId);
   if (!built) return empty;
   const { rev } = built;
-  const groups: HistoryItem[][] = [];
-  for (const raw of built.items) {
-    const said = raw.kind === "user" || raw.kind === "agent";
-    const replyTo = said ? replyOf(raw.id) : undefined;
-    const reactions = said ? reactionsOf(raw.id) : undefined;
-    const item = replyTo || reactions ? { ...raw, ...(replyTo && { replyTo }), ...(reactions && { reactions }) } : raw;
-    const last = groups.at(-1);
-    if (last && last[0]!.seq === item.seq) last.push(item);
-    else groups.push([item]);
-  }
   const picked: HistoryItem[][] = [];
   let bytes = 0;
   let more = false;
-  // A card store that fails or does not answer in time still allows a page of transcript items.
   let storeDown = false;
   const read = async <T>(get: () => Promise<T>): Promise<T | undefined> => {
     if (storeDown) return undefined;
@@ -123,63 +113,181 @@ export async function historyPage(
       return undefined;
     }
   };
-  const listed = built.cards.size || built.turns.size ? ((await read(() => cardKeys(convId))) ?? []) : [];
+  const listed = built.cards.size || built.turns.size || built.messageCalls.length ? ((await read(() => cardKeys(convId))) ?? []) : [];
   const has = new Set(listed);
-  // A turn's turn-keyed cards, read once per page. A card whose reply's text is that of one of the turn's agent
-  // messages without a card of its own (core mirrors an outbound send into the transcript) replaces every chunk
-  // of that message at its seq. Any other comes back after the turn's other items. Both use the live chunks and ids.
-  // A card-only reply has no transcript text (core mirrors nothing for empty text): store failure, timeout or
-  // eviction loses its whole bubble from history, not just its card.
-  const turnCardsRead = new Map<string, Promise<{ replace: Map<string, HistoryItem[]>; extra: HistoryItem[] }>>();
-  const endOf = new Map([...built.turns].map(([seq, turn]) => [turn, seq]));
-  const turnCardsOf = (turn: string) => {
-    let found = turnCardsRead.get(turn);
-    if (!found) {
-      const seq = endOf.get(turn)!;
-      found = (async () => {
-        const replace = new Map<string, HistoryItem[]>();
-        const extra: HistoryItem[] = [];
-        for (const key of listed.filter((key) => key.startsWith(turn))) {
-          const card = await read(() => storedCard(key));
-          const chunks = chunksOf(card?.reply);
-          if (!card?.presentation || !chunks) continue;
-          const full = chunks.map((chunk) => chunk.text).join("");
-          const mirrored = built.replies.get(turn)?.find((reply) => !replace.has(chunkId(built.sessionId, reply.eventId, 0)) && !has.has(reply.key)
-            && sameText(reply.text, typeof card.mirrorText === "string" ? card.mirrorText : full));
-          const restored: HistoryItem[] = chunks.map(({ messageId, ts, text }, k) => {
-            const replyTo = replyOf(messageId);
-            const reactions = reactionsOf(messageId);
-            return {
-              kind: "agent", id: messageId, seq: mirrored?.seq ?? seq, ts, text: cut(text), ...(replyTo && { replyTo }), ...(reactions && { reactions }),
-              ...(k === chunks.length - 1 && { presentation: card.presentation }),
-            };
-          });
-          if (mirrored) {
-            for (let k = 0; k < mirrored.chunks; k++) replace.set(chunkId(built.sessionId, mirrored.eventId, k), k === 0 ? restored : []);
-          } else extra.push(...restored);
-        }
-        return { replace, extra };
-      })();
-      turnCardsRead.set(turn, found);
+  const replace = new Map<string, HistoryItem[]>();
+  const anchorOf = (ts: number, turn?: string): number | undefined => {
+    let found: MessageCall | undefined;
+    for (const call of built.messageCalls) {
+      if (call.ts > ts) continue;
+      if (turn !== undefined && call.turn !== turn) continue;
+      if (turn === undefined) {
+        const during = call.resultTs ? ts <= call.resultTs + MESSAGE_RESULT_SLACK_MS : ts - call.ts <= MESSAGE_CALL_WINDOW_MS;
+        if (!call.ts || !during) continue;
+      }
+      found = call;
     }
-    return found;
+    return found && (found.resultSeq ?? found.seq);
   };
-  // The group with its stored cards, which count toward the page's size; nothing when the page is full.
+  type Restored = { seq: number; items: HistoryItem[] };
+  const restoreCards = async (prefix: string, replies: TranscriptReply[], turnEnd?: number): Promise<Restored[]> => {
+    const extra: Restored[] = [];
+    const distanceFrom = (reply: TranscriptReply, ts: number) => reply.ts ? Math.abs(reply.ts - ts) : Infinity;
+    const findMirror = (matches: TranscriptReply[], liveTs?: number, except?: TranscriptReply) => {
+      let nearest: TranscriptReply | undefined;
+      let distance = Infinity;
+      for (const reply of matches) {
+        if (reply === except || has.has(reply.key) || replace.has(chunkId(built.sessionId, reply.eventId, 0))) continue;
+        const delta = liveTs === undefined ? 0 : distanceFrom(reply, liveTs);
+        if (liveTs !== undefined && turnEnd === undefined && delta > MEDIA_MIRROR_WINDOW_MS) continue;
+        if (nearest && delta >= distance) continue;
+        if (!delta) return reply;
+        nearest = reply;
+        distance = delta;
+      }
+      return nearest;
+    };
+    const restoreItems = (card: StoredCard, chunks: ReplyChunks, seq: number): HistoryItem[] =>
+      chunks.map(({ messageId, ts, text }, k) => {
+        const replyTo = replyOf(messageId);
+        const reactions = reactionsOf(messageId);
+        return {
+          kind: "agent", id: messageId, seq, ts, text: cut(text), ...(replyTo && { replyTo }), ...(reactions && { reactions }),
+          ...(k === chunks.length - 1 && card.presentation && { presentation: card.presentation }),
+          ...(k === chunks.length - 1 && card.attachments?.length && { attachments: card.attachments }),
+        };
+      });
+    const replaceMirror = (mirrored: TranscriptReply, restored: HistoryItem[]) => {
+      for (let k = 0; k < mirrored.chunks; k++) replace.set(chunkId(built.sessionId, mirrored.eventId, k), k === 0 ? restored : []);
+    };
+    const records: ({ card: StoredCard; chunks: ReplyChunks; ts: number } | undefined)[] = [];
+    for (const key of listed.filter((key) => key.startsWith(prefix))) {
+      const card = await read(() => storedCard(key));
+      const chunks = chunksOf(card?.reply);
+      records.push(card && chunks ? { card, chunks, ts: chunks.at(-1)!.ts } : undefined);
+    }
+    const mirrorTexts = (reply: TranscriptReply) => new Set([textKey(reply.text), textKey(reply.text.replace(ATTACHMENT_FAILURE_LINE, ""))]);
+    const mediaMirrors = new Map<string, TranscriptReply[]>();
+    for (const reply of replies) {
+      if (!reply.deliveryMirror) continue;
+      for (const text of mirrorTexts(reply)) {
+        if (!text) continue;
+        if (!mediaMirrors.has(text)) mediaMirrors.set(text, []);
+        mediaMirrors.get(text)!.push(reply);
+      }
+    }
+    type MediaCandidate = { start: number; end: number; ts: number; text: string };
+    const candidatesByText = new Map<string, MediaCandidate[]>();
+    const candidatesByRecord = mediaMirrors.size ? records.map((record, start) => {
+      if (!record) return [];
+      const parts: string[] = [];
+      const candidates: MediaCandidate[] = [];
+      let caption = "";
+      for (let j = start; j < records.length; j++) {
+        const next = records[j];
+        if (!next) break;
+        const { card } = next;
+        if (card.presentation || typeof card.mirrorText !== "string" || !card.mirrorText) break;
+        if (turnEnd === undefined && Math.abs(next.ts - record.ts) > MEDIA_MIRROR_WINDOW_MS) break;
+        if (card.unnamedMedia) {
+          const beforeName = card.mirrorText.slice(0, -"media".length).trimEnd();
+          if (j === start) caption = beforeName;
+          else if (beforeName) break;
+        } else parts.push(card.mirrorText);
+        const names = parts.join(", ") || "media";
+        const text = textKey(caption ? `${caption}\n${names}` : names);
+        if (!mediaMirrors.has(text)) continue;
+        const candidate = { start, end: j + 1, ts: next.ts, text };
+        candidates.push(candidate);
+        if (!candidatesByText.has(text)) candidatesByText.set(text, []);
+        candidatesByText.get(text)!.push(candidate);
+      }
+      return candidates.reverse();
+    }) : [];
+    const claimed = new Set<number>();
+    const canRestore = ({ start, end }: MediaCandidate, mirror: TranscriptReply) => {
+      for (let i = start; i < end; i++) {
+        if (claimed.has(i)) return false;
+        const { card, ts } = records[i]!;
+        if (end > start + 1 && card.unnamedMedia && findMirror(mediaMirrors.get(textKey(card.mirrorText!)) ?? [], ts, mirror)) return false;
+      }
+      return true;
+    };
+    for (let matched = true; matched;) {
+      matched = false;
+      for (const candidates of candidatesByRecord) {
+        for (const candidate of candidates) {
+          const { start, end, ts, text } = candidate;
+          if (claimed.has(start)) break;
+          const mirror = findMirror(mediaMirrors.get(text)!, ts);
+          if (!mirror || !canRestore(candidate, mirror)) continue;
+          const distance = distanceFrom(mirror, ts);
+          const closer = [...mirrorTexts(mirror)].some((key) => candidatesByText.get(key)?.some((other) => {
+            if (other.start === start) return false;
+            const delta = distanceFrom(mirror, other.ts);
+            return (delta < distance || (delta === distance && other.start < start)) && canRestore(other, mirror);
+          }));
+          if (closer) continue;
+          const restored = records.slice(start, end).flatMap((part) => restoreItems(part!.card, part!.chunks, mirror.seq));
+          for (let i = start; i < end; i++) claimed.add(i);
+          replaceMirror(mirror, restored);
+          matched = true;
+          break;
+        }
+      }
+    }
+    for (const [i, record] of records.entries()) {
+      if (!record || claimed.has(i)) continue;
+      const { card, chunks, ts } = record;
+      if (turnEnd === undefined) {
+        const seq = anchorOf(ts);
+        if (seq !== undefined) extra.push({ seq, items: restoreItems(card, chunks, seq) });
+        continue;
+      }
+      const text = typeof card.mirrorText === "string" ? card.mirrorText : chunks.map((chunk) => chunk.text).join("");
+      const matching = card.presentation || typeof card.mirrorText !== "string"
+        ? findMirror(replies.filter((reply) => sameText(reply.text, text))) : undefined;
+      const seq = matching?.seq ?? anchorOf(ts, prefix) ?? turnEnd;
+      const restored = restoreItems(card, chunks, seq);
+      if (matching) replaceMirror(matching, restored);
+      else extra.push({ seq, items: restored });
+    }
+    return extra;
+  };
+  const restored: Restored[] = [];
+  const mediaPrefix = mediaCards(built.sessionId);
+  if ((built.deliveryMirrors.length || built.messageCalls.length) && listed.some((key) => key.startsWith(mediaPrefix))) {
+    restored.push(...await restoreCards(mediaPrefix, built.deliveryMirrors));
+  }
+  for (const [turnEnd, turn] of built.turns) {
+    if (listed.some((key) => key.startsWith(turn))) restored.push(...await restoreCards(turn, built.replies.get(turn) ?? [], turnEnd));
+  }
+  const groups: HistoryItem[][] = [];
+  for (const raw of built.items) {
+    const said = raw.kind === "user" || raw.kind === "agent";
+    const replyTo = said ? replyOf(raw.id) : undefined;
+    const reactions = said ? reactionsOf(raw.id) : undefined;
+    const item = replyTo || reactions ? { ...raw, ...(replyTo && { replyTo }), ...(reactions && { reactions }) } : raw;
+    const last = groups.at(-1);
+    if (last && last[0]!.seq === item.seq) last.push(item);
+    else groups.push([item]);
+  }
+  for (const { seq, items } of restored.sort((a, b) => a.seq - b.seq)) {
+    const at = groups.findIndex((group) => group[0]!.seq >= seq);
+    if (at < 0) groups.push([...items]);
+    else if (groups[at]![0]!.seq === seq) groups[at]!.push(...items);
+    else groups.splice(at, 0, [...items]);
+  }
   const take = async (bare: HistoryItem[]) => {
     let group = bare;
     if (listed.length) {
-      const seq = bare[0]!.seq;
-      const turn = built.turnOf.get(seq);
-      const last = built.turns.get(seq);
-      const fromTurn = turn && endOf.has(turn) && listed.some((key) => key.startsWith(turn)) ? await turnCardsOf(turn) : undefined;
       group = (await Promise.all(bare.map(async (item) => {
         const key = built.cards.get(item.id);
-        const replacement = fromTurn?.replace.get(item.id);
+        const replacement = replace.get(item.id);
         if (replacement) return replacement;
         const presentation = key && has.has(key) ? (await read(() => storedCard(key)))?.presentation : undefined;
         return [presentation && item.kind === "agent" ? { ...item, presentation } : item];
       }))).flat();
-      if (fromTurn && last === turn) group = [...group, ...fromTurn.extra];
     }
     const size = group.reduce((n, item) => n + Buffer.byteLength(JSON.stringify(item)), 0);
     const count = picked.reduce((n, g) => n + g.length, 0);
@@ -211,15 +319,21 @@ export async function historyPage(
   return { ...empty, items: page, more, rev };
 }
 
-function itemsOf(cfg: OpenClawConfig, agent: string, convId: string) {
+async function transcriptScope(agent: string, convId: string) {
   const sessionKey = prefix(agent) + convId;
-  const entry = getSessionEntry({ agentId: agent, sessionKey });
-  if (!entry?.sessionId) return undefined;
-  const rev = revOf(agent, sessionKey, entry.sessionId);
+  const sessionId = (await sessionEntry({ agentId: agent, sessionKey }))?.sessionId;
+  return sessionId ? { agentId: agent, sessionKey, sessionId } : undefined;
+}
+
+async function itemsOf(cfg: OpenClawConfig, agent: string, convId: string) {
+  const scope = await transcriptScope(agent, convId);
+  if (!scope) return undefined;
+  const { sessionKey, sessionId } = scope;
+  const rev = await revOf(agent, sessionKey, sessionId);
   let built = cache.get(sessionKey);
-  if (!built || built.sessionId !== entry.sessionId || built.rev !== rev) {
-    const events = loadTranscriptEventsSync({ agentId: agent, sessionId: entry.sessionId, sessionKey });
-    built = { sessionId: entry.sessionId, rev, ...buildItems(cfg, entry.sessionId, events) };
+  if (!built || built.sessionId !== sessionId || built.rev !== rev) {
+    const events = await transcriptEvents(scope);
+    built = { sessionId, rev, ...buildItems(cfg, sessionId, events) };
     cache.delete(sessionKey);
     cache.set(sessionKey, built);
     for (const key of cache.keys()) if (cache.size > CACHE_MAX) cache.delete(key);
@@ -227,9 +341,59 @@ function itemsOf(cfg: OpenClawConfig, agent: string, convId: string) {
   return built;
 }
 
-export function itemText(cfg: OpenClawConfig, agent: string, convId: string, id: string): string | undefined {
+type Turns = { sent: Set<string>; replied: Map<string, number> };
+const turnsCache = new Map<string, Turns & { sessionId: string; rev: number }>();
+
+async function turnsOf(agent: string, convId: string): Promise<Turns | undefined> {
+  const scope = await transcriptScope(agent, convId);
+  if (!scope) return undefined;
+  const { sessionKey, sessionId } = scope;
+  const rev = await revOf(agent, sessionKey, sessionId);
+  const kept = turnsCache.get(sessionKey);
+  if (kept && kept.sessionId === sessionId && kept.rev === rev && rev > 0) return kept;
+  const sent = new Set<string>();
+  const replied = new Map<string, number>();
+  let turn: string | undefined;
+  for (const raw of await transcriptEvents(scope)) {
+    const event = obj(raw);
+    const message = obj(event?.message);
+    if (event?.type !== "message" || !message) continue;
+    if (message.role === "user") {
+      turn = transportMessageId(message);
+      if (turn && externalUser(message)) sent.add(turn);
+    } else if (turn && message.role === "assistant" && textOf(message.content).trim()) {
+      replied.set(turn, Math.max(replied.get(turn) ?? -Infinity, timeOf(event, message)));
+    }
+  }
+  const built = { sessionId, rev, sent, replied };
+  turnsCache.delete(sessionKey);
+  turnsCache.set(sessionKey, built);
+  for (const key of turnsCache.keys()) if (turnsCache.size > CACHE_MAX) turnsCache.delete(key);
+  return built;
+}
+
+export async function findUserMessage(
+  _cfg: OpenClawConfig,
+  agent: string,
+  convId: string,
+  messageId: string,
+): Promise<"found" | "missing" | "unreadable"> {
   try {
-    const item = itemsOf(cfg, agent, convId)?.items.find((item) => item.id === id);
+    return (await turnsOf(agent, convId))?.sent.has(messageId) ? "found" : "missing";
+  } catch {
+    return "unreadable";
+  }
+}
+
+export async function turnStatus(agent: string, convId: string, messageId: string, since: number): Promise<"gone" | "replied" | "open"> {
+  const turns = await turnsOf(agent, convId);
+  if (!turns) return "gone";
+  return (turns.replied.get(messageId) ?? -Infinity) >= since ? "replied" : "open";
+}
+
+export async function itemText(cfg: OpenClawConfig, agent: string, convId: string, id: string): Promise<string | undefined> {
+  try {
+    const item = (await itemsOf(cfg, agent, convId))?.items.find((item) => item.id === id);
     return item && "text" in item ? item.text : undefined;
   } catch {
     return undefined;
@@ -239,19 +403,17 @@ export function itemText(cfg: OpenClawConfig, agent: string, convId: string, id:
 const chunkId = (sessionId: string, eventId: string, k: number) =>
   k === 0 && isId(eventId) ? eventId : derivedId(sessionId, eventId, `${k}`);
 
-/** The ids of the turn's first unused transcript assistant message with text. With `text`, only one whose text is
- * that text (`sameText`): a card goes only on the message that says what its reply says. */
-export function liveReplyIds(
+export async function liveReplyIds(
   agent: string,
   sessionKey: string,
   messageId: string,
   used: Set<string>,
   text?: string,
-): { id: (chunk: number) => string; ts: number; sessionId: string; eventId: string } | undefined {
+): Promise<{ id: (chunk: number) => string; ts: number; sessionId: string; eventId: string } | undefined> {
   try {
-    const sessionId = getSessionEntry({ agentId: agent, sessionKey })?.sessionId;
+    const sessionId = (await sessionEntry({ agentId: agent, sessionKey }))?.sessionId;
     if (!sessionId) return undefined;
-    const events = loadTranscriptEventsSync({ agentId: agent, sessionId, sessionKey });
+    const events = await transcriptEvents({ agentId: agent, sessionId, sessionKey });
     let inTurn = false;
     for (const raw of events) {
       const event = obj(raw);
@@ -272,10 +434,9 @@ export function liveReplyIds(
   return undefined;
 }
 
-/** The conversation's current session, which with the user's message names a turn (`turnCardKey`). */
-export function liveSessionId(agent: string, sessionKey: string): string | undefined {
+export async function liveSessionId(agent: string, sessionKey: string): Promise<string | undefined> {
   try {
-    return getSessionEntry({ agentId: agent, sessionKey })?.sessionId || undefined;
+    return (await sessionEntry({ agentId: agent, sessionKey }))?.sessionId || undefined;
   } catch {
     return undefined;
   }
@@ -298,6 +459,7 @@ const textOf = (content: unknown): string =>
 
 const FILE_BLOCK = /\n*<file name="[^"]*"[^>]*>[\s\S]*?<\/file>/g;
 const MEDIA_LINE = /^[ \t]*MEDIA:[ \t]*`?([^\n`]+)`?[ \t]*$/gm;
+const ATTACHMENT_FAILURE_LINE = /^[ \t]*\(Couldn't attach [^\r\n]*\)[ \t]*\r?$/gm;
 
 function userFiles(message: Fields): Attachment[] {
   const media = obj(message.__openclaw)?.media;
@@ -310,27 +472,24 @@ function userFiles(message: Fields): Attachment[] {
 }
 
 const withoutMedia = (text: string): string => text.replace(MEDIA_LINE, "").replace(/\n{3,}/g, "\n\n").trim();
+const textKey = (text: string): string => withoutMedia(text).replace(/\s+/g, "");
 
-/** Whether a reply's text is a transcript message's text, as history shows it (`MEDIA:` lines out), whitespace aside:
- * a reply's chunks joined may lack the whitespace the chunker cut at. Empty text matches nothing. */
 export function sameText(transcript: string, reply: string): boolean {
-  const flat = (text: string) => withoutMedia(text).replace(/\s+/g, "");
-  const said = flat(transcript);
-  return !!said && said === flat(reply);
+  const said = textKey(transcript);
+  return !!said && said === textKey(reply);
 }
 
-/** A stored turn-keyed card's chunks, or nothing when the record is not a list of chunks. */
-function chunksOf(reply: unknown): NonNullable<StoredCard["reply"]> | undefined {
+function chunksOf(reply: unknown): ReplyChunks | undefined {
   if (!Array.isArray(reply) || !reply.length) return undefined;
   const ok = reply.every((chunk) => isId(obj(chunk)?.messageId) && typeof obj(chunk)?.text === "string" && Number.isSafeInteger(obj(chunk)?.ts));
-  return ok ? (reply as NonNullable<StoredCard["reply"]>) : undefined;
+  return ok ? (reply as ReplyChunks) : undefined;
 }
 
 const cut = (text: string) => (text.length > ITEM_CHARS ? `${text.slice(0, ITEM_CHARS)}…` : text);
 
-function lastMessageTime(agent: string, sessionKey: string, sessionId: string): number | undefined {
+async function lastMessageTime(agent: string, sessionKey: string, sessionId: string): Promise<number | undefined> {
   try {
-    const events = loadTranscriptEventsSync({ agentId: agent, sessionId, sessionKey });
+    const events = await transcriptEvents({ agentId: agent, sessionId, sessionKey });
     for (let i = events.length - 1; i >= 0; i--) {
       const event = obj(events[i]);
       const message = obj(event?.message);
@@ -350,6 +509,16 @@ function timeOf(event: Fields, message?: Fields): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+function externalUser(message: Fields): boolean {
+  const provenance = obj(message.provenance)?.kind;
+  return typeof provenance !== "string" || provenance === "external_user";
+}
+
+function transportMessageId(message: Fields): string | undefined {
+  const sent = obj(obj(message.__openclaw)?.transport)?.messageId;
+  return isId(sent) ? sent : undefined;
+}
+
 function buildItems(cfg: OpenClawConfig, sessionId: string, events: unknown[]): Built {
   const limit = resolveTextChunkLimit(cfg, CHANNEL_ID, undefined, { fallbackLimit: DEFAULT_CHUNK_LIMIT });
   const items: HistoryItem[] = [];
@@ -357,16 +526,15 @@ function buildItems(cfg: OpenClawConfig, sessionId: string, events: unknown[]): 
   let tools: Extract<HistoryItem, { kind: "tools" }> | undefined;
   let lastUser: string | undefined;
   const pending = new Map<string, { status: ToolStatus }>();
-  // A turn runs from the owner's message to the next user-role message or reset, as `liveReplyIds` reads it. A
-  // message id seen twice (a retried run) names its last turn only, so a card comes back once.
   const turnEnds = new Map<string, number>();
-  const turnOf = new Map<number, string>();
-  const replies = new Map<string, TurnReply[]>();
+  const replies = new Map<string, TranscriptReply[]>();
+  const deliveryMirrors: TranscriptReply[] = [];
+  const messageCalls: MessageCall[] = [];
+  const openMessageCalls = new Map<string, MessageCall>();
   let turn: { user: string; from: number } | undefined;
   const endTurn = () => {
     if (!turn || items.length <= turn.from) return;
     turnEnds.set(turn.user, items.at(-1)!.seq);
-    for (const item of items.slice(turn.from)) turnOf.set(item.seq, turnCards(sessionId, turn.user));
   };
   const closeRun = () => {
     for (const call of pending.values()) if (call.status === "running") call.status = "failed";
@@ -391,8 +559,7 @@ function buildItems(cfg: OpenClawConfig, sessionId: string, events: unknown[]): 
     const ts = timeOf(event, message);
     if (message.role === "user") {
       closeRun();
-      const provenance = obj(message.provenance)?.kind;
-      if (typeof provenance === "string" && provenance !== "external_user") {
+      if (!externalUser(message)) {
         lastUser = undefined;
         return;
       }
@@ -400,8 +567,7 @@ function buildItems(cfg: OpenClawConfig, sessionId: string, events: unknown[]): 
       const media = obj(message.__openclaw)?.media;
       const withMedia = Array.isArray(media) && media.length > 0;
       const text = withMedia ? textOf(message.content).replace(FILE_BLOCK, "").trim() : textOf(message.content);
-      const sent = obj(obj(obj(message.__openclaw)?.transport))?.messageId;
-      const id = isId(sent) ? sent : isId(eventId) ? eventId : derivedId(sessionId, eventId);
+      const id = transportMessageId(message) ?? (isId(eventId) ? eventId : derivedId(sessionId, eventId));
       lastUser = id;
       turn = { user: id, from: items.length };
       replies.set(turnCards(sessionId, id), []);
@@ -419,8 +585,13 @@ function buildItems(cfg: OpenClawConfig, sessionId: string, events: unknown[]): 
         const call: HistoryTool = { callId: part.id.slice(0, 128), name: part.name.slice(0, 128), status: "running" };
         tools.tools.push(call);
         pending.set(part.id, call);
+        if (part.name === MESSAGE_TOOL) {
+          const sent: MessageCall = { seq, ts, ...(turn && { turn: turnCards(sessionId, turn.user) }) };
+          messageCalls.push(sent);
+          openMessageCalls.set(part.id, sent);
+        }
       }
-      const text = withoutMedia(textOf(message.content).trim());
+      const text = rewriteLoginHeading(redactLoginCompletion(withoutMedia(textOf(message.content).trim())));
       const files = attachmentsOf(chunkId(sessionId, eventId, 0));
       if (!text && !files.length) return;
       const chunks = chunkMarkdownText(text, limit).filter((chunk) => chunk.trim());
@@ -432,13 +603,24 @@ function buildItems(cfg: OpenClawConfig, sessionId: string, events: unknown[]): 
       });
       const lastId = chunkId(sessionId, eventId, chunks.length - 1);
       cards.set(lastId, cardKey(sessionId, eventId));
-      if (turn) replies.get(turnCards(sessionId, turn.user))?.push({ eventId, seq, chunks: chunks.length, text, key: cardKey(sessionId, eventId) });
+      const deliveryMirror = message.model === "delivery-mirror" || message.model === "automation-result";
+      if (turn || deliveryMirror) {
+        const reply = { eventId, seq, ts, chunks: chunks.length, text, key: cardKey(sessionId, eventId), deliveryMirror };
+        if (turn) replies.get(turnCards(sessionId, turn.user))?.push(reply);
+        if (deliveryMirror) deliveryMirrors.push(reply);
+      }
     } else if (message.role === "toolResult" && typeof message.toolCallId === "string") {
       const call = pending.get(message.toolCallId);
       if (call) call.status = message.isError === true ? "failed" : "done";
+      const sent = openMessageCalls.get(message.toolCallId);
+      if (sent) {
+        openMessageCalls.delete(message.toolCallId);
+        sent.resultSeq = seq;
+        sent.resultTs = ts;
+      }
     }
   });
   endTurn();
   const turns = new Map([...turnEnds].map(([user, seq]) => [seq, turnCards(sessionId, user)]));
-  return { items, cards, turns, turnOf, replies };
+  return { items, cards, turns, replies, deliveryMirrors, messageCalls };
 }
