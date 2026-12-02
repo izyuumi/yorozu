@@ -12,7 +12,14 @@ struct ChatPair {
     var partnerOnLeft: Bool { if case let .two(_, onLeft) = panes { onLeft } else { false } }
     var choosing: Bool {
         get { panes == .picking }
-        set { if newValue { panes = .picking } else if panes == .picking { panes = .one } }
+        set {
+            if newValue {
+                guard partner == nil else { return }
+                panes = .picking
+            } else if panes == .picking {
+                panes = .one
+            }
+        }
     }
 
     var isOpen: Bool { panes != .one }
