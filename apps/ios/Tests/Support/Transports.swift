@@ -43,11 +43,21 @@ actor ScriptedTransport: ClientTransport {
 
     func registerPush(deviceToken: String) {}
 
+    private(set) var all: [WireEvent] = []
+
     func send(_ event: WireEvent) -> Bool {
         sent.append(event)
+        all.append(event)
         return sendResult
     }
 
-    func send(_ message: Message) -> Bool { sendResult }
+    private(set) var messages: [Message] = []
+
+    func send(_ message: Message) -> Bool {
+        messages.append(message)
+        all.append(.message(message))
+        return sendResult
+    }
+
     func raceAgain() {}
 }

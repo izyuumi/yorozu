@@ -75,6 +75,16 @@ import YorozuWire
         #expect(await settled { model.outage == nil })
     }
 
+    @Test func backgroundWakeStopsTheTransportWithoutAnOutage() async throws {
+        let (model, transport) = try await opened()
+        model.setActive(true)
+        model.setActive(false)
+        await model.backgroundWake()
+        #expect(await transport.stops == 1)
+        #expect(await settled { model.state == .offline })
+        #expect(model.outage == nil)
+    }
+
     private func ownStop() async throws -> (AppModel, ScriptedTransport) {
         let (model, transport) = try await opened()
         model.setActive(true)

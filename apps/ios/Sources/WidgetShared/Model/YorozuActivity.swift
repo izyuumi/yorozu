@@ -29,6 +29,10 @@ struct YorozuJob: Codable, Hashable, Sendable, Identifiable {
     static func newToken() -> String {
         String((0..<16).map { _ in alphabet.randomElement()! })
     }
+
+    static func turnStart(sent: Int64?, now: Date = Date()) -> Date {
+        sent.map { Date(timeIntervalSince1970: Double($0) / 1000) } ?? now
+    }
 }
 
 struct YorozuActivityState: Codable, Hashable, Sendable {

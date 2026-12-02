@@ -1,4 +1,5 @@
 import type { Message } from "./envelope.js";
+import { isSignIn } from "./ledger.js";
 import { yorozuRuntime } from "./runtime.js";
 
 type Parked = { message: Message; attempt: number; due: number };
@@ -25,6 +26,10 @@ export async function park(message: Message, attempt: number, keep: () => boolea
   return false;
 }
 
+export async function requeue(message: Message): Promise<void> {
+  await store().register(message.messageId, { message, attempt: 1, due: Date.now() });
+}
+
 export function runParked(signal: AbortSignal, run: (message: Message, attempt: number) => void): void {
   let busy = false;
   const tick = async () => {
@@ -36,6 +41,7 @@ export function runParked(signal: AbortSignal, run: (message: Message, attempt: 
         if (signal.aborted) break;
         if (value.due > now) continue;
         if ((await store().delete(value.message.messageId)) === false) continue;
+        if (isSignIn(value.message.text)) continue;
         if (signal.aborted) {
           await store().register(value.message.messageId, value);
           break;

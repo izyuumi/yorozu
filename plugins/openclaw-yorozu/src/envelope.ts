@@ -1,5 +1,7 @@
 import { validReport, type ActivityReport } from "./liveactivity.js";
+import type { AuthHealth } from "./authhealth.js";
 import type { Presentation } from "./presentation.js";
+import type { SignIn } from "./signin.js";
 
 export const PROTOCOL_VERSION = 3;
 
@@ -26,12 +28,14 @@ export const DIRECT = "direct";
 export const PUSH_PROXY = "push-proxy";
 export const UNVERSIONED_WIRE = "unversioned-wire";
 export const PRESENTATION = "presentation";
+export const FAILURE_REASONS = "failure-reasons";
+export const SESSION_REPORT = "session-report";
 
 export const PEER_INFO: PeerInfo = {
   protocolMin: PROTOCOL_VERSION,
   protocolMax: PROTOCOL_VERSION,
   app: "0.1.0",
-  capabilities: [ATTACHMENTS, DEVICES, INVITE, REPLIES, REACTIONS, RESUME, UNVERSIONED_WIRE, PRESENTATION],
+  capabilities: [ATTACHMENTS, DEVICES, INVITE, REPLIES, REACTIONS, RESUME, UNVERSIONED_WIRE, PRESENTATION, FAILURE_REASONS, SESSION_REPORT],
 };
 
 export const CHUNK_BYTES = 160 * 1024;
@@ -42,8 +46,8 @@ export type Reaction = { convId: string; messageId: string; emoji: string; remov
 export type Reactions = { user?: string; agent?: string };
 export type MessageRef = { convId: string; messageId: string };
 export type Typing = { convId: string; active: boolean };
-export type Reply = { convId: string; messageId: string; text: string; ts: number; attachments?: Attachment[]; replyTo?: ReplyTo; presentation?: Presentation };
-export type ErrorInfo = { code: string; message: string; convId?: string; messageId?: string; attachmentId?: string };
+export type Reply = { convId: string; messageId: string; text: string; ts: number; attachments?: Attachment[]; replyTo?: ReplyTo; presentation?: Presentation; signIn?: SignIn };
+export type ErrorInfo = { code: string; message: string; convId?: string; messageId?: string; attachmentId?: string; reason?: string; provider?: string };
 export type Upload = {
   attachmentId: string;
   name: string;
@@ -97,6 +101,7 @@ export type DirectHints = { port: number; lan: { address: string; prefix: number
 
 export type Event =
   | { kind: "direct_hints"; data: DirectHints }
+  | { kind: "auth_health"; data: AuthHealth }
   | { kind: "peer_info"; data: PeerInfo }
   | { kind: "message"; data: Message }
   | { kind: "delivered"; data: MessageRef }
@@ -159,6 +164,7 @@ const replyTo = (v: unknown): boolean =>
   v === undefined || (typeof v === "object" && v !== null && isId((v as Fields).messageId) && optStr((v as Fields).text));
 
 const valid: Record<Event["kind"], (d: Fields) => boolean> = {
+  auth_health: (d) => Array.isArray(d.providers),
   direct_hints: (d) => int(d.port) && d.port > 0 && d.port <= 65535 && optStr(d.magicDNS) &&
     Array.isArray(d.lan) && d.lan.every((i) => i && str(i.address) && nat(i.prefix) && i.prefix <= 128) &&
     Array.isArray(d.tailscale) && d.tailscale.every((i) => i && str(i.address)),
@@ -177,7 +183,7 @@ const valid: Record<Event["kind"], (d: Fields) => boolean> = {
   reply: (d) => ref(d) && str(d.text) && int(d.ts) && attachments(d.attachments) && replyTo(d.replyTo),
   reaction: (d) =>
     ref(d) && label(d.emoji, 32) && optBool(d.remove) && optStr(d.by),
-  error: (d) => str(d.code) && str(d.message) && optStr(d.convId) && optStr(d.messageId) && optStr(d.attachmentId),
+  error: (d) => str(d.code) && str(d.message) && optStr(d.convId) && optStr(d.messageId) && optStr(d.attachmentId) && optStr(d.reason) && optStr(d.provider),
   tool: (d) =>
     ref(d) && str(d.callId) && str(d.name) && str(d.status),
   conv_list: (d) => d.conversations === undefined || Array.isArray(d.conversations),
@@ -235,7 +241,7 @@ export function parseEvent(bytes: Uint8Array): Received | null {
   if (!str(kind)) return null;
   const check = Object.hasOwn(valid, kind) ? valid[kind as Event["kind"]] : undefined;
   const fields = typeof data === "object" && data !== null && !Array.isArray(data) ? (data as Fields) : undefined;
-  if (kind === "direct_hints" || !check) return { kind: "unknown", name: kind };
+  if (kind === "direct_hints" || kind === "auth_health" || !check) return { kind: "unknown", name: kind };
   if (fields && check(fields)) return { kind, data } as Event;
   const { convId, messageId, attachmentId } = fields ?? {};
   const invalid: Invalid = { kind: "invalid", name: kind };

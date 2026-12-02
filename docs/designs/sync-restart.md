@@ -296,6 +296,8 @@ bash apps/windows/ci/core.sh
 
 ## Deferred (later spec)
 
+That spec is now [restart-interrupted-turns.md](restart-interrupted-turns.md).
+
 After two weeks of 01's logs from the mini (A-6), a NEW spec with a fresh EGM cycle replaces v4's tickets 02–04. Decided so far, so nothing is lost:
 
 - **What gets reported (CA-6).** Only messages OpenClaw never held: claimed but never handed, or returned `"followup"` and never started. No recovery classifier, no `abortedLastRun`/`status`/recovery-field reads, no pin test. Parked messages are never reported. Q3 after CA-6: one row per lost message, also in collect mode.
