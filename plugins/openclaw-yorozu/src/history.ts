@@ -4,7 +4,8 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/channel-core";
 import { chunkMarkdownText, resolveTextChunkLimit } from "openclaw/plugin-sdk/reply-runtime";
 import { messageTime, revOf } from "./activity.js";
 import { attachmentAt, attachmentsOf } from "./attachments.js";
-import { cardKey, errorTag, turnCards, type StoredCard } from "./cards.js";
+import { cardKey, errorTag, mediaCards, turnCards, type StoredCard } from "./cards.js";
+import { redactLoginCompletion, rewriteLoginHeading } from "./signin.js";
 import {
   isId,
   type Attachment,
@@ -30,14 +31,20 @@ const PAGE_BYTES = 192 * 1024;
 const ITEM_CHARS = 60_000;
 const LIST_MAX = 2000;
 const CACHE_MAX = 8;
-type TurnReply = { eventId: string; seq: number; chunks: number; text: string; key: string; deliveryMirror: boolean };
+const MEDIA_MIRROR_WINDOW_MS = 30_000;
+type TranscriptReply = { eventId: string; seq: number; ts: number; chunks: number; text: string; key: string; deliveryMirror: boolean };
+const MESSAGE_TOOL = "message";
+const MESSAGE_CALL_WINDOW_MS = 10 * 60_000;
+const MESSAGE_RESULT_SLACK_MS = 1_000;
 type ReplyChunks = NonNullable<StoredCard["reply"]>;
+type MessageCall = { seq: number; ts: number; turn?: string; resultSeq?: number; resultTs?: number };
 type Built = {
   items: HistoryItem[];
   cards: Map<string, string>;
   turns: Map<number, string>;
-  turnOf: Map<number, string>;
-  replies: Map<string, TurnReply[]>;
+  replies: Map<string, TranscriptReply[]>;
+  deliveryMirrors: TranscriptReply[];
+  messageCalls: MessageCall[];
 };
 const cache = new Map<string, Built & { sessionId: string; rev: number }>();
 
@@ -91,16 +98,6 @@ export async function historyPage(
   const built = await itemsOf(cfg, agent, convId);
   if (!built) return empty;
   const { rev } = built;
-  const groups: HistoryItem[][] = [];
-  for (const raw of built.items) {
-    const said = raw.kind === "user" || raw.kind === "agent";
-    const replyTo = said ? replyOf(raw.id) : undefined;
-    const reactions = said ? reactionsOf(raw.id) : undefined;
-    const item = replyTo || reactions ? { ...raw, ...(replyTo && { replyTo }), ...(reactions && { reactions }) } : raw;
-    const last = groups.at(-1);
-    if (last && last[0]!.seq === item.seq) last.push(item);
-    else groups.push([item]);
-  }
   const picked: HistoryItem[][] = [];
   let bytes = 0;
   let more = false;
@@ -116,90 +113,181 @@ export async function historyPage(
       return undefined;
     }
   };
-  const listed = built.cards.size || built.turns.size ? ((await read(() => cardKeys(convId))) ?? []) : [];
+  const listed = built.cards.size || built.turns.size || built.messageCalls.length ? ((await read(() => cardKeys(convId))) ?? []) : [];
   const has = new Set(listed);
-  const turnCardsRead = new Map<string, Promise<{ replace: Map<string, HistoryItem[]>; extra: HistoryItem[] }>>();
-  const endOf = new Map([...built.turns].map(([seq, turn]) => [turn, seq]));
-  const turnCardsOf = (turn: string) => {
-    let found = turnCardsRead.get(turn);
-    if (!found) {
-      const seq = endOf.get(turn)!;
-      found = (async () => {
-        const replace = new Map<string, HistoryItem[]>();
-        const extra: HistoryItem[] = [];
-        const findMirror = (text: string, deliveryOnly = false) => built.replies.get(turn)?.find((reply) =>
-          (!deliveryOnly || reply.deliveryMirror) && !replace.has(chunkId(built.sessionId, reply.eventId, 0))
-          && !has.has(reply.key) && sameText(reply.text, text));
-        const restoreItems = (card: StoredCard, chunks: ReplyChunks, itemSeq: number): HistoryItem[] =>
-          chunks.map(({ messageId, ts, text }, k) => {
-            const replyTo = replyOf(messageId);
-            const reactions = reactionsOf(messageId);
-            return {
-              kind: "agent", id: messageId, seq: itemSeq, ts, text: cut(text), ...(replyTo && { replyTo }), ...(reactions && { reactions }),
-              ...(k === chunks.length - 1 && card.presentation && { presentation: card.presentation }),
-              ...(k === chunks.length - 1 && card.attachments?.length && { attachments: card.attachments }),
-            };
-          });
-        const replaceMirror = (mirrored: TurnReply, restored: HistoryItem[]) => {
-          for (let k = 0; k < mirrored.chunks; k++) replace.set(chunkId(built.sessionId, mirrored.eventId, k), k === 0 ? restored : []);
-        };
-        const restore = (card: StoredCard, chunks: ReplyChunks) => {
-          const mirrored = findMirror(typeof card.mirrorText === "string" ? card.mirrorText : chunks.map((chunk) => chunk.text).join(""));
-          const restored = restoreItems(card, chunks, mirrored?.seq ?? seq);
-          if (mirrored) replaceMirror(mirrored, restored);
-          else extra.push(...restored);
-        };
-        const records: ({ card: StoredCard; chunks: ReplyChunks } | undefined)[] = [];
-        for (const key of listed.filter((key) => key.startsWith(turn))) {
-          const card = await read(() => storedCard(key));
-          const chunks = chunksOf(card?.reply);
-          records.push(card && chunks ? { card, chunks } : undefined);
-        }
-        for (let i = 0; i < records.length; i++) {
-          const record = records[i];
-          if (!record) continue;
-          const mirrorParts: string[] = [];
-          for (let j = i; j < records.length; j++) {
-            const card = records[j]?.card;
-            if (!card || card.presentation || typeof card.mirrorText !== "string" || !card.mirrorText) break;
-            mirrorParts.push(card.mirrorText);
-          }
-          let mirrored: TurnReply | undefined;
-          while (mirrorParts.length) {
-            mirrored = findMirror(mirrorParts.join(", "), true);
-            if (mirrored) break;
-            mirrorParts.pop();
-          }
-          if (mirrored) {
-            const end = i + mirrorParts.length;
-            const restored = records.slice(i, end).flatMap((record) => restoreItems(record!.card, record!.chunks, mirrored.seq));
-            replaceMirror(mirrored, restored);
-            i = end - 1;
-          } else {
-            restore(record.card, record.chunks);
-          }
-        }
-        return { replace, extra };
-      })();
-      turnCardsRead.set(turn, found);
+  const replace = new Map<string, HistoryItem[]>();
+  const anchorOf = (ts: number, turn?: string): number | undefined => {
+    let found: MessageCall | undefined;
+    for (const call of built.messageCalls) {
+      if (call.ts > ts) continue;
+      if (turn !== undefined && call.turn !== turn) continue;
+      if (turn === undefined) {
+        const during = call.resultTs ? ts <= call.resultTs + MESSAGE_RESULT_SLACK_MS : ts - call.ts <= MESSAGE_CALL_WINDOW_MS;
+        if (!call.ts || !during) continue;
+      }
+      found = call;
     }
-    return found;
+    return found && (found.resultSeq ?? found.seq);
   };
+  type Restored = { seq: number; items: HistoryItem[] };
+  const restoreCards = async (prefix: string, replies: TranscriptReply[], turnEnd?: number): Promise<Restored[]> => {
+    const extra: Restored[] = [];
+    const distanceFrom = (reply: TranscriptReply, ts: number) => reply.ts ? Math.abs(reply.ts - ts) : Infinity;
+    const findMirror = (matches: TranscriptReply[], liveTs?: number, except?: TranscriptReply) => {
+      let nearest: TranscriptReply | undefined;
+      let distance = Infinity;
+      for (const reply of matches) {
+        if (reply === except || has.has(reply.key) || replace.has(chunkId(built.sessionId, reply.eventId, 0))) continue;
+        const delta = liveTs === undefined ? 0 : distanceFrom(reply, liveTs);
+        if (liveTs !== undefined && turnEnd === undefined && delta > MEDIA_MIRROR_WINDOW_MS) continue;
+        if (nearest && delta >= distance) continue;
+        if (!delta) return reply;
+        nearest = reply;
+        distance = delta;
+      }
+      return nearest;
+    };
+    const restoreItems = (card: StoredCard, chunks: ReplyChunks, seq: number): HistoryItem[] =>
+      chunks.map(({ messageId, ts, text }, k) => {
+        const replyTo = replyOf(messageId);
+        const reactions = reactionsOf(messageId);
+        return {
+          kind: "agent", id: messageId, seq, ts, text: cut(text), ...(replyTo && { replyTo }), ...(reactions && { reactions }),
+          ...(k === chunks.length - 1 && card.presentation && { presentation: card.presentation }),
+          ...(k === chunks.length - 1 && card.attachments?.length && { attachments: card.attachments }),
+        };
+      });
+    const replaceMirror = (mirrored: TranscriptReply, restored: HistoryItem[]) => {
+      for (let k = 0; k < mirrored.chunks; k++) replace.set(chunkId(built.sessionId, mirrored.eventId, k), k === 0 ? restored : []);
+    };
+    const records: ({ card: StoredCard; chunks: ReplyChunks; ts: number } | undefined)[] = [];
+    for (const key of listed.filter((key) => key.startsWith(prefix))) {
+      const card = await read(() => storedCard(key));
+      const chunks = chunksOf(card?.reply);
+      records.push(card && chunks ? { card, chunks, ts: chunks.at(-1)!.ts } : undefined);
+    }
+    const mirrorTexts = (reply: TranscriptReply) => new Set([textKey(reply.text), textKey(reply.text.replace(ATTACHMENT_FAILURE_LINE, ""))]);
+    const mediaMirrors = new Map<string, TranscriptReply[]>();
+    for (const reply of replies) {
+      if (!reply.deliveryMirror) continue;
+      for (const text of mirrorTexts(reply)) {
+        if (!text) continue;
+        if (!mediaMirrors.has(text)) mediaMirrors.set(text, []);
+        mediaMirrors.get(text)!.push(reply);
+      }
+    }
+    type MediaCandidate = { start: number; end: number; ts: number; text: string };
+    const candidatesByText = new Map<string, MediaCandidate[]>();
+    const candidatesByRecord = mediaMirrors.size ? records.map((record, start) => {
+      if (!record) return [];
+      const parts: string[] = [];
+      const candidates: MediaCandidate[] = [];
+      let caption = "";
+      for (let j = start; j < records.length; j++) {
+        const next = records[j];
+        if (!next) break;
+        const { card } = next;
+        if (card.presentation || typeof card.mirrorText !== "string" || !card.mirrorText) break;
+        if (turnEnd === undefined && Math.abs(next.ts - record.ts) > MEDIA_MIRROR_WINDOW_MS) break;
+        if (card.unnamedMedia) {
+          const beforeName = card.mirrorText.slice(0, -"media".length).trimEnd();
+          if (j === start) caption = beforeName;
+          else if (beforeName) break;
+        } else parts.push(card.mirrorText);
+        const names = parts.join(", ") || "media";
+        const text = textKey(caption ? `${caption}\n${names}` : names);
+        if (!mediaMirrors.has(text)) continue;
+        const candidate = { start, end: j + 1, ts: next.ts, text };
+        candidates.push(candidate);
+        if (!candidatesByText.has(text)) candidatesByText.set(text, []);
+        candidatesByText.get(text)!.push(candidate);
+      }
+      return candidates.reverse();
+    }) : [];
+    const claimed = new Set<number>();
+    const canRestore = ({ start, end }: MediaCandidate, mirror: TranscriptReply) => {
+      for (let i = start; i < end; i++) {
+        if (claimed.has(i)) return false;
+        const { card, ts } = records[i]!;
+        if (end > start + 1 && card.unnamedMedia && findMirror(mediaMirrors.get(textKey(card.mirrorText!)) ?? [], ts, mirror)) return false;
+      }
+      return true;
+    };
+    for (let matched = true; matched;) {
+      matched = false;
+      for (const candidates of candidatesByRecord) {
+        for (const candidate of candidates) {
+          const { start, end, ts, text } = candidate;
+          if (claimed.has(start)) break;
+          const mirror = findMirror(mediaMirrors.get(text)!, ts);
+          if (!mirror || !canRestore(candidate, mirror)) continue;
+          const distance = distanceFrom(mirror, ts);
+          const closer = [...mirrorTexts(mirror)].some((key) => candidatesByText.get(key)?.some((other) => {
+            if (other.start === start) return false;
+            const delta = distanceFrom(mirror, other.ts);
+            return (delta < distance || (delta === distance && other.start < start)) && canRestore(other, mirror);
+          }));
+          if (closer) continue;
+          const restored = records.slice(start, end).flatMap((part) => restoreItems(part!.card, part!.chunks, mirror.seq));
+          for (let i = start; i < end; i++) claimed.add(i);
+          replaceMirror(mirror, restored);
+          matched = true;
+          break;
+        }
+      }
+    }
+    for (const [i, record] of records.entries()) {
+      if (!record || claimed.has(i)) continue;
+      const { card, chunks, ts } = record;
+      if (turnEnd === undefined) {
+        const seq = anchorOf(ts);
+        if (seq !== undefined) extra.push({ seq, items: restoreItems(card, chunks, seq) });
+        continue;
+      }
+      const text = typeof card.mirrorText === "string" ? card.mirrorText : chunks.map((chunk) => chunk.text).join("");
+      const matching = card.presentation || typeof card.mirrorText !== "string"
+        ? findMirror(replies.filter((reply) => sameText(reply.text, text))) : undefined;
+      const seq = matching?.seq ?? anchorOf(ts, prefix) ?? turnEnd;
+      const restored = restoreItems(card, chunks, seq);
+      if (matching) replaceMirror(matching, restored);
+      else extra.push({ seq, items: restored });
+    }
+    return extra;
+  };
+  const restored: Restored[] = [];
+  const mediaPrefix = mediaCards(built.sessionId);
+  if ((built.deliveryMirrors.length || built.messageCalls.length) && listed.some((key) => key.startsWith(mediaPrefix))) {
+    restored.push(...await restoreCards(mediaPrefix, built.deliveryMirrors));
+  }
+  for (const [turnEnd, turn] of built.turns) {
+    if (listed.some((key) => key.startsWith(turn))) restored.push(...await restoreCards(turn, built.replies.get(turn) ?? [], turnEnd));
+  }
+  const groups: HistoryItem[][] = [];
+  for (const raw of built.items) {
+    const said = raw.kind === "user" || raw.kind === "agent";
+    const replyTo = said ? replyOf(raw.id) : undefined;
+    const reactions = said ? reactionsOf(raw.id) : undefined;
+    const item = replyTo || reactions ? { ...raw, ...(replyTo && { replyTo }), ...(reactions && { reactions }) } : raw;
+    const last = groups.at(-1);
+    if (last && last[0]!.seq === item.seq) last.push(item);
+    else groups.push([item]);
+  }
+  for (const { seq, items } of restored.sort((a, b) => a.seq - b.seq)) {
+    const at = groups.findIndex((group) => group[0]!.seq >= seq);
+    if (at < 0) groups.push([...items]);
+    else if (groups[at]![0]!.seq === seq) groups[at]!.push(...items);
+    else groups.splice(at, 0, [...items]);
+  }
   const take = async (bare: HistoryItem[]) => {
     let group = bare;
     if (listed.length) {
-      const seq = bare[0]!.seq;
-      const turn = built.turnOf.get(seq);
-      const last = built.turns.get(seq);
-      const fromTurn = turn && endOf.has(turn) && listed.some((key) => key.startsWith(turn)) ? await turnCardsOf(turn) : undefined;
       group = (await Promise.all(bare.map(async (item) => {
         const key = built.cards.get(item.id);
-        const replacement = fromTurn?.replace.get(item.id);
+        const replacement = replace.get(item.id);
         if (replacement) return replacement;
         const presentation = key && has.has(key) ? (await read(() => storedCard(key)))?.presentation : undefined;
         return [presentation && item.kind === "agent" ? { ...item, presentation } : item];
       }))).flat();
-      if (fromTurn && last === turn) group = [...group, ...fromTurn.extra];
     }
     const size = group.reduce((n, item) => n + Buffer.byteLength(JSON.stringify(item)), 0);
     const count = picked.reduce((n, g) => n + g.length, 0);
@@ -371,6 +459,7 @@ const textOf = (content: unknown): string =>
 
 const FILE_BLOCK = /\n*<file name="[^"]*"[^>]*>[\s\S]*?<\/file>/g;
 const MEDIA_LINE = /^[ \t]*MEDIA:[ \t]*`?([^\n`]+)`?[ \t]*$/gm;
+const ATTACHMENT_FAILURE_LINE = /^[ \t]*\(Couldn't attach [^\r\n]*\)[ \t]*\r?$/gm;
 
 function userFiles(message: Fields): Attachment[] {
   const media = obj(message.__openclaw)?.media;
@@ -383,11 +472,11 @@ function userFiles(message: Fields): Attachment[] {
 }
 
 const withoutMedia = (text: string): string => text.replace(MEDIA_LINE, "").replace(/\n{3,}/g, "\n\n").trim();
+const textKey = (text: string): string => withoutMedia(text).replace(/\s+/g, "");
 
 export function sameText(transcript: string, reply: string): boolean {
-  const flat = (text: string) => withoutMedia(text).replace(/\s+/g, "");
-  const said = flat(transcript);
-  return !!said && said === flat(reply);
+  const said = textKey(transcript);
+  return !!said && said === textKey(reply);
 }
 
 function chunksOf(reply: unknown): ReplyChunks | undefined {
@@ -438,13 +527,14 @@ function buildItems(cfg: OpenClawConfig, sessionId: string, events: unknown[]): 
   let lastUser: string | undefined;
   const pending = new Map<string, { status: ToolStatus }>();
   const turnEnds = new Map<string, number>();
-  const turnOf = new Map<number, string>();
-  const replies = new Map<string, TurnReply[]>();
+  const replies = new Map<string, TranscriptReply[]>();
+  const deliveryMirrors: TranscriptReply[] = [];
+  const messageCalls: MessageCall[] = [];
+  const openMessageCalls = new Map<string, MessageCall>();
   let turn: { user: string; from: number } | undefined;
   const endTurn = () => {
     if (!turn || items.length <= turn.from) return;
     turnEnds.set(turn.user, items.at(-1)!.seq);
-    for (const item of items.slice(turn.from)) turnOf.set(item.seq, turnCards(sessionId, turn.user));
   };
   const closeRun = () => {
     for (const call of pending.values()) if (call.status === "running") call.status = "failed";
@@ -495,8 +585,13 @@ function buildItems(cfg: OpenClawConfig, sessionId: string, events: unknown[]): 
         const call: HistoryTool = { callId: part.id.slice(0, 128), name: part.name.slice(0, 128), status: "running" };
         tools.tools.push(call);
         pending.set(part.id, call);
+        if (part.name === MESSAGE_TOOL) {
+          const sent: MessageCall = { seq, ts, ...(turn && { turn: turnCards(sessionId, turn.user) }) };
+          messageCalls.push(sent);
+          openMessageCalls.set(part.id, sent);
+        }
       }
-      const text = withoutMedia(textOf(message.content).trim());
+      const text = rewriteLoginHeading(redactLoginCompletion(withoutMedia(textOf(message.content).trim())));
       const files = attachmentsOf(chunkId(sessionId, eventId, 0));
       if (!text && !files.length) return;
       const chunks = chunkMarkdownText(text, limit).filter((chunk) => chunk.trim());
@@ -508,15 +603,24 @@ function buildItems(cfg: OpenClawConfig, sessionId: string, events: unknown[]): 
       });
       const lastId = chunkId(sessionId, eventId, chunks.length - 1);
       cards.set(lastId, cardKey(sessionId, eventId));
-      if (turn) replies.get(turnCards(sessionId, turn.user))?.push({
-        eventId, seq, chunks: chunks.length, text, key: cardKey(sessionId, eventId), deliveryMirror: message.model === "delivery-mirror",
-      });
+      const deliveryMirror = message.model === "delivery-mirror" || message.model === "automation-result";
+      if (turn || deliveryMirror) {
+        const reply = { eventId, seq, ts, chunks: chunks.length, text, key: cardKey(sessionId, eventId), deliveryMirror };
+        if (turn) replies.get(turnCards(sessionId, turn.user))?.push(reply);
+        if (deliveryMirror) deliveryMirrors.push(reply);
+      }
     } else if (message.role === "toolResult" && typeof message.toolCallId === "string") {
       const call = pending.get(message.toolCallId);
       if (call) call.status = message.isError === true ? "failed" : "done";
+      const sent = openMessageCalls.get(message.toolCallId);
+      if (sent) {
+        openMessageCalls.delete(message.toolCallId);
+        sent.resultSeq = seq;
+        sent.resultTs = ts;
+      }
     }
   });
   endTurn();
   const turns = new Map([...turnEnds].map(([user, seq]) => [seq, turnCards(sessionId, user)]));
-  return { items, cards, turns, turnOf, replies };
+  return { items, cards, turns, replies, deliveryMirrors, messageCalls };
 }

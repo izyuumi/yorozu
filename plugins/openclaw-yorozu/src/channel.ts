@@ -28,6 +28,7 @@ import {
   sendConversationMedia,
   sendConversationPayload,
   sendConversationText,
+  signInIsRunning,
 } from "./conversation.js";
 import type { PresentationSdk } from "./presentation.js";
 import { isId } from "./envelope.js";
@@ -36,7 +37,8 @@ import { listCronJobs } from "./cron.js";
 import { DIRECT_PORT } from "./direct.js";
 import { hermesClients, routedRerun, routeMessage, type HermesDeps } from "./hermes-turn.js";
 import { loadHostKeys } from "./keys.js";
-import { notifyReply, runRelayHost } from "./relay.js";
+import { isSignIn } from "./ledger.js";
+import { notifyReply, requestAuthHealthCheck, runRelayHost } from "./relay.js";
 import { loadMessageTimes } from "./activity.js";
 import { loadReactions, reactionActions, userReaction } from "./reactions.js";
 import { loadReplies } from "./replies.js";
@@ -44,8 +46,10 @@ import { park, runParked } from "./retry.js";
 import { openLedger } from "./runs.js";
 import { yorozuRuntime } from "./runtime.js";
 import { applyPatch, setThreadBase, watchSessions } from "./sessions.js";
+import { hostSignInConversationId, isSignInStop } from "./signin.js";
 import { currentConversation, looksLikeOwner, PEER } from "./target.js";
 import { announceGatewayState } from "./updates.js";
+import { b64u } from "./wire.js";
 
 export const CHANNEL_ID = "yorozu";
 const DEFAULT_RELAY_URL = "wss://relay.yumi.to";
@@ -104,6 +108,8 @@ async function startAccount(ctx: ChannelGatewayContext<YorozuAccount>): Promise<
   const agent = route.agentId;
   setThreadBase(agent, route.sessionKey);
   const keys = await loadHostKeys();
+  const signInConvId = hostSignInConversationId(b64u(keys.static.publicKey));
+  const { sessionKey: signInSessionKey } = resolveThreadSessionKeys({ baseSessionKey: route.sessionKey, threadId: signInConvId });
   await loadAttachmentIndex().catch((error: unknown) => ctx.log?.warn?.(`yorozu: attachment index failed: ${String(error)}`));
   await loadMessageTimes().catch((error: unknown) => ctx.log?.warn?.(`yorozu: message times failed: ${String(error)}`));
   await loadReplies().catch((error: unknown) => ctx.log?.warn?.(`yorozu: replies failed: ${String(error)}`));
@@ -113,7 +119,7 @@ async function startAccount(ctx: ChannelGatewayContext<YorozuAccount>): Promise<
   ctx.log?.info?.(`[${account.accountId}] yorozu started (agent ${agent}, room ${keys.room})`);
   ctx.setStatus({ accountId: account.accountId, running: true, connected: false, lifecycle: "starting" });
   watchSessions(agent, abortSignal, ctx.log);
-  const turn = { cfg: ctx.cfg, accountId: account.accountId, log: ctx.log, agent, mediaMaxBytes: maxBytes, presentationSdk };
+  const turn = { cfg: ctx.cfg, accountId: account.accountId, log: ctx.log, agent, mediaMaxBytes: maxBytes, presentationSdk, checkAuthHealth: requestAuthHealthCheck };
   const hermesCfg = hermesSection(ctx.cfg);
   const hermes = resolveHermesBackend(ctx.cfg, ctx.log);
   if (hermesCfg) void warnBackendClaims(ctx.cfg, ctx.log, abortSignal);
@@ -147,12 +153,20 @@ async function startAccount(ctx: ChannelGatewayContext<YorozuAccount>): Promise<
       agent,
       hostVersion: runtime.version,
       ...(authHealth && { authHealth }),
+      ownerAllowFrom: ctx.cfg.commands?.ownerAllowFrom,
+      signInSessionKey,
       ...(account.directPort !== null && { directPort: account.directPort }),
       directBonjour: account.directBonjour,
       claim,
       report,
       reported,
-      onMessage: (message) => void (deps ? routeMessage(deps, message) : handleMessage(turn, message)),
+      onMessage: (message, reply) => {
+        const native = () => handleMessage(turn, message, 0, reply);
+        if (!deps || isSignIn(message.text)) return void native();
+        if (!isSignInStop(message.text)) return void routeMessage(deps, message);
+        if (message.convId === signInConvId) return void native();
+        void signInIsRunning(turn, message.convId).then((running) => running ? native() : routeMessage(deps, message));
+      },
       liveTurn,
       onReaction: (reaction) => {
         const { sessionKey } = resolveThreadSessionKeys({ baseSessionKey: route.sessionKey, threadId: reaction.convId });
@@ -236,13 +250,24 @@ export const yorozuPlugin: ChannelPlugin<YorozuAccount> = createChatChannelPlugi
     chunker: chunkMarkdownText,
     chunkerMode: "markdown",
     textChunkLimit: DEFAULT_CHUNK_LIMIT,
-    sendText: async ({ cfg, threadId, text, replyToId }) => ({
+    sendText: async ({ cfg, accountId, threadId, text, replyToId }) => ({
       channel: CHANNEL_ID,
-      messageId: sendConversationText({ threadId, text, replyTo: await deliveryReplyTo(cfg, threadId, replyToId) }),
+      messageId: await sendConversationText({
+        cfg,
+        accountId,
+        agent: resolveAccount(cfg).agent,
+        threadId,
+        text,
+        replyTo: await deliveryReplyTo(cfg, threadId, replyToId),
+        log: outboundLog,
+      }),
     }),
     sendMedia: async ({ cfg, accountId, threadId, text, mediaUrl, mediaAccess, mediaLocalRoots, mediaReadFile, replyToId }) => ({
       channel: CHANNEL_ID,
       messageId: await sendConversationMedia({
+        cfg,
+        accountId,
+        agent: resolveAccount(cfg).agent,
         threadId,
         text,
         mediaUrl,
@@ -259,6 +284,7 @@ export const yorozuPlugin: ChannelPlugin<YorozuAccount> = createChatChannelPlugi
       messageId: await sendConversationPayload({
         cfg,
         accountId,
+        agent: resolveAccount(cfg).agent,
         threadId,
         text: payload.text,
         mediaUrls: mediaUrls(payload.mediaUrl, ...(payload.mediaUrls ?? [])),

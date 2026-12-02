@@ -1,4 +1,5 @@
 import type { Message } from "./envelope.js";
+import { isSignIn } from "./ledger.js";
 import { yorozuRuntime } from "./runtime.js";
 
 type Parked = { message: Message; attempt: number; due: number };
@@ -40,6 +41,7 @@ export function runParked(signal: AbortSignal, run: (message: Message, attempt: 
         if (signal.aborted) break;
         if (value.due > now) continue;
         if ((await store().delete(value.message.messageId)) === false) continue;
+        if (isSignIn(value.message.text)) continue;
         if (signal.aborted) {
           await store().register(value.message.messageId, value);
           break;

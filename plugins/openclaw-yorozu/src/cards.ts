@@ -60,11 +60,13 @@ export const cardKey = (sessionId: string, eventId: string): string => `${sessio
 export const turnCards = (sessionId: string, userMessageId: string): string => `${sessionId}:turn:${userMessageId}:`;
 export const turnCardKey = (sessionId: string, userMessageId: string, replyId: string): string =>
   turnCards(sessionId, userMessageId) + replyId;
+export const mediaCards = (sessionId: string): string => `${sessionId}:media:`;
 export type StoredCard = {
   presentation?: Presentation;
   reply?: { messageId: string; ts: number; text: string }[];
   attachments?: Attachment[];
   mirrorText?: string;
+  unnamedMedia?: true;
 };
 
 export const replyChunks = (events: Event[]): NonNullable<StoredCard["reply"]> =>

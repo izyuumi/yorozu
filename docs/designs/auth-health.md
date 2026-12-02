@@ -2,6 +2,7 @@
 
 - Status: reviewed (EGM, three rounds; remaining findings fixed or contested by Coder after the cap; no fourth review). Reports: `.egm/20261129-130522/`, `.egm/20261129-132036/`, `.egm/20261129-133807/`.
 - Brief: Coder handoff, 2026-11-29
+- Changed by: [in-app sign-in](in-app-llm-login.md) (2026-11-30): detection, change detection and dismiss. The passages it changes carry dated notes.
 
 ## Terms
 
@@ -52,7 +53,7 @@ This uses the additive capability **auth-health** and the event **auth_health**.
 5. As the owner, I want to dismiss the banner with an X, so that it stops taking space for 24 hours on that device.
 6. As the owner who dismissed the banner, I want it back before the 24 hours are up when the banner set changes, so that I do not miss a new problem.
 7. As the owner on iPhone, iPad and Mac, I want the banner on every device that supports it, for as long as the condition is reported, unless dismissed on that device.
-8. As the owner, I want no banner for a sign-in that is merely `expiring`, for a refresh still in progress, or for a provider outside the configured model chain, so that the banner only appears when a sign-in already needs a new login.
+8. As the owner, I want no banner for a sign-in that is merely `expiring`, for a refresh still in progress, or for a provider outside the configured model chain, so that the banner only appears when a sign-in already needs a new login. *(2026-11-30: changed by [in-app sign-in](in-app-llm-login.md): a refresh still pending after two successful checks 60 s apart now counts ([Banner detection](in-app-llm-login.md#banner-detection-change-to-auth-health-v1)).)*
 9. As the owner on an older app or the Windows app, I want nothing to change, so that a newer plugin does not break it.
 10. As the owner on a new app talking to an older plugin, I want no banner and today's behaviour, so that the app does not guess.
 11. As the owner, I want no profile label, email, token or expiry detail to leave the plugin, so that the event adds no personal fields.
@@ -61,11 +62,11 @@ This uses the additive capability **auth-health** and the event **auth_health**.
 ## Non-goals
 
 - Running `openclaw models auth login`, changing credentials, refreshing tokens, or any sign-in flow in the app.
-- `missing` and `expiring` banners; providers outside the configured model chain; treating a pending fence as expired.
+- `missing` and `expiring` banners; providers outside the configured model chain; treating a pending fence as expired. *(2026-11-30: changed by [in-app sign-in](in-app-llm-login.md): `missing_credential` for a primary or fallback provider, and a pending fence seen on two successful checks 60 s apart, now count; `expiring` and a provider with no profiles still do not.)*
 - Push or local notifications for sign-in health.
 - The relay, re-pairing, clock changes, or changing how the Gateway is started.
 - The Windows app and the in-browser client.
-- A shared failed-turn classifier. Revoked logins that still look valid belong to the failed-turn-messages brief. Never-signed-in providers belong to a later `missing` status.
+- A shared failed-turn classifier. Revoked logins that still look valid belong to the failed-turn-messages brief. Never-signed-in providers belong to a later `missing` status. *(2026-11-30: a profile with no credential now counts for primary and fallback providers ([in-app sign-in](in-app-llm-login.md)); a provider with no profiles still waits for `missing`.)*
 
 ## Implementation decisions
 
@@ -73,7 +74,7 @@ This uses the additive capability **auth-health** and the event **auth_health**.
 
 **Capability `auth-health`** ([ADR 0002](../adr/0002-capabilities-and-feature-flags.md)). Additive, in `peer_info.capabilities` on both sides. The plugin lists it when the official loader import succeeds at channel start *and* `hostVersion` is at least 2026.11.10. It does not withdraw the capability later. The client (iPhone, iPad, Mac) lists it. The Windows app does not list it and is unchanged. `protocolMin`/`protocolMax` stay as they are. The new event names this capability in the code that defines it ([versioning rules](../../OWNER_DECISIONS.md#versioning-rules)).
 
-**Event `auth_health`**, plugin → client, only to a session whose client listed `auth-health`, immediately after that client's `peer_info` when a successful check has already finished in this process, and again only when the banner set changes, the same pattern as `direct_hints` (plugin-to-client addresses for the local path, sent only to sessions that listed the `direct` capability). If a session opens before the first successful check, the plugin sends nothing yet, then sends once the check finishes. A failed first check is the same: nothing sent yet, retried on the timer. Payload (from prototype: a type sketched before the build):
+**Event `auth_health`**, plugin → client, only to a session whose client listed `auth-health`, immediately after that client's `peer_info` when a successful check has already finished in this process, and again only when the banner set changes, the same pattern as `direct_hints` (plugin-to-client addresses for the local path, sent only to sessions that listed the `direct` capability). If a session opens before the first successful check, the plugin sends nothing yet, then sends once the check finishes. *(2026-11-30: for a session listing `auth-login`, a change is any change of the full projected entries, extras included ([in-app sign-in](in-app-llm-login.md)); other sessions keep this rule.)* A failed first check is the same: nothing sent yet, retried on the timer. Payload (from prototype: a type sketched before the build):
 
 ```text
 { providers: [{ id: string, status: "expired" }] }
@@ -89,12 +90,12 @@ The configured model chain is the Yorozu agent's primary, failover, and utility 
 
 A provider is in the banner set only when **none of its profiles is usable** and official eligibility for that provider is the result that means **only a fresh sign-in recovers** (in practice a failed fence). That is the only source of "expired". The plugin does not read raw fences to rebuild OpenClaw's rules.
 
-- Usable: official eligibility says the profile can still be used, including an OAuth grant that still has refresh material and is not a *failed* fence, even if the access timestamp has lapsed; a *pending* fence (a refresh in progress); `expiring`; a configured environment or config API key; and any unrecognised status or reason.
+- Usable: official eligibility says the profile can still be used, including an OAuth grant that still has refresh material and is not a *failed* fence, even if the access timestamp has lapsed; a *pending* fence (a refresh in progress); `expiring`; a configured environment or config API key; and any unrecognised status or reason. *(2026-11-30: changed by [in-app sign-in](in-app-llm-login.md): `expired` (a pending fence) no longer counts as usable; it counts as stuck once two successful checks 60 s apart saw it.)*
 - Expired (v1): only that official "fresh sign-in required" result. Computed from the snapshot only; the plugin never refreshes a token.
 
 `id` on the wire is that sign-in provider id, shown verbatim and used in the copyable command.
 
-Known limit: a failed preferred profile with another usable profile or key for the same provider shows no banner, even if some turns are slower.
+Known limit: a failed preferred profile with another usable profile or key for the same provider shows no banner, even if some turns are slower. *(2026-11-30: reversed by [in-app sign-in](in-app-llm-login.md): a stuck or failed profile beside a usable sibling now keeps the provider in the set (the host-step case).)*
 
 ### Detection
 
@@ -105,7 +106,7 @@ Spike outcomes (2026-11-29, OpenClaw 2026.11.10), without inspecting stored prof
 - The unexported health-summary helper is not a stable import.
 - Official entry points do import: a read-only auth-store loader, model-ref parsing, provider-id alias mapping, and environment/config API-key checks, from public plugin-sdk subpaths. Exact symbols go in the SDK-subpaths table of [openclaw-channel.md](../openclaw-channel.md#sdk-subpaths-used) at implementation.
 - The loader is asynchronous and, on 2026.11.10, forced read-only with no refresh calls in its module. Do not call refresh or save helpers from the same modules. One spike run against a throwaway agent directory took about 3.3 s wall-clock and still inherited the default store; contents were not inspected. Implementation must resolve `channels.yorozu.agent` the same way Automations does, and must never log profiles.
-- OpenClaw source and tests indicate that a refresh claim writes a pending fence and a failed settlement writes a failed fence; this is not yet confirmed against a real timeout. **Check:** reproduce a refresh hard timeout against an isolated profile and read the resulting official eligibility. The observed November case is in scope only if that check shows "only a fresh sign-in recovers". If it leaves only a pending fence or no trace, pause or re-scope. Do not classify error text, and do not treat a pending fence as expired. A debounce on pending fences is deferred unless that check shows a long-lived pending fence is the only trace.
+- OpenClaw source and tests indicate that a refresh claim writes a pending fence and a failed settlement writes a failed fence; this is not yet confirmed against a real timeout. **Check:** reproduce a refresh hard timeout against an isolated profile and read the resulting official eligibility. The observed November case is in scope only if that check shows "only a fresh sign-in recovers". If it leaves only a pending fence or no trace, pause or re-scope. Do not classify error text, and do not treat a pending fence as expired. A debounce on pending fences is deferred unless that check shows a long-lived pending fence is the only trace. *(2026-11-30: the [in-app sign-in](in-app-llm-login.md) spike recreated the live end state, a long-lived pending fence, but did not run this timeout check; the stuck-refresh rule replaces the deferral.)*
 - `openclaw models auth login --provider <id>` exists in OpenClaw v2026.9.8, the plugin's minimum peer version. Implementation must confirm, without starting a login, that the mapped id for the real model chain is one that command accepts (for example by the CLI's provider list or help). If it does not, pause or re-scope; do not add fallback mapping.
 
 The plugin uses those official loaders and a local projection. The projection is the only source of the banner set.
@@ -122,7 +123,7 @@ Check at channel start and every 60 seconds only, one check at a time, with a ru
 
 ### Visibility rule
 
-On the device, the sign-in banner is visible when the banner set is non-empty and there is no stored dismiss for this exact set whose `until` is still in the future.
+On the device, the sign-in banner is visible when the banner set is non-empty and there is no stored dismiss for this exact set whose `until` is still in the future. *(2026-11-30: with `auth-login` the dismiss is keyed on the full entries, so a new state of the same provider shows again ([in-app sign-in](in-app-llm-login.md)).)*
 
 - Pressing X stores one `{set, until: now + 24 hours}` and replaces any previous dismiss.
 - An empty set hides the banner but does not delete the dismiss. If the same set returns within 24 hours, it stays dismissed. A different non-empty set (including A → B, or A → empty → B) shows, so a new problem is not missed.
@@ -151,7 +152,7 @@ A second top bar, below the status banner when both apply, at the top of the cha
     - a session that opens and then sees a failed first check receives nothing until a later successful check;
     - a later failed check does not send an empty state;
     - the serialised payload carries only `id` and `status` (no profile label or email, checked on the bytes);
-    - a pending fence from a normal refresh produces no provider in the set;
+    - a pending fence from a normal refresh produces no provider in the set; *(2026-11-30: now: until a second successful check at least 60 s later still sees it, per [in-app sign-in](in-app-llm-login.md).)*
     - a provider outside the chain, a still-refreshable grant, `expiring`, or an unrecognised reason never appears;
     - a provider with a usable environment or config API key, or at least one usable profile, is omitted;
     - a model ref whose prefix aliases to a different login id uses that login id;
@@ -199,8 +200,8 @@ A second top bar, below the status banner when both apply, at the top of the cha
 - **Spawning `openclaw models auth …` as a CLI.** Would run against the live Gateway, and the JSON includes emails and labels.
 - **A private import of the unexported health-summary helper.** Not exported; the compiled file name is hashed and unstable.
 - **An official already-redacted health helper from OpenClaw.** The real long-term mitigation for in-memory credential exposure; waiting on OpenClaw, against a local projection that works now. Not required for v1.
-- **Including `missing` in v1.** Could keep a banner up for a failover or utility provider the owner left signed out on purpose. Deferred; tolerant readers allow adding it later.
-- **Treating a pending fence as expired, or debouncing it.** Causes false banners during a healthy refresh. Deferred unless the isolated timeout reproduction shows a long-lived pending fence is the only trace.
+- **Including `missing` in v1.** Could keep a banner up for a failover or utility provider the owner left signed out on purpose. Deferred; tolerant readers allow adding it later. *(2026-11-30: partly taken by [in-app sign-in](in-app-llm-login.md): no credential counts for primary and fallback providers only.)*
+- **Treating a pending fence as expired, or debouncing it.** Causes false banners during a healthy refresh. Deferred unless the isolated timeout reproduction shows a long-lived pending fence is the only trace. *(2026-11-30: taken by [in-app sign-in](in-app-llm-login.md) with a 60 s, two-check debounce.)*
 - **Checking after every failed turn.** Saves at most 60 seconds (the accepted delay for keeping checks off the turn path). Dropped.
 - **A worker thread, an mtime guard, or a timer only while a session is open.** Extra machinery, incomplete coverage, or start/stop races. Rejected for v1.
 - **A dismiss kept only in memory.** It would come back on every relaunch. Dismiss is persisted per device on purpose.
@@ -210,9 +211,9 @@ A second top bar, below the status banner when both apply, at the top of the cha
 ## Risks
 
 - **Loader missing or changing** on an OpenClaw older than 2026.11.10, or a packaged build that omits the official loader. Mitigation: do not list `auth-health` in those cases, so clients show nothing rather than a wrong state. Recorded in [status.md](../status.md).
-- **The November timeout may not show "fresh sign-in required".** Mitigation: isolated-profile reproduction before treating that case as in scope; if it fails, pause or re-scope; do not classify error text or banner on pending fences.
+- **The November timeout may not show "fresh sign-in required".** Mitigation: isolated-profile reproduction before treating that case as in scope; if it fails, pause or re-scope; do not classify error text or banner on pending fences. *(2026-11-30: [in-app sign-in](in-app-llm-login.md) shows a banner for a pending fence only after two successful checks 60 s apart.)*
 - **Privacy leak** through the payload, a log, a snapshot held too long, in-memory credentials, or a crash dump. Mitigation: strip to id and status before any send or log; drop the snapshot after the projection; a plugin test checks the payload bytes; the wider exposure is accepted in [ADR 0021](../adr/0021-privacy-in-logs-diagnostics-and-previews.md). Long-term mitigation: an official redacted helper.
-- **False banner** for a still-refreshable grant, a pending refresh, an environment-only key, or an unrecognised reason. Mitigation: those cases count as usable; a pending-fence test is required.
+- **False banner** for a still-refreshable grant, a pending refresh, an environment-only key, or an unrecognised reason. Mitigation: those cases count as usable; a pending-fence test is required. *(2026-11-30: a pending fence is no longer usable; [in-app sign-in](in-app-llm-login.md) requires two successful checks 60 s apart and accepts a false banner for a healthy refresh slower than 60 s.)*
 - **Wrong login id** for a custom model-provider prefix. Mitigation: map through official alias helpers with the plugin's config; confirm the mapped id is accepted by the login command without starting a login; if it is not, pause or re-scope.
 - **Unsafe ids in a pasted command.** Mitigation: strict id pattern on both sides; at most the first 8 entries after sort; tests for each rule.
 - **Event-loop stall from checks.** Mitigation: no check on the turn path; one at a time; a deadline; stop does not await; the implementation gate (50 ms blocking, no child process). The 3.3 s wall-clock figure is not evidence of blocking time.

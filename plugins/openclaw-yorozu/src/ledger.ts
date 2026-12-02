@@ -15,7 +15,8 @@ export type RunRecord = {
 export type Store<T> = Keyed<T> & { entries(): Promise<{ key: string; value: T }[]> };
 type Seen = "found" | "missing" | "unreadable";
 export type TurnStatus = "gone" | "replied" | "open";
-export type Claim = "fresh" | "duplicate";
+export type Claim = "fresh" | "duplicate" | "unavailable";
+export const isSignIn = (text: string): boolean => /^\/login(?:@\S+)?(?:\s|$)/i.test(text.trim());
 export type LedgerDeps = {
   runs: () => Store<RunRecord>;
   now: () => number;
@@ -56,11 +57,12 @@ export function createLedger({ runs, now, bootId, log, inTranscript, turnStatus,
   let countLines: string[] = [];
   let sweptAt = Infinity;
 
-  function persist(messageId: string, operation: () => Promise<unknown>): Promise<void> {
+  function persist(messageId: string, operation: () => Promise<unknown>, failed?: () => void): Promise<void> {
     const write = async () => {
       try {
         await operation();
       } catch (error) {
+        failed?.();
         log.warn(`yorozu: run ledger write failed: ${String(error)}`);
       }
     };
@@ -73,7 +75,7 @@ export function createLedger({ runs, now, bootId, log, inTranscript, turnStatus,
     return next;
   }
 
-  function write(messageId: string, convId: string, state: RunState, at = now(), extra: Partial<RunRecord> = {}): Promise<void> {
+  function write(messageId: string, convId: string, state: RunState, at = now(), extra: Partial<RunRecord> = {}, failed?: () => void): Promise<void> {
     const previous = records.get(messageId);
     const body = KEEPS_BODY.includes(state) && !extra.requeued ? extra.body ?? previous?.body : undefined;
     const deviceKey = extra.deviceKey ?? previous?.deviceKey;
@@ -85,7 +87,7 @@ export function createLedger({ runs, now, bootId, log, inTranscript, turnStatus,
       ...((extra.afterReturn || previous?.afterReturn) && { afterReturn: true as const }),
     };
     records.set(messageId, value);
-    return persist(messageId, () => runs().register(messageId, value));
+    return persist(messageId, () => runs().register(messageId, value), failed);
   }
 
   function bounded(written: Promise<void>, messageId: string, state: RunState): Promise<void> {
@@ -191,6 +193,10 @@ export function createLedger({ runs, now, bootId, log, inTranscript, turnStatus,
   function decide(message: Message, at: number, deviceKey?: string, seen?: Seen): Claim | Promise<Claim> {
     const { messageId, convId } = message;
     const previous = records.get(messageId);
+    if (earlierAccepted(previous) && isSignIn(message.text)) {
+      void write(messageId, convId, "settled");
+      return "duplicate";
+    }
     if (earlierAccepted(previous) && (seen !== "missing" || at - previous!.at > AWAITING_WINDOW_MS)) {
       const why = seen === "found" ? "already in transcript" : seen === "missing" ? "too old" : "transcript unreadable";
       log.info(`yorozu: duplicate message skipped ${messageId} accepted boot earlier ${why}`);
@@ -215,6 +221,12 @@ export function createLedger({ runs, now, bootId, log, inTranscript, turnStatus,
       log.info(`yorozu: duplicate message skipped ${messageId} ${previous.state} boot ${previous.boot === bootId ? "same" : "earlier"}`);
       return "duplicate";
     }
+    if (isSignIn(message.text)) {
+      let durable = true;
+      const settled = write(messageId, convId, "settled", at, { deviceKey }, () => { durable = false; });
+      trim();
+      return settled.then(() => durable ? "fresh" : "unavailable");
+    }
     return fresh(messageId, write(messageId, convId, "accepted", at, deviceKey ? { body: message, deviceKey } : { body: message }));
   }
 
@@ -229,6 +241,7 @@ export function createLedger({ runs, now, bootId, log, inTranscript, turnStatus,
       return write(messageId, convId, "settled");
     };
     if (state !== "accepted" && state !== "handed" && state !== "started") return;
+    if (record.body && isSignIn(record.body.text)) return settle("sign-in");
     if (!record.deviceKey) return settle("no device");
     if (state === "started") return record.afterReturn ? settle("follow-up") : owe("started");
     if (record.requeued) return owe("requeued before");

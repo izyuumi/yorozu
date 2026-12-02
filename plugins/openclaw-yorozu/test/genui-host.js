@@ -3,6 +3,7 @@ export const host = {
   transcripts: new Map(),
   stores: new Map(),
   sent: [],
+  notifications: [],
   reactions: new Map(),
   cap: undefined,
   run: undefined,
@@ -30,10 +31,11 @@ export const host = {
   skillPrepare: undefined,
 };
 
-const openKeyedStore = ({ namespace, maxEntries }) => {
+const openKeyedStore = ({ namespace, maxEntries, retention }) => {
   const rows = host.stores.get(namespace) ?? host.stores.set(namespace, new Map()).get(namespace);
   return {
     register: async (key, value, opts) => {
+      if (retention === "retained" && opts?.ttlMs !== undefined) throw new Error("Retained plugin state does not accept a TTL.");
       if (typeof host.register === "function") await host.register(namespace, key, value);
       if (host.register === "reject") throw new Error("store down");
       if (host.register === "hang") await new Promise(() => {});
@@ -129,7 +131,7 @@ export const renderMessagePresentationChartFallbackText = (b) => `${b.title}`;
 export const channelReadyPatch = () => ({});
 export const channelStoppedPatch = () => ({});
 
-export const loadHostKeys = async () => ({ room: "room" });
+export const loadHostKeys = async () => ({ room: "room", static: { publicKey: Buffer.alloc(32) } });
 export const listCronJobs = async () => [];
 export const announceGatewayState = async () => {};
 export const runRelayHost = async (options) => {
@@ -188,7 +190,9 @@ export const userReaction = () => {};
 export const yorozuRuntime = { getRuntime: () => ({ state: { openKeyedStore }, channel: { reply: {} } }) };
 export const broadcast = (events) => host.sent.push(...events);
 export const activityTurn = () => {};
-export const notifyReply = async () => {};
+export const requestAuthHealthCheck = () => {};
+export const modelCallEnded = () => {};
+export const notifyReply = async (...args) => { host.notifications.push(args); };
 export const noteFirstMessage = async () => {};
 export const isTemporary = () => false;
 export const park = async () => false;

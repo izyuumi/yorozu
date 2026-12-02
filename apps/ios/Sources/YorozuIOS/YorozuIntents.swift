@@ -56,7 +56,7 @@ struct ConversationQuery: EntityStringQuery {
 
     @MainActor private func recent() -> [ConversationEntity] {
         guard !model.isDemo else { return [] }
-        return model.conversations.values.filter { $0.archived != true }.sorted { $0.updatedAt > $1.updatedAt }
+        return model.indexable.sorted { $0.updatedAt > $1.updatedAt }
             .prefix(50).map(ConversationEntity.init)
     }
 }
@@ -171,10 +171,15 @@ struct SearchYorozuIntent: AppIntent {
 }
 
 extension AppModel {
+    var indexable: [Conversation] {
+        let hidden = hostSignInId
+        return conversations.values.filter { $0.archived != true && $0.id != hidden }
+    }
+
     func search(_ query: String) -> [Conversation] {
         let search = ConversationSearch(query)
         guard !search.isEmpty else { return [] }
-        return conversations.values.filter { $0.archived != true && search.matches($0) }.sorted { $0.updatedAt > $1.updatedAt }
+        return indexable.filter { search.matches($0) }.sorted { $0.updatedAt > $1.updatedAt }
     }
 }
 
@@ -218,7 +223,7 @@ final class SpotlightIndexer {
             indexed = [:]
             return
         }
-        let current = model.conversations.values.filter { $0.archived != true }
+        let current = model.indexable
         let marks = Dictionary(uniqueKeysWithValues: current.map {
             ($0.id, "\($0.displayTitle)|\($0.items.last?.id ?? "")|\($0.items.count)")
         })

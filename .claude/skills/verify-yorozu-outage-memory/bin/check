@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+source ../verify-yorozu-run-ledger/bin/tla.sh
+
+run_tlc OutageMemory NoFalseOutage.cfg:NoFalseOutage NoMissedOutage.cfg:NoMissedOutage

@@ -72,9 +72,15 @@ final class AppModel {
     @ObservationIgnored private var badge: Int?
     private(set) var hostInfo: PeerInfo?
     private(set) var signInBanner: [AuthHealth.Provider] = []
+    private(set) var signInSettings: [AuthHealth.Provider]?
+    private(set) var signInCopied: Set<String> = []
+    private(set) var signInCancelled: Set<String> = []
+    @ObservationIgnored private var signInTitlePending = false
     @ObservationIgnored private var signIn: SignInHealth
     @ObservationIgnored private let dateNow: @MainActor () -> Date
     @ObservationIgnored private var signInRecheck: Task<Void, Never>?
+    @ObservationIgnored private var signInExpiry: Task<Void, Never>?
+    private var signInExpired = 0
     @ObservationIgnored var signInAfter: @MainActor @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) }
     private(set) var route: DirectRoute?
     private(set) var routeChangedAt: Date?
@@ -325,6 +331,9 @@ final class AppModel {
         devicesError = nil
         notice = nil
         signIn.forget()
+        signInCopied = []
+        signInCancelled = []
+        signInTitlePending = false
         refreshSignIn()
     }
 
@@ -340,6 +349,8 @@ final class AppModel {
         let now = dateNow()
         let next = capable ? signIn.visible(now: now) : []
         if next != signInBanner { signInBanner = next }
+        let listed = capable ? signIn.providers ?? [] : nil
+        if listed != signInSettings { signInSettings = listed }
         guard capable, let until = signIn.hiddenUntil(now: now) else { return }
         let after = signInAfter
         signInRecheck = Task { [weak self] in
@@ -347,6 +358,69 @@ final class AppModel {
             guard !Task.isCancelled else { return }
             self?.refreshSignIn()
         }
+    }
+
+    var hostSignInId: String? { pairing.map { SignInHealth.conversationId(hostKey: $0.pairing.macPubkey) } }
+
+    var loginAvailable: Bool { hostInfo?.capabilities.contains(AuthHealth.loginCapability) == true }
+
+    func signInAction(_ provider: AuthHealth.Provider) -> SignInHealth.Action {
+        SignInHealth.action(provider, canLogin: loginAvailable)
+    }
+
+    private var signInWaiting: Bool {
+        _ = signInExpired
+        guard let id = hostSignInId else { return false }
+        return conversations[id]?.items.contains { signInCard($0, in: id)?.waiting == true } == true
+    }
+
+    private func scheduleSignInExpiry() {
+        guard let id = hostSignInId, let expiresAt = conversations[id]?.items.compactMap(\.signIn?.expiresAt).max() else { return }
+        let left = expiresAt - now()
+        guard left > 0 else { return }
+        signInExpiry?.cancel()
+        let after = signInAfter
+        signInExpiry = Task { [weak self] in
+            await after(TimeInterval(left) / 1000)
+            guard !Task.isCancelled else { return }
+            self?.signInExpired += 1
+        }
+    }
+
+    var canStartSignIn: Bool { hostReady && hostSignInId != nil && !signInWaiting }
+
+    func startSignIn(_ provider: AuthHealth.Provider) {
+        guard case .signIn(let command) = signInAction(provider), canStartSignIn, let id = hostSignInId else { return }
+        send(command, in: id)
+        signInTitlePending = true
+        requestedConversation = id
+    }
+
+    func signInCard(_ item: ChatItem, in convId: String) -> SignInHealth.Card? {
+        SignInHealth.card(item, in: conversations[convId], now: now(), cancelled: signInCancelled.contains(item.id))
+    }
+
+    func copyCodeAndOpen(_ item: ChatItem, copy: (String) -> Void, open: (URL) -> Void) {
+        guard let code = item.signIn, let url = URL(string: code.url) else { return }
+        copy(code.code)
+        open(url)
+        signInCopied.insert(item.id)
+    }
+
+    func cancelSignIn(_ item: ChatItem, in convId: String) {
+        guard item.signIn != nil, !signInCancelled.contains(item.id) else { return }
+        signInCancelled.insert(item.id)
+        send("/stop", in: convId)
+    }
+
+    func signInAgain(_ item: ChatItem, in convId: String) {
+        guard let items = conversations[convId]?.items, let index = items.firstIndex(where: { $0.id == item.id }) else { return }
+        let typed = items[..<index].last { $0.kind == .user && SignInHealth.isSignInTurn($0.text) }?.text
+        let listed = signInSettings?.lazy.compactMap { if case .signIn(let command) = self.signInAction($0) { command } else { nil } }.first
+        guard let command = typed ?? listed, hostReady else { return }
+        if signInCard(item, in: convId) == .expired { send("/stop", in: convId) }
+        send(command, in: convId)
+        signInTitlePending = true
     }
 
     private func forgetDirectPath(room: String) {
@@ -398,6 +472,7 @@ final class AppModel {
         }
         guard pairing != nil else { return }
         for conversation in cache.loadAll() { conversations[conversation.id] = conversation }
+        scheduleSignInExpiry()
     }
 
     private func clearTurns() {
@@ -445,7 +520,7 @@ final class AppModel {
         let local = PeerInfo(app: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0",
             name: DeviceModel.name, capabilities: [Attachment.capability, Devices.capability, ReplyTo.capability, Reaction.capability,
                 Attachment.resumeCapability, Direct.capability, UnversionedWire.capability, Presentation.capability,
-                AuthHealth.capability, ErrorInfo.reasonCapability, ErrorInfo.sessionReportCapability])
+                AuthHealth.capability, AuthHealth.loginCapability, ErrorInfo.reasonCapability, ErrorInfo.sessionReportCapability])
         let connection: any ClientTransport
         do {
             connection = try makeTransport(pairing, local)
@@ -571,7 +646,9 @@ final class AppModel {
         if active { lifecycle.becomeActive() } else { lifecycle.becomeInactive() }
         updateForeground()
         publishWidgets()
-        if active { refreshSignIn() }
+        guard active else { return }
+        refreshSignIn()
+        if signInWaiting, let id = hostSignInId { open(id) }
     }
 
     func setVisible(_ convId: String?, leaving: String? = nil) {
@@ -888,7 +965,8 @@ final class AppModel {
         case .typing(let t):
             setTyping(t.convId, t.active)
         case .reply(let reply):
-            if !inView(reply.convId), conversations[reply.convId]?.items.contains(where: { $0.id == reply.messageId }) != true {
+            let hostSignIn = reply.convId == hostSignInId
+            if !hostSignIn, !inView(reply.convId), conversations[reply.convId]?.items.contains(where: { $0.id == reply.messageId }) != true {
                 let title = noticeTitle(reply.convId, hint: "")
                 let text = reply.text.isEmpty ? (reply.attachments?.first.map { "📎 \($0.name)" } ?? "") : reply.text
                 if active {
@@ -900,9 +978,17 @@ final class AppModel {
                 }
             }
             let files = ChatAttachment.list(reply.attachments)
+            let receivedAt = now()
             append(ChatItem(id: reply.messageId, kind: .agent, text: reply.text, ts: reply.ts, attachments: files, replyTo: reply.replyTo,
-                presentation: reply.presentation), to: reply.convId)
+                presentation: reply.presentation, signIn: reply.signIn.map {
+                    ChatItem.SignInCode(url: $0.url, code: $0.code, expiresAt: receivedAt + Int64($0.expiresIn) * 1000)
+                }), to: reply.convId)
+            if hostSignIn, reply.signIn != nil { scheduleSignInExpiry() }
             progressed(reply.convId)
+            if hostSignIn, signInTitlePending {
+                signInTitlePending = false
+                if conversations[reply.convId]?.title?.isEmpty != false { rename(reply.convId, to: SignInHealth.conversationTitle) }
+            }
         case .reaction(let reaction):
             receive(reaction)
         case .uploadAck, .uploadState, .chunk:
@@ -1245,7 +1331,7 @@ final class AppModel {
     func publishWidgets() {
         guard !isDemo, pairing != nil else { return }
         WidgetPublisher.publish(WidgetSnapshot(conversations: Array(conversations.values), previews: WidgetStore.previews,
-            accent: UserDefaults.standard.string(forKey: Accent.key), live: active))
+            accent: UserDefaults.standard.string(forKey: Accent.key), live: active, hiding: hostSignInId))
     }
 
     func newConversationId() -> String {

@@ -9,7 +9,7 @@ import { WebSocket, WebSocketServer } from "openclaw/plugin-sdk/websocket-runtim
 import { receiveUpload, receiveUploadStatus, serveDownload } from "./attachments.js";
 import { getDevice, listDevices, mutateDevices, putDevice, removeDevice } from "./devices.js";
 import { serveBonjour } from "./bonjour.js";
-import { AUTH_HEALTH, watchAuthHealth, type AuthHealth, type AuthSource } from "./authhealth.js";
+import { authCapabilities, watchAuthHealth, type AuthHealth, type AuthSource } from "./authhealth.js";
 import { watchDirect } from "./hints.js";
 import { bindAddresses, serveDirect, type DirectListener } from "./direct.js";
 import {
@@ -22,7 +22,6 @@ import {
   type DeviceList,
   type DevicePatch,
   type Event,
-  type Message,
   type Reaction,
   type PeerInfo,
 } from "./envelope.js";
@@ -57,7 +56,7 @@ export type RelayHostOptions = {
   claim?: HubOptions["claim"];
   report?: HubOptions["report"];
   reported?: HubOptions["reported"];
-  onMessage: (message: Message) => void;
+  onMessage: HubOptions["onMessage"];
   liveTurn?: (convId: string) => Readonly<{ steps: number; startedAt: number }> | undefined;
   onReaction: (reaction: Reaction) => void;
   onRequest?: (event: Event) => Promise<Event | undefined>;
@@ -65,6 +64,8 @@ export type RelayHostOptions = {
   agent?: string;
   hostVersion?: string;
   authHealth?: AuthSource;
+  ownerAllowFrom?: readonly (string | number)[];
+  signInSessionKey?: string;
   directPort?: number;
   directBonjour?: boolean;
 };
@@ -95,6 +96,7 @@ let host: {
   broadcast: (events: Event[]) => number;
   notify: ((convId: string, messageId: string, text: string) => Promise<void>) | null;
   activityTurn: (convId: string, change: OwnerTurnChange) => void;
+  authHealth?: ReturnType<typeof watchAuthHealth>;
 } | null = null;
 
 export function broadcast(events: Event[]): number {
@@ -103,6 +105,14 @@ export function broadcast(events: Event[]): number {
 
 export function activityTurn(convId: string, change: OwnerTurnChange): void {
   host?.activityTurn(convId, change);
+}
+
+export function requestAuthHealthCheck(): void {
+  host?.authHealth?.check();
+}
+
+export function modelCallEnded(event: Parameters<ReturnType<typeof watchAuthHealth>["modelCallEnded"]>[0]): void {
+  host?.authHealth?.modelCallEnded(event);
 }
 
 export async function notifyReply(convId: string, messageId: string, text: string): Promise<void> {
@@ -167,7 +177,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
   let hints: DirectHints | undefined;
   let stopWatching: (() => Promise<void>) | undefined;
   let health: AuthHealth | undefined;
-  let stopHealth: (() => void) | undefined;
+  const healthCapabilities = authCapabilities(!!opts.authHealth, opts.ownerAllowFrom);
   let bonjour: Awaited<ReturnType<typeof serveBonjour>> | undefined;
   let closeLocal: (() => Promise<void>) | undefined;
   const relayLink: Link = { path: "relay", send: (payloads) => relaySession.frames?.(payloads) };
@@ -296,7 +306,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
         ...(activities.liveActivity ? [LIVE_ACTIVITY_PUSH] : []),
         ...(direct?.listening ? [DIRECT] : []),
         ...(relaySession.pushProxy ? [PUSH_PROXY] : []),
-        ...(opts.authHealth ? [AUTH_HEALTH] : []),
+        ...healthCapabilities,
       ],
     }),
     directHints: () => direct?.listening ? hints : undefined,
@@ -365,7 +375,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
   });
 
   if (opts.authHealth) {
-    stopHealth = watchAuthHealth({ source: opts.authHealth, log, changed: (next) => {
+    me.authHealth = watchAuthHealth({ source: opts.authHealth, log, signInSessionKey: opts.signInSessionKey, changed: (next) => {
       health = next;
       hub.broadcast([{ kind: "auth_health", data: next }]);
     } });
@@ -614,7 +624,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
     await sleepWithAbort(delay, signal).catch(() => {});
   }
   } finally {
-    stopHealth?.();
+    me?.authHealth?.stop();
     for (const close of [() => activities.stop(), () => stopWatching?.(), () => bonjour?.close(),
       () => direct?.close(), () => closeLocal?.()]) {
       try { await close(); } catch (error) {

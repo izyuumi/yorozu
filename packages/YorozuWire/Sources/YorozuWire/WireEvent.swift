@@ -216,9 +216,10 @@ public struct Reply: Codable, Equatable, Sendable {
     public var attachments: [Attachment]?
     public var replyTo: ReplyTo?
     public var presentation: Presentation?
+    public var signIn: SignIn?
 
     public init(convId: String, messageId: String, text: String, ts: Int64, attachments: [Attachment]? = nil, replyTo: ReplyTo? = nil,
-        presentation: Presentation? = nil) {
+        presentation: Presentation? = nil, signIn: SignIn? = nil) {
         self.convId = convId
         self.messageId = messageId
         self.text = text
@@ -226,6 +227,7 @@ public struct Reply: Codable, Equatable, Sendable {
         self.attachments = attachments
         self.replyTo = replyTo
         self.presentation = presentation
+        self.signIn = signIn
     }
 
     public init(from decoder: Decoder) throws {
@@ -237,6 +239,32 @@ public struct Reply: Codable, Equatable, Sendable {
         attachments = try c.decodeIfPresent([Attachment].self, forKey: .attachments)
         replyTo = try c.decodeIfPresent(ReplyTo.self, forKey: .replyTo)
         presentation = try c.decodeIfPresent(LossyPresentation.self, forKey: .presentation)?.value
+        signIn = (try? c.decodeIfPresent(SignIn.self, forKey: .signIn)) ?? nil
+    }
+}
+
+public struct SignIn: Codable, Equatable, Sendable {
+    public var url: String
+    public var code: String
+    public var expiresIn: Int
+
+    public init(url: String, code: String, expiresIn: Int) {
+        self.url = url
+        self.code = code
+        self.expiresIn = expiresIn
+    }
+
+    private enum Keys: String, CodingKey { case url, code, expiresIn }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        url = try c.decode(String.self, forKey: .url)
+        code = try c.decode(String.self, forKey: .code)
+        expiresIn = try c.decode(Int.self, forKey: .expiresIn)
+        guard let parts = URLComponents(string: url), parts.scheme == "https", parts.host == "auth.openai.com", parts.user == nil,
+              parts.port == nil, code.range(of: "^[A-Z0-9][A-Z0-9-]{3,15}\\z", options: .regularExpression) != nil, expiresIn >= 0 else {
+            throw DecodingError.dataCorrupted(.init(codingPath: c.codingPath, debugDescription: "sign-in code"))
+        }
     }
 }
 
@@ -806,17 +834,55 @@ public enum PushProxy {
 
 public struct AuthHealth: Codable, Equatable, Sendable {
     public static let capability = "auth-health"
+    public static let loginCapability = "auth-login"
     public static let maxProviders = 8
 
     public struct Provider: Codable, Hashable, Sendable {
         public static let expired = "expired"
+        public static let oldProfileFirst = "old-profile-first"
+
+        public struct Login: Codable, Hashable, Sendable {
+            public static let chat = "chat"
+
+            public var kind: String
+            public var command: String
+
+            public init(kind: String = Login.chat, command: String) {
+                self.kind = kind
+                self.command = command
+            }
+        }
 
         public var id: String
         public var status: String
+        public var label: String?
+        public var login: Login?
+        public var hostHint: String?
+        public var hostStep: String?
 
-        public init(id: String, status: String = Provider.expired) {
+        public init(id: String, status: String = Provider.expired, label: String? = nil, login: Login? = nil, hostHint: String? = nil,
+            hostStep: String? = nil) {
             self.id = id
             self.status = status
+            self.label = label
+            self.login = login
+            self.hostHint = hostHint
+            self.hostStep = hostStep
+        }
+
+        static func line(_ value: JSONValue?, max: Int = 200) -> String? {
+            guard case .string(let text)? = value, !text.isEmpty, text.count <= max,
+                  text.trimmingCharacters(in: .whitespaces) == text,
+                  text.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) && !CharacterSet.newlines.contains($0) }) else { return nil }
+            return text
+        }
+
+        init(id: String, status: String, fields: [String: JSONValue]) {
+            self.init(id: id, status: status, label: Self.line(fields["label"], max: 64), hostHint: Self.line(fields["hostHint"]))
+            if case .object(let login)? = fields["login"], case .string(Login.chat)? = login["kind"], let command = Self.line(login["command"]) {
+                self.login = Login(command: command)
+            }
+            if case .string(Self.oldProfileFirst)? = fields["hostStep"] { hostStep = Self.oldProfileFirst }
         }
 
         public static func isValidId(_ id: String) -> Bool {
@@ -841,7 +907,7 @@ public struct AuthHealth: Codable, Equatable, Sendable {
         providers = Array(raw.compactMap { value -> Provider? in
             guard case .object(let fields) = value, case .string(let id)? = fields["id"], case .string(let status)? = fields["status"],
                   status == Provider.expired, Provider.isValidId(id), seen.insert(id).inserted else { return nil }
-            return Provider(id: id, status: status)
+            return Provider(id: id, status: status, fields: fields)
         }.sorted { $0.id < $1.id }.prefix(Self.maxProviders))
     }
 
