@@ -6,7 +6,7 @@ import type { Event, HistoryItem, Reply } from "../src/envelope.ts";
 import type { PresentationSdk } from "../src/presentation.ts";
 
 const { handleMessage } = await import("../src/conversation.ts");
-const { historyPage } = await import("../src/history.ts");
+const { historyPage, listConversations, itemText } = await import("../src/history.ts");
 const { yorozuPlugin } = await import("../src/channel.ts");
 
 const sdk: PresentationSdk = { normalize: (raw) => raw, tableAlt: () => "", chartAlt: () => "" };
@@ -123,4 +123,99 @@ test("sendText still delivers when the card store throws, and warns", async () =
   } finally {
     host.register = undefined;
   }
+});
+
+function scheduled(n: number, empty = false) {
+  const s = setup(n, external(uuid(n * 100 + 1)));
+  s.transcript.splice(empty ? 0 : 1);
+  return s;
+}
+
+test("scheduled sendText is recovered without a transcript anchor, with the notification id", async () => {
+  const { convId } = scheduled(10, true);
+  const previous = await historyPage({}, "main", { convId });
+  assert.deepEqual(previous.items, []);
+  const { messageId } = await sendText(convId, reply);
+  const outbound = plugin.outbound as unknown as { afterDeliverPayload(params: object): Promise<void> };
+  host.notifications.length = 0;
+  await outbound.afterDeliverPayload({ target: { threadId: convId }, payload: { text: reply }, results: [{ messageId }] });
+  assert.deepEqual(host.notifications.at(-1)?.slice(0, 3), [convId, messageId, reply]);
+  const page = await historyPage({}, "main", { convId, after: previous.rev });
+  assert.deepEqual(agents(page.items).map((item) => [item.id, "text" in item && item.text]), [[messageId, reply]]);
+  assert.ok(page.rev > previous.rev);
+  assert.equal(await itemText({}, "main", convId, messageId), reply);
+  assert.equal((await historyPage({}, "main", { convId })).items[0]?.id, messageId);
+});
+
+test("offline catch-up is discoverable in the conversation list and future transcript cursors stay ahead", async () => {
+  const { convId, transcript } = scheduled(11);
+  const before = await historyPage({}, "main", { convId });
+  const first = before.items.at(-1)!;
+  const { messageId } = await sendText(convId, reply);
+  const summary = (await listConversations("main")).conversations.find((row) => row.convId === convId)!;
+  assert.ok(summary.rev > before.rev);
+  const caughtUp = await historyPage({}, "main", { convId, after: first.seq });
+  const recovered = caughtUp.items.find((item) => item.id === messageId)!;
+  assert.ok(recovered && recovered.seq > first.seq);
+  assert.equal(caughtUp.rev, summary.rev);
+  transcript.push({ type: "message", seq: 1, id: uuid(1199), message: { role: "assistant", content: "Next transcript reply", timestamp: Date.now() } });
+  const next = await historyPage({}, "main", { convId, after: recovered.seq });
+  assert.deepEqual(next.items.map((item) => item.id), [uuid(1199)]);
+  assert.ok(next.items[0]!.seq > recovered.seq);
+  const again = await historyPage({}, "main", { convId });
+  assert.equal(again.items.find((item) => item.id === messageId)?.seq, recovered.seq);
+  assert.equal(again.items.find((item) => item.id === first.id)?.seq, first.seq);
+});
+
+test("late automation mirror deduplicates without moving the recovered cursor", async () => {
+  const { convId, transcript } = scheduled(12);
+  const { messageId } = await sendText(convId, reply);
+  const initial = agents((await historyPage({}, "main", { convId })).items)[0]!;
+  transcript.push({ type: "message", seq: 1, id: uuid(1299), message: {
+    role: "assistant", model: "automation-result", content: reply, timestamp: initial.ts,
+  } });
+  const page = await historyPage({}, "main", { convId });
+  assert.deepEqual(agents(page.items).map((item) => [item.id, item.seq]), [[messageId, initial.seq]]);
+  assert.deepEqual((await historyPage({}, "main", { convId, after: initial.seq })).items, []);
+});
+
+test("identical scheduled replies stay distinct and page in both directions", async () => {
+  const { convId } = scheduled(13, true);
+  const ids: string[] = [];
+  for (let i = 0; i < 65; i++) ids.push((await sendText(convId, reply)).messageId);
+  const latest = await historyPage({}, "main", { convId });
+  assert.equal(latest.items.length, 60);
+  assert.equal(latest.more, true);
+  const older = await historyPage({}, "main", { convId, before: latest.items[0]!.seq });
+  assert.equal(older.more, false);
+  assert.deepEqual([...older.items, ...latest.items].map((item) => item.id), ids);
+  const first = await historyPage({}, "main", { convId, after: 0 });
+  assert.equal(first.items.length, 60);
+  assert.equal(first.more, true);
+  const rest = await historyPage({}, "main", { convId, after: first.items.at(-1)!.seq });
+  assert.equal(rest.more, false);
+  assert.deepEqual([...first.items, ...rest.items].map((item) => item.id), ids);
+  assert.equal(new Set([...first.items, ...rest.items].map((item) => item.seq)).size, 65);
+  assert.equal(await itemText({}, "main", convId, ids[0]!), reply);
+});
+
+test("simultaneous pages reserve a single durable slot per delivery", async () => {
+  const { convId, sessionId } = scheduled(14, true);
+  const { messageId } = await sendText(convId, reply);
+  const pages = await Promise.all([historyPage({}, "main", { convId }), historyPage({}, "main", { convId })]);
+  assert.deepEqual(pages[0], pages[1]);
+  const cursor = host.stores.get("history-cursors")?.get(convId);
+  assert.equal(cursor?.sessionId, sessionId);
+  assert.equal(cursor?.slots.length, 1);
+  assert.equal(cursor?.slots[0]?.id, messageId);
+  assert.equal(cursor?.slots[0]?.seq, pages[0]!.items[0]!.seq);
+});
+
+test("old-session deliveries cannot leak into a replacement session", async () => {
+  const { convId, sessionId } = scheduled(15, true);
+  await sendText(convId, reply);
+  assert.equal((await historyPage({}, "main", { convId })).items.length, 1);
+  host.sessions.set(sessionKey(convId), { sessionId: sessionId + "-new" });
+  host.transcripts.set(sessionId + "-new", []);
+  assert.deepEqual((await historyPage({}, "main", { convId })).items, []);
 });

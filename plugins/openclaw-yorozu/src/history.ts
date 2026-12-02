@@ -19,6 +19,7 @@ import {
   type ToolStatus,
 } from "./envelope.js";
 import { cardKeys, storedCard } from "./presentations.js";
+import { cachedHistoryCursor, historyRevision, mapSequence, readHistoryCursor, reserveHistorySlots, saveHistoryCursor, withHistoryCursor } from "./history-cursors.js";
 import { reactionsOf } from "./reactions.js";
 import { replyOf } from "./replies.js";
 import { sessionEntries, sessionEntry, transcriptEvents } from "./session-store.js";
@@ -39,6 +40,7 @@ const MESSAGE_RESULT_SLACK_MS = 1_000;
 type ReplyChunks = NonNullable<StoredCard["reply"]>;
 type MessageCall = { seq: number; ts: number; turn?: string; resultSeq?: number; resultTs?: number };
 type Built = {
+  maxSeq: number;
   items: HistoryItem[];
   cards: Map<string, string>;
   turns: Map<number, string>;
@@ -55,7 +57,7 @@ export async function answerRequest(
   log?: ChannelGatewayContext["log"],
 ): Promise<Event | undefined> {
   try {
-    if (request.kind === "conv_list") return { kind: "conv_list", data: await listConversations(agent) };
+    if (request.kind === "conv_list") return { kind: "conv_list", data: await listConversations(agent, cfg) };
     if (request.kind === "history") return { kind: "history", data: await historyPage(cfg, agent, request.data, log) };
   } catch (error) {
     log?.warn(`yorozu: ${request.kind} failed: ${String(error)}`);
@@ -65,18 +67,35 @@ export async function answerRequest(
   return undefined;
 }
 
-export async function listConversations(agent: string): Promise<ConvList> {
+export async function listConversations(agent: string, cfg: OpenClawConfig = {}): Promise<ConvList> {
   const start = prefix(agent);
   const conversations: ConvSummary[] = [];
   for (const { sessionKey, entry } of await sessionEntries(agent)) {
     const convId = sessionKey.startsWith(start) ? sessionKey.slice(start.length) : "";
     if (!isId(convId) || !entry.sessionId) continue;
     const title = titleOf(entry);
-    const rev = await revOf(agent, sessionKey, entry.sessionId);
+    const rawRev = await revOf(agent, sessionKey, entry.sessionId);
     const sessionId = entry.sessionId;
+    let rev = rawRev;
+    let deliveredAt = 0;
+    // Only conversations with outbound records need full reconstruction here.
+    // Retain the cursor offset even after the last outbound card is evicted.
+    const [keys, cursor] = await Promise.all([
+      cardKeys(convId).catch(() => []),
+      readHistoryCursor(convId, sessionId).catch(() => cachedHistoryCursor(convId, sessionId)),
+    ]);
+    rev = historyRevision(cursor, rawRev);
+    if (keys.some((key) => key.startsWith(mediaCards(sessionId)))) {
+      const page = await historyPage(cfg, agent, { convId });
+      rev = page.rev;
+      deliveredAt = Math.max(0, ...page.items.map((item) => item.ts));
+    }
     conversations.push({
       convId,
-      updatedAt: await messageTime(convId, rev, () => lastMessageTime(agent, sessionKey, sessionId), entry.updatedAt ?? 0),
+      updatedAt: await messageTime(convId, rev, async () => {
+        const transcriptAt = await lastMessageTime(agent, sessionKey, sessionId);
+        return deliveredAt ? Math.max(deliveredAt, transcriptAt ?? 0) : transcriptAt;
+      }, entry.updatedAt ?? 0),
       rev,
       ...(title ? { title } : {}),
       ...(entry.archivedAt !== undefined ? { archived: true as const } : {}),
@@ -93,11 +112,20 @@ export async function historyPage(
   request: HistoryRequest,
   log?: ChannelGatewayContext["log"],
 ): Promise<History> {
+  return withHistoryCursor(request.convId, () => historyPageLocked(cfg, agent, request, log));
+}
+
+async function historyPageLocked(
+  cfg: OpenClawConfig,
+  agent: string,
+  request: HistoryRequest,
+  log?: ChannelGatewayContext["log"],
+): Promise<History> {
   const { convId, before, after } = request;
   const empty: History = { convId, items: [], more: false, rev: 0, ...(before !== undefined ? { before } : {}), ...(after !== undefined ? { after } : {}) };
   const built = await itemsOf(cfg, agent, convId);
   if (!built) return empty;
-  const { rev } = built;
+  const rawRev = built.rev;
   const picked: HistoryItem[][] = [];
   let bytes = 0;
   let more = false;
@@ -113,7 +141,12 @@ export async function historyPage(
       return undefined;
     }
   };
-  const listed = built.cards.size || built.turns.size || built.messageCalls.length ? ((await read(() => cardKeys(convId))) ?? []) : [];
+  const [keys, savedCursor] = await Promise.all([
+    read(() => cardKeys(convId)),
+    read(() => readHistoryCursor(convId, built.sessionId)),
+  ]);
+  const listed = keys ?? [];
+  let cursor = savedCursor ?? cachedHistoryCursor(convId, built.sessionId);
   const has = new Set(listed);
   const replace = new Map<string, HistoryItem[]>();
   const anchorOf = (ts: number, turn?: string): number | undefined => {
@@ -129,7 +162,7 @@ export async function historyPage(
     }
     return found && (found.resultSeq ?? found.seq);
   };
-  type Restored = { seq: number; items: HistoryItem[] };
+  type Restored = { seq: number; items: HistoryItem[]; independent?: true };
   const restoreCards = async (prefix: string, replies: TranscriptReply[], turnEnd?: number): Promise<Restored[]> => {
     const extra: Restored[] = [];
     const distanceFrom = (reply: TranscriptReply, ts: number) => reply.ts ? Math.abs(reply.ts - ts) : Infinity;
@@ -242,6 +275,12 @@ export async function historyPage(
       if (turnEnd === undefined) {
         const seq = anchorOf(ts);
         if (seq !== undefined) extra.push({ seq, items: restoreItems(card, chunks, seq) });
+        // #798 sendText records have no attachments field and carry their
+        // exact text as mirrorText. Do not revive unrelated unmirrored media.
+        else if (!card.presentation && card.attachments === undefined && !card.unnamedMedia &&
+          chunks.length === 1 && card.mirrorText === chunks[0]!.text && chunks[0]!.text.trim()) {
+          extra.push({ seq: 0, items: restoreItems(card, chunks, 0), independent: true });
+        }
         continue;
       }
       const text = typeof card.mirrorText === "string" ? card.mirrorText : chunks.map((chunk) => chunk.text).join("");
@@ -256,35 +295,58 @@ export async function historyPage(
   };
   const restored: Restored[] = [];
   const mediaPrefix = mediaCards(built.sessionId);
-  if ((built.deliveryMirrors.length || built.messageCalls.length) && listed.some((key) => key.startsWith(mediaPrefix))) {
+  if (listed.some((key) => key.startsWith(mediaPrefix))) {
     restored.push(...await restoreCards(mediaPrefix, built.deliveryMirrors));
   }
   for (const [turnEnd, turn] of built.turns) {
     if (listed.some((key) => key.startsWith(turn))) restored.push(...await restoreCards(turn, built.replies.get(turn) ?? [], turnEnd));
   }
-  const groups: HistoryItem[][] = [];
+  // Reserve before selecting any page. Assigning on the selected page would
+  // make before/after cursors depend on the page size or request direction.
+  const independent = restored.filter((record) => record.independent).flatMap((record) => record.items);
+  if (savedCursor && independent.length) {
+    const next = reserveHistorySlots(cursor, rawRev, built.maxSeq, independent.map((item) => item.id));
+    if (next !== cursor) {
+      const saved = await read(async () => { await saveHistoryCursor(convId, next); return next; });
+      if (saved) cursor = saved;
+    }
+  }
+  const reserved = new Map(cursor.slots.map((slot) => [slot.id, slot.seq]));
+  const rev = historyRevision(cursor, rawRev, built.maxSeq);
+  const visible: HistoryItem[] = [];
   for (const raw of built.items) {
     const said = raw.kind === "user" || raw.kind === "agent";
     const replyTo = said ? replyOf(raw.id) : undefined;
     const reactions = said ? reactionsOf(raw.id) : undefined;
     const item = replyTo || reactions ? { ...raw, ...(replyTo && { replyTo }), ...(reactions && { reactions }) } : raw;
+    visible.push(...(replace.get(item.id) ?? [item]));
+  }
+  for (const record of restored) {
+    visible.push(...record.items.filter((item) => !record.independent || reserved.has(item.id)));
+  }
+  // A mirror or message call can appear after an independent slot was issued.
+  // Keep the live id at its reserved sequence and suppress its transcript
+  // mirror; otherwise the same message could move behind an existing cursor.
+  const groups: HistoryItem[][] = [];
+  const seen = new Set<string>();
+  const ordered = visible.map((item) => {
+    const seq = (item.kind === "agent" ? reserved.get(item.id) : undefined) ?? mapSequence(cursor, item.seq);
+    return seq === item.seq ? item : { ...item, seq };
+  }).sort((a, b) => a.seq - b.seq);
+  for (const item of ordered) {
+    if (item.kind === "agent") {
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+    }
     const last = groups.at(-1);
     if (last && last[0]!.seq === item.seq) last.push(item);
     else groups.push([item]);
-  }
-  for (const { seq, items } of restored.sort((a, b) => a.seq - b.seq)) {
-    const at = groups.findIndex((group) => group[0]!.seq >= seq);
-    if (at < 0) groups.push([...items]);
-    else if (groups[at]![0]!.seq === seq) groups[at]!.push(...items);
-    else groups.splice(at, 0, [...items]);
   }
   const take = async (bare: HistoryItem[]) => {
     let group = bare;
     if (listed.length) {
       group = (await Promise.all(bare.map(async (item) => {
         const key = built.cards.get(item.id);
-        const replacement = replace.get(item.id);
-        if (replacement) return replacement;
         const presentation = key && has.has(key) ? (await read(() => storedCard(key)))?.presentation : undefined;
         return [presentation && item.kind === "agent" ? { ...item, presentation } : item];
       }))).flat();
@@ -331,7 +393,7 @@ async function itemsOf(cfg: OpenClawConfig, agent: string, convId: string) {
   const { sessionKey, sessionId } = scope;
   const rev = await revOf(agent, sessionKey, sessionId);
   let built = cache.get(sessionKey);
-  if (!built || built.sessionId !== sessionId || built.rev !== rev) {
+  if (!built || built.sessionId !== sessionId || built.rev !== rev || rev === 0) {
     const events = await transcriptEvents(scope);
     built = { sessionId, rev, ...buildItems(cfg, sessionId, events) };
     cache.delete(sessionKey);
@@ -394,7 +456,17 @@ export async function turnStatus(agent: string, convId: string, messageId: strin
 export async function itemText(cfg: OpenClawConfig, agent: string, convId: string, id: string): Promise<string | undefined> {
   try {
     const item = (await itemsOf(cfg, agent, convId))?.items.find((item) => item.id === id);
-    return item && "text" in item ? item.text : undefined;
+    if (item && "text" in item) return item.text;
+    // Outbound live ids do not necessarily exist in the raw transcript.
+    let before: number | undefined;
+    for (;;) {
+      const page = await historyPage(cfg, agent, { convId, ...(before !== undefined && { before }) });
+      const found = page.items.find((row) => row.id === id && "text" in row);
+      if (found && "text" in found) return found.text;
+      const oldest = page.items[0]?.seq;
+      if (!page.more || oldest === undefined || (before !== undefined && oldest >= before)) return undefined;
+      before = oldest;
+    }
   } catch {
     return undefined;
   }
@@ -525,6 +597,7 @@ function buildItems(cfg: OpenClawConfig, sessionId: string, events: unknown[]): 
   const cards = new Map<string, string>();
   let tools: Extract<HistoryItem, { kind: "tools" }> | undefined;
   let lastUser: string | undefined;
+  let maxSeq = -1;
   const pending = new Map<string, { status: ToolStatus }>();
   const turnEnds = new Map<string, number>();
   const replies = new Map<string, TranscriptReply[]>();
@@ -547,6 +620,7 @@ function buildItems(cfg: OpenClawConfig, sessionId: string, events: unknown[]): 
     const event = obj(raw);
     if (!event) return;
     const seq = Number.isSafeInteger(event.seq) ? (event.seq as number) : index;
+    maxSeq = Math.max(maxSeq, seq);
     const eventId = typeof event.id === "string" ? event.id : `${seq}`;
     if (event.type === "reset") {
       closeRun();
@@ -622,5 +696,5 @@ function buildItems(cfg: OpenClawConfig, sessionId: string, events: unknown[]): 
   });
   endTurn();
   const turns = new Map([...turnEnds].map(([user, seq]) => [seq, turnCards(sessionId, user)]));
-  return { items, cards, turns, replies, deliveryMirrors, messageCalls };
+  return { maxSeq, items, cards, turns, replies, deliveryMirrors, messageCalls };
 }
