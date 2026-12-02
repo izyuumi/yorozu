@@ -2,13 +2,13 @@ import Foundation
 import Testing
 import YorozuWire
 
-/// An `AppModel` over in-memory pairing storage, a per-test conversation cache and fake transports.
 @MainActor
 final class ModelHarness {
     @MainActor final class Transports {
         var asked = 0
         var fails = true
         var scripted: ScriptedTransport?
+        var local: PeerInfo?
 
         func make() throws -> any ClientTransport {
             asked += 1
@@ -21,13 +21,13 @@ final class ModelHarness {
     let migration = PairingMigration.State()
     let transports = Transports()
     let cache: ConversationCache
+    let defaults: UserDefaults
+    var clock = Date(timeIntervalSince1970: 1_800_000_000)
     let convId = WireEvent.newId()
 
-    /// The transport the next model gets; `openFirstSession()` sets it.
     var scripted: ScriptedTransport? { transports.scripted }
 
     init() throws {
-        // Fail before AppModel can reach an app-owned support directory or the App Group.
         let bundleID = try #require(Bundle.main.bundleIdentifier)
         try #require(!bundleID.hasPrefix("to.yumi.yorozu"))
         try #require(!clientSupportDirectory.path.contains("to.yumi.yorozu"))
@@ -39,6 +39,7 @@ final class ModelHarness {
         let root = URL(fileURLWithPath: home).appending(path: suite, directoryHint: .isDirectory)
         let completion = try #require(UserDefaults(suiteName: suite))
         cache = ConversationCache(storedNames: StoredNames(root: root, completion: completion))
+        defaults = try #require(UserDefaults(suiteName: "\(suite)-defaults"))
     }
 
     func store(paired: Bool) throws -> Pairing {
@@ -49,27 +50,28 @@ final class ModelHarness {
         return pairing
     }
 
-    /// Chats the next model starts with; call before `makeModel()` or `openFirstSession()`.
     func seed(_ conversations: [Conversation]) {
         for conversation in conversations { cache.save(conversation) }
     }
 
     func makeModel(demo: Bool = false) -> AppModel {
         AppModel(demo: demo, storage: storage, migration: migration, cache: cache,
-            transport: { [transports] _, _ in try transports.make() }, shares: { [] }, notifications: {})
+            transport: { [transports] _, local in
+                transports.local = local
+                return try transports.make()
+            }, shares: { [] }, notifications: {},
+            defaults: defaults, dateNow: { [weak self] in self?.clock ?? Date() })
     }
 
-    /// The listen task applies updates on its own turns of the main actor.
     func settled(_ condition: () -> Bool) async -> Bool {
         for _ in 0..<100 where !condition() { try? await Task.sleep(for: .milliseconds(10)) }
         return condition()
     }
 
-    /// A model over the stored pairing whose transport is ready and has opened its first session.
-    func openFirstSession() async throws -> AppModel {
+    func openFirstSession(capabilities: [String] = []) async throws -> AppModel {
         let transport = ScriptedTransport()
         await transport.emit(.state(.ready))
-        await transport.emit(.sessionOpen(PeerInfo(app: "test")))
+        await transport.emit(.sessionOpen(PeerInfo(app: "test", capabilities: capabilities)))
         transports.fails = false
         transports.scripted = transport
         let model = makeModel()

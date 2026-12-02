@@ -31,6 +31,17 @@ struct Conversation: Codable, Identifiable, Equatable {
         return conversation
     }
 
+    var withResentMarked: Conversation {
+        let ids = Set(items.map(\.id))
+        var conversation = self
+        for index in items.indices where items[index].errorCode == ChatItem.runFailed && items[index].resent != true {
+            if let original = items[index].failedMessageId, ids.contains(WireEvent.resendId(of: original)) {
+                conversation.items[index].resent = true
+            }
+        }
+        return conversation
+    }
+
     var unreadCount: Int {
         let after = readUpTo
         return max(items.count { $0.kind == .agent && $0.ts > after }, read?.unread == true ? 1 : 0)
@@ -38,7 +49,7 @@ struct Conversation: Codable, Identifiable, Equatable {
 
     var needsAttention: Bool {
         let after = readUpTo
-        return items.contains { $0.kind == .error && $0.ts > after }
+        return items.contains { $0.kind == .error && $0.resent != true && $0.ts > after }
     }
 
     var latestReply: ChatItem? { items.filter { $0.kind == .agent }.max { $0.ts < $1.ts } }
@@ -58,8 +69,6 @@ struct Conversation: Codable, Identifiable, Equatable {
     mutating func merge(_ incoming: [ChatItem]) {
         let seqs = incoming.compactMap(\.seq)
         if let low = seqs.min(), let high = seqs.max() {
-            // A page replaces the seq range it covers. The app never re-fetches a range it already holds (requests are
-            // `after: newestSeq` or `before: oldestSeq`), so no held item, and no card on one, falls inside it.
             let ids = Set(incoming.map(\.id))
             items.removeAll { item in item.seq.map { (low...high).contains($0) } == true && !ids.contains(item.id) }
         }
@@ -77,6 +86,8 @@ struct Conversation: Codable, Identifiable, Equatable {
                 if item.attachments == nil { item.attachments = old.attachments }
                 if item.replyTo == nil { item.replyTo = old.replyTo }
                 if item.presentation == nil { item.presentation = old.presentation }
+                if item.notice == nil { item.notice = old.notice }
+                if item.signIn == nil { item.signIn = old.signIn }
             }
             let lower = lowerBound()
             let at = items[lower...].firstIndex { other in other.seq.map { $0 > seq } ?? (other.ts > item.ts) } ?? items.endIndex
@@ -100,8 +111,20 @@ struct ChatItem: Codable, Identifiable, Equatable {
     var seq: Int?
     var replyTo: ReplyTo?
     var reactions: Reactions?
-    /// The reply's card, drawn after the text bubble while a block of it renders (alone for a card-only reply).
     var presentation: Presentation?
+    var errorCode: String?
+    var reason: String?
+    var provider: String?
+    var rawMessage: String?
+    var resent: Bool?
+    var notice: String?
+    var signIn: SignInCode?
+
+    struct SignInCode: Codable, Equatable {
+        var url: String
+        var code: String
+        var expiresAt: Int64
+    }
 
     var summary: String {
         text.isEmpty ? attachments?.first.map { "📎 \($0.name)" } ?? "" : text

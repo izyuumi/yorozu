@@ -15,6 +15,8 @@ import { chunkMarkdownText } from "openclaw/plugin-sdk/reply-runtime";
 import { resolveThreadSessionKeys } from "openclaw/plugin-sdk/routing";
 import { channelReadyPatch, channelStoppedPatch } from "openclaw/plugin-sdk/gateway-runtime";
 import { loadAttachmentIndex, mediaMaxBytes } from "./attachments.js";
+import { officialAuthSource, prepareAuthHealth, type OfficialAuthSdk } from "./authhealth.js";
+import { hermesKeys, hermesSection, openHermesState, resolveHermesBackend, warnBackendClaims } from "./backends.js";
 import { channelCard, MESSAGE_TOOL_HINTS, PRESENTATION_CAPABILITIES, renderedPayload } from "./cards.js";
 import {
   DEFAULT_CHUNK_LIMIT,
@@ -26,22 +28,28 @@ import {
   sendConversationMedia,
   sendConversationPayload,
   sendConversationText,
+  signInIsRunning,
 } from "./conversation.js";
 import type { PresentationSdk } from "./presentation.js";
 import { isId } from "./envelope.js";
 import { answerRequest } from "./history.js";
 import { listCronJobs } from "./cron.js";
 import { DIRECT_PORT } from "./direct.js";
+import { hermesClients, routedRerun, routeMessage, type HermesDeps } from "./hermes-turn.js";
 import { loadHostKeys } from "./keys.js";
-import { notifyReply, runRelayHost } from "./relay.js";
+import { isSignIn } from "./ledger.js";
+import { notifyReply, requestAuthHealthCheck, runRelayHost } from "./relay.js";
 import { loadMessageTimes } from "./activity.js";
 import { loadReactions, reactionActions, userReaction } from "./reactions.js";
 import { loadReplies } from "./replies.js";
-import { runParked } from "./retry.js";
+import { park, runParked } from "./retry.js";
+import { openLedger } from "./runs.js";
 import { yorozuRuntime } from "./runtime.js";
 import { applyPatch, setThreadBase, watchSessions } from "./sessions.js";
+import { hostSignInConversationId, isSignInStop } from "./signin.js";
 import { currentConversation, looksLikeOwner, PEER } from "./target.js";
 import { announceGatewayState } from "./updates.js";
+import { b64u } from "./wire.js";
 
 export const CHANNEL_ID = "yorozu";
 const DEFAULT_RELAY_URL = "wss://relay.yumi.to";
@@ -61,7 +69,6 @@ export type YorozuAccount = {
   configured: boolean;
   agent: string;
   relayUrl: string;
-  /** The direct listener's port, or null when `channels.yorozu.direct.enabled` is false (#532). */
   directPort: number | null;
   directBonjour: boolean;
 };
@@ -83,14 +90,12 @@ function resolveAccount(cfg: OpenClawConfig): YorozuAccount {
   };
 }
 
-// OpenClaw's own block rules and fallback text, behind the sanitizer's allowlist (presentation.ts).
 const presentationSdk: PresentationSdk = {
   normalize: normalizeMessagePresentation,
   tableAlt: renderMessagePresentationTableFallbackText,
   chartAlt: renderMessagePresentationChartFallbackText,
 };
 
-/** The running account's log, for sends through the outbound adapter, which is handed none. */
 let outboundLog: ChannelGatewayContext["log"];
 
 const deliveryReplyTo = (cfg: OpenClawConfig, threadId?: string | number | null, replyToId?: string | null) =>
@@ -99,22 +104,45 @@ const deliveryReplyTo = (cfg: OpenClawConfig, threadId?: string | number | null,
 async function startAccount(ctx: ChannelGatewayContext<YorozuAccount>): Promise<void> {
   const { account, abortSignal } = ctx;
   outboundLog = ctx.log;
-  // The agent and thread keys OpenClaw routes Yorozu to; bindings and identity links can differ from the config.
   const route = resolveOwnerRoute(ctx.cfg, account.agent, account.accountId);
   const agent = route.agentId;
   setThreadBase(agent, route.sessionKey);
   const keys = await loadHostKeys();
+  const signInConvId = hostSignInConversationId(b64u(keys.static.publicKey));
+  const { sessionKey: signInSessionKey } = resolveThreadSessionKeys({ baseSessionKey: route.sessionKey, threadId: signInConvId });
   await loadAttachmentIndex().catch((error: unknown) => ctx.log?.warn?.(`yorozu: attachment index failed: ${String(error)}`));
   await loadMessageTimes().catch((error: unknown) => ctx.log?.warn?.(`yorozu: message times failed: ${String(error)}`));
   await loadReplies().catch((error: unknown) => ctx.log?.warn?.(`yorozu: replies failed: ${String(error)}`));
   await loadReactions().catch((error: unknown) => ctx.log?.warn?.(`yorozu: reactions failed: ${String(error)}`));
+  const { claim, report, reported } = await openLedger({ cfg: ctx.cfg, agent, log: ctx.log });
   const maxBytes = mediaMaxBytes(ctx.cfg, account.accountId);
   ctx.log?.info?.(`[${account.accountId}] yorozu started (agent ${agent}, room ${keys.room})`);
   ctx.setStatus({ accountId: account.accountId, running: true, connected: false, lifecycle: "starting" });
   watchSessions(agent, abortSignal, ctx.log);
-  const turn = { cfg: ctx.cfg, accountId: account.accountId, log: ctx.log, agent, mediaMaxBytes: maxBytes, presentationSdk };
-  runParked(abortSignal, (message, attempt) => void handleMessage(turn, message, attempt));
+  const turn = { cfg: ctx.cfg, accountId: account.accountId, log: ctx.log, agent, mediaMaxBytes: maxBytes, presentationSdk, checkAuthHealth: requestAuthHealthCheck };
+  const hermesCfg = hermesSection(ctx.cfg);
+  const hermes = resolveHermesBackend(ctx.cfg, ctx.log);
+  if (hermesCfg) void warnBackendClaims(ctx.cfg, ctx.log, abortSignal);
+  const hermesKeyStore = hermesCfg ? hermesKeys() : undefined;
+  const state = hermes && (await openHermesState(ctx.log));
+  const deps: HermesDeps | undefined = hermes && hermesKeyStore && state
+    ? { client: hermesClients.create(hermes), apiKey: hermes.key, state, keys: hermesKeyStore, turn, park, log: ctx.log }
+    : undefined;
+  runParked(abortSignal, (message, attempt) =>
+    void (hermesKeyStore
+      ? routedRerun({ keys: hermesKeyStore, turn, deps, log: ctx.log }, message, attempt)
+      : handleMessage(turn, message, attempt)));
   void announceGatewayState(turn, agent).catch((error: unknown) => ctx.log?.warn?.(`yorozu: gateway notice failed: ${String(error)}`));
+  const runtime = yorozuRuntime.getRuntime();
+  const authHealth = await prepareAuthHealth({
+    hostVersion: runtime.version,
+    importSdk: async () => ({
+      agentRuntime: await import("openclaw/plugin-sdk/agent-runtime"),
+      providerAuth: await import("openclaw/plugin-sdk/provider-auth"),
+    }) as unknown as OfficialAuthSdk<OpenClawConfig, unknown>,
+    source: (sdk) => officialAuthSource(sdk, () => (runtime.config?.current?.() as OpenClawConfig | undefined) ?? ctx.cfg, agent),
+  });
+  if (!authHealth) ctx.log?.info?.("yorozu: sign-in health unavailable on this OpenClaw");
   try {
     await runRelayHost({
       relayUrl: account.relayUrl,
@@ -123,10 +151,22 @@ async function startAccount(ctx: ChannelGatewayContext<YorozuAccount>): Promise<
       log: ctx.log,
       mediaMaxBytes: maxBytes,
       agent,
-      hostVersion: yorozuRuntime.getRuntime().version,
+      hostVersion: runtime.version,
+      ...(authHealth && { authHealth }),
+      ownerAllowFrom: ctx.cfg.commands?.ownerAllowFrom,
+      signInSessionKey,
       ...(account.directPort !== null && { directPort: account.directPort }),
       directBonjour: account.directBonjour,
-      onMessage: (message) => void handleMessage(turn, message),
+      claim,
+      report,
+      reported,
+      onMessage: (message, reply) => {
+        const native = () => handleMessage(turn, message, 0, reply);
+        if (!deps || isSignIn(message.text)) return void native();
+        if (!isSignInStop(message.text)) return void routeMessage(deps, message);
+        if (message.convId === signInConvId) return void native();
+        void signInIsRunning(turn, message.convId).then((running) => running ? native() : routeMessage(deps, message));
+      },
       liveTurn,
       onReaction: (reaction) => {
         const { sessionKey } = resolveThreadSessionKeys({ baseSessionKey: route.sessionKey, threadId: reaction.convId });
@@ -182,7 +222,6 @@ export const yorozuPlugin: ChannelPlugin<YorozuAccount> = createChatChannelPlugi
     agentPrompt: { messageToolHints: () => [...MESSAGE_TOOL_HINTS] },
     messaging: {
       normalizeTarget: () => PEER,
-      // Explicit owner resolves on every host; the adapter still requires a UUID threadId to deliver.
       targetResolver: { looksLikeId: looksLikeOwner, hint: PEER },
       resolveOutboundSessionRoute: ({ cfg, agentId, accountId, threadId, currentSessionKey }) => {
         const route = resolveOwnerRoute(cfg, agentId, accountId);
@@ -202,10 +241,8 @@ export const yorozuPlugin: ChannelPlugin<YorozuAccount> = createChatChannelPlugi
       },
     },
   },
-  // Only explicit [[reply_to…]] tags and the message tool's replyTo quote a message.
   threading: {
     resolveReplyToMode: () => "off",
-    // Infer a missing threadId only for a configured Yorozu turn; see target.ts for the reply-route matcher gate.
     resolveAutoThreadId: currentConversation,
   },
   outbound: {
@@ -213,42 +250,50 @@ export const yorozuPlugin: ChannelPlugin<YorozuAccount> = createChatChannelPlugi
     chunker: chunkMarkdownText,
     chunkerMode: "markdown",
     textChunkLimit: DEFAULT_CHUNK_LIMIT,
-    sendText: async ({ cfg, threadId, text, replyToId }) => ({
+    sendText: async ({ cfg, accountId, threadId, text, replyToId }) => ({
       channel: CHANNEL_ID,
-      messageId: sendConversationText({ threadId, text, replyTo: deliveryReplyTo(cfg, threadId, replyToId) }),
+      messageId: await sendConversationText({
+        cfg,
+        accountId,
+        agent: resolveAccount(cfg).agent,
+        threadId,
+        text,
+        replyTo: await deliveryReplyTo(cfg, threadId, replyToId),
+        log: outboundLog,
+      }),
     }),
     sendMedia: async ({ cfg, accountId, threadId, text, mediaUrl, mediaAccess, mediaLocalRoots, mediaReadFile, replyToId }) => ({
       channel: CHANNEL_ID,
       messageId: await sendConversationMedia({
+        cfg,
+        accountId,
+        agent: resolveAccount(cfg).agent,
         threadId,
         text,
         mediaUrl,
         maxBytes: mediaMaxBytes(cfg, accountId),
         access: { mediaAccess, localRoots: mediaLocalRoots, readFile: mediaReadFile },
-        replyTo: deliveryReplyTo(cfg, threadId, replyToId),
+        replyTo: await deliveryReplyTo(cfg, threadId, replyToId),
+        log: outboundLog,
       }),
     }),
     presentationCapabilities: PRESENTATION_CAPABILITIES,
-    // Explicit-target sends only (cron, a message tool send naming a target); a turn's own reply goes through
-    // `deliver` in conversation.ts. OpenClaw calls `sendPayload` only for a payload with presentation, interactive,
-    // channelData, location, audioAsVoice or videoAsNote; plain text and media still use sendText and sendMedia.
-    // `outboundLog` is unset until `startAccount` runs; a dropped card then goes without its log line.
     renderPresentation: ({ payload, presentation }) => renderedPayload(payload, presentation, presentationSdk, outboundLog),
     sendPayload: async ({ cfg, accountId, threadId, payload, mediaAccess, mediaLocalRoots, mediaReadFile, replyToId }) => ({
       channel: CHANNEL_ID,
       messageId: await sendConversationPayload({
         cfg,
         accountId,
+        agent: resolveAccount(cfg).agent,
         threadId,
         text: payload.text,
         mediaUrls: mediaUrls(payload.mediaUrl, ...(payload.mediaUrls ?? [])),
-        // Sanitized again: channelData can also come straight from a caller.
         presentation: channelCard(payload),
         sdk: presentationSdk,
         log: outboundLog,
         maxBytes: mediaMaxBytes(cfg, accountId),
         access: { mediaAccess, localRoots: mediaLocalRoots, readFile: mediaReadFile },
-        replyTo: deliveryReplyTo(cfg, threadId, replyToId),
+        replyTo: await deliveryReplyTo(cfg, threadId, replyToId),
       }),
     }),
     afterDeliverPayload: async ({ target, payload, results }) => {

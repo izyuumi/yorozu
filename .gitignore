@@ -19,7 +19,6 @@ apps/ios/Derived/
 /memory/
 
 node_modules/
-# App Store app preview (apps/preview): Simulator takes, voice clips, renders.
 apps/preview/footage/
 apps/preview/out/
 artifacts/
@@ -27,5 +26,8 @@ apps/preview/**/*.wav
 apps/relay/dist/
 .wrangler/
 dist/
-# EGM Goldfish review output
 .egm/
+.claude/skills/verify-yorozu/runner/*.xcworkspace/
+.claude/skills/verify-yorozu/runner/*.xcodeproj/
+.claude/skills/verify-yorozu/runner/Derived/
+/.claude/skills/verify-yorozu-*/.cache/

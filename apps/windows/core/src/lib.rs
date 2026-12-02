@@ -1,10 +1,7 @@
-//! Platform-neutral core for the Yorozu Windows client.
-//!
-//! Relay wire, pairing and connection machines; the driver keeps keys out of the UI.
-
+mod device_code;
 mod snapshot;
 
-pub use snapshot::{ConvSummary, Item, Notice, OpenConv, PairingView, Snapshot};
+pub use snapshot::{ConvSummary, DeviceCodeView, Item, Notice, OpenConv, PairingView, Snapshot};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 

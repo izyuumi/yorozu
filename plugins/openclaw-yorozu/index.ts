@@ -5,7 +5,7 @@ import { yorozuPlugin } from "./src/channel.js";
 import { listDevices } from "./src/devices.js";
 import { isId } from "./src/envelope.js";
 import { prepareToolPresentation } from "./src/presentation.js";
-import { beginPairing, unpairDevice } from "./src/relay.js";
+import { beginPairing, modelCallEnded, unpairDevice } from "./src/relay.js";
 import { yorozuRuntime } from "./src/runtime.js";
 import { prefix } from "./src/sessions.js";
 
@@ -13,7 +13,6 @@ export { yorozuRuntime };
 
 export type DeviceRow = { id: string; name?: string; pairedAt: number };
 
-/** Whether the hook's session is a Yorozu conversation of its agent. */
 const ownSession = (ctx: { agentId?: string; sessionKey?: string }): boolean => {
   const agent = ctx.agentId ?? ctx.sessionKey?.match(/^agent:([^:]+):/)?.[1];
   const start = agent ? prefix(agent) : undefined;
@@ -54,7 +53,8 @@ export default defineChannelPluginEntry({
       return presentation !== params.presentation ? { params: { ...params, presentation } } : undefined;
     });
     const admin = { scope: "operator.admin" } as const;
-    api.registerGatewayMethod("yorozu.pair.begin", method(beginPairing), admin);
+    api.registerGatewayMethod("yorozu.pair.begin", method(() => beginPairing()), admin);
+    api.registerGatewayMethod("yorozu.pair.browser", method(() => beginPairing(true)), admin);
     api.registerGatewayMethod(
       "yorozu.devices.list",
       method(async () => ({
@@ -73,8 +73,11 @@ export default defineChannelPluginEntry({
       }),
       admin,
     );
-    // Register last: if OpenClaw throws when it refuses this gated prompt hook, table repair and pairing methods still register.
-    // Another plugin's prompt hook may replace the developer instructions that carry groupSystemPrompt; appendSystemContext survives that.
     api.on("before_prompt_build", (_event, ctx) => (ownSession(ctx) ? { appendSystemContext: CARD_GUIDANCE } : undefined));
+    try {
+      api.on("model_call_ended", modelCallEnded);
+    } catch {
+      api.logger.warn("yorozu: model call hook unavailable");
+    }
   },
 });
