@@ -43,7 +43,9 @@ struct ChatView: View {
                 ForEach(items) { item in
                     ItemRow(model: model, item: item, latest: item.id == latestReply, quote: quote(of: item, in: items),
                         onReply: model.repliesAvailable ? { replyingTo = $0 } : nil,
-                        onReact: model.reactionsAvailable ? { model.react($0, to: item, in: convId) } : nil, onQuote: show)
+                        onReact: model.reactionsAvailable ? { model.react($0, to: item, in: convId) } : nil, onQuote: show,
+                        onResend: resend(item), resendEnabled: item.failedMessageId.map { model.canResend(in: convId, originalMessageId: $0) } ?? false,
+                        convId: convId)
                         .background(.tint.opacity(highlighted == item.id ? 0.15 : 0),
                             in: RoundedRectangle(cornerRadius: LayoutMetrics.cardRadius, style: .continuous))
                         .modifier(MessageTimeBelow(item: item))
@@ -163,7 +165,7 @@ struct ChatView: View {
         .navigationTitle(model.conversations[convId]?.displayTitle ?? String(localized: "New Conversation"))
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarStaysVisible()
-        .statusBanner(StatusBanner(model: model, convId: convId))
+        .statusBanner(StatusBanner(model: model, convId: convId), model: model)
         .navigationSubtitleIfAvailable(model.state == .ready || model.outage != nil ? "" : model.state.label)
     }
 }
@@ -260,6 +262,11 @@ extension ChatView {
         return Quote(id: to.messageId, text: ChatItem.firstLine(to.text ?? ""), loaded: false)
     }
 
+    private func resend(_ item: ChatItem) -> (() -> Void)? {
+        guard item.offersResend, let original = item.failedMessageId else { return nil }
+        return { model.resendUserMessage(in: convId, originalMessageId: original, collapsing: item.id) }
+    }
+
     private func show(_ id: String) {
         withAnimation { position.scrollTo(id: id, anchor: .center) }
         highlighted = id
@@ -336,6 +343,9 @@ struct ItemRow: View {
     var onReply: ((ChatItem) -> Void)?
     var onReact: ((String) -> Void)?
     var onQuote: (String) -> Void = { _ in }
+    var onResend: (() -> Void)?
+    var resendEnabled = false
+    var convId = ""
     @State private var selecting = false
     @State private var choosingEmoji = false
     @State private var hovering = false
@@ -389,8 +399,8 @@ struct ItemRow: View {
                 DeliveryMark(delivery: delivery)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(Text(delivery.word))
-                if let rejected = item.rejected {
-                    Text(rejected)
+                ForEach([item.rejected, item.notice].compactMap(\.self), id: \.self) { line in
+                    Text(line)
                         .textStyle(.caption)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.trailing)
@@ -409,7 +419,9 @@ struct ItemRow: View {
         VStack(alignment: .leading, spacing: LayoutMetrics.tight) {
             quoteHeader
             let parts = Presentation.parts(text: item.text, card: item.presentation)
-            if parts.contains(.text) {
+            if item.signIn != nil {
+                SignInCard(model: model, item: item, convId: convId).contextMenu { reply; react; copy; selectText }
+            } else if parts.contains(.text) {
                 MarkdownBlocks(item.text)
                     .padding(LayoutMetrics.stack)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -434,13 +446,45 @@ struct ItemRow: View {
         .onAppear { if let card = item.presentation { Diagnostics.count(card, id: item.id) } }
     }
 
-    private var error: some View {
-        Label { Text(item.text) } icon: {
-            Image(systemName: "exclamationmark.triangle").foregroundStyle(YorozuPalette.warning)
+    @ViewBuilder private var error: some View {
+        if item.resent == true {
+            Label("Resent", systemImage: "arrow.clockwise")
+                .textStyle(.footnote)
+                .foregroundStyle(.secondary)
+        } else {
+            let note = item.failureNote
+            VStack(alignment: .leading, spacing: LayoutMetrics.tight) {
+                Label {
+                    if let note {
+                        Text((try? AttributedString(markdown: note.sentence)) ?? AttributedString(note.sentence))
+                    } else {
+                        Text(item.text)
+                    }
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle").foregroundStyle(YorozuPalette.warning)
+                }
+                if let command = note?.command {
+                    HStack(spacing: LayoutMetrics.inner) {
+                        Text(verbatim: command).monospaced().textSelection(.enabled)
+                        Button(String(localized: "Copy"), systemImage: "doc.on.doc") { UIPasteboard.general.string = command }
+                            .buttonStyle(.borderless)
+                    }
+                }
+                if note != nil, let raw = item.rawMessage {
+                    DisclosureGroup(String(localized: "Details")) {
+                        Text(verbatim: raw).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                if let onResend {
+                    Button(String(localized: "Resend"), systemImage: "arrow.clockwise", action: onResend)
+                        .buttonStyle(.borderless)
+                        .disabled(!resendEnabled)
+                }
+            }
+            .textStyle(.footnote)
+            .foregroundStyle(.secondary)
+            .textSelection(.enabled)
         }
-        .textStyle(.footnote)
-        .foregroundStyle(.secondary)
-        .textSelection(.enabled)
     }
 
     @ViewBuilder private var quoteHeader: some View {

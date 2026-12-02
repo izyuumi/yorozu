@@ -1240,3 +1240,17 @@ The owner allowed Tauri and a web view for the Windows client only (2026-11-11 1
 The owner's request (2026-11-11 16:49 JST): "Make live activity an opt-in feature, enable-able from the settings".
 
 The Live Activity on iPhone and iPad is off by default, for new installs and for existing ones after the upgrade: the old `turnLiveActivity` value is dropped at launch, not migrated. Settings › Live Activities turns it on (key `liveActivities`). Turning it off ends a running activity at once and the host is told to forget its push token. The details (off for existing installs too, no migration and no prompt when turning it on) were settled with the owner through Yorozu. The key changes in one release, deliberately not phased, so the old default-on value cannot carry over. No wire, relay or plugin change.
+
+## 2026-11-29 — Sign-in banner when a host model login is expired
+
+The owner chose a banner (2026-11-29), rather than a sheet, an alert, or a Settings-only notice. When a model sign-in on the host is expired, the app shows a banner at the top of the chat and the conversation list, naming the provider and the command to sign in again. The banner is visible where replies fail, without blocking the chat. Design: [auth-health](../designs/auth-health.md).
+
+## 2026-11-30 — In-app model sign-in, phase 1 (ChatGPT)
+
+The owner's request: "Can we make it so that the user can login to chatgpt and claude on their yorozu app?" Design: [in-app-llm-login](../designs/in-app-llm-login.md).
+
+- **Yorozu chats as owner sender.** The owner chose to list `yorozu:owner` in `commands.ownerAllowFrom` on the host, so OpenClaw's `/login` works from Yorozu. Every Yorozu turn and every paired device, a lost one included, gets OpenClaw's owner-only commands and agent tools; the owner accepted the prompt-injection and lost-device risks and set the entry on the host ([ADR 0037](../adr/0037-yorozu-chats-as-openclaw-owner.md)). The Settings line "these are the only admin calls Yorozu makes" gains the chat login.
+- **ChatGPT only.** Phase 1 offers Sign in for ChatGPT (`/login codex`). Claude gets status and the host command only; the app never asks for or carries a setup-token.
+- **Dedicated Host sign-in conversation.** Every sign-in runs in one "Host sign-in" conversation per host, shared by all devices, rather than in the current chat.
+- **No credential, primary and fallback only.** A provider with no credential raises the banner only when it serves the primary or a fallback model.
+- The owner accepted that whoever approves a sign-in code binds the host to their account; the card says to approve only a sign-in the owner started.

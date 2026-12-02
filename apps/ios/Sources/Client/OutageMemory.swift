@@ -5,17 +5,27 @@ struct OutageMemory: Equatable {
 
     private(set) var link: Link = .running
     private(set) var outage: RelayConnection.State?
+    private var absorbStop = false
 
-    mutating func appStops() { link = .stoppedByApp }
+    mutating func appStops() {
+        if link == .running { absorbStop = true }
+        link = .stoppedByApp
+    }
 
     mutating func appRuns() { link = .running }
 
     mutating func apply(_ state: RelayConnection.State) {
         switch state {
-        case .hostOffline: outage = state
-        case .offline: if link == .running { outage = state }
-        case .connecting, .handshaking: break
-        default: outage = nil
+        case .hostOffline:
+            if link == .running { outage = state }
+        case .offline:
+            if absorbStop { absorbStop = false }
+            else if link == .running { outage = state }
+        case .connecting, .handshaking:
+            break
+        default:
+            outage = nil
+            absorbStop = false
         }
     }
 

@@ -56,3 +56,4 @@ An ADR records one decision area: the context that forced it, what was decided a
 | [0034](0034-test-conventions-and-fixtures.md) | Test conventions, harnesses and cross-language fixtures | Accepted |
 | [0035](0035-ci-workflows.md) | CI workflows: concurrency, allowed actions and plugin checks | Accepted |
 | [0036](0036-paios-example.md) | PAIOS example: installer safety, env names and checks | Accepted |
+| [0037](0037-yorozu-chats-as-openclaw-owner.md) | Yorozu chats act as an OpenClaw owner | Accepted |

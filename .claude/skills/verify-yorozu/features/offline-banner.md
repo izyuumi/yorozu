@@ -1,0 +1,31 @@
+# Offline banner
+
+When the relay or host becomes unreachable while the app is in use, the app shows the offline banner; it clears when the session is back. Sending the app to the background and back must not show the banner by itself (#741).
+
+Proof status: unproven. `banner-outage`, `banner-clears`, `banner-no-false`, and relay down/up are for later PRs.
+
+## Sub-features
+
+- `banner-outage` shows the banner when the relay goes down with the app in front.
+- `banner-clears` hides it once the session is ready again.
+- `banner-no-false` shows no banner after background and foreground with the relay up.
+
+## How to get to it (user POV)
+
+- Use the app while the network or host goes away; leave the app and come back.
+
+## Driving it with bin/drive
+
+Preconditions:
+
+- Paired; conversation list on screen; session ready.
+
+- **Outage.** `bin/drive relay down`, then `bin/drive wait "Can’t reach the relay. Retrying…" 30`. The screenshot and `ui.json` show the banner.
+- **Recovery.** `bin/drive relay up`, then `bin/drive absent "Can’t reach the relay. Retrying…" 30`. The banner disappears once the app reconnects.
+- **No false banner.** With the relay up: `bin/drive background`, wait 2 s (past the 500 ms suspend delay), `bin/drive foreground`. No banner at any screenshot.
+- **Quick flips.** Run `bin/drive fast-flips` to repeat background/foreground twice within one second. The runner checks the timing and that no banner appears. The formal model (`verify-yorozu-outage-memory`) found an order where two quick stops make one later stop count as an outage; report a banner here as that finding.
+
+## Gotchas
+
+- The simulator's Home Screen action is a real scene change; do not use `simctl terminate`, which skips the background path.
+- The banner text is localized; read it from `ui.json` in English.

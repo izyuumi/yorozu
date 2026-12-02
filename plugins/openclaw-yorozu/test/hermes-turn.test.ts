@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
@@ -13,7 +13,7 @@ import type { HermesClient, RunEvent, RunStatus } from "../src/hermes-client.ts"
 import type { Ledger, RunRecord, Store } from "../src/ledger.ts";
 import "./genui-hooks.ts";
 import { host, yorozuRuntime } from "./genui-host.js";
-import { fakeHermes } from "./hermes-server.ts";
+import { fakeHermes, fixtureDir } from "./hermes-server.ts";
 
 globalThis.fetch = (input, init = {}) => new Promise((resolve, reject) => {
   const { signal } = init;
@@ -167,7 +167,7 @@ async function setup(t: TestContext, script: Script, opts: { client?: (client: H
   const real = createHermesClient({ url: server.url, key: KEY });
   const deps: Deps = { client: opts.client ? opts.client(real) : real, apiKey: KEY, state, keys: hermesKeys(), turn, park, log };
   const route = async (m: Message) => {
-    ledger.claim(m);
+    await ledger.claim(m);
     await routeMessage(deps, m);
   };
   const rerun = (m: Message, attempt: number, d: Deps | undefined = deps) =>
@@ -1043,7 +1043,7 @@ test("12. the next message ends earlier runs, across a restart, within its bound
     const restarted = await createHermesState(store, h.log);
     const ledger = newLedger(h.lines);
     await ledger.load();
-    ledger.claim(m);
+    await ledger.claim(m);
     await routeMessage({ ...h.deps, state: restarted }, m);
     assert.equal((await h.server.request(2)).body.toString(), '{"admission_id":"admission-old","execution_generation":7}');
     assert.deepEqual(restarted.unsettled(convId), []);
@@ -1096,16 +1096,43 @@ test("12. the next message ends earlier runs, across a restart, within its bound
   });
 });
 
+test("13. recorded approval denial fails the tool and the run completes with stream usage", async (t) => {
+  const runId = "run_6a1f4c2ee8664c2cacb6fd94c92a1131";
+  const path = `/v1/runs/${runId}`;
+  const recording = (name: string) => readFileSync(new URL("307-" + name, fixtureDir), "utf8");
+  const { convId } = conversation();
+  const m = message(convId);
+  const h = await setup(t, [
+    post(`${m.messageId}:0`, created(runId)),
+    get(path + "/events", { headers: { "Content-Type": "text/event-stream" }, body: recording("events.sse") }),
+    get(path, { body: recording("status-pending.body") }),
+    postTo(path + "/approval", { body: recording("deny.body") }),
+  ]);
+  await h.optIn(convId);
+  await h.route(m);
+
+  assert.deepEqual(await bodyOf(h.server, 4), JSON.parse(recording("deny.request")));
+  const callId = `hermes:${runId}:call_I3TlRQ6sE8rhcONVBi9Jsabb`;
+  assert.deepEqual((host.sent as Sent[]).filter((e) => e.kind === "tool").map((e) => [e.data.callId, e.data.name, e.data.status]), [
+    [callId, "terminal", "running"], [callId, "terminal", "failed"],
+  ]);
+  assert.deepEqual(errors(), []);
+  assert.deepEqual(host.batches.map((batch: { payloads: { text: string }[] }) => batch.payloads), [[{
+    text: "The command did not run because approval was denied.\n\nDenied: world/other-writable permissions needed an approval Yorozu can't show yet.",
+  }]]);
+  assert.deepEqual(endLines(h.lines), [endLine(m, runId, "completed", [29777, 43, 29820])]);
+});
+
 test("13. an approval request is denied with a plain line and the run completes", async (t) => {
   const approval = { event: "approval.request", run_id: "run-a" };
   const pending = (controls: unknown[]) => get("/v1/runs/run-a", runStatus("running", { execution_generation: 2, pending_controls: controls }));
-  const control = { request_id: "req-1", kind: "approval", tool: "terminal" };
-  await t.test("deny, then the Denied line ends the reply", async (t) => {
+  const control = { prompt_id: "req-1", kind: "approval", description: "terminal" };
+  await t.test("denial ends the reply and empty stream usage falls back to status", async (t) => {
     const { convId } = conversation();
     const m = message(convId);
     const h = await setup(t, [
       post(`${m.messageId}:0`, created("run-a")),
-      get("/v1/runs/run-a/events", sse(approval, { event: "run.completed", run_id: "run-a", output: "Here is the summary." })),
+      get("/v1/runs/run-a/events", sse(approval, { event: "run.completed", run_id: "run-a", output: "Here is the summary.", usage: {} })),
       pending([control]),
       postTo("/v1/runs/run-a/approval", json({ ok: true })),
       get("/v1/runs/run-a", runStatus("completed", { output: "Here is the summary.", usage })),
@@ -1118,6 +1145,27 @@ test("13. an approval request is denied with a plain line and the run completes"
     ]);
     assert.deepEqual(endLines(h.lines), [endLine(m, "run-a", "completed", [120, 45, 165])]);
   });
+  for (const [label, command, shown] of [
+    ["flattens and caps a multiline command", "  echo one\n  two\tthree" + "x".repeat(300), "echo one two three" + "x".repeat(101) + "…"],
+    ["redacts a key across the cutoff", `echo ${"x".repeat(101)}${KEY}${"y".repeat(300)}`, `echo ${"x".repeat(101)}[redacted]yyy…`],
+    ["uses a fallback for a blank command", " \n\t ", "a tool"],
+  ]) {
+    await t.test(`Denied line ${label}`, async (t) => {
+      const { convId } = conversation();
+      const m = message(convId);
+      const h = await setup(t, [
+        post(`${m.messageId}:0`, created("run-a")),
+        get("/v1/runs/run-a/events", sse(approval, { event: "run.completed", output: "Done.", usage })),
+        pending([{ prompt_id: control.prompt_id, kind: control.kind, command }]),
+        postTo("/v1/runs/run-a/approval", json({ ok: true })),
+      ]);
+      await h.optIn(convId);
+      await h.route(m);
+      const reply = host.batches[0].payloads[0].text;
+      assert.equal(reply.includes(KEY), false);
+      assert.equal(reply, `Done.\n\nDenied: ${shown} needed an approval Yorozu can't show yet.`);
+    });
+  }
   for (const [label, steps] of [
     ["no pending control", [pending([]), postTo("/v1/runs/run-a/stop", json({ ok: true }))]],
     ["a failing deny", [pending([control]), postTo("/v1/runs/run-a/approval", { status: 500 }), postTo("/v1/runs/run-a/stop", json({ ok: true }))]],
@@ -1208,7 +1256,7 @@ test("16. a plugin reload mid-turn keeps the turn going and delivers its reply o
   const turn = h.route(first);
   await h.server.request(2);
   const reloaded: Deps = { ...h.deps, client: createHermesClient({ url: h.server.url, key: KEY }) };
-  h.ledger.claim(second);
+  await h.ledger.claim(second);
   await Promise.all([turn, routeMessage(reloaded, second)]);
   assert.deepEqual(host.batches.map((batch: { payloads: { text: string }[] }) => batch.payloads[0]!.text), ["Survived the reload.", "Sunny and 21°C."]);
   assert.equal(endLines(h.lines).length, 2);
@@ -1238,7 +1286,7 @@ test("17. restart interplay: before handing, after the POST, and parked", async 
     assert.equal(line, `yorozu: restart ledger ${bootId}: not handed 1, handed not started 0, started 0, parked 0`);
     assert.equal(host.sent.length, sent);
     assert.equal(retryRow(m), undefined);
-    assert.equal(ledger.claim(m), "fresh", "sync 01 lets an accepted entry from an earlier boot through");
+    assert.equal(await ledger.claim(m), "fresh", "an earlier boot's accepted entry missing from the transcript runs again");
     assert.ok(h.lines.includes(`info: yorozu: duplicate message rerun ${m.messageId} accepted boot earlier never handed`));
   });
   await t.test("cut off after the POST: started, counted, no error, no rerun", async (t) => {
@@ -1367,8 +1415,8 @@ test("19. each error path writes exactly one turn-end line", async (t) => {
       }),
     });
     await h.optIn(convId);
-    h.ledger.claim(m);
-    h.ledger.claim(next);
+    await h.ledger.claim(m);
+    await h.ledger.claim(next);
     await Promise.all([routeMessage(h.deps, m), routeMessage(h.deps, next)]);
     assert.deepEqual(errors(), ["The Hermes test turn failed."]);
     assert.ok(h.lines.includes("warn: yorozu: hermes turn failed: TypeError"));
@@ -1411,8 +1459,8 @@ test("20. one conversation's messages run in order on its FIFO", async (t) => {
     await h.optIn(convId);
     let batchesAtSecondPost = -1;
     void h.server.request(4).then(() => { batchesAtSecondPost = host.batches.length; });
-    h.ledger.claim(first);
-    h.ledger.claim(second);
+    await h.ledger.claim(first);
+    await h.ledger.claim(second);
     await Promise.all([routeMessage(h.deps, first), routeMessage(h.deps, second)]);
     assert.equal(batchesAtSecondPost, 1, "the second POST waited for the first reply");
     assert.equal(endLines(h.lines).length, 2);
@@ -1422,8 +1470,8 @@ test("20. one conversation's messages run in order on its FIFO", async (t) => {
     const optIn = message(convId, "/backend hermes");
     const m = message(convId);
     const h = await setup(t, completedTurn(`${m.messageId}:0`, "run-after-optin"));
-    h.ledger.claim(optIn);
-    h.ledger.claim(m);
+    await h.ledger.claim(optIn);
+    await h.ledger.claim(m);
     await Promise.all([routeMessage(h.deps, optIn), routeMessage(h.deps, m)]);
     assert.deepEqual(dispatched(), []);
     assert.equal((await bodyOf(h.server, 1)).session_id, `yorozu-${convId}-${optIn.messageId}`);
