@@ -4,6 +4,7 @@ use crate::{
 };
 pub fn text(m: &Machine) -> Option<String> {
     match m.state {
+        State::Dialing | State::AwaitNonce | State::Joining | State::Backoff | State::Handshaking { .. } if m.pq_error.is_some() => Some("Your Mac's Yorozu plugin is older than this app. Update it to reconnect.".into()),
         State::Dialing | State::AwaitNonce | State::Joining | State::Backoff => Some("Connecting…".into()),
         State::Joined => Some("Your host is offline.".into()),
         State::Handshaking { .. } if m.inits >= 3 => Some("Your host isn't answering. Check that its Yorozu plugin is up to date and that this PC's clock is right.".into()),

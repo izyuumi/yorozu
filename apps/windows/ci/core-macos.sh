@@ -10,3 +10,6 @@ cargo test -p yorozu-core --features insecure-plaintext-store
 
 echo "== desktop Keychain and update identifiers"
 bash ci/identifier-guard.sh
+
+echo "== PQ wire conformance"
+bash ci/conformance.sh conformance/host/pq.test.ts

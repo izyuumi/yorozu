@@ -1,5 +1,7 @@
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 
+pub(crate) const PQ_INIT_MIN: usize = 32 + 1200 + 48 + 16;
+pub(crate) const PQ_RESPONSE_MIN: usize = 32 + 1104 + 16;
 pub const MAX_COUNTER: u64 = (1 << 53) - 1;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Frame {
@@ -8,6 +10,14 @@ pub enum Frame {
         message: Vec<u8>,
     },
     Response {
+        sid: [u8; 8],
+        message: Vec<u8>,
+    },
+    PqInit {
+        signing: [u8; 32],
+        message: Vec<u8>,
+    },
+    PqResponse {
         sid: [u8; 8],
         message: Vec<u8>,
     },
@@ -37,6 +47,14 @@ impl Frame {
                 sid: b[1..9].try_into().ok()?,
                 message: b[9..].to_vec(),
             }),
+            0x15 if (33 + PQ_INIT_MIN..=65568).contains(&b.len()) => Some(Self::PqInit {
+                signing: b[1..33].try_into().ok()?,
+                message: b[33..].to_vec(),
+            }),
+            0x16 if (9 + PQ_RESPONSE_MIN..=65544).contains(&b.len()) => Some(Self::PqResponse {
+                sid: b[1..9].try_into().ok()?,
+                message: b[9..].to_vec(),
+            }),
             0x13 if b.len() >= 33 => {
                 let counter = u64::from_le_bytes(b[9..17].try_into().ok()?);
                 (counter <= MAX_COUNTER).then(|| Self::Box {
@@ -52,6 +70,12 @@ impl Frame {
         match self {
             Self::Init { signing, message } => {
                 [vec![0x11], signing.to_vec(), message.clone()].concat()
+            }
+            Self::PqInit { signing, message } => {
+                [vec![0x15], signing.to_vec(), message.clone()].concat()
+            }
+            Self::PqResponse { sid, message } => {
+                [vec![0x16], sid.to_vec(), message.clone()].concat()
             }
             Self::Response { sid, message } => [vec![0x12], sid.to_vec(), message.clone()].concat(),
             Self::Box {

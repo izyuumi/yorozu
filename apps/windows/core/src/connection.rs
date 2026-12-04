@@ -2,6 +2,7 @@ use crate::{
     events::Envelope,
     flow::{self, Flow, FlowAck},
     store::Standing,
+    wire::pq::PqError,
 };
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Terminal {
@@ -84,6 +85,7 @@ pub enum EventKind {
         code: u16,
         reason: String,
     },
+    PqFailed(PqError),
     Error,
     Timer(Timer),
     Pong,
@@ -125,6 +127,8 @@ pub enum Effect {
 pub struct Machine {
     pub state: State,
     pub standing: Standing,
+    pub pq: bool,
+    pub pq_error: Option<PqError>,
     pub attempt: u32,
     pub inits: u32,
     pub opened_at: Option<u64>,
@@ -139,6 +143,8 @@ impl Machine {
         Self {
             state: State::Idle(None),
             standing,
+            pq: false,
+            pq_error: None,
             attempt: 0,
             inits: 0,
             opened_at: None,
@@ -182,14 +188,14 @@ impl Machine {
         self.cancel_all(effects);
         self.socket_generation += 1;
         self.state = State::Dialing;
-        effects.push(Effect::Dial);
         self.arm(Timer::Connect, 20_000, effects);
+        effects.push(Effect::Dial);
     }
     fn init(&mut self, effects: &mut Vec<Effect>) {
         self.state = State::Handshaking { keys: false };
         self.inits = self.inits.saturating_add(1);
-        effects.push(Effect::Init);
         self.arm(Timer::Handshake, 15_000, effects);
+        effects.push(Effect::Init);
     }
 }
 pub fn close_outcome(code: u16, reason: &str, standing: Standing) -> Option<Terminal> {
@@ -228,7 +234,13 @@ pub fn step(mut m: Machine, event: Event) -> (Machine, Vec<Effect>) {
             }
         }
     }
-    match (&m.state, &event.kind) {
+    let kind = match event.kind {
+        E::Timer(Timer::Handshake) if m.pq && matches!(m.state, S::Handshaking { .. }) => {
+            E::PqFailed(PqError::Timeout)
+        }
+        kind => kind,
+    };
+    match (&m.state, &kind) {
         (S::Idle(_) | S::Backoff, E::Start) | (S::Backoff, E::Timer(Timer::Backoff)) => {
             m.dial(&mut effects)
         }
@@ -274,12 +286,25 @@ pub fn step(mut m: Machine, event: Event) -> (Machine, Vec<Effect>) {
             effects.push(F::PeerInfo);
         }
         (
+            S::Handshaking { keys: true } | S::Open,
+            E::RelayFrame {
+                payload: Payload::Box(Envelope::PeerInfo(peer)),
+                ..
+            },
+        ) if !m.pq && peer.capabilities.iter().any(|c| c == "pq-kex-1") => {
+            m.pq = true;
+            m.end_session(event.now_ms);
+            effects.push(F::Close);
+            m.dial(&mut effects);
+        }
+        (
             S::Handshaking { keys: true },
             E::RelayFrame {
                 payload: Payload::Box(Envelope::PeerInfo(peer)),
                 ..
             },
         ) if peer.compatible() => {
+            m.pq_error = None;
             m.state = S::Open;
             m.cancel(Timer::Handshake, &mut effects);
             m.inits = 0;
@@ -346,10 +371,19 @@ pub fn step(mut m: Machine, event: Event) -> (Machine, Vec<Effect>) {
             m.cancel_all(&mut effects);
             effects.push(F::Terminal(terminal));
         }
-        (state, E::Close { .. } | E::Error | E::Timer(Timer::Connect | Timer::Pong))
-            if state.socket() =>
-        {
-            if let E::Close { code, reason } = &event.kind {
+        (
+            state,
+            E::Close { .. } | E::PqFailed(_) | E::Error | E::Timer(Timer::Connect | Timer::Pong),
+        ) if state.socket() => {
+            if let E::PqFailed(err) = kind {
+                m.pq_error = Some(err);
+            } else if m.pq
+                && matches!(state, S::Handshaking { .. })
+                && matches!(kind, E::Close { .. } | E::Error)
+            {
+                m.pq_error = Some(PqError::Disconnected);
+            }
+            if let E::Close { code, reason } = &kind {
                 m.last_close = Some((*code, reason.clone()));
             }
             if m.state == S::Open {
