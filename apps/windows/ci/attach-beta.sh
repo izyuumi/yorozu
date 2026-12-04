@@ -4,6 +4,7 @@ set -euo pipefail
 usage() {
   echo "usage: attach-beta.sh --tag vX.Y.Z-beta --file PATH [--repo owner/repo] [--append-notes]" >&2
   echo "       attach-beta.sh --tag vX.Y.Z-beta --artifact-sha SHA [--repo owner/repo] [--append-notes]" >&2
+  echo "       exits 3 if --artifact-sha finds no Windows artifact for the tag version" >&2
   exit 2
 }
 
@@ -56,6 +57,10 @@ require_exe() {
   }
   local ver=${BASH_REMATCH[1]}
   if [ "$ver" != "$TAG_VERSION" ]; then
+    if [ -n "$ARTIFACT_SHA" ]; then
+      echo "attach-beta.sh: no Windows artifact for $TAG_VERSION ($name is version $ver)" >&2
+      exit 3
+    fi
     echo "attach-beta.sh: $name is version $ver, but $TAG is $TAG_VERSION" >&2
     exit 1
   fi
@@ -108,8 +113,8 @@ if [ -n "$ARTIFACT_SHA" ]; then
     art=$(latest_main_artifact)
   fi
   if [ -z "$art" ] || [ "$art" = "null" ]; then
-    echo "attach-beta.sh: no Windows installer artifact to attach; skipping"
-    exit 0
+    echo "attach-beta.sh: no Windows artifact for $TAG_VERSION (no unexpired artifact found)" >&2
+    exit 3
   fi
   id=$(printf '%s' "$art" | jq -r .id)
   mkdir -p "$workdir/exe"

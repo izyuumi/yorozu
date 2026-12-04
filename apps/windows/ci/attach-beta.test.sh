@@ -145,6 +145,7 @@ printf 'MZ' >"$wrong"
 write_view true false ""
 run 1 'version mismatch' --tag v0.17.0-beta --file "$wrong" --repo izyuumi/yorozu
 grep -q 'version 0.16.2' <<<"$err" && ok 'mismatch names versions' || fail "mismatch message: $err"
+if [ -f "$tmp/log/upload" ]; then fail 'uploaded mismatched --file installer'; else ok 'mismatched --file installer does not upload'; fi
 
 : >"$tmp/missing"
 run 0 'missing release skips' --tag v0.17.0-beta --file "$exe" --repo izyuumi/yorozu
@@ -218,6 +219,7 @@ run 0 'upload from artifact sha' --tag v0.17.0-beta --artifact-sha 56a4d69972ada
 grep -q 'attached Yorozu_0.17.0_x64-setup.exe' <<<"$out$err" && ok 'artifact upload message' || fail "artifact msg: $out $err"
 grep -q "actions/artifacts/$artid/zip" "$tmp/log/gh.log" && ok 'downloaded named artifact' || fail "no zip download: $(cat "$tmp/log/gh.log")"
 
+mv "$tmp/named.json" "$tmp/named-fixture.json"
 echo '{"artifacts":[]}' >"$tmp/named.json"
 jq -n --argjson id "$artid" '{artifacts:[
   {id:$id,name:"yorozu-windows-56a4d69972adabebbd2505d9d9d6430c28eefd29",expired:false,created_at:"2026-11-24T14:05:49Z",workflow_run:{head_branch:"main"}},
@@ -228,12 +230,29 @@ write_view true false ""
 run 0 'fallback to latest main artifact' --tag v0.17.0-beta --artifact-sha cccccccccccccccccccccccccccccccccccccccc --repo izyuumi/yorozu
 grep -q "actions/artifacts/$artid/zip" "$tmp/log/gh.log" && ok 'fallback picked newest main artifact' || fail "fallback zip: $(cat "$tmp/log/gh.log")"
 
-echo '{"artifacts":[]}' >"$tmp/named.json"
+rm "$tmp/artifacts/$artid.zip"
+(cd "$tmp/files" && zip -q "$tmp/artifacts/$artid.zip" "${wrong##*/}")
+run 3 'fallback artifact has older version' --tag v0.17.0-beta --artifact-sha cccccccccccccccccccccccccccccccccccccccc --repo izyuumi/yorozu
+if grep -qF 'no Windows artifact for 0.17.0 (Yorozu_0.16.2_x64-setup.exe is version 0.16.2)' <<<"$err" && [ ! -f "$tmp/log/upload" ]; then
+  ok 'fallback mismatch names both versions and does not upload'
+else
+  fail "fallback mismatch message or upload: $err"
+fi
+
+mv "$tmp/named-fixture.json" "$tmp/named.json"
 echo '{"artifacts":[]}' >"$tmp/list.json"
+run 3 'named artifact has wrong version' --tag v0.17.0-beta --artifact-sha 56a4d69972adabebbd2505d9d9d6430c28eefd29 --repo izyuumi/yorozu
+if grep -q "actions/artifacts/$artid/zip" "$tmp/log/gh.log" && [ ! -f "$tmp/log/upload" ]; then
+  ok 'mismatched named artifact is downloaded and does not upload'
+else
+  fail 'mismatched named artifact was skipped or uploaded'
+fi
+
+echo '{"artifacts":[]}' >"$tmp/named.json"
 rm -f "$tmp/log/upload"
-run 0 'no artifact skips' --tag v0.17.0-beta --artifact-sha cccccccccccccccccccccccccccccccccccccccc --repo izyuumi/yorozu
-grep -q 'skipping' <<<"$out$err" && ok 'no artifact message' || fail "no-art msg: $out $err"
-[ ! -f "$tmp/log/upload" ] && ok 'no artifact does not upload' || fail 'uploaded without artifact'
+run 3 'no unexpired artifact' --tag v0.17.0-beta --artifact-sha cccccccccccccccccccccccccccccccccccccccc --repo izyuumi/yorozu
+if grep -qF 'no Windows artifact for 0.17.0' <<<"$err"; then ok 'no artifact message'; else fail "no-art msg: $out $err"; fi
+if [ -f "$tmp/log/upload" ]; then fail 'uploaded without artifact'; else ok 'no artifact does not upload'; fi
 
 echo "$passed passed, $failed failed"
 [ "$failed" -eq 0 ]

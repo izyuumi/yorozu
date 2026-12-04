@@ -52,6 +52,9 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
+    outputs:
+      tag: ${{ steps.candidate.outputs.tag }}
+      sha: ${{ steps.candidate.outputs.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { fetch-depth: 0 }
@@ -97,22 +100,10 @@ jobs:
           printf '%s' "$SPARKLE_ED_KEY" > "$RUNNER_TEMP/sparkle.key"
 
       - name: Build, notarize and publish the Mac beta
+        id: publish
         env:
           SPARKLE_ED_KEY_FILE: ${{ runner.temp }}/sparkle.key
         run: scripts/release_mac.sh --publish
-      - name: Attach the unsigned Windows installer to the beta prerelease
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          tag=$(jq -r .tag dist/candidate.json)
-          sha=$(jq -r .source_sha dist/candidate.json)
-          if [ -z "$tag" ] || [ "$tag" = null ] || [ -z "$sha" ] || [ "$sha" = null ]; then
-            echo "missing tag or source_sha in dist/candidate.json" >&2
-            exit 1
-          fi
-          bash apps/windows/ci/attach-beta.sh --tag "$tag" --artifact-sha "$sha" --append-notes
       - name: Attest the Mac beta DMG
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -121,8 +112,116 @@ jobs:
         run: gh attestation verify dist/Yorozu.dmg --repo izyuumi/yorozu
         env:
           GH_TOKEN: ${{ github.token }}
+      - name: Read the published beta candidate
+        id: candidate
+        if: ${{ !cancelled() && steps.publish.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          tag=$(jq -r .tag dist/candidate.json)
+          sha=$(jq -r .source_sha dist/candidate.json)
+          if [ -z "$tag" ] || [ "$tag" = null ] || [ -z "$sha" ] || [ "$sha" = null ]; then
+            echo "missing tag or source_sha in dist/candidate.json" >&2
+            exit 1
+          fi
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-beta(\.[0-9]+)?$ || ! "$sha" =~ ^[[:xdigit:]]{40}$ ]]; then
+            echo "invalid beta tag or source_sha in dist/candidate.json" >&2
+            exit 1
+          fi
+          printf 'tag=%s\nsha=%s\n' "$tag" "$sha" >> "$GITHUB_OUTPUT"
       - name: Forget signing credentials
         if: always()
         run: |
           rm -f "$RUNNER_TEMP/sparkle.key" "$RUNNER_TEMP/AuthKey.p8"
           security delete-keychain "$RUNNER_TEMP/release.keychain-db" 2>/dev/null || true
+
+  windows-beta:
+    needs: release
+    if: ${{ !cancelled() && needs.release.outputs.sha != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    permissions:
+      contents: write
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      TAG: ${{ needs.release.outputs.tag }}
+      SHA: ${{ needs.release.outputs.sha }}
+    concurrency:
+      group: windows-beta-attach
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        with:
+          persist-credentials: false
+      - name: Attach the unsigned Windows installer to the beta prerelease
+        run: |
+          set -euo pipefail
+
+          fail() {
+            echo "::error title=Windows installer::$TAG has no Windows installer. The Mac DMG and its attestation are unaffected. $2"
+            exit "$1"
+          }
+
+          attach() {
+            bash apps/windows/ci/attach-beta.sh --tag "$TAG" --artifact-sha "$SHA" --append-notes
+          }
+
+          status=0
+          attach || status=$?
+          case "$status" in
+            0) exit 0 ;;
+            3) ;;
+            *) fail "$status" "Initial attachment failed (exit $status)." ;;
+          esac
+
+          run_id=$(gh run list --workflow windows-installer.yml --commit "$SHA" --json databaseId,status \
+            --jq '[.[] | select(.status == "queued" or .status == "in_progress")][0].databaseId // empty') \
+            || fail 1 "Could not list existing Windows installer runs for $SHA."
+          if [ -n "$run_id" ]; then
+            run_url="$GITHUB_SERVER_URL/$REPO/actions/runs/$run_id"
+            echo "Waiting for the installer from $run_url"
+            gh run watch "$run_id" --exit-status --interval 30 &
+            watch_pid=$!
+            conclusion=
+            trap 'kill "$watch_pid" 2>/dev/null || true' EXIT
+            while kill -0 "$watch_pid" 2>/dev/null; do
+              conclusion=$(gh run view "$run_id" --json jobs \
+                --jq '.jobs[] | select(.name == "installer" and .status == "completed") | .conclusion') \
+                || fail 1 "Could not read the installer job in $run_url."
+              case "$conclusion" in
+                success)
+                  kill "$watch_pid" 2>/dev/null || true
+                  wait "$watch_pid" 2>/dev/null || true
+                  break ;;
+                '') sleep 30 ;;
+                *) fail 1 "Installer job ended with $conclusion in $run_url." ;;
+              esac
+            done
+            trap - EXIT
+            if [ "$conclusion" != success ]; then
+              wait "$watch_pid" || fail 1 "Windows installer run failed at $run_url."
+            fi
+          else
+            dispatched_at=$(date -u +%Y-%m-%dT%H:%M:%SZ) || fail 1 "Could not record dispatch time."
+            gh workflow run windows-installer.yml --repo "$REPO" --ref "$TAG" \
+              || fail 1 "Could not dispatch the Windows installer workflow for $TAG."
+            for attempt in {1..19}; do
+              run_id=$(gh run list --workflow windows-installer.yml --event workflow_dispatch --commit "$SHA" \
+                --json databaseId,createdAt | jq -r --arg since "$dispatched_at" \
+                '[.[] | select(.createdAt >= $since)][0].databaseId // empty') \
+                || fail 1 "Could not look up the dispatched Windows installer run for $SHA."
+              [ -z "$run_id" ] || break
+              if [ "$attempt" -lt 19 ]; then sleep 10; fi
+            done
+            [ -n "$run_id" ] || fail 1 "Dispatched Windows installer run did not appear for $SHA after 3 minutes."
+            run_url="$GITHUB_SERVER_URL/$REPO/actions/runs/$run_id"
+            gh run watch "$run_id" --exit-status --interval 30 \
+              || fail 1 "Windows installer run failed at $run_url."
+          fi
+
+          attach || fail "$?" "Attachment failed after the Windows installer build at $run_url."
+      - name: Report Windows checkout failure
+        if: failure() && steps.checkout.outcome == 'failure'
+        run: echo "::error title=Windows installer::$TAG has no Windows installer. Checkout failed. The Mac DMG and its attestation are unaffected."
