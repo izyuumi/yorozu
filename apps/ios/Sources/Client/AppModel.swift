@@ -218,6 +218,14 @@ final class AppModel {
             guard inviteAvailable else {
                 return String(localized: "Scan this code with Yorozu on an iPhone or iPad that is already paired.")
             }
+            if code.target == .browser {
+                guard hostInfo?.capabilities.contains(Invite.browserCapability) == true else {
+                    return String(localized: "Update the Yorozu plugin and enable browser pairing on your host first.")
+                }
+                guard let relay = pairing?.pairing.relayUrl, code.matchesRelay(relay) else {
+                    return String(localized: "This browser code does not use your host’s relay.")
+                }
+            }
             pendingDevice = code
             return nil
         }
@@ -866,8 +874,9 @@ final class AppModel {
             devicesError = list.error
         case .pairInvite(let answer):
             guard answer.link != nil || answer.error != nil else { return }
-            invite = answer
-            if case .asking(let code) = deviceAdding { deliver(answer, to: code) }
+            if answer.target == nil { invite = answer }
+            if case .asking(let code) = deviceAdding, answer.target == code.target,
+               code.target == nil || answer.requestId == code.box { deliver(answer, to: code) }
         case .peerInfo, .message, .upload, .uploadStatus, .download, .foreground, .historyRequest, .convPatch, .devicePatch, .liveActivity, .pushToken, .directHints, .unknown:
             break
         }
@@ -929,10 +938,13 @@ final class AppModel {
 
     var inviteAvailable: Bool { !isDemo && hostInfo?.capabilities.contains(Invite.capability) == true }
 
-    func requestInvite() {
+    func requestInvite(target: PairInvite.Target? = nil, requestId: String? = nil) {
         guard !isDemo else { return }
-        invite = nil
-        transmit(.pairInvite(PairInvite()))
+        if target == nil { invite = nil }
+        var request = PairInvite()
+        request.target = target
+        request.requestId = requestId
+        transmit(.pairInvite(request))
     }
 
     func setPush(_ on: Bool, for id: String) {

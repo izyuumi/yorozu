@@ -14,12 +14,14 @@ extension AppModel {
     func addDevice(_ code: DeviceCode) {
         pendingDevice = nil
         deviceAdding = .asking(code)
-        requestInvite()
+        requestInvite(target: code.target, requestId: code.target == .browser ? code.box : nil)
     }
 
     func deliver(_ answer: PairInvite, to code: DeviceCode) {
-        guard let webLink = answer.webLink, let fingerprint = answer.fingerprint, let url = code.mailbox(websocket: false),
-              let letter = try? code.seal(webLink) else {
+        guard answer.target == code.target, code.target == nil || answer.requestId == code.box,
+              let link = code.target == .browser ? answer.link : answer.webLink,
+              let fingerprint = answer.fingerprint, let url = code.mailbox(websocket: false),
+              let letter = try? code.seal(link) else {
             deviceAdding = .failed(answer.error ?? String(localized: "The host could not make a pairing code."))
             return
         }
@@ -31,7 +33,7 @@ extension AppModel {
             guard deviceAdding == .asking(code) else { return }
             switch status?.statusCode {
             case 204?: deviceAdding = .sent(code, fingerprint: fingerprint)
-            case 409?, 410?: deviceAdding = .failed(String(localized: "This code was already used or has expired. Scan the new code on the Mac."))
+            case 409?, 410?: deviceAdding = .failed(String(localized: "This code was already used or has expired. Scan the new code on the device."))
             default: deviceAdding = .failed(String(localized: "Couldn’t reach the relay. Check the connection and scan again."))
             }
         }
