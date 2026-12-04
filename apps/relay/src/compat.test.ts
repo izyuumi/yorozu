@@ -2,6 +2,7 @@
 
 import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { afterEach, expect, test, vi } from "vitest";
+import { cancelAlarms, closeSockets, waitForRoomSockets } from "./worker-sockets.test.js";
 
 declare global {
   interface ImportMeta {
@@ -61,11 +62,10 @@ const room = (name: string) => {
 interface Client {
   phones: number[];
   send(message: unknown): void;
-  close(): void;
   next(): Promise<any>;
   closed(): Promise<CloseEvent>;
 }
-const clients: Client[] = [];
+const sockets = new Map<WebSocket, string>();
 
 async function connect(name: string): Promise<Client> {
   const response = await SELF.fetch(`https://relay.test/?room=${encodeURIComponent(name)}`, {
@@ -76,7 +76,6 @@ async function connect(name: string): Promise<Client> {
   const queue: any[] = [];
   const waiters: ((value: any) => void)[] = [];
   const phones: number[] = [];
-  let closing = false;
   let closed: CloseEvent | undefined;
   const closers: ((event: CloseEvent) => void)[] = [];
   ws.addEventListener("message", (event: MessageEvent) => {
@@ -92,25 +91,22 @@ async function connect(name: string): Promise<Client> {
     for (const done of closers.splice(0)) done(event);
   });
   ws.accept();
-  const client = {
+  sockets.set(ws, name);
+  return {
     phones,
     send: (message: unknown) => ws.send(JSON.stringify(message)),
-    close: () => {
-      if (closing || closed) return;
-      closing = true;
-      ws.close();
-    },
     next: (): Promise<any> => queue.length ? Promise.resolve(queue.shift()) : new Promise((done) => waiters.push(done)),
     closed: (): Promise<CloseEvent> => closed ? Promise.resolve(closed) : new Promise((done) => closers.push(done)),
   };
-  clients.push(client);
-  return client;
 }
 
-afterEach(() => {
-  for (const client of clients.splice(0)) client.close();
-  vi.unstubAllGlobals();
-  vi.restoreAllMocks();
+afterEach(async () => {
+  try {
+    await closeSockets(sockets, (name) => waitForRoomSockets(room(name)), (name) => cancelAlarms(room(name)));
+  } finally {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  }
 });
 
 async function register(keys: Keys): Promise<Client> {
