@@ -471,6 +471,7 @@ public actor RacingConnection {
             }
             grant.cancelGrace()
             unversionedWire = peer.capabilities.contains(UnversionedWire.capability)
+            if peer.capabilities.contains(PQKex.capability) { pairing.pq = true }
             let won = winner != id
             if id == winner, id == relayID, hostWasOffline {
                 hostWasOffline = false

@@ -5,15 +5,25 @@ public enum UnversionedWire {
     public static let capability = "unversioned-wire"
 }
 
+public enum PQKex {
+    public static let capability = "pq-kex-1"
+    static let protocolName = "Noise_IKhfs_25519+MLKEM768_ChaChaPoly_SHA256"
+    static let responsePayload = Data(#"{"kex":"pq1"}"#.utf8)
+    static let initMinimum = 32 + MLKEM.encapsulationKeyBytes + 16 + 48 + 16
+    static let responseMinimum = 32 + MLKEM.ciphertextBytes + 16 + 16
+}
+
 public enum Wire {
     public enum Format: Equatable, Sendable {
-        case legacy, unversioned
+        case legacy, unversioned, pq
 
         init(unversionedWire: Bool) { self = unversionedWire ? .unversioned : .legacy }
 
         func afterHandshakeTimeout(onRelay: Bool, awaitingResponse: Bool) -> Self {
-            onRelay && awaitingResponse ? .legacy : self
+            self != .pq && onRelay && awaitingResponse ? .legacy : self
         }
+
+        var session: Self { self == .pq ? .unversioned : self }
     }
     public static let version: UInt8 = 3
     public static let protocolName = "Noise_IK_25519_ChaChaPoly_SHA256"
@@ -25,10 +35,18 @@ public enum Wire {
         case otherSession
         case replay
         case decrypt
+        case kem
+        case downgrade
+        case noAnswer
     }
 
     public static func prologue(roomId: String, deviceSigningKey: Data, format: Format = .legacy) -> Data {
-        Data("\(format == .legacy ? "yorozu-v3" : "yorozu")|\(roomId)|\(deviceSigningKey.base64URLEncodedString())".utf8)
+        let label = switch format {
+        case .legacy: "yorozu-v3"
+        case .unversioned: "yorozu"
+        case .pq: "yorozu-pq1"
+        }
+        return Data("\(label)|\(roomId)|\(deviceSigningKey.base64URLEncodedString())".utf8)
     }
 }
 
@@ -185,6 +203,115 @@ public struct NoiseIKHandshake {
     }
 }
 
+final class NoiseIKhfsHandshake {
+    typealias Role = NoiseIKHandshake.Role
+
+    let role: Role
+    private let s: Curve25519.KeyAgreement.PrivateKey
+    private var e: Curve25519.KeyAgreement.PrivateKey?
+    private(set) var remoteStatic: Data?
+    private var re: Data?
+    private(set) var re1: Data?
+    private(set) var dk: (any MLKEMDecapsulationKey)?
+    private var state: NoiseSymmetricState
+    private var step = 0
+    private let kem: any MLKEM768Backend
+    private let ephemeral: Data?
+    private let kemSeed: Data?
+    private let encapsRandomness: Data?
+
+    init(role: Role, staticKey: Data, remoteStatic: Data? = nil, prologue: Data, kem: any MLKEM768Backend = MLKEM.platform,
+        ephemeral: Data? = nil, kemSeed: Data? = nil, encapsRandomness: Data? = nil) throws {
+        self.role = role
+        s = try .init(rawRepresentation: staticKey)
+        self.remoteStatic = remoteStatic
+        self.kem = kem
+        self.ephemeral = ephemeral
+        self.kemSeed = kemSeed
+        self.encapsRandomness = encapsRandomness
+        state = NoiseSymmetricState(protocolName: PQKex.protocolName)
+        state.mixHash(prologue)
+        let responderStatic = role == .initiator ? remoteStatic : s.publicKey.rawRepresentation
+        guard let responderStatic, responderStatic.count == 32 else { throw Wire.Failure.malformed("responder static key") }
+        state.mixHash(responderStatic)
+    }
+
+    var handshakeHash: Data { state.h }
+
+    func writeMessage(_ payload: Data) throws -> Data {
+        guard step == (role == .initiator ? 0 : 1) else { throw Wire.Failure.malformed("handshake out of order") }
+        let e = try ephemeral.map { try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: $0) }
+            ?? Curve25519.KeyAgreement.PrivateKey()
+        self.e = e
+        let epub = e.publicKey.rawRepresentation
+        state.mixHash(epub)
+        var out = epub
+        if role == .initiator {
+            guard let rs = remoteStatic else { throw Wire.Failure.malformed("responder static key") }
+            state.mixKey(try Noise.dh(e, rs))
+            let pair = try kem.generate(seed: kemSeed)
+            dk = pair.decapsulationKey
+            out += try state.encryptAndHash(pair.encapsulationKey)
+            out += try state.encryptAndHash(s.publicKey.rawRepresentation)
+            state.mixKey(try Noise.dh(s, rs))
+        } else {
+            let ek = re1
+            re1 = nil
+            guard let re, let ek, let rs = remoteStatic else { throw Wire.Failure.malformed("handshake out of order") }
+            state.mixKey(try Noise.dh(e, re))
+            let encapsulation = try kem.encapsulate(ek, m: encapsRandomness)
+            out += try state.encryptAndHash(encapsulation.ciphertext)
+            state.mixKey(encapsulation.sharedSecret)
+            state.mixKey(try Noise.dh(e, rs))
+        }
+        out += try state.encryptAndHash(payload)
+        step += 1
+        return out
+    }
+
+    func readMessage(_ message: Data) throws -> Data {
+        guard step == (role == .responder ? 0 : 1) else { throw Wire.Failure.malformed("handshake out of order") }
+        let m = Data(message)
+        let minimum = role == .responder ? PQKex.initMinimum : PQKex.responseMinimum
+        guard m.count >= minimum, m.count <= 65_535 else { throw Wire.Failure.malformed("handshake message length") }
+        let re = Data(m.prefix(32))
+        self.re = re
+        state.mixHash(re)
+        var rest = Data(m.dropFirst(32))
+        if role == .responder {
+            state.mixKey(try Noise.dh(s, re))
+            re1 = try state.decryptAndHash(Data(rest.prefix(MLKEM.encapsulationKeyBytes + 16)))
+            rest = Data(rest.dropFirst(MLKEM.encapsulationKeyBytes + 16))
+            let rs = try state.decryptAndHash(Data(rest.prefix(48)))
+            rest = Data(rest.dropFirst(48))
+            remoteStatic = rs
+            state.mixKey(try Noise.dh(s, rs))
+        } else {
+            let dk = dk
+            self.dk = nil
+            defer { dk?.wipe() }
+            guard let e, let dk else { throw Wire.Failure.malformed("handshake out of order") }
+            state.mixKey(try Noise.dh(e, re))
+            let ct = try state.decryptAndHash(Data(rest.prefix(MLKEM.ciphertextBytes + 16)))
+            rest = Data(rest.dropFirst(MLKEM.ciphertextBytes + 16))
+            var ss = try dk.decapsulate(ct)
+            state.mixKey(ss)
+            ss.resetBytes(in: ss.indices)
+            state.mixKey(try Noise.dh(s, re))
+        }
+        let payload = try state.decryptAndHash(rest)
+        step += 1
+        return payload
+    }
+
+    func split(sid: Data) throws -> Session {
+        guard step == 2 else { throw Wire.Failure.malformed("handshake not finished") }
+        let (k1, k2) = Noise.hkdf(state.ck, Data())
+        let (send, recv) = role == .initiator ? (k1, k2) : (k2, k1)
+        return Session(sid: sid, handshakeHash: state.h, sendKey: send, recvKey: recv, format: Wire.Format.pq.session)
+    }
+}
+
 public enum Frame: Equatable, Sendable {
     case handshakeInit(deviceSigningKey: Data, message: Data, format: Wire.Format = .legacy)
     case handshakeResponse(sid: Data, message: Data, format: Wire.Format = .legacy)
@@ -197,7 +324,11 @@ public enum Frame: Equatable, Sendable {
     }
 
     private func head(_ type: UInt8) -> Data {
-        format == .legacy ? Data([Wire.version, type]) : Data([0x10 + type])
+        switch format {
+        case .legacy: Data([Wire.version, type])
+        case .unversioned: Data([0x10 + type])
+        case .pq: Data([type == 3 ? 0x13 : 0x14 + type])
+        }
     }
 
     public var sid: Data {
@@ -233,15 +364,20 @@ public enum Frame: Equatable, Sendable {
             format = .unversioned
             type = first - 0x10
             body = Data(b.dropFirst())
+        } else if (0x15...0x16).contains(first) {
+            format = .pq
+            type = first - 0x14
+            body = Data(b.dropFirst())
         } else {
             throw Wire.Failure.malformed("not a wire frame")
         }
+        let (initMinimum, responseMinimum) = format == .pq ? (PQKex.initMinimum, PQKex.responseMinimum) : (96, 48)
         switch type {
-        case 1 where body.count >= 32 + 96 && body.count <= 32 + 65_535:
+        case 1 where body.count >= 32 + initMinimum && body.count <= 32 + 65_535:
             self = .handshakeInit(deviceSigningKey: body.prefix(32), message: Data(body.dropFirst(32)), format: format)
-        case 2 where body.count >= sid + 48 && body.count <= sid + 65_535:
+        case 2 where body.count >= sid + responseMinimum && body.count <= sid + 65_535:
             self = .handshakeResponse(sid: body.prefix(sid), message: Data(body.dropFirst(sid)), format: format)
-        case 3 where body.count >= sid + 8 + 16:
+        case 3 where format != .pq && body.count >= sid + 8 + 16:
             let counter = body.dropFirst(sid).prefix(8).reversed().reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
             guard counter <= Wire.maxCounter else { throw Wire.Failure.malformed("counter out of range") }
             self = .transport(sid: body.prefix(sid), counter: counter, ciphertext: Data(body.dropFirst(sid + 8)), format: format)
@@ -260,8 +396,8 @@ public struct Session: Sendable {
     public let format: Wire.Format
     public let sid: Data
     public let handshakeHash: Data
-    private let sendKey: SymmetricKey
-    private let recvKey: SymmetricKey
+    let sendKey: SymmetricKey
+    let recvKey: SymmetricKey
     public private(set) var sendCounter: UInt64 = 0
     public private(set) var lastReceived: UInt64?
 
@@ -315,32 +451,64 @@ public struct HandshakePayload: Codable, Equatable, Sendable {
 }
 
 public struct ClientHandshake {
+    private enum Pending {
+        case classical(NoiseIKHandshake)
+        case pq(NoiseIKhfsHandshake)
+    }
+
     public let frame: Frame
-    private let noise: NoiseIKHandshake
+    private let noise: Pending
 
     public init(identity: PhoneIdentity, pairing: QrPayload, format: Wire.Format = .legacy, now: Date = Date(), ephemeral: Data? = nil) throws {
+        try self.init(identity: identity, pairing: pairing, format: format, now: now, ephemeral: ephemeral, kemSeed: nil, kem: MLKEM.platform)
+    }
+
+    init(identity: PhoneIdentity, pairing: QrPayload, format: Wire.Format, now: Date, ephemeral: Data?, kemSeed: Data?,
+        kem: any MLKEM768Backend) throws {
         guard let roomId = pairing.roomId, let hostKey = Data(base64URLEncoded: pairing.macPubkey), hostKey.count == 32 else {
             throw Wire.Failure.malformed("pairing lacks room or host key")
         }
-        var noise = try NoiseIKHandshake(role: .initiator, staticKey: identity.sessionPrivateKey, remoteStatic: hostKey,
-            prologue: Wire.prologue(roomId: roomId, deviceSigningKey: identity.signingPublicKey, format: format), ephemeral: ephemeral)
+        let prologue = Wire.prologue(roomId: roomId, deviceSigningKey: identity.signingPublicKey, format: format)
         let proof = pairing.secret.map {
             YorozuCrypto.helloProof(secret: $0, pub: identity.sessionPublicKey.base64URLEncodedString(),
                 spub: identity.signingPublicKey.base64URLEncodedString())
         }
         let payload = try HandshakePayload(ts: Int64(now.timeIntervalSince1970 * 1000), proof: proof).encoded()
-        frame = .handshakeInit(deviceSigningKey: identity.signingPublicKey, message: try noise.writeMessage(payload), format: format)
-        self.noise = noise
+        let message: Data
+        if format == .pq {
+            let noise = try NoiseIKhfsHandshake(role: .initiator, staticKey: identity.sessionPrivateKey, remoteStatic: hostKey,
+                prologue: prologue, kem: kem, ephemeral: ephemeral, kemSeed: kemSeed)
+            message = try noise.writeMessage(payload)
+            self.noise = .pq(noise)
+        } else {
+            var noise = try NoiseIKHandshake(role: .initiator, staticKey: identity.sessionPrivateKey, remoteStatic: hostKey,
+                prologue: prologue, ephemeral: ephemeral)
+            message = try noise.writeMessage(payload)
+            self.noise = .classical(noise)
+        }
+        frame = .handshakeInit(deviceSigningKey: identity.signingPublicKey, message: message, format: format)
     }
 
     public var sid: Data { frame.sid }
 
+    var decapsulationKey: (any MLKEMDecapsulationKey)? {
+        guard case .pq(let noise) = noise else { return nil }
+        return noise.dk
+    }
+
     public func finish(_ response: Frame) throws -> Session {
         guard case .handshakeResponse(let sid, let message, _) = response else { throw Wire.Failure.malformed("not a handshake response") }
-        guard response.format == frame.format else { throw Wire.Failure.malformed("wrong wire format") }
         guard sid == self.sid else { throw Wire.Failure.otherSession }
-        var noise = noise
-        _ = try noise.readMessage(message)
-        return try noise.split(sid: sid, format: frame.format)
+        guard response.format == frame.format else {
+            throw frame.format == .pq ? Wire.Failure.downgrade : Wire.Failure.malformed("wrong wire format")
+        }
+        switch noise {
+        case .classical(var noise):
+            _ = try noise.readMessage(message)
+            return try noise.split(sid: sid, format: frame.format)
+        case .pq(let noise):
+            guard try noise.readMessage(message) == PQKex.responsePayload else { throw Wire.Failure.downgrade }
+            return try noise.split(sid: sid)
+        }
     }
 }
