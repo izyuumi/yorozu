@@ -24,7 +24,7 @@ The model starts with an existing ready session. It abstracts first connect, rec
 
 Yielded states can wait before the listen task applies them. O1 and O2 require an app stop or resume to run during that window.
 
-Last confirmed in sync at `29565c6c`.
+Last confirmed in sync at `01f863fd`.
 
 ## Run
 
@@ -65,3 +65,7 @@ The draft jumped from ready to offline on a network failure. Losing a winning se
 ## Model alignment at `29565c6c`
 
 The pq1 pin changes do not alter what this model describes. `RacingConnection` now takes an optional `pinPQ` hook and forwards it into each `RelayConnection`. After authenticated `peer_info` lists `pq-kex-1`, `RelayConnection` may run `beginHandshake` again on the same socket before the session opens. That path stays in `.handshaking` (`set` yields only when the state changes) and still yields `.ready` only after the pq1 session opens. `RacingConnection` also stores `pairing.pq` on `.sessionOpen`, and `AppModel.race` persists the pin through the hook. None of those writes goes through `RacingConnection.set`, `stop`, or `reconnect`, and `AppModel`'s listen, stop, and resume path is unchanged. Both invariants and bounds are unchanged.
+
+## Model alignment at `01f863fd`
+
+Merging main into the push-preview branch added an optional `previewKeys` hook next to `pinPQ` on `RacingConnection` and `RelayConnection` inits. It is forwarded the same way and does not go through `set`, `stop`, or `reconnect`. `AppModel` still applies outage state as before; on iOS it also rotates the PQ preview key after a pq1 session opens, which is outside this model's coverage. The previous sync `29565c6c` is not an ancestor of main after #809's squash, so the record is re-anchored here. Both invariants and bounds are unchanged.
