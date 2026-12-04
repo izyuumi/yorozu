@@ -56,6 +56,14 @@ Production browser builds only accept explicit v4 browser invitations via
 With the feature disabled (the default), the Gateway will not issue or accept
 v4 browser pairing. Browser invitations are relay only.
 
+To pair by QR, scan the browser invitation shown by the Gateway command, or
+choose **Show my QR code** and, on an already paired iPhone or iPad that
+supports browser invites, go to **Settings › Add a Device › Scan a Device’s Code**. The reverse QR is a one-time encrypted
+mailbox request, not a pairing invitation. Both methods ask you to compare the
+host fingerprint before pairing. Pasting the invitation link still works.
+Scanning asks for camera access only when selected, uses no microphone, and
+can also read a local PNG, JPEG, or WebP image.
+
 A browser stores a non-extractable Ed25519 signing key, the pinned host key,
 and its connection metadata. Each reconnect makes fresh X25519 keys for the
 domain-separated Noise IK handshake. The host checks the signed init and only

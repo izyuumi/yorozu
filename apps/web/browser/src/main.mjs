@@ -1,9 +1,10 @@
 import './style.css';
 import { mountUI } from './presentation.jsx';
 import { connect } from './connection.mjs';
-import { fingerprint, parsePairing } from './pairing.mjs';
+import { fingerprint, parsePairing, officialRelay } from './pairing.mjs';
 import { makeIdentity } from './wire.mjs';
 import { deviceStore } from './storage.mjs';
+import { listenForDeviceCode } from './device-code.mjs';
 
 const $ = (id) => document.getElementById(id);
 function takeInvitation() {
@@ -15,7 +16,7 @@ function takeInvitation() {
   return link && link.length <= 4096 ? link : null;
 }
 let incoming = takeInvitation();
-const { renderMessages, fitMessage, captureScroll } = mountUI();
+const { renderMessages, fitMessage, captureScroll, renderPairMethods } = mountUI();
 const store = deviceStore();
 const history = new Map(), threads = new Map(), drafts = new Map(), scrollPositions = new Map();
 let connection, pairing, draftPairing, selected, hostName, historyRequest, lockRelease;
@@ -23,6 +24,51 @@ let generation = 0, pending = false, connected = false, sending = false;
 let lastScroll = 0, initialSelectionDone = false;
 let remember = true;
 const newThread = 'new';
+const qrRelay = import.meta.env.DEV && import.meta.env.VITE_YOROZU_TEST_RELAY || officialRelay;
+let method = null, receiver = null, receiverError = '', receiverController;
+function renderMethods() {
+  renderPairMethods({
+    mode: method, onMode: chooseMethod, onScan: value => acceptInvitation(value, false),
+    receiver, receiverError, restart: () => chooseMethod('show'),
+    scanHint: 'Scan the browser invitation QR code from your Mac. A native-client invite will not work here.',
+    showHint: 'In Yorozu on an already-paired iPhone or iPad, open Settings → Devices → Add Device and scan this code. Use a version that supports browser pairing.',
+  });
+}
+function closeReceiver() {
+  receiverController?.abort();
+  receiverController = undefined;
+  receiver = null;
+}
+function chooseMethod(next) {
+  closeReceiver();
+  method = next;
+  receiverError = '';
+  $('pair-fields').hidden = Boolean(method);
+  renderMethods();
+  if (method !== 'show') return;
+  const controller = receiverController = new AbortController();
+  listenForDeviceCode(qrRelay, {
+    signal: controller.signal,
+    onReady(code) {
+      if (receiverController !== controller) return;
+      receiver = code;
+      renderMethods();
+    },
+  }).then(invite => {
+    if (receiverController !== controller) return;
+    if (!acceptInvitation(invite, false)) {
+      receiver = null;
+      receiverError = 'This response is not a browser invitation. Use an updated Yorozu device and try a new code.';
+      renderMethods();
+    }
+  }).catch(error => {
+    if (receiverController !== controller) return;
+    receiver = null;
+    receiverError = error?.message?.includes('expired') ? 'This code expired.' :
+      'Couldn’t complete the QR request. Try a new code or paste an invitation.';
+    renderMethods();
+  });
+}
 
 function notify(message = '') {
   $('notice').textContent = message;
@@ -47,6 +93,8 @@ function showPairing() {
   $('confirm').hidden = true;
   $('pair-error').hidden = true;
   $('pair-form').hidden = false;
+  $('pair-methods').hidden = false;
+  chooseMethod(null);
   $('settings').close();
   if (incoming) {
     $('pair-link').value = incoming;
@@ -300,23 +348,30 @@ function continuePairing(event) {
     input.focus();
     return;
   }
+  acceptInvitation(input.value, import.meta.env.DEV, setError);
+}
+function acceptInvitation(value, allowLegacy, setError) {
   try {
-    draftPairing = parsePairing($('pair-link').value, import.meta.env.DEV ? import.meta.env.VITE_YOROZU_TEST_RELAY : undefined, import.meta.env.DEV);
-    $('pair-link').value = '';
-    $('pair-hint').textContent = '';
-    remember = $('remember').checked;
-    $('fingerprint').textContent = fingerprint(draftPairing.hostKey);
-    $('pair-form').hidden = true;
-    $('confirm').hidden = false;
-    input.blur();
-    $('confirm-heading').focus();
-    $('confirm').scrollIntoView({block:'nearest'});
-    notify();
+    draftPairing = parsePairing(value, qrRelay, allowLegacy);
   } catch (error) {
-    setError(error.code === 'expired'
+    setError?.(error.code === 'expired'
       ? 'This invitation expired. Ask for a new browser pairing link.'
       : 'This is not a valid browser invitation. Copy the entire original link and try again.');
+    return false;
   }
+  const input = $('pair-link');
+  input.value = '';
+  $('pair-hint').textContent = '';
+  remember = $('remember').checked;
+  $('fingerprint').textContent = fingerprint(draftPairing.hostKey);
+  chooseMethod(null);
+  $('pair-methods').hidden = $('pair-form').hidden = true;
+  $('confirm').hidden = false;
+  input.blur();
+  $('confirm-heading').focus();
+  $('confirm').scrollIntoView({block:'nearest'});
+  notify();
+  return true;
 }
 $('pair-form').addEventListener('submit', continuePairing);
 $('continue').addEventListener('click', continuePairing);
@@ -424,6 +479,7 @@ $('composer').addEventListener('submit', async (event) => {
 });
 
 $('boot-hint').hidden = true;
+window.addEventListener('pagehide', () => { if (method) chooseMethod(null); });
 window.addEventListener('hashchange', () => {
   const link = takeInvitation();
   if (!link || pairing || pending) return;

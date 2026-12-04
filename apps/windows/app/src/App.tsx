@@ -57,7 +57,7 @@ export function App() {
         </dialog>
       </> : <>
         <div className="entry-brand client-brand"><span aria-hidden="true" />Yorozu</div>
-        <Pairing pairing={snapshot.pairing} act={act} />
+        <Pairing pairing={snapshot.pairing} deviceCode={snapshot.deviceCode} act={act} />
         {snapshot.pairing.state === "pairing" && <Status snapshot={snapshot} act={act} />}
       </>}
     </main>

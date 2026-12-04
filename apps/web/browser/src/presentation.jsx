@@ -1,5 +1,6 @@
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
+import { PairingMethods } from '../../../windows/app/src/components/shared/PairingQr';
 import { ChatHeader, ClientIcon, ComposerFields, FingerprintConfirmation, ForgetAction, PairLinkForm, TextMessage, fitComposer }
   from '../../../windows/app/src/components/shared/ClientUI';
 
@@ -31,11 +32,12 @@ export function mountUI() {
       label="Message" sendLabel="Send" />);
     mount('forget-action', <ForgetAction id="forget" label="Forget this browser" />);
   });
+  const methods = createRoot(node('pair-methods'));
   const transcript = node('timeline');
   const messages = node('messages');
   const root = createRoot(messages);
   let shown, thread;
-  return { captureScroll() {
+  return { renderPairMethods(props) { methods.render(<PairingMethods {...props} />); }, captureScroll() {
     const position = transcript.scrollTop;
     const top = transcript.getBoundingClientRect().top;
     const anchor = Array.from(messages.children).find(el => el.getBoundingClientRect().bottom > top);
