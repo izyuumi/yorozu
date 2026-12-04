@@ -1,10 +1,42 @@
 import { runInDurableObject } from "cloudflare:test";
-import { expect, vi } from "vitest";
+import { beforeEach, expect, vi, type WorkerGlobalState } from "vitest";
+// @ts-expect-error Vitest exposes this at runtime but omits it from the public types.
+import { __INTERNAL } from "vitest/runtime";
 
 type Tails = {
   tail?: Promise<unknown>;
   activityTail?: Promise<unknown>;
 };
+
+const getWorkerState: () => WorkerGlobalState = __INTERNAL.getWorkerState;
+const pendingRpc = new Set<Promise<unknown>>();
+
+beforeEach(() => {
+  const worker = getWorkerState();
+  const rpc = worker.rpc;
+  worker.rpc = new Proxy(rpc, {
+    get(target, method, receiver) {
+      const call = Reflect.get(target, method, receiver);
+      if (method !== "onUserConsoleLog" && method !== "resolve") return call;
+
+      return Object.assign((...args: unknown[]) => {
+        const reply = (call(...args) as Promise<unknown>).finally(() => pendingRpc.delete(reply));
+        pendingRpc.add(reply);
+        return reply;
+      }, { asEvent: call.asEvent });
+    },
+  });
+  return () => { worker.rpc = rpc; };
+});
+
+async function flushWorkerRpc() {
+  for (let i = 0; i < 16; i++) {
+    await vi.dynamicImportSettled();
+    const replies = [...pendingRpc];
+    if (!replies.length) return;
+    await Promise.all([getWorkerState().rpc.getCountOfFailedTests(), ...replies]);
+  }
+}
 
 export async function closeSockets(
   sockets: Map<WebSocket, string>,
@@ -19,9 +51,12 @@ export async function closeSockets(
     }
   }
   sockets.clear();
-  await Promise.all(names.map((name) => waitForClose(name)));
-  if (finish) await Promise.all(names.map((name) => finish(name)));
-  if (typeof scheduler !== "undefined") await scheduler.wait(10);
+  try {
+    await Promise.all(names.map((name) => waitForClose(name)));
+    if (finish) await Promise.all(names.map((name) => finish(name)));
+  } finally {
+    await flushWorkerRpc();
+  }
 }
 
 export const waitForRoomSockets = (stub: DurableObjectStub, open = 0) =>
