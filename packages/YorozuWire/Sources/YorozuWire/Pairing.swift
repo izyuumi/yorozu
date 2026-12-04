@@ -38,13 +38,14 @@ public struct QrPayload: Codable, Equatable, Sendable {
     public var roomId: String?
     public var secret: String?
     public var hints: DirectHints?
+    public var pq: Bool?
 
     public static let maxLAN = 4
     public static let maxTailscale = 2
 
     public init(
         v: Int = 1, relayUrl: String, macPubkey: String, token: String, roomId: String? = nil,
-        secret: String? = nil, hints: DirectHints? = nil
+        secret: String? = nil, hints: DirectHints? = nil, pq: Bool? = nil
     ) {
         self.v = v
         self.relayUrl = relayUrl
@@ -53,6 +54,7 @@ public struct QrPayload: Codable, Equatable, Sendable {
         self.roomId = roomId
         self.secret = secret
         self.hints = hints
+        self.pq = pq
     }
 
     public func encoded() throws -> String {
@@ -68,6 +70,7 @@ public struct QrPayload: Codable, Equatable, Sendable {
         ] + (roomId.map { [URLQueryItem(name: "room", value: $0)] } ?? [])
             + (secret.map { [URLQueryItem(name: "secret", value: $0)] } ?? [])
             + (hints.map(Self.hintItems) ?? [])
+            + (pq == true ? [URLQueryItem(name: "pq", value: "1")] : [])
         guard let string = components.string else {
             throw YorozuCrypto.CryptoError.malformed(String(localized: "not a Yorozu v1 pairing string"))
         }
@@ -133,7 +136,8 @@ public struct QrPayload: Codable, Equatable, Sendable {
             token: try base64Url(query["token"]),
             roomId: query["room"].flatMap { $0.isEmpty ? nil : $0 },
             secret: try query["secret"].flatMap { $0.isEmpty ? nil : $0 }.map(base64Url),
-            hints: hints(query)
+            hints: hints(query),
+            pq: query["pq"] == "1" ? true : nil
         )
     }
 

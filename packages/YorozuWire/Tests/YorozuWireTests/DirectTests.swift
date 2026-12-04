@@ -102,8 +102,10 @@ actor Races {
     private(set) var added: [FakeLeg] = []
     private(set) var secrets: [String?] = []
     private(set) var wireFlags: [Bool] = []
-    func add(_ round: (relay: FakeLeg, direct: [FakeLeg]), secret: String? = nil, unversionedWire: Bool = false) {
+    private(set) var pins: [Bool] = []
+    func add(_ round: (relay: FakeLeg, direct: [FakeLeg]), secret: String? = nil, unversionedWire: Bool = false, pq: Bool = false) {
         wireFlags.append(unversionedWire)
+        pins.append(pq)
         rounds.append(round)
         secrets.append(secret)
     }
@@ -247,7 +249,7 @@ struct RaceTests {
         let browser = browser
         let legs: RacingConnection.Legs = { pairing, _, urls, unversionedWire in
             let round = (relay: FakeLeg("relay"), direct: urls.map { FakeLeg($0.absoluteString) })
-            Task { await races.add(round, secret: pairing.secret, unversionedWire: unversionedWire) }
+            Task { await races.add(round, secret: pairing.secret, unversionedWire: unversionedWire, pq: pairing.pq == true) }
             return (relay: round.relay as any ConnectionLeg, direct: round.direct.map { $0 as any ConnectionLeg })
         }
         let added: RacingConnection.DirectLeg = { _, url, _ in
@@ -312,6 +314,26 @@ struct RaceTests {
         changes.continuation.yield(())
         _ = await round(2)
         #expect(await races.wireFlags == [unversionedWire, !unversionedWire])
+        await racer.stop()
+    }
+
+    @Test func aHostThatOffersPQPinsEveryLaterRaceForGood() async {
+        let racer = await racer()
+        let (relay, direct) = await round(1)
+        await started([relay] + direct)
+        await relay.becomeReady()
+        await relay.open(capabilities: [PQKex.capability])
+        await eventually("relay opened") { await seen.opened == ["relay"] }
+        changes.continuation.yield(())
+        let (second, more) = await round(2)
+        #expect(await races.pins == [false, true])
+        await started([second] + more)
+        await second.becomeReady()
+        await second.open(capabilities: [])
+        await eventually("second race opened") { await seen.opened == ["relay", "relay"] }
+        changes.continuation.yield(())
+        _ = await round(3)
+        #expect(await races.pins == [false, true, true])
         await racer.stop()
     }
 

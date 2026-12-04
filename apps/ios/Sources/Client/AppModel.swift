@@ -544,7 +544,13 @@ final class AppModel {
 
     static func race(pairing: Pairing, local: PeerInfo) throws -> any ClientTransport {
         try RacingConnection(pairing: pairing.pairing, identity: pairing.identity, relayKnows: pairing.relayKnows, local: local,
-            unversionedWire: pairing.unversionedWire == true)
+            unversionedWire: pairing.unversionedWire == true, pinPQ: { [identity = pairing.identity] in
+                guard var stored = try? Pairing.load(), stored.identity == identity, stored.pairing.pq != true else { return }
+                stored.pairing.pq = true
+                do { try stored.save() } catch {
+                    AppModel.connectionLog.error("pq1 pin save failed: \(String(describing: error), privacy: .public)")
+                }
+            })
     }
 
     private func listen(to connection: any ClientTransport) {
@@ -770,6 +776,7 @@ final class AppModel {
             Self.connectionLog.info("session open, host \(host.app, privacy: .public) OpenClaw \(host.hostVersion ?? "?", privacy: .public)")
             let unversionedWire = host.capabilities.contains(UnversionedWire.capability)
             if pairing?.unversionedWire != unversionedWire { updatePairing { $0.unversionedWire = unversionedWire } }
+            if host.capabilities.contains(PQKex.capability), pairing?.pairing.pq != true { updatePairing { $0.pairing.pq = true } }
             hostInfo = host
             signIn.sessionLost()
             refreshSignIn()
