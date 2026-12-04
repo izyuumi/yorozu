@@ -24,6 +24,11 @@
           "relayUrl": { "type": "string", "default": "wss://relay.yumi.to" },
           "mediaMaxMb": { "type": "number" },
           "textChunkLimit": { "type": "integer" },
+          "strictPq": {
+            "type": "boolean",
+            "default": false,
+            "description": "Refuse every classical (non post-quantum) handshake. Turn on only once every device shows pq1 in `openclaw yorozu devices`."
+          },
           "direct": {
             "type": "object",
             "additionalProperties": false,

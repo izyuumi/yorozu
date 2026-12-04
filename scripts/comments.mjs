@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 
 const ignore = [
   { glob: 'apps/web/src/hero/kit/**', reason: 'Vendored Stageshow hero kit with its own license' },
+  { glob: 'plugins/openclaw-yorozu/src/vendor/**', reason: 'Vendored @noble/post-quantum, @noble/hashes and @noble/curves with their own license' },
   { glob: '**/pnpm-lock.yaml', reason: 'Generated pnpm dependency lockfile' },
   { glob: 'apps/relay/compat/**', reason: 'Hash-checked copy of an earlier relay release kept for compatibility tests' },
   { glob: 'apps/web/.astro/**', reason: 'Astro-generated type declarations' },

@@ -30,12 +30,13 @@ export const UNVERSIONED_WIRE = "unversioned-wire";
 export const PRESENTATION = "presentation";
 export const FAILURE_REASONS = "failure-reasons";
 export const SESSION_REPORT = "session-report";
+export const PQ_KEX = "pq-kex-1";
 
 export const PEER_INFO: PeerInfo = {
   protocolMin: PROTOCOL_VERSION,
   protocolMax: PROTOCOL_VERSION,
   app: "0.1.0",
-  capabilities: [ATTACHMENTS, DEVICES, INVITE, REPLIES, REACTIONS, RESUME, UNVERSIONED_WIRE, PRESENTATION, FAILURE_REASONS, SESSION_REPORT],
+  capabilities: [ATTACHMENTS, DEVICES, INVITE, REPLIES, REACTIONS, RESUME, UNVERSIONED_WIRE, PRESENTATION, FAILURE_REASONS, SESSION_REPORT, PQ_KEX],
 };
 
 export const CHUNK_BYTES = 160 * 1024;
@@ -78,7 +79,7 @@ export type HistoryItem =
   | { kind: "reset"; id: string; seq: number; ts: number };
 export type ReadCursor = { convId: string; messageId: string; ts: number; unread: boolean };
 export type Foreground = { convId?: string | null; active?: boolean };
-export type DeviceInfo = { id: string; name?: string; pairedAt: number; push: boolean; current: boolean };
+export type DeviceInfo = { id: string; name?: string; pairedAt: number; push: boolean; current: boolean; kex?: "pq1" | "classical" };
 export type DeviceList = { devices?: DeviceInfo[]; error?: string };
 export type DevicePatch = { id: string; push?: boolean; removed?: boolean };
 export type PairInvite = { target?: "browser"; requestId?: string; link?: string; webLink?: string; fingerprint?: string; expiresAt?: number; error?: string };

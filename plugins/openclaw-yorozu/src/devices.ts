@@ -5,6 +5,7 @@ export type Device = ({ staticPub: string; browser?: never } | { browser: true; 
   name?: string;
   pairedAt: number;
   push?: boolean;
+  kex?: "pq1";
 };
 
 export const MAX_DEVICES = 16;

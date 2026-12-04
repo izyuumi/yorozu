@@ -11,7 +11,7 @@ import { prefix } from "./src/sessions.js";
 
 export { yorozuRuntime };
 
-export type DeviceRow = { id: string; name?: string; pairedAt: number };
+export type DeviceRow = { id: string; name?: string; pairedAt: number; kex?: "pq1" | "classical" };
 
 const ownSession = (ctx: { agentId?: string; sessionKey?: string }): boolean => {
   const agent = ctx.agentId ?? ctx.sessionKey?.match(/^agent:([^:]+):/)?.[1];
@@ -58,7 +58,9 @@ export default defineChannelPluginEntry({
     api.registerGatewayMethod(
       "yorozu.devices.list",
       method(async () => ({
-        devices: (await listDevices()).map((d): DeviceRow => ({ id: d.signingPub, name: d.name, pairedAt: d.pairedAt })),
+        devices: (await listDevices()).map((d): DeviceRow => ({
+          id: d.signingPub, name: d.name, pairedAt: d.pairedAt, kex: d.kex === "pq1" ? "pq1" : "classical",
+        })),
       })),
       admin,
     );

@@ -61,6 +61,7 @@ type YorozuConfig = {
   mediaMaxMb?: number;
   textChunkLimit?: number;
   direct?: { enabled?: boolean; port?: number; bonjour?: boolean };
+  strictPq?: boolean;
 };
 
 export type YorozuAccount = {
@@ -71,6 +72,7 @@ export type YorozuAccount = {
   relayUrl: string;
   directPort: number | null;
   directBonjour: boolean;
+  strictPq: boolean;
 };
 
 const port = (value: unknown): number =>
@@ -87,6 +89,7 @@ function resolveAccount(cfg: OpenClawConfig): YorozuAccount {
     relayUrl: section.relayUrl?.trim() || DEFAULT_RELAY_URL,
     directBonjour: section.direct?.bonjour !== false,
     directPort: section.direct?.enabled === false ? null : port(section.direct?.port),
+    strictPq: section.strictPq === true,
   };
 }
 
@@ -157,6 +160,7 @@ async function startAccount(ctx: ChannelGatewayContext<YorozuAccount>): Promise<
       signInSessionKey,
       ...(account.directPort !== null && { directPort: account.directPort }),
       directBonjour: account.directBonjour,
+      strictPq: account.strictPq,
       claim,
       report,
       reported,

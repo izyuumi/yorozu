@@ -30,13 +30,14 @@ export async function mintCode(mint: Mint | null, hints: DirectHints | undefined
 const q = (value: string) => encodeURIComponent(value).replace(/%3A/gi, ":").replace(/%2F/gi, "/");
 
 export function pairingQuery(opts: {
-  relayUrl: string; hostStatic: Uint8Array; token: string; room: string; secret: string; hints?: DirectHints; browser?: boolean;
+  relayUrl: string; hostStatic: Uint8Array; token: string; room: string; secret: string; hints?: DirectHints; browser?: boolean; pq?: boolean;
 }): string {
   const { hints } = opts;
   const lan = hints?.lan.slice(0, QR_LAN).map((i) => `${q(i.address)}/${i.prefix}`) ?? [];
   const ts = hints?.tailscale.slice(0, QR_TAILSCALE).map((i) => q(i.address)) ?? [];
   return `v=${opts.browser ? 4 : 3}&relay=${q(opts.relayUrl)}&key=${b64u(opts.hostStatic)}&token=${q(opts.token)}&room=${opts.room}&secret=${opts.secret}` +
-    (hints ? `&port=${hints.port}` : "") + (lan.length ? `&lan=${lan.join(",")}` : "") + (ts.length ? `&ts=${ts.join(",")}` : "");
+    (hints ? `&port=${hints.port}` : "") + (lan.length ? `&lan=${lan.join(",")}` : "") + (ts.length ? `&ts=${ts.join(",")}` : "") +
+    (opts.pq ? "&pq=1" : "");
 }
 
 export class PendingPairings {
