@@ -199,6 +199,9 @@ jobs:
             apps/windows/target
           key: windows-core-${{ runner.os }}-${{ hashFiles('apps/windows/Cargo.lock', 'apps/windows/rust-toolchain.toml') }}
           restore-keys: windows-core-${{ runner.os }}-
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 26
       - name: Create test keychain
         run: |
           umask 077

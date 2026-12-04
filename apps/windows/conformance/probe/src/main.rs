@@ -1,3 +1,4 @@
+mod pq;
 use serde_json::{json, Value};
 use std::{
     io::{self, BufRead},
@@ -12,6 +13,12 @@ use yorozu_core::{
 #[tokio::main]
 async fn main() {
     let args: Vec<_> = std::env::args().collect();
+    if let [_, mode, host, room] = args.as_slice() {
+        if mode == "--pq-wire" {
+            pq::run(host, room);
+            return;
+        }
+    }
     let dir = args
         .windows(2)
         .find(|w| w.first().is_some_and(|s| s == "--dir"))

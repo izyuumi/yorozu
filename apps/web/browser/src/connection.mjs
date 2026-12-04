@@ -1,4 +1,6 @@
-import { b64, beginHandshake, signText, unb64 } from './wire.mjs';
+import { b64, beginHandshake, PQ_KEX, signText, unb64 } from './wire.mjs';
+
+export const OLD_PLUGIN = 'Your Mac’s Yorozu plugin is older than this app. Update it to reconnect.';
 
 export function connect(device, hooks, { Socket = WebSocket, handshakeTimeout = 15_000 } = {}) {
   let closed = false, reconnect, attempt = 0, joined = !device.token, confirmed = !device.secret;
@@ -10,7 +12,7 @@ export function connect(device, hooks, { Socket = WebSocket, handshakeTimeout = 
     const target = new URL(device.relay);
     target.searchParams.set('room', device.room);
     const socket = new Socket(target.href);
-    let alive = true, handshake, session, ready = false, auth = false, host = false;
+    let alive = true, handshake, session, ready = false, auth = false, host = false, upgrade = false, pqFailed = false;
     let authTimer, handshakeTimer, pongTimer;
     let lastFlow = 0, flowFrames = 0;
     let serial = Promise.resolve();
@@ -39,7 +41,11 @@ export function connect(device, hooks, { Socket = WebSocket, handshakeTimeout = 
       hooks.status('Connecting to Mac');
       handshake = await beginHandshake(device);
       if (!await sendFrame(handshake.init)) return;
-      handshakeTimer = setTimeout(() => { if (active()) socket.close(4000, 'handshake timeout'); }, handshakeTimeout);
+      handshakeTimer = setTimeout(() => {
+        if (!active()) return;
+        pqFailed = handshake?.pq === true;
+        socket.close(4000, 'handshake timeout');
+      }, handshakeTimeout);
     }
     authTimer = setTimeout(() => socket.close(4000, 'connection timeout'), 20_000);
     const heartbeat = setInterval(() => {
@@ -96,7 +102,8 @@ export function connect(device, hooks, { Socket = WebSocket, handshakeTimeout = 
           let frame;
           try { frame = unb64(msg.payload); } catch { return; }
           if (!session) {
-            session = await handshake.finish(frame);
+            try { session = await handshake.finish(frame); }
+            catch (error) { pqFailed = handshake.pq; throw error; }
             if (session) await sendFrame(session.seal({ kind: 'peer_info',
               data: { protocolMin: 3, protocolMax: 3, app: 'Web', name: 'Yorozu Web', capabilities: device.browser ? ['browser-ephemeral-v1'] : [] } }));
             return;
@@ -111,13 +118,24 @@ export function connect(device, hooks, { Socket = WebSocket, handshakeTimeout = 
               hooks.status('Update the Yorozu plugin on your Mac');
               return;
             }
+            const pin = device.browser && !handshake.pq && Array.isArray(box.data.capabilities) && box.data.capabilities.includes(PQ_KEX);
+            if (pin) device.pq = true;
+            const saved = { relay: device.relay, room: device.room, browser: device.browser, hostKey: device.hostKey, identity: device.identity,
+              ...(device.pq && { pq: true }) };
             if (!confirmed) {
-              const saved = { relay: device.relay, room: device.room, browser: device.browser, hostKey: device.hostKey, identity: device.identity };
               await hooks.paired(saved);
               if (!active()) return;
               confirmed = true;
               delete device.secret;
               delete device.token;
+            } else if (pin) {
+              await hooks.pinned?.(saved);
+              if (!active()) return;
+            }
+            if (pin) {
+              upgrade = true;
+              socket.close(4000, 'pq upgrade');
+              return;
             }
             clearTimeout(handshakeTimer);
             ready = true;
@@ -134,13 +152,17 @@ export function connect(device, hooks, { Socket = WebSocket, handshakeTimeout = 
       if (!alive) return;
       cleanup();
       if (closed) return;
+      if (upgrade) {
+        dial();
+        return;
+      }
       const removed = code === 4001 && ['unknown device', 'revoked'].includes(reason);
       const expired = code === 4001 && ['unknown token', 'expired token'].includes(reason);
       if (removed || expired) {
         closed = true;
         hooks.removed(confirmed ? 'This browser was removed from your Mac' : 'Get a fresh pairing link from your Mac or iPhone');
       } else {
-        hooks.status(code === 4011 ? 'Mac is offline' : 'Reconnecting');
+        hooks.status(code === 4011 ? 'Mac is offline' : pqFailed ? OLD_PLUGIN : 'Reconnecting');
         const delay = Math.min(30_000, 1000 * 2 ** Math.min(attempt++, 5));
         reconnect = setTimeout(dial, delay);
       }

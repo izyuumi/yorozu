@@ -4,7 +4,13 @@ use yorozu_core::{
 };
 #[test]
 fn codec_boundaries() {
-    for (kind, min, max) in [(0x11, 129, 65568), (0x12, 57, 65544), (0x13, 33, 1_000_000)] {
+    for (kind, min, max) in [
+        (0x11, 129, 65568),
+        (0x12, 57, 65544),
+        (0x13, 33, 1_000_000),
+        (0x15, 1329, 65568),
+        (0x16, 1161, 65544),
+    ] {
         let mut bytes = vec![0; min];
         bytes[0] = kind;
         assert!(Frame::from_bytes(&bytes).is_some());
