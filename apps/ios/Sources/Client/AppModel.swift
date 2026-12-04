@@ -37,7 +37,7 @@ final class AppModel {
     private(set) var crons: [CronJob]?
     private(set) var cronsError: String?
     var automationDrafts: [String: CronJob] = [:]
-    @ObservationIgnored var textDrafts: [String: String] = [:]
+    @ObservationIgnored let drafts: ComposerDraftStore
     @ObservationIgnored var chatReadingAnchors: [String: String] = [:]
     @ObservationIgnored private var onScreen: Set<String> = []
     private(set) var devices: [DeviceInfo]?
@@ -125,7 +125,7 @@ final class AppModel {
     typealias NotificationAuthorizer = @MainActor () async -> Void
 
     init(demo: Bool = ProcessInfo.processInfo.arguments.contains("--demo"), storage: any PairingStorage = KeychainPairingStorage(),
-        migration: PairingMigration.State = .shared, cache: ConversationCache = ConversationCache(),
+        migration: PairingMigration.State = .shared, cache: ConversationCache = ConversationCache(), drafts: ComposerDraftStore? = nil,
         transport: @escaping Transport = AppModel.race,
         shares: @escaping () -> [(share: ShareInbox.Share, folder: URL)] = { ShareInbox.pending() },
         notifications: @escaping NotificationAuthorizer = {
@@ -136,6 +136,7 @@ final class AppModel {
         self.dateNow = dateNow
         self.migration = migration
         self.cache = cache
+        self.drafts = drafts ?? ComposerDraftStore(file: clientDirectory("Drafts").appending(path: "composer.json"))
         makeTransport = transport
         pendingShares = shares
         authorizeNotifications = notifications
@@ -271,7 +272,7 @@ final class AppModel {
         disconnect()
         clearTurns()
         if let room = pairing?.pairing.roomId { forgetDirectPath(room: room) }
-        textDrafts = [:]
+        drafts.removeAll()
         chatReadingAnchors = [:]
         cache.wipe()
         AttachmentFiles.wipe()
@@ -316,7 +317,7 @@ final class AppModel {
         #if os(iOS)
         PreviewKeychain.clear()
         #endif
-        textDrafts = [:]
+        drafts.removeAll()
         chatReadingAnchors = [:]
         cache.wipe()
         AttachmentFiles.wipe()
@@ -438,6 +439,8 @@ final class AppModel {
     private func enterDemo(saved: LiveSnapshot?) {
         guard !isDemo else { return }
         disconnect()
+        drafts.flush()
+        drafts.persists = false
         resetTransientState()
         runtime = .demo(saved: saved)
         pairing = nil
@@ -453,6 +456,8 @@ final class AppModel {
         disconnect()
         resetTransientState()
         runtime = .live
+        drafts.persists = true
+        drafts.reload()
         pairing = saved?.pairing
         conversations = saved?.conversations ?? [:]
         crons = saved?.crons
@@ -503,7 +508,7 @@ final class AppModel {
         composeRequest = nil
         visible = nil
         onScreen = []
-        textDrafts = [:]
+        drafts.reload()
         chatReadingAnchors = [:]
         foreground = nil
         activeSent = false
@@ -829,6 +834,8 @@ final class AppModel {
             pairingError = pairingSaveError
         }
     }
+
+    func flushDrafts() { drafts.flush() }
 
     func send(_ text: String, attachments: [ChatAttachment] = [], in convId: String, messageId: String = WireEvent.newId(),
         replyingTo target: ChatItem? = nil) {
@@ -1420,9 +1427,9 @@ final class AppModel {
     private(set) var deleted: String?
 
     private func forget(_ convId: String) {
+        drafts.remove(convId)
         guard let gone = conversations.removeValue(forKey: convId) else { return }
         deleted = convId
-        textDrafts[convId] = nil
         chatReadingAnchors[convId] = nil
         if !isDemo { cache.remove(convId) }
         let waiting = Set(ShareInbox.pending().map { $0.folder.lastPathComponent.lowercased() })

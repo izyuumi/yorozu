@@ -121,12 +121,12 @@ enum PreviewScene: String {
             switch self {
             case .hook:
                 let convId = WireEvent.newId()
-                model.textDrafts[convId] = Self.ask
+                model.drafts.set(Self.ask, for: convId)
                 model.requestedConversation = convId
                 await at(1.2)
                 tap(Self.tapSend)
             case .approve:
-                model.textDrafts[Self.tidyID] = Self.goAhead
+                model.drafts.set(Self.goAhead, for: Self.tidyID)
                 model.requestedConversation = Self.tidyID
                 await at(1.0)
                 tap(Self.tapSend)
