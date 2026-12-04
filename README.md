@@ -41,7 +41,7 @@ Compile checks, releases and CI: [docs/release.md](docs/release.md).
 - [Plugin reference](plugins/openclaw-yorozu/README.md)
 - [Help MCP server](docs/help-mcp.md): lets an AI agent answer Yorozu setup and usage questions
 - [OpenClaw channel SDK facts](docs/openclaw-channel.md)
-- [Wire contract](docs/ios-relay-contract.md)
+- [Wire contract](docs/ios-relay-contract.md), including `push_preview_key` (a per-session preview key sent over a pq1 session; [Push](docs/ios-relay-contract.md#push))
 - [Owner decisions](OWNER_DECISIONS.md)
 - [Working rules](AGENTS.md)
 
