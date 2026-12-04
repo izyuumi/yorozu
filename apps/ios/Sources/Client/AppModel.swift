@@ -544,7 +544,13 @@ final class AppModel {
 
     static func race(pairing: Pairing, local: PeerInfo) throws -> any ClientTransport {
         try RacingConnection(pairing: pairing.pairing, identity: pairing.identity, relayKnows: pairing.relayKnows, local: local,
-            unversionedWire: pairing.unversionedWire == true)
+            unversionedWire: pairing.unversionedWire == true, pinPQ: { [identity = pairing.identity] in
+                guard var stored = try? Pairing.load(), stored.identity == identity, stored.pairing.pq != true else { return }
+                stored.pairing.pq = true
+                do { try stored.save() } catch {
+                    AppModel.connectionLog.error("pq1 pin save failed: \(String(describing: error), privacy: .public)")
+                }
+            })
     }
 
     private func listen(to connection: any ClientTransport) {

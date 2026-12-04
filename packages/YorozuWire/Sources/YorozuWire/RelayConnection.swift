@@ -90,6 +90,7 @@ public actor RelayConnection {
     private var wireFormat: Wire.Format
     private var probeNonce: String?
     private var ready: (@Sendable () -> Void)?
+    private let pinPQ: (@Sendable () -> Void)?
     private var hostCapabilities: [String] = []
 
     private var continuation: AsyncStream<Update>.Continuation?
@@ -123,13 +124,14 @@ public actor RelayConnection {
     static let handshakeTimeout: Duration = .seconds(15)
 
     public init(pairing: QrPayload, identity: PhoneIdentity, relayKnows: Bool, local: PeerInfo, unversionedWire: Bool = false,
-        urlSession: URLSession = .shared) throws {
+        urlSession: URLSession = .shared, pinPQ: (@Sendable () -> Void)? = nil) throws {
         self.init(path: .relay, dial: try RelayConnection.relayURL(pairing), pairing: pairing, identity: identity, relayKnows: relayKnows,
-            local: local, unversionedWire: unversionedWire, urlSession: urlSession)
+            local: local, unversionedWire: unversionedWire, urlSession: urlSession, pinPQ: pinPQ)
     }
 
     init(path: Path, dial: URL, pairing: QrPayload, identity: PhoneIdentity, relayKnows: Bool, local: PeerInfo, unversionedWire: Bool = false,
-        urlSession: URLSession, handshakeTimeout: Duration = RelayConnection.handshakeTimeout) {
+        urlSession: URLSession, handshakeTimeout: Duration = RelayConnection.handshakeTimeout, pinPQ: (@Sendable () -> Void)? = nil) {
+        self.pinPQ = pinPQ
         self.path = path
         self.pairing = pairing
         self.identity = identity
@@ -539,7 +541,10 @@ public actor RelayConnection {
     private func receive(_ event: WireEvent) {
         let classical = wireFormat != .pq
         if case .peerInfo(let peer) = event {
-            if peer.capabilities.contains(PQKex.capability) { pairing.pq = true }
+            if peer.capabilities.contains(PQKex.capability), pairing.pq != true {
+                pairing.pq = true
+                pinPQ?()
+            }
             wireFormat = pairing.pq == true ? .pq : Wire.Format(unversionedWire: peer.capabilities.contains(UnversionedWire.capability))
         }
         guard case .open = handshake else {

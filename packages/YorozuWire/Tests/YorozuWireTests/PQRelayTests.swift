@@ -59,15 +59,35 @@ struct PQRelayTests {
         #expect(await run.peers.first?.capabilities.contains(PQKex.capability) == true)
     }
 
+    @Test func theClientPersistsThePinBeforeRedialingOverPQ() async throws {
+        let host = try LoopbackHost(mode: .both)
+        defer { host.stop() }
+        let pins = Pins()
+        let run = try await host.connect(pinned: false) { pins.add(host.snapshot.inits) }
+        defer { run.stop() }
+        try await run.eventually("session open") { await run.opened == 1 }
+        #expect(pins.seen == [[[0x03, 0x01]]])
+        #expect(host.snapshot.inits == [[0x03, 0x01], [0x15]])
+    }
+
     @Test func aPinnedClientOpensAPQSessionAtOnce() async throws {
         let host = try LoopbackHost(mode: .both)
         defer { host.stop() }
-        let run = try await host.connect(pinned: true)
+        let pins = Pins()
+        let run = try await host.connect(pinned: true) { pins.add(host.snapshot.inits) }
         defer { run.stop() }
         try await host.wait("hello over pq1") { $0.helloOverPQ }
         #expect(host.snapshot.inits == [[0x15]])
         try await run.eventually("session open") { await run.opened == 1 }
+        #expect(pins.seen.isEmpty)
     }
+}
+
+final class Pins: @unchecked Sendable {
+    private let lock = NSLock()
+    private var calls: [[[UInt8]]] = []
+    var seen: [[[UInt8]]] { lock.withLock { calls } }
+    func add(_ inits: [[UInt8]]) { lock.withLock { calls.append(inits) } }
 }
 
 actor ClientRun {
@@ -160,7 +180,8 @@ final class LoopbackHost: @unchecked Sendable {
         listener.start(queue: queue)
     }
 
-    func connect(pinned: Bool, handshakeTimeout: Duration = RelayConnection.handshakeTimeout) async throws -> ClientRun {
+    func connect(pinned: Bool, handshakeTimeout: Duration = RelayConnection.handshakeTimeout,
+        pinPQ: (@Sendable () -> Void)? = nil) async throws -> ClientRun {
         try await wait("listener ready") { $0.port != nil }
         let port = try #require(snapshot.port)
         let pairing = QrPayload(v: 3, relayUrl: "ws://127.0.0.1:\(port)", macPubkey: key.publicKey.rawRepresentation.base64URLEncodedString(),
@@ -168,7 +189,7 @@ final class LoopbackHost: @unchecked Sendable {
         let identity = PhoneIdentity.generate()
         let dial = try #require(URL(string: "ws://127.0.0.1:\(port)/?room=\(room)"))
         let connection = RelayConnection(path: .relay, dial: dial, pairing: pairing, identity: identity, relayKnows: true,
-            local: PeerInfo(app: "pq-relay-test"), urlSession: URLSession(configuration: .ephemeral), handshakeTimeout: handshakeTimeout)
+            local: PeerInfo(app: "pq-relay-test"), urlSession: URLSession(configuration: .ephemeral), handshakeTimeout: handshakeTimeout, pinPQ: pinPQ)
         let run = ClientRun(pairing: pairing, identity: identity, connection: connection)
         let updates = await connection.updates()
         Task { for await update in updates { await run.add(update) } }
