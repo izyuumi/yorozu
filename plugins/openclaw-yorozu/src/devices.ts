@@ -6,6 +6,7 @@ export type Device = ({ staticPub: string; browser?: never } | { browser: true; 
   pairedAt: number;
   push?: boolean;
   kex?: "pq1";
+  previewKey?: string;
 };
 
 export const MAX_DEVICES = 16;
@@ -35,3 +36,8 @@ export function mutateDevices<T>(fn: () => Promise<T>): Promise<T> {
   deviceMutations = call.then(() => undefined, () => undefined);
   return call;
 }
+
+export const setPreviewKey = (signingPub: string, previewKey: string): Promise<void> => mutateDevices(async () => {
+  const device = await getDevice(signingPub);
+  if (device && !device.browser) await putDevice({ ...device, previewKey });
+});

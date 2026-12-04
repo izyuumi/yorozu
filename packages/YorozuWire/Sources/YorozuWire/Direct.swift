@@ -121,15 +121,16 @@ public actor RacingConnection {
     private var sessionBegan = ContinuousClock.now
     private var quickLosses = 0
 
-    public init(pairing: QrPayload, identity: PhoneIdentity, relayKnows: Bool, local: PeerInfo, unversionedWire: Bool = false, urlSession: URLSession = .shared) throws {
+    public init(pairing: QrPayload, identity: PhoneIdentity, relayKnows: Bool, local: PeerInfo, unversionedWire: Bool = false, urlSession: URLSession = .shared,
+        previewKeys: (@Sendable (Data) -> Bool)? = nil) throws {
         let relayURL = try RelayConnection.relayURL(pairing)
         let direct: DirectLeg = { pairing, url, unversionedWire in
             RelayConnection(path: .direct, dial: url, pairing: pairing, identity: identity, relayKnows: true, local: local,
-                unversionedWire: unversionedWire, urlSession: urlSession)
+                unversionedWire: unversionedWire, urlSession: urlSession, previewKeys: previewKeys)
         }
         self.init(pairing: pairing, relayKnows: relayKnows, unversionedWire: unversionedWire, legs: { pairing, relayKnows, urls, unversionedWire in
             let relay = RelayConnection(path: .relay, dial: relayURL, pairing: pairing, identity: identity, relayKnows: relayKnows,
-                local: local, unversionedWire: unversionedWire, urlSession: urlSession)
+                local: local, unversionedWire: unversionedWire, urlSession: urlSession, previewKeys: previewKeys)
             return (relay: relay as any ConnectionLeg, direct: urls.map { direct(pairing, $0, unversionedWire) })
         }, direct: direct, candidates: { hints in
             #if os(macOS)
