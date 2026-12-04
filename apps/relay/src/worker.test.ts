@@ -14,6 +14,7 @@ import {
 import * as apns from "./apns.js";
 import { Room, type Env } from "./worker.js";
 import { conformance, fakeRoom } from "./conformance.test.js";
+import { cancelAlarms, closeSockets, waitForRoomSockets } from "./worker-sockets.test.js";
 
 const ED25519 = { name: "Ed25519" } as const;
 const DEVICE_TOKEN = "a".repeat(64);
@@ -53,6 +54,7 @@ async function roomId(pubkey: string): Promise<string> {
 }
 
 type Client = Awaited<ReturnType<typeof connect>>;
+const sockets = new Map<WebSocket, string>();
 
 async function connect(room: string) {
   const response = await SELF.fetch(`https://relay.test/?room=${encodeURIComponent(room)}`, {
@@ -79,6 +81,7 @@ async function connect(room: string) {
     for (const done of closers.splice(0)) done(event.code);
   });
   ws.accept();
+  sockets.set(ws, room);
   return {
     ws,
     phones,
@@ -174,8 +177,9 @@ test("a plain GET answers without upgrading, and an upgrade needs a room", async
 });
 
 test("an address that keeps dialling is refused before any object is touched", async () => {
+  const name = "A".repeat(43);
   const dial = () =>
-    SELF.fetch(`https://relay.test/?room=${"A".repeat(43)}`, {
+    SELF.fetch(`https://relay.test/?room=${name}`, {
       headers: { Upgrade: "websocket", "CF-Connecting-IP": "203.0.113.7" },
     });
   const rooms = (env as unknown as Env).ROOM;
@@ -188,8 +192,10 @@ test("an address that keeps dialling is refused before any object is touched", a
       if (response.status === 429) refused = response;
       else {
         expect(response.status).toBe(101);
-        response.webSocket!.accept();
-        response.webSocket!.close();
+        const ws = response.webSocket!;
+        ws.accept();
+        sockets.set(ws, name);
+        ws.close();
         accepted++;
       }
     }
@@ -352,9 +358,13 @@ function fakeApns(status: (url: string) => number | Promise<number> = () => 200)
   return calls;
 }
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-  apns.resetToken();
+afterEach(async () => {
+  try {
+    await closeSockets(sockets, quiet, (name) => cancelAlarms(room(name)));
+  } finally {
+    vi.unstubAllGlobals();
+    apns.resetToken();
+  }
 });
 
 async function settled(phone: Client): Promise<void> {
@@ -1540,11 +1550,7 @@ test("an activity token follows the device into sandbox", async () => {
 
 const DAY_MS = 24 * 60 * 60_000;
 
-const quiet = (name: string, open = 0) =>
-  vi.waitFor(() => runInDurableObject(room(name), async (instance, state) => {
-    expect(state.getWebSockets()).toHaveLength(open);
-    await (instance as unknown as { tail: Promise<unknown> }).tail;
-  }));
+const quiet = (name: string, open = 0) => waitForRoomSockets(room(name), open);
 
 const age = (name: string, ms: number) =>
   runInDurableObject(room(name), async (_instance, state) => {
