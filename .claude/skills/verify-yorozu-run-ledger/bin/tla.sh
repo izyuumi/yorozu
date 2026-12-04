@@ -2,7 +2,7 @@ run_tlc() (
   local module=$1 spec cfg expected output status
   local cache=$PWD/.cache
   local jar=$cache/tla2tools.jar
-  local sha=df7cef5d37bcca879817424c001696e07fd094d68a72690449af3045fd972469
+  local sha=936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
   local result=0
   shift
 
@@ -21,7 +21,7 @@ run_tlc() (
   if [[ ! -f $jar ]]; then
     curl --fail --show-error --silent --location --retry 2 --connect-timeout 15 --max-time 120 \
       --output "$scratch/tla2tools.jar" \
-      https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar || return 1
+      https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar || return 1
     hash_jar "$scratch/tla2tools.jar" || return 1
     mv -f "$scratch/tla2tools.jar" "$jar" || return 1
   else
@@ -44,7 +44,7 @@ run_tlc() (
       continue
     fi
     status=0
-    output=$(java -Djava.io.tmpdir="$scratch" -cp "$jar" tlc2.TLC -workers 1 -noGenerateSpecTE -noGenerateSpecTEBin \
+    output=$(java -Djava.io.tmpdir="$scratch" -cp "$jar" tlc2.TLC -workers 1 \
       -metadir "$scratch/$cfg" -config "$cfg" "$module" 2>&1) || status=$?
     printf '%s\n' "$output"
     if [[ $expected == pass && $status -eq 0 ]] &&
