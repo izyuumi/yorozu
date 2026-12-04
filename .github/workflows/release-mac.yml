@@ -136,7 +136,6 @@ jobs:
 
   windows-beta:
     needs: release
-    # The DMG attestation can fail without stranding the published beta's Windows installer.
     if: ${{ !cancelled() && needs.release.outputs.sha != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 75
@@ -183,7 +182,6 @@ jobs:
           if [ -n "$run_id" ]; then
             run_url="$GITHUB_SERVER_URL/$REPO/actions/runs/$run_id"
             echo "Waiting for the installer from $run_url"
-            # Its own attach job may need the lock this job holds.
             gh run watch "$run_id" --exit-status --interval 30 &
             watch_pid=$!
             conclusion=
