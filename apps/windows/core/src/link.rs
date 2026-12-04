@@ -7,6 +7,7 @@ pub struct Link {
     pub host_key: [u8; 32],
     pub token: String,
     pub secret: String,
+    pub pq: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LinkError {
@@ -50,7 +51,7 @@ impl Link {
             }
         }
         let pairs: Vec<_> = url::form_urlencoded::parse(query.as_bytes()).collect();
-        for key in ["v", "relay", "key", "token", "room", "secret"] {
+        for key in ["v", "relay", "key", "token", "room", "secret", "pq"] {
             if pairs.iter().filter(|(k, _)| k == key).count() > 1 {
                 return Err(Invalid);
             }
@@ -107,6 +108,7 @@ impl Link {
             host_key: key,
             token,
             secret,
+            pq: get("pq").as_deref() == Some("1"),
         })
     }
     pub fn fingerprint(&self) -> String {

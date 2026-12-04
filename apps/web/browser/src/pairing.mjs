@@ -48,7 +48,8 @@ export function parsePairing(value, allowedRelay = officialRelay, allowLegacy = 
   if (hostKey.length !== 32 || unb64(room).length !== 32 || unb64(secret).length !== 32 || !unb64(token).length) {
     throw new Error('Invalid keys');
   }
-  return { relay, token, secret, room, hostKey, browser: version === "4" };
+  const browser = version === "4";
+  return { relay, token, secret, room, hostKey, browser, ...(browser && query.has("pq") && get("pq") === "1" && { pq: true }) };
 }
 
 export function fingerprint(key) {

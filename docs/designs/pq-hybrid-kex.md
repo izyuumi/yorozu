@@ -102,6 +102,7 @@ The EGM review of this document (0 tool violations) raised 7 blockers and 10 maj
 - Left as decided, for Yorozu to reopen if wanted: the per-device host pin (A3), the same-launch reconnect for unpinned clients (A8), the `{kex:"pq1"}` msg 2 payload (A12), showing kex in the apps' device screens (A16), and the plan to flip the strict default later (A11, second half).
 - Document-quality items not applied, since this is Yorozu's design text: per-PR file lists (A6), goals and accepted risks (A7), corrections to the security reasoning in sections 2 and 8 (A10), the fixture schema and intermediate values (A13), library audit notes (A14), and readability (A17, A20). The full report is kept with the review run.
 
+
 ## 15. Push previews (as built)
 Yorozu chose the device-generated key (option b), so section 7's `kid` design is replaced and the relay stays unchanged.
 - Capability: the host lists `pq-push-1` in `peer_info`.

@@ -24,7 +24,7 @@ The model starts with an existing ready session. It abstracts first connect, rec
 
 Yielded states can wait before the listen task applies them. O1 and O2 require an app stop or resume to run during that window.
 
-Last confirmed in sync at `17abd6c2`.
+Last confirmed in sync at `29565c6c`.
 
 ## Run
 
@@ -34,7 +34,7 @@ From the repo root with Java 27 on PATH:
 .claude/skills/verify-yorozu-outage-memory/bin/check
 ```
 
-The check verifies tla2tools 1.8.0 and runs TLC with one worker. `MaxSteps` bounds app and transport steps. TLC can drain yielded states between those steps.
+The check verifies tla2tools 1.7.4 and runs TLC with one worker. `MaxSteps` bounds app and transport steps. TLC can drain yielded states between those steps.
 
 | Config | MaxSteps | Expected |
 |---|---:|---|
@@ -61,3 +61,7 @@ Update the model from the code, rerun both configs, and reproduce the scratch fa
 ## Model alignment at `17abd6c2`
 
 The draft jumped from ready to offline on a network failure. Losing a winning session in `RacingConnection` yields connecting and schedules another race. The model now allows offline during that race. A direct winner can also yield ready straight from connecting, so `NetReady` accepts that path. O2 starts with a failure while racing. Both invariants and bounds are unchanged.
+
+## Model alignment at `29565c6c`
+
+The pq1 pin changes do not alter what this model describes. `RacingConnection` now takes an optional `pinPQ` hook and forwards it into each `RelayConnection`. After authenticated `peer_info` lists `pq-kex-1`, `RelayConnection` may run `beginHandshake` again on the same socket before the session opens. That path stays in `.handshaking` (`set` yields only when the state changes) and still yields `.ready` only after the pq1 session opens. `RacingConnection` also stores `pairing.pq` on `.sessionOpen`, and `AppModel.race` persists the pin through the hook. None of those writes goes through `RacingConnection.set`, `stop`, or `reconnect`, and `AppModel`'s listen, stop, and resume path is unchanged. Both invariants and bounds are unchanged.

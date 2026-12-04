@@ -21,3 +21,7 @@ pub mod model;
 pub mod outbox;
 pub mod reads;
 pub mod sync;
+
+#[cfg(test)]
+#[path = "../tests/pq/platform.rs"]
+mod pq_test_fixture;

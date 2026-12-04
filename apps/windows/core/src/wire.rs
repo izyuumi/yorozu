@@ -53,6 +53,14 @@ pub fn proof(secret: &str, x: &[u8; 32], ed: &[u8; 32]) -> String {
     )))
 }
 
+pub mod pq;
+
+fn handshake_payload(now: u64, secret: Option<&str>, x: &[u8; 32], ed: &[u8; 32]) -> String {
+    match secret {
+        Some(s) => format!(r#"{{"ts":{now},"proof":"{}"}}"#, proof(s, x, ed)),
+        None => format!(r#"{{"ts":{now}}}"#),
+    }
+}
 pub struct ClientHandshake {
     noise: snow::HandshakeState,
     pub frame: Frame,
@@ -103,10 +111,7 @@ impl ClientHandshake {
             .remote_public_key(host)?
             .prologue(prologue.as_bytes())?;
         let mut noise = builder.build_initiator()?;
-        let payload = match secret {
-            Some(s) => format!(r#"{{"ts":{now},"proof":"{}"}}"#, proof(s, x, ed)),
-            None => format!(r#"{{"ts":{now}}}"#),
-        };
+        let payload = handshake_payload(now, secret, x, ed);
         let mut message = vec![0; 65535];
         let n = noise.write_message(payload.as_bytes(), &mut message)?;
         message.truncate(n);

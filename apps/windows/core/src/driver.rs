@@ -11,7 +11,11 @@ use crate::{
     reads,
     store::{FileStore, Loaded, Pairing, Protector, Standing},
     sync,
-    wire::{self, ClientHandshake, Session},
+    wire::{
+        self,
+        pq::{PqError, PqHandshake},
+        ClientHandshake, Session,
+    },
     DeviceCodeView, Notice, PairingView, Snapshot,
 };
 use futures_util::{SinkExt, StreamExt};
@@ -114,6 +118,11 @@ impl Drop for Receiver {
         self.task.abort();
     }
 }
+enum PendingHandshake {
+    Classical(Box<ClientHandshake>),
+    Pq(Box<PqHandshake>),
+}
+
 pub struct Driver {
     platform: Arc<dyn Platform>,
     store: FileStore,
@@ -129,7 +138,7 @@ pub struct Driver {
     socket: Option<JoinHandle<()>>,
     outgoing: Option<mpsc::UnboundedSender<Value>>,
     timers: HashMap<Timer, JoinHandle<()>>,
-    handshake: Option<ClientHandshake>,
+    handshake: Option<PendingHandshake>,
     session: Option<Session>,
     chat: sync::Machine,
     outbox: outbox::Machine,
@@ -174,15 +183,21 @@ impl Driver {
         };
         (handle, driver)
     }
-    pub async fn run(mut self) {
+    fn launch(&mut self) {
         (self.notify)(Notification::Pairing("Unpaired"));
         let loaded = self.store.load();
         if let Loaded::Pairing(record) = &loaded {
             self.record = Some(record.clone());
-            self.conn = Machine::new(record.standing);
+            self.conn = Machine {
+                pq: record.pq,
+                ..Machine::new(record.standing)
+            };
         }
         self.pair_event(PairEvent::Launch(loaded));
         self.publish();
+    }
+    pub async fn run(mut self) {
+        self.launch();
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -353,6 +368,7 @@ impl Driver {
                     }
                     self.record = Some(record);
                     self.conn = Machine {
+                        pq: link.pq,
                         socket_generation: self.conn.socket_generation,
                         timer_generations: self.conn.timer_generations,
                         ..Machine::new(Standing::CodeOnly)
@@ -367,6 +383,8 @@ impl Driver {
                         self.notice(pairing::S13);
                     }
                     self.record = None;
+                    self.conn.pq = false;
+                    self.conn.pq_error = None;
                     self.chat = sync::Machine::default();
                     self.outbox = outbox::Machine::default();
                     self.reads.reset();
@@ -455,6 +473,65 @@ impl Driver {
             self.execute(effect);
         }
     }
+    fn persist_pq(&mut self) -> bool {
+        let Some(record) = &mut self.record else {
+            return false;
+        };
+        if record.pq {
+            return true;
+        }
+        record.pq = true;
+        if self.store.save(record).is_err() {
+            record.pq = false;
+            self.notice(pairing::S13);
+            return false;
+        }
+        self.file_notice();
+        true
+    }
+    fn start_handshake(&mut self) {
+        self.session = None;
+        self.handshake = None;
+        let Some(record) = &self.record else { return };
+        let Some((ed, x, host)) = record.keys() else {
+            return;
+        };
+        let now = self.platform.now_ms();
+        let secret = record.secret.as_deref();
+        if self.conn.pq {
+            match PqHandshake::new(
+                &x,
+                &ed,
+                &host,
+                &record.room,
+                now,
+                secret,
+                self.platform.as_ref(),
+            ) {
+                Ok((handshake, frame)) => {
+                    self.send_frame(&frame);
+                    self.handshake = Some(PendingHandshake::Pq(Box::new(handshake)));
+                }
+                Err(error) => self.conn_event(EventKind::PqFailed(error), None),
+            }
+        } else {
+            match ClientHandshake::new(
+                &x,
+                &ed,
+                &host,
+                &record.room,
+                now,
+                secret,
+                self.platform.clone(),
+            ) {
+                Ok(handshake) => {
+                    self.send_frame(&handshake.frame);
+                    self.handshake = Some(PendingHandshake::Classical(Box::new(handshake)));
+                }
+                Err(_) => self.conn_event(EventKind::Error, None),
+            }
+        }
+    }
     fn execute(&mut self, effect: Effect) {
         match effect {
             Effect::Dial => self.dial(),
@@ -501,29 +578,7 @@ impl Driver {
                 }
             }
             Effect::PersistKnown => self.pair_event(PairEvent::Joined),
-            Effect::Init => {
-                self.session = None;
-                self.handshake = None;
-                if let Some(record) = &self.record {
-                    if let Some((ed, x, host)) = record.keys() {
-                        match ClientHandshake::new(
-                            &x,
-                            &ed,
-                            &host,
-                            &record.room,
-                            self.platform.now_ms(),
-                            record.secret.as_deref(),
-                            self.platform.clone(),
-                        ) {
-                            Ok(handshake) => {
-                                self.send_frame(&handshake.frame);
-                                self.handshake = Some(handshake);
-                            }
-                            Err(_) => self.conn_event(EventKind::Error, None),
-                        }
-                    }
-                }
-            }
+            Effect::Init => self.start_handshake(),
             Effect::PeerInfo => self.send_envelope(&Envelope::PeerInfo(PeerInfo::client(
                 &self.platform.computer_name(),
             ))),
@@ -711,6 +766,24 @@ impl Driver {
         let payload = frame.encode();
         Some(json!({"type":"frame","sig":wire::sign(&ed,&payload),"payload":payload}))
     }
+    fn finish_response(&mut self, sid: &[u8; 8], frame: &Frame) -> Result<Payload, PqError> {
+        let session = match self.handshake.take() {
+            Some(PendingHandshake::Pq(pq)) if pq.sid() == sid => pq.finish(frame)?.0,
+            Some(PendingHandshake::Classical(mut client)) => {
+                let Some(session) = client.finish(frame) else {
+                    self.handshake = Some(PendingHandshake::Classical(client));
+                    return Ok(Payload::Ignored);
+                };
+                session
+            }
+            pending => {
+                self.handshake = pending;
+                return Ok(Payload::Ignored);
+            }
+        };
+        self.session = Some(session);
+        Ok(Payload::Response)
+    }
     fn relay(&mut self, value: Value, generation: u64) {
         let kind = match value.get("type").and_then(Value::as_str) {
             Some("nonce") => value
@@ -743,15 +816,16 @@ impl Driver {
                     .and_then(Value::as_str)
                     .and_then(Frame::decode);
                 let payload = match (&self.conn.state, frame.as_ref()) {
-                    (State::Handshaking { keys: false }, Some(frame @ Frame::Response { .. })) => {
-                        match self.handshake.as_mut().and_then(|h| h.finish(frame)) {
-                            Some(session) => {
-                                self.session = Some(session);
-                                Payload::Response
-                            }
-                            None => Payload::Ignored,
+                    (
+                        State::Handshaking { keys: false },
+                        Some(frame @ (Frame::Response { sid, .. } | Frame::PqResponse { sid, .. })),
+                    ) => match self.finish_response(sid, frame) {
+                        Ok(payload) => payload,
+                        Err(error) => {
+                            self.conn_event(EventKind::PqFailed(error), Some(generation));
+                            return;
                         }
-                    }
+                    },
                     (
                         State::Handshaking { keys: true } | State::Open,
                         Some(frame @ Frame::Box { .. }),
@@ -801,6 +875,10 @@ impl Driver {
     }
     fn dial(&mut self) {
         self.close();
+        if self.conn.pq && !self.persist_pq() {
+            self.conn_event(EventKind::Error, None);
+            return;
+        }
         let Some(record) = &self.record else {
             return;
         };
@@ -999,3 +1077,7 @@ mod device_code_tests {
         assert!(driver.socket.is_none());
     }
 }
+
+#[cfg(all(test, feature = "insecure-plaintext-store"))]
+#[path = "../tests/pq/negotiation.rs"]
+mod pq_tests;

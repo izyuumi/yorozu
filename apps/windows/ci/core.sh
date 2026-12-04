@@ -32,12 +32,8 @@ cargo clippy --workspace --exclude yorozu-windows --all-targets --features yoroz
 echo "== test"
 cargo test --workspace --exclude yorozu-windows --features yorozu-core/insecure-plaintext-store
 
-echo "== probe"
-cargo build -p yorozu-probe --features yorozu-core/insecure-plaintext-store
-export YOROZU_PROBE_BIN="$(pwd)/target/debug/yorozu-probe"
-
 echo "== conformance"
-node --test --test-timeout=60000 conformance/host/*.test.ts
+bash ci/conformance.sh conformance/host/*.test.ts
 
 echo "== commit-type tests"
 bash ci/commit-type.test.sh

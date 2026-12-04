@@ -552,7 +552,13 @@ final class AppModel {
         let previewKeys: (@Sendable (Data) -> Bool)? = nil
         #endif
         return try RacingConnection(pairing: pairing.pairing, identity: pairing.identity, relayKnows: pairing.relayKnows, local: local,
-            unversionedWire: pairing.unversionedWire == true, previewKeys: previewKeys)
+            unversionedWire: pairing.unversionedWire == true, pinPQ: { [identity = pairing.identity] in
+                guard var stored = try? Pairing.load(), stored.identity == identity, stored.pairing.pq != true else { return }
+                stored.pairing.pq = true
+                do { try stored.save() } catch {
+                    AppModel.connectionLog.error("pq1 pin save failed: \(String(describing: error), privacy: .public)")
+                }
+            }, previewKeys: previewKeys)
     }
 
     private func listen(to connection: any ClientTransport) {
