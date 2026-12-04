@@ -27,6 +27,20 @@ pub enum PqError {
     Timeout,
 }
 
+impl std::fmt::Display for PqError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Response => "pq1 handshake: invalid or classical response",
+            Self::Disconnected => "pq1 handshake: connection closed before the response",
+            Self::Authentication => "pq1 handshake: authentication failed",
+            Self::Confirmation => "pq1 handshake: response payload did not confirm pq1",
+            Self::Timeout => "pq1 handshake: no response in time",
+        })
+    }
+}
+
+impl std::error::Error for PqError {}
+
 struct PlatformRng<'a>(&'a dyn Platform);
 
 impl TryRng for PlatformRng<'_> {
@@ -147,7 +161,7 @@ impl PqHandshake {
         let mut rng = PlatformRng(platform);
         let ephemeral = StaticSecret::from(<[u8; 32]>::generate_from_rng(&mut rng));
         let public = PublicKey::from(&ephemeral);
-        let sid = public.as_bytes()[..8].try_into().unwrap();
+        let sid: [u8; 8] = std::array::from_fn(|i| public.as_bytes()[i]);
         let mut message = public.as_bytes().to_vec();
         state.mix_hash(&message);
         state.mix_dh(&ephemeral, &host)?;
@@ -179,8 +193,8 @@ impl PqHandshake {
         if sid != &self.sid || !(PQ_RESPONSE_MIN..=65535).contains(&message.len()) {
             return Err(PqError::Response);
         }
-        let (remote, rest) = message.split_first_chunk::<32>().unwrap();
-        let (encrypted_ct, payload) = rest.split_at(1088 + 16);
+        let (remote, rest) = message.split_first_chunk::<32>().ok_or(PqError::Response)?;
+        let (encrypted_ct, payload) = rest.split_at_checked(1088 + 16).ok_or(PqError::Response)?;
         self.state.mix_hash(remote);
         let remote = PublicKey::from(*remote);
         self.state.mix_dh(&self.ephemeral, &remote)?;
@@ -199,8 +213,8 @@ impl PqHandshake {
         Ok((
             Session::new(
                 *sid,
-                keys[..32].try_into().unwrap(),
-                keys[32..].try_into().unwrap(),
+                std::array::from_fn(|i| keys[i]),
+                std::array::from_fn(|i| keys[32 + i]),
             ),
             self.state.hash,
         ))

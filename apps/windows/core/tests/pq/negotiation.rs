@@ -217,3 +217,18 @@ async fn pin_write_failure_retries_before_sending_another_init() {
     assert!(matches!(driver.store.load(), Loaded::Pairing(saved) if saved.pq));
     fs::remove_dir_all(&driver.store.dir).unwrap();
 }
+
+#[test]
+fn pq_error_is_a_std_error_with_a_message() {
+    let errors = [
+        PqError::Response,
+        PqError::Disconnected,
+        PqError::Authentication,
+        PqError::Confirmation,
+        PqError::Timeout,
+    ];
+    for error in errors {
+        let boxed: Box<dyn std::error::Error> = Box::new(error);
+        assert!(boxed.to_string().starts_with("pq1 handshake: "));
+    }
+}
