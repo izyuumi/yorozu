@@ -34,7 +34,7 @@ From the repo root with Java 27 on PATH:
 .claude/skills/verify-yorozu-outage-memory/bin/check
 ```
 
-The check verifies tla2tools 1.8.0 and runs TLC with one worker. `MaxSteps` bounds app and transport steps. TLC can drain yielded states between those steps.
+The check verifies tla2tools 1.7.4 and runs TLC with one worker. `MaxSteps` bounds app and transport steps. TLC can drain yielded states between those steps.
 
 | Config | MaxSteps | Expected |
 |---|---:|---|

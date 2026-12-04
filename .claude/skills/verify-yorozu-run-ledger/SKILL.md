@@ -38,7 +38,7 @@ From the repo root with Java 27 and Node 26 on PATH:
 .claude/skills/verify-yorozu-run-ledger/bin/check
 ```
 
-The check downloads tla2tools 1.8.0 into `.cache/`, checks its SHA-256, runs TLC with one worker, then runs the replay with `node --test`. Every verdict must match the table. State counts may vary.
+The check downloads tla2tools 1.7.4 into `.cache/`, checks its SHA-256, runs TLC with one worker, then runs the replay with `node --test`. Every verdict must match the table. State counts may vary.
 
 | Config or replay | Checks | Expected |
 |---|---|---|
