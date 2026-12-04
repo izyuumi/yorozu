@@ -24,6 +24,8 @@ pub struct Pairing {
     pub ed_priv: String,
     pub x_priv: String,
     pub standing: Standing,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pq: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -41,6 +43,7 @@ impl Pairing {
             ed_priv: b64(ed),
             x_priv: b64(x),
             standing: Standing::CodeOnly,
+            pq: link.pq,
             token: Some(link.token.clone()),
             secret: Some(link.secret.clone()),
             paired_at: None,

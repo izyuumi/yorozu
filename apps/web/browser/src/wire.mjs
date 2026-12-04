@@ -1,4 +1,13 @@
 import { chacha20poly1305 } from '@noble/ciphers/chacha.js';
+import { ml_kem768 } from '@noble/post-quantum/ml-kem.js';
+
+export const PQ_PROTOCOL_NAME = 'Noise_IKhfs_25519+MLKEM768_ChaChaPoly_SHA256';
+export const PQ_KEX = 'pq-kex-1';
+const MLKEM768 = { ek: 1184, ct: 1088, seed: 64 };
+const PQ_RESPONSE_MIN = 32 + MLKEM768.ct + 16 + 16;
+export class HandshakeError extends Error {
+  name = 'HandshakeError';
+}
 
 const encoder = new TextEncoder();
 export const utf8 = (s) => encoder.encode(s);
@@ -83,6 +92,7 @@ function symmetric(seed) {
   let ck = seed, h = seed, k, n;
   const mixHash = async (data) => { h = await hash(h, data); };
   return {
+    hash: () => h,
     mixHash,
     async mixKey(input) { [ck, k] = await hkdf(ck, input); n = 0; },
     async seal(data) {
@@ -99,22 +109,32 @@ function symmetric(seed) {
   };
 }
 
-export async function beginHandshake(pairing, { now = Date.now(), ephemeral } = {}) {
+export async function beginHandshake(pairing, { now = Date.now(), ephemeral, noise, kemSeed } = {}) {
   const { hostKey, room, secret, browser } = pairing;
+  const pq = browser === true && pairing.pq === true;
   let { identity } = pairing;
   if (browser) {
-    const noise = await x25519();
-    identity = { ...identity, noisePrivate: noise.privateKey, noisePublic: await raw(noise.publicKey) };
+    const key = noise ?? await x25519();
+    identity = { ...identity, noisePrivate: key.privateKey, noisePublic: await raw(key.publicKey) };
   }
   const head = browser ? 1 : 2;
-  const prefix = browser ? Uint8Array.of(0x21) : Uint8Array.of(3, 1);
+  const prefix = pq ? Uint8Array.of(0x25) : browser ? Uint8Array.of(0x21) : Uint8Array.of(3, 1);
   const e = ephemeral ?? await x25519();
   const ePublic = await raw(e.publicKey);
-  const state = symmetric(utf8('Noise_IK_25519_ChaChaPoly_SHA256'));
-  await state.mixHash(utf8(`${browser ? "yorozu-browser-v1" : "yorozu-v3"}|${room}|${b64(identity.signingPublic)}`));
+  const state = symmetric(pq ? await hash(utf8(PQ_PROTOCOL_NAME)) : utf8('Noise_IK_25519_ChaChaPoly_SHA256'));
+  await state.mixHash(utf8(`${pq ? 'yorozu-browser-pq1' : browser ? 'yorozu-browser-v1' : 'yorozu-v3'}|${room}|${b64(identity.signingPublic)}`));
   await state.mixHash(hostKey);
   await state.mixHash(ePublic);
   await state.mixKey(await dh(e.privateKey, hostKey));
+  let dk;
+  const encryptedKem = [];
+  if (pq) {
+    const seed = kemSeed ?? globalThis.crypto.getRandomValues(new Uint8Array(MLKEM768.seed));
+    const kem = ml_kem768.keygen(seed);
+    if (seed !== kemSeed) seed.fill(0);
+    dk = kem.secretKey;
+    encryptedKem.push(await state.seal(kem.publicKey));
+  }
   const encryptedStatic = await state.seal(identity.noisePublic);
   await state.mixKey(await dh(identity.noisePrivate, hostKey));
   const hello = { ts: now };
@@ -122,9 +142,43 @@ export async function beginHandshake(pairing, { now = Date.now(), ephemeral } = 
   const encryptedHello = await state.seal(utf8(JSON.stringify(hello)));
   const sid = ePublic.subarray(0, 8);
   let responseStarted = false;
+  const drop = () => {
+    dk?.fill(0);
+    dk = undefined;
+  };
+  async function finishPq(frame) {
+    if (responseStarted || !sid.every((v, i) => v === frame[i + head])) return;
+    if (frame[0] === 0x12) {
+      responseStarted = true;
+      drop();
+      throw new HandshakeError('classical response');
+    }
+    if (frame[0] !== 0x16 || frame.length < head + 8 + PQ_RESPONSE_MIN || frame.length > head + 8 + 65535) return;
+    responseStarted = true;
+    try {
+      const remote = frame.subarray(head + 8, head + 40);
+      await state.mixHash(remote);
+      await state.mixKey(await dh(e.privateKey, remote));
+      const ct = await state.open(frame.subarray(head + 40, head + 40 + MLKEM768.ct + 16));
+      const shared = ml_kem768.decapsulate(ct, dk);
+      drop();
+      await state.mixKey(shared);
+      shared.fill(0);
+      await state.mixKey(await dh(identity.noisePrivate, remote));
+      const payload = await state.open(frame.subarray(head + 40 + MLKEM768.ct + 16));
+      if (decoder.decode(payload) !== '{"kex":"pq1"}') throw new HandshakeError('kex');
+    } catch (error) {
+      throw error instanceof HandshakeError ? error : new HandshakeError('invalid');
+    } finally {
+      drop();
+    }
+    const [send, recv] = await state.split();
+    return session(sid, send, recv, browser, state.hash());
+  }
   return {
-    init: b64(bytes(prefix, identity.signingPublic, ePublic, encryptedStatic, encryptedHello)),
-    async finish(frame) {
+    pq,
+    init: b64(bytes(prefix, identity.signingPublic, ePublic, ...encryptedKem, encryptedStatic, encryptedHello)),
+    finish: pq ? finishPq : async (frame) => {
       if (responseStarted || frame.length < 56 + head || frame.length > 65543 + head ||
           !(browser ? frame[0] === 0x12 : frame[0] === 3 && frame[1] === 2) || !sid.every((v, i) => v === frame[i + head])) return;
       responseStarted = true;
@@ -134,16 +188,17 @@ export async function beginHandshake(pairing, { now = Date.now(), ephemeral } = 
       await state.mixKey(await dh(identity.noisePrivate, remote));
       await state.open(frame.subarray(head + 40));
       const [send, recv] = await state.split();
-      return session(sid, send, recv, browser);
+      return session(sid, send, recv, browser, state.hash());
     },
   };
 }
 
-function session(sid, sendKey, receiveKey, browser) {
+function session(sid, sendKey, receiveKey, browser, handshakeHash) {
   const prefix = browser ? Uint8Array.of(0x13) : Uint8Array.of(3, 3);
   const head = prefix.length;
   let send = 0, received = -1;
   return {
+    handshakeHash,
     seal(event) {
       if (!Number.isSafeInteger(send)) throw new Error('Session counter exhausted');
       const counter = nonce(send++);
