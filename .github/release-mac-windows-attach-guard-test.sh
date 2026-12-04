@@ -9,117 +9,112 @@ passed=0
 ok() { echo "ok - $1"; passed=$((passed + 1)); }
 fail() { echo "FAIL - $1" >&2; failed=$((failed + 1)); }
 
-release_job() {
-  awk '
-    /^  [A-Za-z0-9_-]+:[[:space:]]*$/ {
-      job = $1
-      sub(/:$/, "", job)
-      in_release = (job == "release")
-      next
-    }
-    in_release { print }
-  ' "$1"
-}
-
-strip_attach_step() {
-  awk '
-    /name: Attach the unsigned Windows installer to the beta prerelease/ { skip=1; next }
-    skip && /^      - name: Forget signing credentials/ { skip=0 }
-    !skip { print }
-  ' "$1"
-}
-
 check_workflow() {
-  local file=$1
-  local job publish_line attach_line after
-  [ -f "$file" ] || return 1
-  job=$(release_job "$file")
-  [ -n "$job" ] || return 1
-  publish_line=$(printf '%s\n' "$job" | grep -nF 'scripts/release_mac.sh --publish' | head -1 | cut -d: -f1 || true)
-  attach_line=$(printf '%s\n' "$job" | grep -nF 'apps/windows/ci/attach-beta.sh' | head -1 | cut -d: -f1 || true)
-  [ -n "${publish_line:-}" ] || return 1
-  [ -n "${attach_line:-}" ] || return 1
-  [ "$attach_line" -gt "$publish_line" ] || return 1
-  after=$(printf '%s\n' "$job" | sed -n "${publish_line},\$p")
-  printf '%s\n' "$after" | grep -Fq 'apps/windows/ci/attach-beta.sh' || return 1
-  printf '%s\n' "$after" | grep -Fq -- '--append-notes' || return 1
-  printf '%s\n' "$after" | grep -Fq -- '--artifact-sha' || return 1
-  printf '%s\n' "$after" | grep -Fq -- '--tag' || return 1
-  printf '%s\n' "$after" | grep -Fq 'dist/candidate.json' || return 1
-  printf '%s\n' "$after" | grep -Eq '\.tag' || return 1
-  printf '%s\n' "$after" | grep -Eq '\.source_sha' || return 1
-  return 0
+  awk '
+    /^[^[:space:]#]/ { in_jobs = ($0 == "jobs:"); job = "" }
+    in_jobs && /^  [[:alnum:]_-]+:/ { job = $1; block = "" }
+    /^    [[:alnum:]_-]+:/ { block = $1 }
+
+    /apps\/windows\/ci\/attach-beta\.sh/ && job != "windows-beta:" { misplaced = 1 }
+
+    job == "release:" && block == "outputs:" && $2 == "${{" && $4 == "}}" {
+      if ($1 == "tag:") tag_output = $3
+      if ($1 == "sha:") sha_output = $3
+    }
+    job == "release:" && block == "steps:" {
+      if (/^      - /) {
+        step = NR
+        id = ""
+        reads_tag = reads_sha = 0
+      }
+      if (/^        id: /) id = $2
+      if (/^        run: scripts\/release_mac\.sh --publish([[:space:]]|$)/) publish = step
+      if (/^      - name: Attest the Mac beta DMG$/) attest = step
+      if (/^      - name: Verify the DMG attestation$/) verify = step
+      if (/^          tag=\$\(jq -r \.tag dist\/candidate\.json\)$/) reads_tag = 1
+      if (/^          sha=\$\(jq -r \.source_sha dist\/candidate\.json\)$/) reads_sha = 1
+      if (reads_tag && reads_sha && id != "" && publish && step > publish &&
+          /^          printf \047tag=%s\\nsha=%s\\n\047 "\$tag" "\$sha" >> *"\$GITHUB_OUTPUT"$/) candidate = id
+    }
+
+    job == "windows-beta:" {
+      if (/^    needs: release[[:space:]]*$/) needs_release = 1
+      if (block == "env:" && $0 == "      TAG: ${{ needs.release.outputs.tag }}") uses_tag = 1
+      if (block == "env:" && $0 == "      SHA: ${{ needs.release.outputs.sha }}") uses_sha = 1
+      if (block == "steps:" && /^[[:space:]]+bash apps\/windows\/ci\/attach-beta\.sh[[:space:]]/ &&
+          / --tag "\$TAG"([[:space:]]|$)/ && / --artifact-sha "\$SHA"([[:space:]]|$)/ &&
+          / --append-notes([[:space:]]|$)/) attaches = 1
+      if (block == "steps:" && /^[[:space:]]+gh workflow run windows-installer\.yml([[:space:]]|$)/) dispatches = 1
+    }
+
+    END {
+      exit !(publish && publish < attest && attest < verify && candidate != "" &&
+             tag_output == "steps." candidate ".outputs.tag" &&
+             sha_output == "steps." candidate ".outputs.sha" &&
+             needs_release && uses_tag && uses_sha && attaches && dispatches && !misplaced)
+    }
+  ' "$1"
 }
 
-if check_workflow "$real"; then
-  ok "Release Mac job runs attach-beta.sh after publish with candidate tag, sha, and --append-notes"
-else
-  fail "Release Mac job must call attach-beta.sh after release_mac.sh --publish using dist/candidate.json and --append-notes"
-fi
+expect_pass() {
+  if check_workflow "$1"; then ok "$2"; else fail "$2"; fi
+}
+
+expect_failure() {
+  if check_workflow "$1"; then fail "accepted $2"; else ok "rejected $2"; fi
+}
+
+expect_pass "$real" "Mac release publishes and attests before handing off to windows-beta"
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cp "$real" "$tmp/ok.yml"
-if check_workflow "$tmp/ok.yml"; then
-  ok "a copy of the real workflow still passes"
-else
-  fail "a copy of the real workflow should pass"
-fi
+expect_pass "$tmp/ok.yml" "a copy of the real workflow passes"
 
-awk '
-  /apps\/windows\/ci\/attach-beta.sh/ { skip=1 }
-  skip && /^      - name: Forget signing credentials/ { skip=0 }
-  !skip { print }
-' "$real" >"$tmp/no-attach.yml"
-if check_workflow "$tmp/no-attach.yml"; then
-  fail "missing attach-beta.sh should fail"
-else
-  ok "missing attach-beta.sh fails"
-fi
+attach=$(sed -n 's|^[[:space:]]*\(bash apps/windows/ci/attach-beta\.sh .*\)$|\1|p' "$real")
+sed 's|bash apps/windows/ci/attach-beta\.sh .*|:|' "$real" >"$tmp/no-attach.yml"
+expect_failure "$tmp/no-attach.yml" "missing attach-beta.sh"
 
-printf '%s\n' "      - name: Attach the unsigned Windows installer to the beta prerelease" >"$tmp/early.yml"
-printf '%s\n' "        run: bash apps/windows/ci/attach-beta.sh --tag v0.0.0-beta --artifact-sha dead --append-notes" >>"$tmp/early.yml"
-needle="      - name: Build, notarize and publish the Mac beta"
-: >"$tmp/before.yml"
-while IFS= read -r line; do
-  if [ "$line" = "$needle" ]; then
-    cat "$tmp/early.yml" >>"$tmp/before.yml"
-  fi
-  printf '%s\n' "$line" >>"$tmp/before.yml"
-done < <(strip_attach_step "$real")
-if check_workflow "$tmp/before.yml"; then
-  fail "attach before publish should fail"
-else
-  ok "attach before publish fails"
-fi
+awk -v attach="$attach" '
+  /^      - name: Forget signing credentials$/ { print "      - run: " attach }
+  { print }
+' "$tmp/no-attach.yml" >"$tmp/attach-in-release.yml"
+expect_failure "$tmp/attach-in-release.yml" "attach moved into release"
 
 {
-  strip_attach_step "$real"
-  printf '%s\n' ''
-  printf '%s\n' '  attach:'
-  printf '%s\n' '    runs-on: ubuntu-latest'
-  printf '%s\n' '    steps:'
-  printf '%s\n' '      - run: bash apps/windows/ci/attach-beta.sh --tag v0.0.0-beta --artifact-sha dead --append-notes'
-} >"$tmp/other-job.yml"
-if check_workflow "$tmp/other-job.yml"; then
-  fail "attach in a different job should fail"
-else
-  ok "attach in a different job fails"
-fi
+  cat "$tmp/no-attach.yml"
+  printf '\n  attach:\n    runs-on: ubuntu-latest\n    steps:\n      - run: %s\n' "$attach"
+} >"$tmp/attach-in-other-job.yml"
+expect_failure "$tmp/attach-in-other-job.yml" "attach moved into another job"
 
-sed '/--append-notes/s/--append-notes//' "$real" >"$tmp/no-notes.yml"
-if check_workflow "$tmp/no-notes.yml"; then
-  fail "missing --append-notes should fail"
-else
-  ok "missing --append-notes fails"
-fi
+{
+  cat "$real"
+  printf '\n  attach:\n    runs-on: ubuntu-latest\n    steps:\n      - run: %s\n' "$attach"
+} >"$tmp/duplicate-attach.yml"
+expect_failure "$tmp/duplicate-attach.yml" "extra attach call outside windows-beta"
 
-sed 's/dist\/candidate.json/dist\/missing.json/;s/\.source_sha/.commit/' "$real" >"$tmp/no-candidate.yml"
-if check_workflow "$tmp/no-candidate.yml"; then
-  fail "missing candidate.json source_sha should fail"
-else
-  ok "missing candidate.json source_sha fails"
-fi
+sed 's/ --append-notes//' "$real" >"$tmp/no-notes.yml"
+expect_failure "$tmp/no-notes.yml" "missing --append-notes"
+
+sed '/sha=.*\.source_sha dist\/candidate\.json/d' "$real" >"$tmp/no-source-sha.yml"
+expect_failure "$tmp/no-source-sha.yml" "missing candidate .source_sha read"
+
+awk '
+  /^      - / { skip = ($0 == "      - name: Attest the Mac beta DMG") }
+  !skip { print }
+' "$real" >"$tmp/no-attest.yml"
+expect_failure "$tmp/no-attest.yml" "missing attest step"
+
+awk '
+  /^      - / { save = ($0 == "      - name: Build, notarize and publish the Mac beta") }
+  /^      - name: Verify the DMG attestation$/ { printf "%s", publish }
+  save { publish = publish $0 "\n"; next }
+  { print }
+' "$real" >"$tmp/early-attest.yml"
+expect_failure "$tmp/early-attest.yml" "attest before publish"
+
+sed '/^    needs: release$/d' "$real" >"$tmp/no-needs.yml"
+expect_failure "$tmp/no-needs.yml" "windows-beta without needs: release"
 
 echo "passed=$passed failed=$failed"
 [ "$failed" -eq 0 ]

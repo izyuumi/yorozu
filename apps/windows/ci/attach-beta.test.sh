@@ -254,22 +254,5 @@ run 3 'no unexpired artifact' --tag v0.17.0-beta --artifact-sha cccccccccccccccc
 if grep -qF 'no Windows artifact for 0.17.0' <<<"$err"; then ok 'no artifact message'; else fail "no-art msg: $out $err"; fi
 if [ -f "$tmp/log/upload" ]; then fail 'uploaded without artifact'; else ok 'no artifact does not upload'; fi
 
-workflow="$ci/../../../.github/workflows/release-mac.yml"
-if [ ! -f "$workflow" ]; then
-  ok 'skipped Mac workflow check (workflow absent)'
-elif awk '
-  /^  [[:alnum:]_-]+:$/ { job = $1 }
-  job == "release:" && /^[[:space:]]*- name: Attest the Mac beta DMG$/ { attest = 1 }
-  /apps\/windows\/ci\/attach-beta\.sh[[:space:]]/ {
-    if (job == "windows-beta:") attach = 1
-    else misplaced = 1
-  }
-  END { exit !(attest && attach && !misplaced) }
-' "$workflow"; then
-  ok 'Mac release attests the DMG and only windows-beta calls attach-beta.sh'
-else
-  fail 'Mac workflow must attest in release and call attach-beta.sh only in windows-beta'
-fi
-
 echo "$passed passed, $failed failed"
 [ "$failed" -eq 0 ]
