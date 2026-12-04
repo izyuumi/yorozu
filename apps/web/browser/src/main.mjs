@@ -350,6 +350,16 @@ function start(device, isPending) {
       draftPairing = undefined;
       render();
     },
+    async pinned(saved) {
+      if (generation !== g) return;
+      pairing = saved;
+      if (!remember) return;
+      try { await store.save(saved); }
+      catch {
+        remember = false;
+        notify('This browser couldn’t remember the pairing. It will work in this tab, but you’ll need a new link if you close it.');
+      }
+    },
   });
   render();
 }
