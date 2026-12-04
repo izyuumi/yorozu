@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import os
 
@@ -92,6 +93,8 @@ public actor RelayConnection {
     private var ready: (@Sendable () -> Void)?
     private let pinPQ: (@Sendable () -> Void)?
     private var hostCapabilities: [String] = []
+    private let previewKeys: (@Sendable (Data) -> Bool)?
+    private var sessionPQ = false
 
     private var continuation: AsyncStream<Update>.Continuation?
     private var running = false
@@ -124,15 +127,18 @@ public actor RelayConnection {
     static let handshakeTimeout: Duration = .seconds(15)
 
     public init(pairing: QrPayload, identity: PhoneIdentity, relayKnows: Bool, local: PeerInfo, unversionedWire: Bool = false,
-        urlSession: URLSession = .shared, pinPQ: (@Sendable () -> Void)? = nil) throws {
+        urlSession: URLSession = .shared, pinPQ: (@Sendable () -> Void)? = nil,
+        previewKeys: (@Sendable (Data) -> Bool)? = nil) throws {
         self.init(path: .relay, dial: try RelayConnection.relayURL(pairing), pairing: pairing, identity: identity, relayKnows: relayKnows,
-            local: local, unversionedWire: unversionedWire, urlSession: urlSession, pinPQ: pinPQ)
+            local: local, unversionedWire: unversionedWire, urlSession: urlSession, pinPQ: pinPQ, previewKeys: previewKeys)
     }
 
     init(path: Path, dial: URL, pairing: QrPayload, identity: PhoneIdentity, relayKnows: Bool, local: PeerInfo, unversionedWire: Bool = false,
-        urlSession: URLSession, handshakeTimeout: Duration = RelayConnection.handshakeTimeout, pinPQ: (@Sendable () -> Void)? = nil) {
+        urlSession: URLSession, handshakeTimeout: Duration = RelayConnection.handshakeTimeout, pinPQ: (@Sendable () -> Void)? = nil,
+        previewKeys: (@Sendable (Data) -> Bool)? = nil) {
         self.pinPQ = pinPQ
         self.path = path
+        self.previewKeys = previewKeys
         self.pairing = pairing
         self.identity = identity
         standing = relayKnows ? .knownToRelay : pairing.secret == nil
@@ -527,6 +533,7 @@ public actor RelayConnection {
             }
             guard let hello = try? opened.seal(.peerInfo(local)) else { return }
             session = opened
+            sessionPQ = pending.frame.format == .pq
             handshake = .awaitingPeerInfo(deadline: deadline)
             _ = transmit(hello, on: socket)
         case .transport:
@@ -566,10 +573,18 @@ public actor RelayConnection {
             connectionLog.info("\(self.label, privacy: .public): session open after \((ContinuousClock.now - self.dialed).ms, privacy: .public) ms")
             set(.ready)
             continuation?.yield(.sessionOpen(peer))
+            sendPreviewKey(peer)
             return sendPushToken()
         }
         if case .error(let error) = event, error.code == "update_required" { return stopForUpdate() }
         continuation?.yield(.event(event))
+    }
+
+    private func sendPreviewKey(_ peer: PeerInfo) {
+        guard sessionPQ, peer.capabilities.contains(PushPreview.pqCapability), let previewKeys else { return }
+        let key = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+        guard previewKeys(key) else { return }
+        send(.pushPreviewKey(PushPreviewKey(key: key.base64URLEncodedString())))
     }
 
     private func refusePQ(_ failure: any Error) {

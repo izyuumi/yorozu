@@ -17,6 +17,16 @@ export function previewKey(hostStaticPriv: Uint8Array, deviceStaticPub: string):
   return Buffer.from(hkdfSync("sha256", secret, "yorozu-v1", "yorozu-push-preview/mac->device", 32));
 }
 
+export function pqPreviewKey(deviceKey: string): Buffer | null {
+  const ikm = fromB64u(deviceKey);
+  if (ikm?.length !== 32) return null;
+  return Buffer.from(hkdfSync("sha256", ikm, "yorozu-v1", "yorozu-push-preview/pq1", 32));
+}
+
+export const devicePreviewKey = (hostStaticPriv: Uint8Array, device: { staticPub?: string; previewKey?: string }): Buffer | null =>
+  device.previewKey !== undefined ? pqPreviewKey(device.previewKey)
+    : device.staticPub ? previewKey(hostStaticPriv, device.staticPub) : null;
+
 export const firstLine = (text: string): string =>
   text.split("\n").map((line) => line.replace(/\s+/g, " ").trim()).find(Boolean) ?? "";
 

@@ -7,7 +7,7 @@ final class NotificationService: UNNotificationServiceExtension {
 
     override func didReceive(_ request: UNNotificationRequest, withContentHandler contentHandler: @escaping (UNNotificationContent) -> Void) {
         let userInfo = request.content.userInfo
-        guard let key = PreviewKeychain.load(), let preview = PushPreview.open(userInfo: userInfo, key: key),
+        guard let preview = PushPreview.open(userInfo: userInfo, keys: PreviewKeychain.keys(at: Date())),
               preview.event == userInfo["event"] as? String, let fallback = Self.titles[preview.cls],
               let content = request.content.mutableCopy() as? UNMutableNotificationContent
         else { return contentHandler(request.content) }

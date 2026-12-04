@@ -63,7 +63,7 @@ struct PQRelayTests {
         let host = try LoopbackHost(mode: .both)
         defer { host.stop() }
         let pins = Pins()
-        let run = try await host.connect(pinned: false) { pins.add(host.snapshot.inits) }
+        let run = try await host.connect(pinned: false, pinPQ: { pins.add(host.snapshot.inits) })
         defer { run.stop() }
         try await run.eventually("session open") { await run.opened == 1 }
         #expect(pins.seen == [[[0x03, 0x01]]])
@@ -74,13 +74,47 @@ struct PQRelayTests {
         let host = try LoopbackHost(mode: .both)
         defer { host.stop() }
         let pins = Pins()
-        let run = try await host.connect(pinned: true) { pins.add(host.snapshot.inits) }
+        let run = try await host.connect(pinned: true, pinPQ: { pins.add(host.snapshot.inits) })
         defer { run.stop() }
         try await host.wait("hello over pq1") { $0.helloOverPQ }
         #expect(host.snapshot.inits == [[0x15]])
         try await run.eventually("session open") { await run.opened == 1 }
         #expect(pins.seen.isEmpty)
     }
+
+    @Test func aPQSessionWithPqPush1StoresThenSendsOneFreshKeyAndTheClassicalLegSendsNone() async throws {
+        let host = try LoopbackHost(mode: .both, capabilities: [UnversionedWire.capability, PQKex.capability, PushPreview.pqCapability])
+        defer { host.stop() }
+        let stored = StoredKeys()
+        let run = try await host.connect(pinned: false, previewKeys: stored.store)
+        defer { run.stop() }
+        try await host.wait("a preview key over pq1") { !$0.previewKeys.isEmpty }
+        #expect(host.snapshot.inits == [[0x03, 0x01], [0x15]])
+        #expect(host.snapshot.classicalPreviewKeys == 0)
+        #expect(stored.keys.map { $0.base64URLEncodedString() } == host.snapshot.previewKeys)
+        #expect(stored.keys.allSatisfy { $0.count == 32 })
+    }
+
+    @Test func noKeyWithoutPqPush1OrOverAClassicalSession() async throws {
+        for capabilities in [[UnversionedWire.capability, PQKex.capability], [UnversionedWire.capability, PushPreview.pqCapability]] {
+            let host = try LoopbackHost(mode: .both, capabilities: capabilities)
+            defer { host.stop() }
+            let stored = StoredKeys()
+            let run = try await host.connect(pinned: false, previewKeys: stored.store)
+            defer { run.stop() }
+            try await run.eventually("session open") { await run.opened == 1 }
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(stored.keys.isEmpty)
+            #expect(host.snapshot.previewKeys.isEmpty && host.snapshot.classicalPreviewKeys == 0)
+        }
+    }
+}
+
+final class StoredKeys: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [Data] = []
+    var keys: [Data] { lock.withLock { stored } }
+    var store: @Sendable (Data) -> Bool { { [self] key in lock.withLock { stored.append(key) }; return true } }
 }
 
 final class Pins: @unchecked Sendable {
@@ -135,10 +169,13 @@ final class LoopbackHost: @unchecked Sendable {
         var signingKeys: [Data] = []
         var statics: [Data] = []
         var helloOverPQ = false
+        var previewKeys: [String] = []
+        var classicalPreviewKeys = 0
         var failure: String?
     }
 
     private let mode: Mode
+    private let capabilities: [String]
     private let room = UUID().uuidString
     private let key = Curve25519.KeyAgreement.PrivateKey()
     private let listener: NWListener
@@ -150,8 +187,9 @@ final class LoopbackHost: @unchecked Sendable {
 
     var snapshot: Snapshot { lock.withLock { recorded } }
 
-    init(mode: Mode) throws {
+    init(mode: Mode, capabilities: [String] = [UnversionedWire.capability, PQKex.capability]) throws {
         self.mode = mode
+        self.capabilities = capabilities
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         let webSocket = NWProtocolWebSocket.Options()
@@ -181,7 +219,7 @@ final class LoopbackHost: @unchecked Sendable {
     }
 
     func connect(pinned: Bool, handshakeTimeout: Duration = RelayConnection.handshakeTimeout,
-        pinPQ: (@Sendable () -> Void)? = nil) async throws -> ClientRun {
+        pinPQ: (@Sendable () -> Void)? = nil, previewKeys: (@Sendable (Data) -> Bool)? = nil) async throws -> ClientRun {
         try await wait("listener ready") { $0.port != nil }
         let port = try #require(snapshot.port)
         let pairing = QrPayload(v: 3, relayUrl: "ws://127.0.0.1:\(port)", macPubkey: key.publicKey.rawRepresentation.base64URLEncodedString(),
@@ -189,7 +227,8 @@ final class LoopbackHost: @unchecked Sendable {
         let identity = PhoneIdentity.generate()
         let dial = try #require(URL(string: "ws://127.0.0.1:\(port)/?room=\(room)"))
         let connection = RelayConnection(path: .relay, dial: dial, pairing: pairing, identity: identity, relayKnows: true,
-            local: PeerInfo(app: "pq-relay-test"), urlSession: URLSession(configuration: .ephemeral), handshakeTimeout: handshakeTimeout, pinPQ: pinPQ)
+            local: PeerInfo(app: "pq-relay-test"), urlSession: URLSession(configuration: .ephemeral), handshakeTimeout: handshakeTimeout,
+            pinPQ: pinPQ, previewKeys: previewKeys)
         let run = ClientRun(pairing: pairing, identity: identity, connection: connection)
         let updates = await connection.updates()
         Task { for await update in updates { await run.add(update) } }
@@ -257,6 +296,9 @@ final class LoopbackHost: @unchecked Sendable {
                 let event = try entry.session.openEvent(frame)
                 sessions[sid] = entry
                 if case .peerInfo = event, entry.pq { record { $0.helloOverPQ = true } }
+                if case .pushPreviewKey(let sent) = event {
+                    record { entry.pq ? $0.previewKeys.append(sent.key) : ($0.classicalPreviewKeys += 1) }
+                }
             case .handshakeResponse:
                 record { $0.failure = "a response from the client" }
             }
@@ -270,7 +312,6 @@ final class LoopbackHost: @unchecked Sendable {
         let sid = frame.sid
         let response: Frame
         var session: Session
-        let capabilities = [UnversionedWire.capability, PQKex.capability]
         if format == .pq {
             switch mode {
             case .silent: return

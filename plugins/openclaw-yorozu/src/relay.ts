@@ -7,7 +7,7 @@ import { computeBackoff, sleepWithAbort } from "openclaw/plugin-sdk/runtime-env"
 import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import { WebSocket, WebSocketServer } from "openclaw/plugin-sdk/websocket-runtime";
 import { receiveUpload, receiveUploadStatus, serveDownload } from "./attachments.js";
-import { getDevice, listDevices, mutateDevices, putDevice, removeDevice } from "./devices.js";
+import { getDevice, listDevices, mutateDevices, putDevice, removeDevice, setPreviewKey } from "./devices.js";
 import { serveBonjour } from "./bonjour.js";
 import { authCapabilities, watchAuthHealth, type AuthHealth, type AuthSource } from "./authhealth.js";
 import { watchDirect } from "./hints.js";
@@ -34,7 +34,7 @@ import type { OwnerTurnChange } from "./liveactivity.js";
 import { LocalPairingFile, localPairingPath } from "./localpair.js";
 import { Announcer, mintCode, pairer, pairingQuery, PendingPairings } from "./pairing.js";
 import { RelaySession } from "./relay-session.js";
-import { firstLine, previewKey, previewPlaintext, pushTitle, sealPreview, threadRef } from "./push.js";
+import { devicePreviewKey, firstLine, previewPlaintext, pushTitle, sealPreview, threadRef } from "./push.js";
 import { listCursors, mergeCursor } from "./reads.js";
 import { b64u, decodeFrame, fingerprint, signFrame } from "./wire.js";
 
@@ -259,6 +259,10 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
         if (relaySession.pushProxy && relaySession.send) relaySession.send(JSON.stringify({ type: "push", device: deviceKey, token: event.data.token }));
         else log?.info(`yorozu: push token dropped (the relay is ${relaySession.send ? "without pushProxy" : "unreachable"})`);
         return true;
+      case "push_preview_key":
+        await setPreviewKey(deviceKey, event.data.key);
+        log?.info("yorozu: pq1 preview key stored");
+        return true;
       case "error":
         log?.info(`yorozu: device error ${event.data.code}`);
         return true;
@@ -479,7 +483,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
         const plaintext = previewPlaintext({ b: body, c: "reply", e: threadRef(messageId), t: title, v: convId });
         const previews: Record<string, { n: string; c: string }> = {};
         for (const device of devices) {
-          const key = plaintext && device.staticPub && previewKey(keys.static.privateKey, device.staticPub);
+          const key = plaintext && devicePreviewKey(keys.static.privateKey, device);
           if (key) previews[device.signingPub] = sealPreview(key, plaintext);
         }
         send(

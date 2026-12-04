@@ -30,6 +30,7 @@ public enum WireEvent: Equatable, Sendable {
     case chunk(Chunk)
     case liveActivity(ActivityReport)
     case pushToken(PushToken)
+    case pushPreviewKey(PushPreviewKey)
     case directHints(DirectHints)
     case authHealth(AuthHealth)
     case unknown(kind: String, data: JSONValue?)
@@ -63,6 +64,7 @@ public enum WireEvent: Equatable, Sendable {
         case .chunk: "chunk"
         case .liveActivity: "live_activity"
         case .pushToken: "push_token"
+        case .pushPreviewKey: "push_preview_key"
         case .directHints: "direct_hints"
         case .authHealth: "auth_health"
         case .unknown(let kind, _): kind
@@ -923,6 +925,12 @@ public struct PushToken: Codable, Equatable, Sendable {
     public init(token: String) { self.token = token }
 }
 
+public struct PushPreviewKey: Codable, Equatable, Sendable {
+    public var key: String
+
+    public init(key: String) { self.key = key }
+}
+
 public struct DirectHints: Codable, Equatable, Sendable {
     public struct Lan: Codable, Equatable, Sendable {
         public var address: String
@@ -1149,6 +1157,8 @@ extension WireEvent: Codable {
             if let v = data(ActivityReport.self) { self = .liveActivity(v); return }
         case "push_token":
             if let v = data(PushToken.self) { self = .pushToken(v); return }
+        case "push_preview_key":
+            if let v = data(PushPreviewKey.self), Data(base64URLEncoded: v.key)?.count == 32 { self = .pushPreviewKey(v); return }
         case "direct_hints":
             if let v = data(DirectHints.self) { self = .directHints(v); return }
         case "auth_health":
@@ -1190,6 +1200,7 @@ extension WireEvent: Codable {
         case .chunk(let v): try c.encode(v, forKey: .data)
         case .liveActivity(let v): try c.encode(v, forKey: .data)
         case .pushToken(let v): try c.encode(v, forKey: .data)
+        case .pushPreviewKey(let v): try c.encode(v, forKey: .data)
         case .directHints(let v): try c.encode(v, forKey: .data)
         case .authHealth(let v): try c.encode(v, forKey: .data)
         case .unknown(_, let v): try c.encodeIfPresent(v, forKey: .data)

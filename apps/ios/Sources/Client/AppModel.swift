@@ -276,6 +276,9 @@ final class AppModel {
         cache.wipe()
         AttachmentFiles.wipe()
         conversations = [:]
+        #if os(iOS)
+        PreviewKeychain.clear()
+        #endif
         var payload = payload
         let hints = payload.hints
         payload.hints = nil
@@ -543,14 +546,19 @@ final class AppModel {
     }
 
     static func race(pairing: Pairing, local: PeerInfo) throws -> any ClientTransport {
-        try RacingConnection(pairing: pairing.pairing, identity: pairing.identity, relayKnows: pairing.relayKnows, local: local,
+        #if os(iOS)
+        let previewKeys: (@Sendable (Data) -> Bool)? = { PreviewKeychain.rotatePQ(to: $0) }
+        #else
+        let previewKeys: (@Sendable (Data) -> Bool)? = nil
+        #endif
+        return try RacingConnection(pairing: pairing.pairing, identity: pairing.identity, relayKnows: pairing.relayKnows, local: local,
             unversionedWire: pairing.unversionedWire == true, pinPQ: { [identity = pairing.identity] in
                 guard var stored = try? Pairing.load(), stored.identity == identity, stored.pairing.pq != true else { return }
                 stored.pairing.pq = true
                 do { try stored.save() } catch {
                     AppModel.connectionLog.error("pq1 pin save failed: \(String(describing: error), privacy: .public)")
                 }
-            })
+            }, previewKeys: previewKeys)
     }
 
     private func listen(to connection: any ClientTransport) {
@@ -1070,7 +1078,8 @@ final class AppModel {
             guard hostInfo?.capabilities.contains(AuthHealth.capability) == true else { return }
             signIn.receive(health)
             refreshSignIn()
-        case .peerInfo, .message, .upload, .uploadStatus, .download, .foreground, .historyRequest, .convPatch, .devicePatch, .liveActivity, .pushToken, .directHints, .unknown:
+        case .peerInfo, .message, .upload, .uploadStatus, .download, .foreground, .historyRequest, .convPatch, .devicePatch, .liveActivity, .pushToken,
+             .pushPreviewKey, .directHints, .unknown:
             break
         }
     }

@@ -436,6 +436,7 @@ export class Session {
   sendCounter = 0;
   lastReceived = -1;
   legacy = false;
+  kex: Kex = "classical";
 
   readonly sid: Buffer;
   readonly handshakeHash: Buffer;
@@ -515,6 +516,7 @@ export function respondHandshake(opts: HandshakeRequest): AcceptedHandshake {
     const message = noise.writeMessage(pq ? PQ_RESPONSE_PAYLOAD : Buffer.alloc(0));
     const session = noise.split(sid);
     session.legacy = !!frame.legacy;
+    session.kex = pq ? "pq1" : "classical";
     return {
       sid: b64u(sid),
       browser: frame.browser,

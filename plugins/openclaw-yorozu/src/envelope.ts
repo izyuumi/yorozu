@@ -31,12 +31,13 @@ export const PRESENTATION = "presentation";
 export const FAILURE_REASONS = "failure-reasons";
 export const SESSION_REPORT = "session-report";
 export const PQ_KEX = "pq-kex-1";
+export const PQ_PUSH = "pq-push-1";
 
 export const PEER_INFO: PeerInfo = {
   protocolMin: PROTOCOL_VERSION,
   protocolMax: PROTOCOL_VERSION,
   app: "0.1.0",
-  capabilities: [ATTACHMENTS, DEVICES, INVITE, REPLIES, REACTIONS, RESUME, UNVERSIONED_WIRE, PRESENTATION, FAILURE_REASONS, SESSION_REPORT, PQ_KEX],
+  capabilities: [ATTACHMENTS, DEVICES, INVITE, REPLIES, REACTIONS, RESUME, UNVERSIONED_WIRE, PRESENTATION, FAILURE_REASONS, SESSION_REPORT, PQ_KEX, PQ_PUSH],
 };
 
 export const CHUNK_BYTES = 160 * 1024;
@@ -97,6 +98,7 @@ export type CronJob = {
 };
 export type CronList = { jobs?: CronJob[]; error?: string };
 export type PushToken = { token: string };
+export type PushPreviewKey = { key: string };
 
 export type DirectHints = { port: number; lan: { address: string; prefix: number }[]; tailscale: { address: string }[]; magicDNS?: string };
 
@@ -129,7 +131,8 @@ export type Event =
   | { kind: "download"; data: Download }
   | { kind: "chunk"; data: Chunk }
   | { kind: "live_activity"; data: ActivityReport }
-  | { kind: "push_token"; data: PushToken };
+  | { kind: "push_token"; data: PushToken }
+  | { kind: "push_preview_key"; data: PushPreviewKey };
 
 export type Invalid = { kind: "invalid"; name: string; convId?: string; messageId?: string; attachmentId?: string };
 export type Received = Event | Invalid | { kind: "unknown"; name: string };
@@ -219,6 +222,7 @@ const valid: Record<Event["kind"], (d: Fields) => boolean> = {
   conv_update: (d) => isId(d.convId),
   live_activity: validReport,
   push_token: (d) => str(d.token) && d.token.length > 0 && d.token.length <= 1024 && /^(?:[0-9a-f]{2})+$/i.test(d.token),
+  push_preview_key: (d) => str(d.key) && /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(d.key),
 };
 
 export const LIMITS = "at most 32 attachments; names and types of 1 to 255 characters; device ids up to 64 characters; emoji up to 32";
