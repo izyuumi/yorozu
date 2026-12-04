@@ -33,6 +33,7 @@ struct RootView: View {
             Text(String(localized: "Compare this fingerprint with the one shown by your host or the device that sent the invite.\n\nHost fingerprint: \(payload.fingerprint)\nRelay: \(URL(string: payload.relayUrl)?.host() ?? payload.relayUrl)"))
         }
         .onChange(of: scenePhase) { previous, phase in
+            if phase == .inactive || phase == .background { model.flushDrafts() }
             switch phase {
             #if os(iOS)
             case .background:

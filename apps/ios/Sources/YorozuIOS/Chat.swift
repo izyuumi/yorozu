@@ -110,13 +110,13 @@ struct ChatView: View {
             model.markRead(convId, explicit: true)
             model.setOnScreen(convId, true)
             if focus != .unfocused { model.setVisible(convId) }
-            if draft.isEmpty { draft = model.textDrafts.removeValue(forKey: convId) ?? "" }
+            if draft.isEmpty { draft = model.drafts.text(for: convId) }
             if !items.isEmpty { _ = restoreReadingAnchor(in: items) }
         }
+        .modifier(DraftPersistence(model: model, convId: convId, draft: draft))
         .onDisappear {
             model.setOnScreen(convId, false)
             model.setVisible(nil, leaving: convId)
-            if model.paired, !draft.isEmpty { model.textDrafts[convId] = draft }
             if model.paired, !restoringAnchor {
                 let anchor = atBottom ? nil : position.viewID(type: String.self)
                 model.chatReadingAnchors[convId] = anchor.flatMap { candidate in
@@ -214,6 +214,7 @@ extension ChatView {
             model.send(Self.message(draft, automation: automation), attachments: files, in: convId, replyingTo: replyingTo)
             scrollToEnd()
             draft = ""
+            model.drafts.remove(convId)
             files = []
             automation = nil
             replyingTo = nil
@@ -228,6 +229,7 @@ extension ChatView {
     private func sendVoice(_ clip: VoiceClip) {
         let (typed, staged, cron, target) = (draft.trimmingCharacters(in: .whitespacesAndNewlines), files, automation, replyingTo)
         draft = ""
+        model.drafts.remove(convId)
         files = []
         automation = nil
         replyingTo = nil
@@ -957,3 +959,29 @@ private struct LeftwardPan: UIGestureRecognizerRepresentable {
     }
 }
 #endif
+
+private struct DraftPersistence: ViewModifier {
+    let model: AppModel
+    let convId: String
+    let draft: String
+    @State private var inDemo: Bool
+
+    init(model: AppModel, convId: String, draft: String) {
+        self.model = model
+        self.convId = convId
+        self.draft = draft
+        _inDemo = State(initialValue: model.isDemo)
+    }
+
+    private var active: Bool { model.paired && model.isDemo == inDemo && model.deleted != convId }
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: draft) { if active { model.drafts.set(draft, for: convId) } }
+            .onDisappear {
+                guard active else { return }
+                model.drafts.set(draft, for: convId)
+                model.flushDrafts()
+            }
+    }
+}

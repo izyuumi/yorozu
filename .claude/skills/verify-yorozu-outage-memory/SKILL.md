@@ -24,7 +24,7 @@ The model starts with an existing ready session. It abstracts first connect, rec
 
 Yielded states can wait before the listen task applies them. O1 and O2 require an app stop or resume to run during that window.
 
-Last confirmed in sync at `01f863fd`.
+Last confirmed in sync at `46f6f94a`.
 
 ## Run
 
