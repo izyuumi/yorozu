@@ -7,6 +7,7 @@ import {
   negotiate,
   parseEvent,
   PRESENTATION,
+  PQ_KEX,
   SESSION_REPORT,
   PROTOCOL_VERSION,
   REACTIONS,
@@ -40,12 +41,14 @@ export type Request = {
   refuse: (data: ErrorInfo) => void;
 };
 
-export type StaticKey = { browser: true } | { staticPub: string } | { absent: true } | { unread: true };
+export type StaticKey = (({ browser: true } | { staticPub: string }) & { kex?: "pq1" }) | { absent: true } | { unread: true };
 
 export type HubOptions = {
   keys: { static: Keypair; room: string };
   peerInfo: () => PeerInfo;
   staticKeyOf: (deviceKey: string) => Promise<StaticKey | string | null | undefined>;
+  strictPq?: boolean;
+  pinPq?: (deviceKey: string) => Promise<void>;
   pair?: (proof: string | undefined, staticPub: string, deviceKey: string, now: number, path: Path) => Promise<boolean>;
   browser?: {
     canPair: (accepted: AcceptedHandshake, now: number) => boolean;
@@ -167,6 +170,8 @@ export class Hub {
     const { keys } = this.opts;
     const accepted = acceptHandshake({ host: keys.static, room: keys.room, payload, sig, now });
     if (!accepted) return this.drop("invalid or stale");
+    const classical = accepted.kex !== "pq1";
+    if (classical && this.opts.strictPq) return this.drop("classical refused (strict)");
     const deviceKey = b64u(accepted.deviceSigningKey);
     const staticPub = b64u(accepted.deviceStatic);
     for (const [sid, until] of this.answered) if (until < now) this.answered.delete(sid);
@@ -174,6 +179,8 @@ export class Hub {
     const found = await this.opts.staticKeyOf(deviceKey).catch((): StaticKey => ({ unread: true }));
     const listed: StaticKey = typeof found === "string" ? { staticPub: found } : found ?? { absent: true };
     if ("unread" in listed) return this.drop("device allowlist unreadable");
+    const pinned = "kex" in listed && listed.kex === "pq1";
+    if (classical && pinned) return this.drop("classical refused (pinned)");
     if (accepted.browser) {
       const browser = this.opts.browser;
       if (!browser || link.path !== "relay") return this.drop("browser mode unavailable");
@@ -203,7 +210,16 @@ export class Hub {
     this.bySid.set(accepted.sid, deviceKey);
     link.send([accepted.response, seal(accepted.session, { kind: "peer_info", data: this.opts.peerInfo() })]);
     this.opts.log?.info(`yorozu: session open over ${link.path} (${this.served.size} device${this.served.size === 1 ? "" : "s"})`);
+    if (!classical && (!pinned || !known)) await this.pin(deviceKey);
     return deviceKey;
+  }
+
+  private async pin(deviceKey: string): Promise<void> {
+    try {
+      await this.opts.pinPq?.(deviceKey);
+    } catch (error) {
+      this.opts.log?.warn(`yorozu: pq1 pin not recorded: ${String(error)}`);
+    }
   }
 
   open(frame: Frame, link: Link): Opened | null {
@@ -244,8 +260,9 @@ export class Hub {
       this.bySid.set(sid, deviceKey);
       const hostPeer = this.opts.peerInfo();
       entry.link.send([seal(entry.session, { kind: "peer_info", data: {
-        ...hostPeer, capabilities: ["browser-ephemeral-v1"],
+        ...hostPeer, capabilities: ["browser-ephemeral-v1", PQ_KEX],
       } })]);
+      if (challenge.accepted.kex === "pq1") await this.pin(deviceKey);
     }
     if (this.served.get(deviceKey) !== entry) return;
     const refuse = (data: ErrorInfo) => {

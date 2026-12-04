@@ -40,7 +40,7 @@ export function registerYorozuCli(program: Program): void {
     async (opts: GatewayRpcOpts) => {
       const { devices } = await call<{ devices: DeviceRow[] }>("yorozu.devices.list", opts);
       if (devices.length === 0) return print("No paired devices. Pair one with `openclaw yorozu pair`.");
-      for (const d of devices) print(`${d.id}  ${d.name ?? "(unnamed)"}  paired ${time(d.pairedAt)}`);
+      for (const d of devices) print(`${d.id}  ${d.name ?? "(unnamed)"}  paired ${time(d.pairedAt)}  kex ${d.kex ?? "classical"}`);
     },
   );
 

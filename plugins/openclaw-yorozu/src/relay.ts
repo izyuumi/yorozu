@@ -68,6 +68,7 @@ export type RelayHostOptions = {
   signInSessionKey?: string;
   directPort?: number;
   directBonjour?: boolean;
+  strictPq?: boolean;
 };
 
 export type Pairing = {
@@ -133,7 +134,7 @@ async function mintPairing(directOnly = false, browser = false): Promise<Omit<Pa
   const { token, expiresAt } = code;
   const browserOrigin = new URL(relayUrl).href === BROWSER_PREVIEW_RELAY ? BROWSER_PREVIEW_ORIGIN : "https://app.yorozu.yumi.to";
   const secret = pending.add(expiresAt, Date.now(), browser);
-  const query = pairingQuery({ relayUrl, hostStatic: keys.static.publicKey, token, room: keys.room, secret, hints, browser }) + (browser ? '&exp=' + expiresAt : '');
+  const query = pairingQuery({ relayUrl, hostStatic: keys.static.publicKey, token, room: keys.room, secret, hints, browser, pq: true }) + (browser ? '&exp=' + expiresAt : '');
   return {
     link: `yorozu://pair?${query}`,
     webLink: browser ? browserOrigin + "/#pair=" + encodeURIComponent("yorozu://pair?" + query) : `${PAIR_WEB_LINK}#${query}`,
@@ -204,6 +205,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
       pairedAt: d.pairedAt,
       push: d.push !== false,
       current: d.signingPub === deviceKey,
+      kex: d.kex === "pq1" ? "pq1" as const : "classical" as const,
     }));
     return { kind: "device_list", data: { devices } satisfies DeviceList };
   };
@@ -312,9 +314,18 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
     directHints: () => direct?.listening ? hints : undefined,
     authHealth: () => health,
     staticKeyOf: (deviceKey) => getDevice(deviceKey).then(
-      (device) => device ? device.browser ? { browser: true } : { staticPub: device.staticPub } : { absent: true },
-      () => ({ unread: true }),
+      (device) => device
+        ? { ...(device.browser ? { browser: true as const } : { staticPub: device.staticPub }), ...(device.kex === "pq1" && { kex: device.kex }) }
+        : { absent: true as const },
+      () => ({ unread: true as const }),
     ),
+    strictPq: opts.strictPq === true,
+    pinPq: (deviceKey) => mutateDevices(async () => {
+      const device = await getDevice(deviceKey);
+      if (!device || device.kex === "pq1") return;
+      await putDevice({ ...device, kex: "pq1" });
+      log?.info("yorozu: device pinned to pq1");
+    }),
     pair: pairer({
       pending,
       put: (device) => mutateDevices(async () => {
