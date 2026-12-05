@@ -25,7 +25,42 @@ impl ToolCall {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attachment {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mime: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uploaded: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<String>,
+}
+impl Attachment {
+    pub fn to_wire(&self) -> Option<crate::liveness::WireAttachment> {
+        if self.id.is_empty() {
+            return None;
+        }
+        let name = self.name.trim();
+        let name = if name.is_empty() {
+            "file".to_owned()
+        } else {
+            name.chars().take(255).collect()
+        };
+        let mime = self.mime.trim();
+        let mime = if mime.is_empty() || mime.chars().count() > 255 {
+            "application/octet-stream".to_owned()
+        } else {
+            mime.to_owned()
+        };
+        Some(crate::liveness::WireAttachment {
+            id: self.id.clone(),
+            name,
+            mime,
+            size: self.size,
+        })
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -40,6 +75,8 @@ pub struct Item {
     pub tools: Vec<ToolCall>,
     #[serde(default)]
     pub attachments: Vec<Attachment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<crate::liveness::ReplyTo>,
     #[serde(skip)]
     pub arrival: u64,
     #[serde(skip)]
@@ -55,6 +92,7 @@ impl Item {
             text: text.into(),
             tools: vec![],
             attachments: vec![],
+            reply_to: None,
             arrival: 0,
             run_failed: false,
         }
