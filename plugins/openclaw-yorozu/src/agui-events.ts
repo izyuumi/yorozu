@@ -177,7 +177,7 @@ export function applyPatch(doc: unknown, ops: unknown, limit: number): PatchResu
     steps.push({ op: name, path, from, value: op.value });
   }
   const root: Json = { v: structuredClone(doc) };
-  let budget = limit - jsonBytes(doc);
+  let size = jsonBytes(doc);
   const locate = (path: string[]): [unknown, string] => {
     let container: unknown = root;
     let key = "v";
@@ -191,7 +191,11 @@ export function applyPatch(doc: unknown, ops: unknown, limit: number): PatchResu
   const add = (path: string[], value: unknown) => {
     const [container, key] = locate(path);
     if (Array.isArray(container)) container.splice(index(container, key, true), 0, value);
-    else (container as Json)[key] = value;
+    else {
+      if (Object.hasOwn(container as Json, key)) size -= jsonBytes((container as Json)[key]);
+      (container as Json)[key] = value;
+    }
+    size += jsonBytes(value);
   };
   const remove = (path: string[]) => {
     if (!path.length) throw new Inapplicable();
@@ -199,6 +203,7 @@ export function applyPatch(doc: unknown, ops: unknown, limit: number): PatchResu
     const value = child(container, key);
     if (Array.isArray(container)) container.splice(index(container, key, false), 1);
     else delete (container as Json)[key];
+    size -= jsonBytes(value);
     return value;
   };
   try {
@@ -207,9 +212,10 @@ export function applyPatch(doc: unknown, ops: unknown, limit: number): PatchResu
       else if (step.op === "remove") remove(step.path);
       else if (step.op === "replace") {
         const [container, key] = locate(step.path);
-        child(container, key);
-        if (Array.isArray(container)) container[index(container, key, false)] = structuredClone(step.value);
-        else (container as Json)[key] = structuredClone(step.value);
+        const value = structuredClone(step.value);
+        size += jsonBytes(value) - jsonBytes(child(container, key));
+        if (Array.isArray(container)) container[index(container, key, false)] = value;
+        else (container as Json)[key] = value;
       } else if (step.op === "move") {
         const from = step.from ?? [];
         if (from.length < step.path.length && from.every((segment, i) => segment === step.path[i])) {
@@ -217,12 +223,8 @@ export function applyPatch(doc: unknown, ops: unknown, limit: number): PatchResu
         }
         add(step.path, remove(from));
       } else if (step.op === "copy") {
-        const value = structuredClone(child(...locate(step.from ?? [])));
-        const [container, key] = locate(step.path);
-        const replaced = isObject(container) && Object.hasOwn(container, key) ? jsonBytes(container[key]) : 0;
-        budget -= jsonBytes(value) - replaced;
-        if (budget < 0) throw new Inapplicable();
-        add(step.path, value);
+        add(step.path, structuredClone(child(...locate(step.from ?? []))));
+        if (size > limit) throw new Inapplicable();
       } else if (!equal(child(...locate(step.path)), step.value)) throw new Inapplicable();
     }
     if (jsonBytes(root.v) > limit) throw new Inapplicable();
@@ -244,12 +246,11 @@ type Lane = { kind: "text" | "reasoning" | "tool"; id: string };
 type Finish = { kind: "success" | "interrupt" | "cancelled"; result?: unknown; usage?: Record<string, number>;
   interrupts: AguiInterrupt[]; bound: Set<string> };
 
-function bounded(target: Json, note: (text: string) => void) {
+function bounded(target: Json) {
   const value = target.encryptedValue;
-  if (value !== undefined && (typeof value !== "string" || bytes(value) > ENCRYPTED_LIMIT)) {
-    delete target.encryptedValue;
-    note("dropped encrypted reasoning over the size limit");
-  }
+  if (value === undefined) return;
+  if (typeof value !== "string") fatal("MESSAGES_SNAPSHOT has a malformed encryptedValue");
+  if (bytes(value as string) > ENCRYPTED_LIMIT) fatal("MESSAGES_SNAPSHOT has encrypted reasoning over the size limit");
 }
 
 function limited(message: AguiMessage, note: (text: string) => void): AguiMessage {
@@ -257,14 +258,14 @@ function limited(message: AguiMessage, note: (text: string) => void): AguiMessag
     message.content = clip(message.content, TEXT_LIMIT);
     note(message.role + " message over " + TEXT_LIMIT + " bytes was truncated");
   }
-  bounded(message, note);
+  bounded(message);
   for (const call of message.role === "assistant" && Array.isArray(message.toolCalls) ? message.toolCalls as Json[] : []) {
     const fn = call.function as Json;
     if (bytes(fn.arguments as string) > ARGS_LIMIT) {
       fn.arguments = clip(fn.arguments as string, ARGS_LIMIT);
       note("tool arguments over " + ARGS_LIMIT + " bytes were truncated");
     }
-    bounded(call, note);
+    bounded(call);
   }
   return message;
 }
@@ -337,6 +338,7 @@ export function createAguiRun(options: AguiRunOptions): AguiRun {
   const liveCalls: { id: string; row: string; name: string }[] = [];
   const liveSubagents = new Map<string, { row: string; name: string; settled: boolean }>();
   const activities = new Map<string, { activityType: string; content: unknown }>();
+  const replayed = new Set<string>();
   let pending: string[] = [];
   let run: { id: string; live: boolean } | undefined;
   let live: "pending" | "running" | "finished" | "failed" = "pending";
@@ -371,7 +373,7 @@ export function createAguiRun(options: AguiRunOptions): AguiRun {
       const text = byId.get(messageId)?.content;
       if (typeof text !== "string") continue;
       const suffix = text.slice(delivered.get(messageId) ?? 0);
-      delivered.set(messageId, Math.max(text.length, delivered.get(messageId) ?? 0));
+      if (text) delivered.set(messageId, Math.max(text.length, delivered.get(messageId) ?? 0));
       if (!suffix.trim()) continue;
       out.push({ kind: "reply", text: suffix });
       sent = true;
@@ -395,7 +397,7 @@ export function createAguiRun(options: AguiRunOptions): AguiRun {
     flush(kind === "text" ? messageId : undefined);
     if (items[kind].has(messageId)) fatal(kind + " message started twice");
     const existing = byId.get(messageId);
-    const replay = existing !== undefined && !run?.live;
+    const replay = existing !== undefined && !run?.live && !replayed.has(messageId);
     if (hostIds.has(messageId) && !replay) fatal(kind + " message reuses a host message id");
     let lane = laneId;
     if (existing) {
@@ -410,6 +412,7 @@ export function createAguiRun(options: AguiRunOptions): AguiRun {
       }
     } else {
       add({ id: messageId, role, content: "", ...(laneId ? { subagentRunId: laneId } : {}) });
+      if (!run?.live) replayed.add(messageId);
     }
     const text = byId.get(messageId)?.content;
     items[kind].set(messageId, { kind, lane, live: run?.live === true, root: kind === "text" && role === "assistant" && !lane,
@@ -600,7 +603,11 @@ export function createAguiRun(options: AguiRunOptions): AguiRun {
     for (const message of messages) {
       const replacement = fresh.get(message.id);
       if (replacement) {
-        if ((delivered.get(message.id) ?? 0) > 0 && !equal(replacement.content, message.content)) {
+        if (message.subagentRunId !== undefined) {
+          if (replacement.subagentRunId === undefined) replacement.subagentRunId = message.subagentRunId;
+          else if (replacement.subagentRunId !== message.subagentRunId) fatal("MESSAGES_SNAPSHOT changed a message's owner");
+        }
+        if (delivered.has(message.id) && !equal(replacement.content, message.content)) {
           note("a delivered message changed in MESSAGES_SNAPSHOT; not re-sent");
           delivered.set(message.id, typeof replacement.content === "string" ? replacement.content.length : 0);
         }
@@ -614,6 +621,14 @@ export function createAguiRun(options: AguiRunOptions): AguiRun {
     next.push(...added);
     messages = next;
     reindex();
+    for (const [messageId, item] of [...items.text, ...items.reasoning]) {
+      const text = byId.get(messageId)?.content;
+      item.bytes = typeof text === "string" ? bytes(text) : 0;
+    }
+    for (const [toolCallId, tool] of tools) {
+      const args = (calls.get(toolCallId)?.call.function as Json | undefined)?.arguments;
+      tool.bytes = typeof args === "string" ? bytes(args) : 0;
+    }
     if (!run?.live) return;
     const lastUser = messages.findLastIndex((message) => message.role === "user");
     for (const message of added) {

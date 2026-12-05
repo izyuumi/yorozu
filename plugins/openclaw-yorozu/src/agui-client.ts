@@ -45,7 +45,8 @@ function object(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
 
-function cost(line: string): number {
+function cost(line: string, partial = false): number {
+  if (partial && line && "data".startsWith(line)) return 1;
   const colon = line.indexOf(":");
   if ((colon < 0 ? line : line.slice(0, colon)) !== "data") return line.length;
   return colon < 0 ? 1 : line.length - colon - (line[colon + 1] === " " ? 1 : 0);
@@ -98,7 +99,7 @@ export function createSseParser(eventChars = AGUI_LIMITS.eventChars) {
         data.push(value);
         size += value.length + 1;
       }
-      if (size + cost(pending) > eventChars) return fail(events, "an SSE event is over the size limit");
+      if (size + cost(pending, true) > eventChars) return fail(events, "an SSE event is over the size limit");
       return events;
     },
     rethrow() {
@@ -214,18 +215,24 @@ export function createAguiClient(
             throw error instanceof AguiError ? failure("stream", error.message) : error;
           }
         };
+        let closeLeft = limits.closeMs;
         try {
           while (true) {
+            const began = Date.now();
+            if (closing) idle = setTimeout(expire("close"), Math.max(0, closeLeft));
             const chunk = await reader.read().catch((error: unknown) => {
               throw stopped() ?? failure("unavailable", "stream failed", undefined, causeCode(error));
             });
+            if (closing) {
+              clearTimeout(idle);
+              closeLeft -= Date.now() - began;
+            }
             if (chunk.done) return;
             arm();
             for (const event of parse(() => parser.push(chunk.value))) {
               if (!closing && interrupted(event)) {
                 closing = true;
                 clearTimeout(idle);
-                idle = setTimeout(expire("close"), limits.closeMs);
               }
               yield event;
               const stop = stopped();

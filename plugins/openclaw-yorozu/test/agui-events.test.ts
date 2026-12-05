@@ -384,7 +384,62 @@ test("a snapshot rewrite of delivered text moves the delivered offset: a reopen 
   }
 });
 
-test("MESSAGES_SNAPSHOT obeys the text, argument, encrypted and activity limits", () => {
+test("successive snapshot rewrites of delivered text, through an empty one, never resend replaced text", () => {
+  const first = reduce(events("run-basic")).checkpoint;
+  const snapshot = (content: string) => ({ type: "MESSAGES_SNAPSHOT", messages: [
+    { id: "u1", role: "user", content: "Owner text" }, { id: "m1", role: "assistant", content }] });
+  const reopen = (runId: string) => [
+    { type: "TEXT_MESSAGE_START", messageId: "m1" },
+    { type: "TEXT_MESSAGE_CONTENT", messageId: "m1", delta: " suffix" },
+    { type: "TEXT_MESSAGE_END", messageId: "m1" },
+    { type: "RUN_FINISHED", threadId: "t1", runId },
+  ];
+  const oneRun = reduce([{ type: "RUN_STARTED", threadId: "t1", runId: "r2" }, snapshot(""), snapshot("Rewrite"),
+    ...reopen("r2")], { runId: "r2", checkpoint: first });
+  assert.deepEqual(oneRun.shown, [started, reply(" suffix"), done()]);
+  assert.equal(oneRun.checkpoint.delivered.m1, "Rewrite suffix".length);
+  const emptied = reduce([{ type: "RUN_STARTED", threadId: "t1", runId: "r2" }, snapshot(""),
+    { type: "RUN_FINISHED", threadId: "t1", runId: "r2", result: "ok" }], { runId: "r2", checkpoint: first }).checkpoint;
+  assert.equal(emptied.delivered.m1, 0);
+  const nextRun = reduce([{ type: "RUN_STARTED", threadId: "t1", runId: "r3" }, snapshot("Rewrite"), ...reopen("r3")],
+    { runId: "r3", checkpoint: emptied });
+  assert.deepEqual(nextRun.shown, [started, reply(" suffix"), done()]);
+});
+
+test("a same-ID MESSAGES_SNAPSHOT that omits subagentRunId keeps the child private; another owner is fatal", () => {
+  const head = [{ type: "RUN_STARTED", threadId: "t1", runId: "r1" },
+    { type: "TEXT_MESSAGE_START", messageId: "x1", subagentRunId: "s1" },
+    { type: "TEXT_MESSAGE_CONTENT", messageId: "x1", delta: "private child text", subagentRunId: "s1" },
+    { type: "TEXT_MESSAGE_END", messageId: "x1", subagentRunId: "s1" }];
+  const snapshot = (extra: Json) => ({ type: "MESSAGES_SNAPSHOT", messages: [{ id: "u1", role: "user", content: "Owner text" },
+    { id: "x1", role: "assistant", content: "private child text", ...extra }] });
+  const result = reduce([...head, snapshot({}), { type: "TEXT_MESSAGE_START", messageId: "x1" },
+    { type: "TEXT_MESSAGE_CONTENT", messageId: "x1", delta: " more" }, { type: "TEXT_MESSAGE_END", messageId: "x1" },
+    { type: "RUN_FINISHED", threadId: "t1", runId: "r1" }]);
+  assert.equal(result.error, undefined);
+  assert.deepEqual(result.shown, [started, notice("Agent finished without a text reply."), done()]);
+  assert.equal(message(result.checkpoint, "x1")?.subagentRunId, "s1");
+  assert.equal(message(result.checkpoint, "x1")?.content, "private child text more");
+  const other = reduce([...head, snapshot({ subagentRunId: "s2" })]);
+  assert.match(other.error?.message ?? "", /owner/);
+  assert.equal(JSON.stringify(other.shown).includes("private"), false);
+});
+
+test("historical replay of a run not yet checkpointed keeps every reopened suffix; a checkpointed run is not doubled", () => {
+  const history = reduce(events("reopen-after-flush"), { runId: "r9", checkpoint: emptyCheckpoint("t1") });
+  assert.equal(history.error, undefined);
+  assert.equal(message(history.checkpoint, "m1")?.content, "Part one. Part two.");
+  assert.equal(history.shown.some((effect) => effect.kind === "reply"), false);
+  assert.deepEqual(history.checkpoint.delivered, {});
+  const first = reduce(events("reopen-after-flush")).checkpoint;
+  const again = reduce(events("reopen-after-flush"), { runId: "r2", checkpoint: first });
+  assert.equal(again.error, undefined);
+  assert.equal(message(again.checkpoint, "m1")?.content, "Part one. Part two.");
+  assert.equal((message(again.checkpoint, "m1")?.toolCalls as Json[]).length, 1);
+  assert.equal(again.shown.some((effect) => effect.kind === "reply"), false);
+});
+
+test("MESSAGES_SNAPSHOT obeys the text, argument and activity limits", () => {
   const activity = (id: string, content: Json) => ({ id, role: "activity", activityType: "PLAN", content });
   const delta = (messageId: string) => ({ type: "ACTIVITY_DELTA", messageId, activityType: "PLAN",
     patch: [{ op: "add", path: "/n", value: 1 }] });
@@ -392,9 +447,9 @@ test("MESSAGES_SNAPSHOT obeys the text, argument, encrypted and activity limits"
     { type: "RUN_STARTED", threadId: "t1", runId: "r1" },
     { type: "MESSAGES_SNAPSHOT", messages: [
       { id: "u1", role: "user", content: "Owner text" },
-      { id: "a1", role: "assistant", content: "x".repeat(TEXT_LIMIT + 10), encryptedValue: "e".repeat(ENCRYPTED_LIMIT + 1),
+      { id: "a1", role: "assistant", content: "x".repeat(TEXT_LIMIT + 10), encryptedValue: "e".repeat(ENCRYPTED_LIMIT),
         toolCalls: [{ id: "c1", type: "function", function: { name: "f", arguments: "a".repeat(ARGS_LIMIT + 1) },
-          encryptedValue: "e".repeat(ENCRYPTED_LIMIT + 1) }] },
+          encryptedValue: "e".repeat(ENCRYPTED_LIMIT) }] },
       activity("big", { s: "y".repeat(ACTIVITY_LIMIT) }),
       ...Array.from({ length: ACTIVITY_COUNT + 1 }, (_, i) => activity("act" + i, {})),
     ] },
@@ -407,9 +462,50 @@ test("MESSAGES_SNAPSHOT obeys the text, argument, encrypted and activity limits"
   assert.ok((a1?.content as string).endsWith(TRUNCATED));
   const call = (a1?.toolCalls as Json[])[0] as Json;
   assert.ok(Buffer.byteLength((call.function as Json).arguments as string) <= ARGS_LIMIT);
-  assert.equal(JSON.stringify(result.checkpoint).includes("eee"), false);
+  assert.equal(a1?.encryptedValue, "e".repeat(ENCRYPTED_LIMIT));
+  assert.equal(call.encryptedValue, "e".repeat(ENCRYPTED_LIMIT));
   assert.equal(result.warns.filter((text) => text === "dropped an activity over the limit").length, 2);
   assert.equal(result.warns.filter((text) => text === "dropped ACTIVITY_DELTA for an unknown activity").length, 2);
+});
+
+test("encrypted reasoning over 64 KiB in MESSAGES_SNAPSHOT is fatal for the run, as on the streamed path", () => {
+  const big = "e".repeat(ENCRYPTED_LIMIT + 1);
+  for (const entry of [{ id: "a1", role: "assistant", content: "x", encryptedValue: big },
+    { id: "a1", role: "assistant", toolCalls: [{ id: "c1", type: "function", function: { name: "f", arguments: "" },
+      encryptedValue: big }] }]) {
+    const result = reduce([{ type: "RUN_STARTED", threadId: "t1", runId: "r1" },
+      { type: "MESSAGES_SNAPSHOT", messages: [{ id: "u1", role: "user", content: "Owner text" }, entry] }]);
+    assert.match(result.error?.message ?? "", /encrypted reasoning over the size limit/);
+    assert.deepEqual(result.shown, [started, invalid]);
+  }
+});
+
+test("a MESSAGES_SNAPSHOT that replaces an open message or tool call resets its byte count, so later deltas stay capped", () => {
+  const result = reduce([
+    { type: "RUN_STARTED", threadId: "t1", runId: "r1" },
+    { type: "TEXT_MESSAGE_START", messageId: "m1" },
+    { type: "TEXT_MESSAGE_CONTENT", messageId: "m1", delta: "a" },
+    { type: "TOOL_CALL_START", toolCallId: "c1", toolCallName: "f" },
+    { type: "TOOL_CALL_ARGS", toolCallId: "c1", delta: "a" },
+    { type: "MESSAGES_SNAPSHOT", messages: [{ id: "u1", role: "user", content: "Owner text" },
+      { id: "m1", role: "assistant", content: "x".repeat(TEXT_LIMIT - 5) },
+      { id: "c1", role: "assistant", toolCalls: [{ id: "c1", type: "function",
+        function: { name: "f", arguments: "a".repeat(ARGS_LIMIT - 5) } }] }] },
+    { type: "TEXT_MESSAGE_CONTENT", messageId: "m1", delta: "y".repeat(10) },
+    { type: "TOOL_CALL_ARGS", toolCallId: "c1", delta: "b".repeat(10) },
+    { type: "TEXT_MESSAGE_END", messageId: "m1" },
+    { type: "TOOL_CALL_END", toolCallId: "c1" },
+    { type: "TOOL_CALL_RESULT", messageId: "r", toolCallId: "c1", content: "" },
+    { type: "RUN_FINISHED", threadId: "t1", runId: "r1" },
+  ]);
+  assert.equal(result.error, undefined);
+  const text = message(result.checkpoint, "m1")?.content as string;
+  assert.equal(Buffer.byteLength(text), TEXT_LIMIT);
+  assert.ok(text.endsWith(TRUNCATED));
+  const call = (message(result.checkpoint, "c1")?.toolCalls as Json[])[0] as Json;
+  assert.ok(Buffer.byteLength((call.function as Json).arguments as string) <= ARGS_LIMIT);
+  assert.ok(result.warns.includes("text message over " + TEXT_LIMIT + " bytes was truncated"));
+  assert.ok(result.warns.includes("tool arguments over " + ARGS_LIMIT + " bytes were truncated"));
 });
 
 test("version handling: absent proceeds silently, unparseable warns once per agent", () => {
@@ -468,6 +564,14 @@ test("state over the cap is fatal for a snapshot and rolled back for a growing d
 test("a copy over an equal-sized member of a document at its cap applies", () => {
   const doc = { a: "x".repeat(100), b: "y".repeat(100) };
   const result = applyPatch(doc, [{ op: "copy", from: "/a", path: "/b" }], JSON.stringify(doc).length);
+  assert.equal(result.rolledBack, false);
+  assert.deepEqual(result.value, { a: "x".repeat(100), b: "x".repeat(100) });
+});
+
+test("at the document cap, remove then copy of an equal-sized member applies as a size-neutral patch", () => {
+  const doc = { a: "x".repeat(100), b: "y".repeat(100) };
+  const result = applyPatch(doc, [{ op: "remove", path: "/b" }, { op: "copy", from: "/a", path: "/b" }],
+    JSON.stringify(doc).length);
   assert.equal(result.rolledBack, false);
   assert.deepEqual(result.value, { a: "x".repeat(100), b: "x".repeat(100) });
 });

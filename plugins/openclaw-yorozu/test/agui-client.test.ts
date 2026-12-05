@@ -166,6 +166,33 @@ test("an event at the size limit is accepted or refused the same however the str
   }
 });
 
+test("a multi-line event ending in an empty data line is accepted or refused the same at every split, including after da", () => {
+  const text = "data: {\"type\":\"A\"}\ndata:\n\n";
+  const limit = "{\"type\":\"A\"}".length + 2;
+  for (const [eventChars, ok] of [[limit, true], [limit - 1, false]] as const) {
+    for (let at = 0; at <= text.length; at++) {
+      const parser = createSseParser(eventChars);
+      const run = () => [...parser.push(encode(text.slice(0, at))), ...parser.push(encode(text.slice(at)))];
+      if (ok) assert.deepEqual(run(), [{ type: "A" }], "split at " + at);
+      else assert.throws(run, errorOf("stream", { detail: /size limit/ }), "split at " + at);
+    }
+  }
+});
+
+test("a body that closed in time keeps the interrupt armed even when the consumer pulls late", { timeout: 3000 }, async (t) => {
+  const server = await fakeAgui(t, [{ path: "/agent", reply: { headers: sse, body: fixture("interrupt") } }]);
+  const client = createAguiClient({ url: server.url, token }, { ...fast, idleMs: 60_000, closeMs: 100 });
+  const reducer = createAguiRun({ threadId: "t1", runId: "r1", label: "Agent" });
+  const effects: AguiEffect[] = [];
+  for await (const event of client.run(input)) {
+    effects.push(...reducer.push(event));
+    if (event.type === "RUN_FINISHED") await new Promise((resolve) => setTimeout(resolve, 300));
+  }
+  effects.push(...reducer.end("eof"));
+  assert.ok(effects.some((effect) => effect.kind === "interrupt"));
+  assert.deepEqual(reducer.checkpoint().interrupts.map((entry) => entry.id), ["i1", "i2"]);
+});
+
 test("an interrupt is armed only if the body closes within the close deadline", { timeout: 3000 }, async (t) => {
   assert.equal(AGUI_LIMITS.closeMs, 10_000);
   const body = fixture("interrupt");
