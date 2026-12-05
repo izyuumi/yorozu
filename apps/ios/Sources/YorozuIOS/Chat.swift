@@ -36,6 +36,8 @@ struct ChatView: View {
         _draft = State(initialValue: model.drafts.text(for: convId))
     }
 
+    private var catchingUp: Bool { model.state == .ready && model.catchingUp.contains(convId) }
+
     var body: some View {
         let conversation = model.conversations[convId]
         let items = conversation?.items ?? []
@@ -102,6 +104,7 @@ struct ChatView: View {
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .opacity(opening ? 0 : 1)
         .allowsHitTesting(!opening)
+        .onChange(of: catchingUp) { if opening { scheduleSettle() } }
         .task(id: opening) {
             guard opening else { return }
             openSnaps = 0
@@ -153,13 +156,13 @@ struct ChatView: View {
         .onChange(of: scenePhase) { readIfActive() }
         .overlay(alignment: .bottom) {
             ZStack {
-                if !atBottom {
+                if !atBottom && !opening {
                     JumpToLatestButton { withAnimation { scrollToEnd() } }
                         .padding(.bottom, LayoutMetrics.inner)
                         .transition(.opacity)
                 }
             }
-            .animation(.easeOut(duration: 0.15), value: atBottom)
+            .animation(.easeOut(duration: 0.15), value: atBottom && !opening)
         }
         .overlay {
             if items.isEmpty && !typing {
@@ -323,11 +326,13 @@ extension ChatView {
             return
         }
         if opening {
-            switch edge.openStep(snaps: openSnaps) {
+            switch edge.openStep(snaps: openSnaps, catchingUp: catchingUp) {
             case .snap:
                 openSnaps += 1
                 scrollToEnd()
                 scheduleSettle()
+            case .wait:
+                break
             case .reveal:
                 openSnaps = 0
                 opening = false

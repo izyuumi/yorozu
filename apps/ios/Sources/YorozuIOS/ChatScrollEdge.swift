@@ -10,9 +10,8 @@ struct ChatScrollEdge: Equatable {
         return offset > maxOffset + 1 || following && offset < maxOffset - 1
     }
 
-    enum OpenStep: Equatable { case snap, reveal }
+    enum OpenStep: Equatable { case snap, wait, reveal }
 
-    static let maxOpenSnaps = 3
     static let restingGap = LayoutMetrics.stack
     static let openingLimit = Duration.milliseconds(700)
 
@@ -20,11 +19,12 @@ struct ChatScrollEdge: Equatable {
         opening ? .milliseconds(80) : .milliseconds(150)
     }
 
-    func openStep(snaps: Int) -> OpenStep {
-        guard maxOffset > minOffset, snaps < Self.maxOpenSnaps else { return .reveal }
+    func openStep(snaps: Int, catchingUp: Bool) -> OpenStep {
+        let hold = catchingUp ? OpenStep.wait : .reveal
+        guard maxOffset > minOffset else { return hold }
         if snaps == 0 { return .snap }
         let pastTheEnd = offset > maxOffset + 1
         let shortOfTheEnd = offset < maxOffset - Self.restingGap - 1
-        return pastTheEnd || shortOfTheEnd ? .snap : .reveal
+        return pastTheEnd || shortOfTheEnd ? .snap : hold
     }
 }
