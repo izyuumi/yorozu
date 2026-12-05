@@ -56,6 +56,7 @@ pub enum Command {
         message_id: String,
     },
     Focus(bool),
+    RefreshCrons,
 }
 #[derive(Clone, Debug)]
 pub enum Notification {
@@ -144,6 +145,7 @@ pub struct Driver {
     outbox: outbox::Machine,
     reads: reads::Machine,
     drop_on_accepted: Option<String>,
+    crons: crate::crons::State,
 }
 impl Driver {
     pub fn new(
@@ -180,6 +182,7 @@ impl Driver {
             outbox: outbox::Machine::default(),
             reads: reads::Machine::default(),
             drop_on_accepted: None,
+            crons: Default::default(),
         };
         (handle, driver)
     }
@@ -276,6 +279,11 @@ impl Driver {
                         });
                     }
                     Command::Focus(focused) => self.read_event(reads::Event::Focus(focused)),
+                    Command::RefreshCrons => {
+                        if self.conn.state == State::Open {
+                            self.send_envelope(&Envelope::CronList(Default::default()));
+                        }
+                    }
                     Command::Quit => unreachable!(),
                 },
                 Input::DeviceCode(generation, result) => {
@@ -389,6 +397,7 @@ impl Driver {
                     self.outbox = outbox::Machine::default();
                     self.reads.reset();
                     self.drop_on_accepted = None;
+                    self.crons = Default::default();
                 }
                 PairEffect::Notice(text) => self.notice(text),
                 PairEffect::PersistKnown => {
@@ -468,6 +477,7 @@ impl Driver {
             self.outbox_event(outbox::Event::SessionLost);
             self.read_event(reads::Event::SessionLost);
             self.sync_event(sync::Event::SessionLost);
+            self.crons.session_lost();
         }
         for effect in effects {
             self.execute(effect);
@@ -620,6 +630,12 @@ impl Driver {
                     Envelope::RunStarted(r) => self.outbox_event(outbox::Event::Read(r.clone())),
                     Envelope::MessageError(e) => self.outbox_event(outbox::Event::Error(e.clone())),
                     Envelope::ReadCursor(c) => self.read_event(reads::Event::Answer(c.clone())),
+                    Envelope::CronList(list) => {
+                        if self.crons.answer(list.clone()) {
+                            let view = self.crons.view();
+                            (self.notify)(Notification::Chat(json!({"ev":"crons","view":view})));
+                        }
+                    }
                     Envelope::Reply(r) => {
                         use sha2::{Digest, Sha256};
                         (self.notify)(Notification::Chat(
@@ -975,6 +991,7 @@ impl Driver {
             older_more: o.older_more,
             typing: o.typing_until.is_some(),
         });
+        snapshot.crons = self.crons.view();
         snapshot.device_code = self.receiver.as_ref().map(|receiver| receiver.view.clone());
         snapshot.pairing = match &self.pairing {
             pairing::State::Unpaired => PairingView::Unpaired,

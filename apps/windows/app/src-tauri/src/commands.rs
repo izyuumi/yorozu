@@ -95,3 +95,7 @@ pub fn retry_message(
         },
     )
 }
+#[tauri::command]
+pub fn refresh_crons(core: State<'_, Core>) -> Result<(), String> {
+    send(core, Command::RefreshCrons)
+}
