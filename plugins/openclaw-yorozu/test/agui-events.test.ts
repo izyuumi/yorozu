@@ -508,6 +508,139 @@ test("a MESSAGES_SNAPSHOT that replaces an open message or tool call resets its 
   assert.ok(result.warns.includes("tool arguments over " + ARGS_LIMIT + " bytes were truncated"));
 });
 
+const live = { type: "RUN_STARTED", threadId: "t1", runId: "r1" };
+const finished = { type: "RUN_FINISHED", threadId: "t1", runId: "r1" };
+const user = { id: "u1", role: "user", content: "Owner text" };
+const snap = (...messages: Json[]) => ({ type: "MESSAGES_SNAPSHOT", messages: [user, ...messages] });
+const text = (messageId: string, delta?: string, extra: Json = {}) => [
+  { type: "TEXT_MESSAGE_START", messageId, ...extra },
+  ...(delta === undefined ? [] : [{ type: "TEXT_MESSAGE_CONTENT", messageId, delta, ...extra }]),
+  { type: "TEXT_MESSAGE_END", messageId, ...extra }];
+const silent = [started, notice("Agent finished without a text reply."), done()];
+
+test("a snapshot that gives an open root message a subagent owner makes it private: it is never a chat reply", () => {
+  const result = reduce([live, { type: "TEXT_MESSAGE_START", messageId: "m" },
+    snap({ id: "m", role: "assistant", content: "private", subagentRunId: "s1" }),
+    { type: "TEXT_MESSAGE_CONTENT", messageId: "m", delta: " more" }, { type: "TEXT_MESSAGE_END", messageId: "m" }, finished]);
+  assert.equal(result.error, undefined);
+  assert.deepEqual(result.shown, silent);
+  assert.equal(message(result.checkpoint, "m")?.subagentRunId, "s1");
+  assert.equal(message(result.checkpoint, "m")?.content, "private more");
+  const chunked = reduce([live, { type: "TEXT_MESSAGE_CHUNK", messageId: "m", delta: "a" },
+    snap({ id: "m", role: "assistant", content: "private", subagentRunId: "s1" }),
+    { type: "TEXT_MESSAGE_CHUNK", delta: " more" }, finished]);
+  assert.equal(chunked.error, undefined);
+  assert.deepEqual(chunked.shown, silent);
+  const role = reduce([live, { type: "TEXT_MESSAGE_START", messageId: "m" },
+    snap({ id: "m", role: "reasoning", content: "private" })]);
+  assert.match(role.error?.message ?? "", /role of an open message/);
+  assert.equal(JSON.stringify(role.shown).includes("private"), false);
+});
+
+test("a child message omitted by a snapshot keeps its owner when recreated, restored or reopened: never a chat reply", () => {
+  const child = { subagentRunId: "s1" };
+  const open = [live, { type: "TEXT_MESSAGE_START", messageId: "x", ...child },
+    { type: "TEXT_MESSAGE_CONTENT", messageId: "x", delta: "private", ...child }];
+  const appended = reduce([...open, snap(), { type: "TEXT_MESSAGE_CONTENT", messageId: "x", delta: " more" },
+    { type: "TEXT_MESSAGE_END", messageId: "x" }, ...text("x", " again"), finished]);
+  assert.equal(appended.error, undefined);
+  assert.deepEqual(appended.shown, silent);
+  assert.equal(message(appended.checkpoint, "x")?.subagentRunId, "s1");
+  assert.equal(message(appended.checkpoint, "x")?.content, " more again");
+  const closed = [...open, { type: "TEXT_MESSAGE_END", messageId: "x", ...child }, snap()];
+  const restored = reduce([...closed, snap({ id: "x", role: "assistant", content: "private" }), finished]);
+  assert.deepEqual(restored.shown, silent);
+  assert.equal(message(restored.checkpoint, "x")?.subagentRunId, "s1");
+  const restarted = reduce([...closed, ...text("x", "private again"), finished]);
+  assert.deepEqual(restarted.shown, silent);
+  assert.equal(message(restarted.checkpoint, "x")?.subagentRunId, "s1");
+  for (const stream of [[...closed, ...text("x", "y", { subagentRunId: "s2" })],
+    [...closed, snap({ id: "x", role: "assistant", content: "private", subagentRunId: "s2" })]]) {
+    const other = reduce(stream);
+    assert.match(other.error?.message ?? "", /another owner/);
+    assert.equal(JSON.stringify(other.shown).includes("private"), false);
+  }
+  const reasoning = reduce([live, { type: "REASONING_MESSAGE_START", messageId: "g", ...child }, snap(),
+    { type: "REASONING_MESSAGE_CONTENT", messageId: "g", delta: "thought" }, { type: "REASONING_MESSAGE_END", messageId: "g" },
+    finished]);
+  assert.deepEqual(message(reasoning.checkpoint, "g"), { id: "g", role: "reasoning", content: "thought", subagentRunId: "s1" });
+});
+
+test("historical replay with an empty checkpoint keeps suffixes appended to snapshot-created messages", () => {
+  const history = [{ type: "RUN_STARTED", threadId: "t1", runId: "r0" },
+    { type: "MESSAGES_SNAPSHOT", messages: [{ id: "m", role: "assistant", content: "base" },
+      { id: "g", role: "reasoning", content: "think" }, { id: "h", role: "assistant", toolCalls: [{ id: "c", type: "function",
+        function: { name: "f", arguments: "{" } }] }] },
+    ...text("m", " suffix"),
+    { type: "REASONING_MESSAGE_START", messageId: "g" }, { type: "REASONING_MESSAGE_CONTENT", messageId: "g", delta: " more" },
+    { type: "REASONING_MESSAGE_END", messageId: "g" },
+    { type: "RUN_FINISHED", threadId: "t1", runId: "r0" }];
+  const first = reduce(history, { checkpoint: emptyCheckpoint("t1") });
+  assert.equal(first.error, undefined);
+  assert.equal(message(first.checkpoint, "m")?.content, "base suffix");
+  assert.equal(message(first.checkpoint, "g")?.content, "think more");
+  const again = reduce(history, { checkpoint: first.checkpoint });
+  assert.equal(again.error, undefined);
+  assert.equal(message(again.checkpoint, "m")?.content, "base suffix");
+  assert.equal(message(again.checkpoint, "g")?.content, "think more");
+  const openCall = [{ type: "RUN_STARTED", threadId: "t1", runId: "r0" },
+    { type: "TOOL_CALL_START", toolCallId: "c", toolCallName: "f", parentMessageId: "h" },
+    { type: "TOOL_CALL_ARGS", toolCallId: "c", delta: "{" },
+    { type: "MESSAGES_SNAPSHOT", messages: [{ id: "h", role: "assistant", toolCalls: [{ id: "c", type: "function",
+      function: { name: "f", arguments: "{" } }] }] },
+    { type: "TOOL_CALL_ARGS", toolCallId: "c", delta: "}" }, { type: "TOOL_CALL_END", toolCallId: "c" },
+    { type: "RUN_FINISHED", threadId: "t1", runId: "r0" }];
+  const call = (checkpoint: AguiCheckpoint) => ((message(checkpoint, "h")?.toolCalls as Json[])[0]?.function as Json).arguments;
+  const once = reduce(openCall, { checkpoint: emptyCheckpoint("t1") }).checkpoint;
+  assert.equal(call(once), "{}");
+  assert.equal(call(reduce(openCall, { checkpoint: once }).checkpoint), "{}");
+});
+
+test("a delivered ID removed and restored by snapshots gets a fresh offset: a reopen sends only the new suffix", () => {
+  const reopen = [...text("m", " suffix"), finished];
+  const within = reduce([live, ...text("m", "yes"), snap(), snap({ id: "m", role: "assistant", content: "completely replaced" }),
+    ...reopen]);
+  assert.deepEqual(within.shown, [started, reply("yes"), reply(" suffix"), done()]);
+  assert.equal(within.checkpoint.delivered.m, "completely replaced suffix".length);
+  const first = reduce([live, ...text("m", "yes"), finished]).checkpoint;
+  const later = reduce([{ ...live, runId: "r2" }, snap(), snap({ id: "m", role: "assistant", content: "completely replaced" }),
+    ...text("m", " suffix"), { ...finished, runId: "r2" }], { runId: "r2", checkpoint: first });
+  assert.deepEqual(later.shown, [started, reply(" suffix"), done()]);
+  const recreated = reduce([live, ...text("m", "yes"), { type: "REASONING_START", messageId: "z" },
+    { type: "REASONING_END", messageId: "z" }, { type: "TEXT_MESSAGE_START", messageId: "m" }, snap(),
+    { type: "TEXT_MESSAGE_CONTENT", messageId: "m", delta: " suffix" }, { type: "TEXT_MESSAGE_END", messageId: "m" }, finished]);
+  assert.deepEqual(recreated.shown, [started, reply("yes"), reply(" suffix"), done()]);
+});
+
+test("a shorter snapshot recovers a truncated open message, reasoning message or tool call; an oversized one stays capped", () => {
+  const result = reduce([live,
+    { type: "TEXT_MESSAGE_START", messageId: "m" }, { type: "TEXT_MESSAGE_CONTENT", messageId: "m", delta: "x".repeat(TEXT_LIMIT + 1) },
+    { type: "REASONING_MESSAGE_START", messageId: "g" },
+    { type: "REASONING_MESSAGE_CONTENT", messageId: "g", delta: "x".repeat(TEXT_LIMIT + 1) },
+    { type: "TOOL_CALL_START", toolCallId: "c", toolCallName: "f", parentMessageId: "h" },
+    { type: "TOOL_CALL_ARGS", toolCallId: "c", delta: "a".repeat(ARGS_LIMIT + 1) },
+    snap({ id: "m", role: "assistant", content: "new" }, { id: "g", role: "reasoning", content: "new" },
+      { id: "h", role: "assistant", toolCalls: [{ id: "c", type: "function", function: { name: "f", arguments: "new" } }] }),
+    { type: "TEXT_MESSAGE_CONTENT", messageId: "m", delta: " suffix" },
+    { type: "REASONING_MESSAGE_CONTENT", messageId: "g", delta: " suffix" },
+    { type: "TOOL_CALL_ARGS", toolCallId: "c", delta: " suffix" },
+    { type: "TEXT_MESSAGE_END", messageId: "m" }, { type: "REASONING_MESSAGE_END", messageId: "g" },
+    { type: "TOOL_CALL_END", toolCallId: "c" }, { type: "TOOL_CALL_RESULT", messageId: "r", toolCallId: "c", content: "" },
+    finished]);
+  assert.equal(result.error, undefined);
+  assert.deepEqual(result.shown, [started, tool(row("c"), "f", "running"), tool(row("c"), "f", "done"), reply("new suffix"),
+    done()]);
+  assert.equal(message(result.checkpoint, "g")?.content, "new suffix");
+  assert.equal((((message(result.checkpoint, "h")?.toolCalls as Json[])[0] as Json).function as Json).arguments, "new suffix");
+  const oversized = reduce([live, { type: "TEXT_MESSAGE_START", messageId: "m" },
+    { type: "TEXT_MESSAGE_CONTENT", messageId: "m", delta: "x".repeat(TEXT_LIMIT + 1) },
+    snap({ id: "m", role: "assistant", content: "y".repeat(TEXT_LIMIT + 10) }),
+    { type: "TEXT_MESSAGE_CONTENT", messageId: "m", delta: "z" }, { type: "TEXT_MESSAGE_END", messageId: "m" }, finished]);
+  const capped = message(oversized.checkpoint, "m")?.content as string;
+  assert.equal(Buffer.byteLength(capped), TEXT_LIMIT);
+  assert.ok(capped.startsWith("y") && capped.endsWith(TRUNCATED));
+});
+
 test("version handling: absent proceeds silently, unparseable warns once per agent", () => {
   const once = new Set<string>();
   const stream = (version: unknown) => [
@@ -574,6 +707,76 @@ test("at the document cap, remove then copy of an equal-sized member applies as 
     JSON.stringify(doc).length);
   assert.equal(result.rolledBack, false);
   assert.deepEqual(result.value, { a: "x".repeat(100), b: "x".repeat(100) });
+});
+
+test("a removal credits the member's key, colon and comma: remove then copy into the freed room applies", () => {
+  const doc = { long_property_name: 0, a: "1234567890" };
+  const ops = [{ op: "remove", path: "/long_property_name" }, { op: "copy", from: "/a", path: "/b" }];
+  assert.equal(JSON.stringify(doc).length, 41);
+  const result = applyPatch(doc, ops, 41);
+  assert.equal(result.rolledBack, false);
+  assert.deepEqual(result.value, { a: "1234567890", b: "1234567890" });
+  assert.equal(JSON.stringify(result.value).length, 35);
+  const key = "k".repeat(1000);
+  const pad = "z".repeat(STATE_LIMIT - JSON.stringify({ [key]: 0, a: "1234567890", pad: "" }).length);
+  const big = { [key]: 0, a: "1234567890", pad };
+  assert.equal(JSON.stringify(big).length, STATE_LIMIT);
+  const state = reduce([live, { type: "STATE_SNAPSHOT", snapshot: big },
+    { type: "STATE_DELTA", delta: [{ op: "remove", path: "/" + key }, { op: "copy", from: "/a", path: "/b" }] },
+    { ...finished, result: "ok" }]);
+  assert.deepEqual(state.warns, []);
+  assert.deepEqual(state.checkpoint.state, { a: "1234567890", pad, b: "1234567890" });
+});
+
+test("patch size accounting is exact: at the largest checked size a patch applies, one byte lower it rolls back", () => {
+  const rand = random(4242);
+  const pick = (n: number) => Math.floor(rand() * n);
+  const keys = ["a", "bb", "q\"t", "é", "~1", "/", "long_key_name"];
+  const value = (depth: number): unknown => {
+    switch (pick(depth > 2 ? 4 : 6)) {
+      case 0: return pick(1000);
+      case 1: return "s".repeat(pick(12)) + (pick(2) ? "é\n" : "");
+      case 2: return pick(2) ? null : true;
+      case 3: return "";
+      case 4: return Array.from({ length: pick(4) }, () => value(depth + 1));
+      default: return Object.fromEntries(Array.from({ length: pick(4) }, () => [keys[pick(keys.length)], value(depth + 1)]));
+    }
+  };
+  const escape = (key: string) => key.replaceAll("~", "~0").replaceAll("/", "~1");
+  const paths = (doc: unknown, prefix = ""): string[] => {
+    const own = Array.isArray(doc) ? doc.map((_, i) => String(i))
+      : doc !== null && typeof doc === "object" ? Object.keys(doc) : [];
+    return own.flatMap((key) => [prefix + "/" + escape(key), ...paths((doc as Json)[key], prefix + "/" + escape(key))]);
+  };
+  const size = (doc: unknown) => Buffer.byteLength(JSON.stringify(doc));
+  let checked = 0;
+  for (let n = 0; n < 600; n++) {
+    const initial = { a: value(0), long_key_name: value(0), list: [value(1), value(1)] };
+    let doc: unknown = initial;
+    const ops: Json[] = [];
+    let copied = 0;
+    for (let i = 0, count = 1 + pick(6); i < count; i++) {
+      const existing = paths(doc);
+      if (!existing.length) break;
+      const path = existing[pick(existing.length)] as string;
+      const parent = path.slice(0, path.lastIndexOf("/"));
+      const target = pick(3) ? parent + "/" + ["-", "0", escape(keys[pick(keys.length)] as string)][pick(3)] : path;
+      const op = [{ op: "remove", path }, { op: "replace", path, value: value(1) }, { op: "add", path: target, value: value(1) },
+        { op: "copy", from: path, path: target }, { op: "move", from: path, path: target }][pick(5)] as Json;
+      const step = applyPatch(doc, [op], 1 << 20);
+      if (step.rolledBack) continue;
+      ops.push(op);
+      doc = step.value;
+      if (op.op === "copy") copied = Math.max(copied, size(doc));
+    }
+    if (copied < size(doc)) continue;
+    const fits = applyPatch(initial, ops, copied);
+    assert.equal(fits.rolledBack, false, JSON.stringify({ initial, ops }));
+    assert.deepEqual(fits.value, doc);
+    assert.equal(applyPatch(initial, ops, copied - 1).rolledBack, true, JSON.stringify({ initial, ops }));
+    checked++;
+  }
+  assert.ok(checked > 50, String(checked));
 });
 
 test("RFC 6902 operations", () => {

@@ -215,32 +215,61 @@ export function createAguiClient(
             throw error instanceof AguiError ? failure("stream", error.message) : error;
           }
         };
-        let closeLeft = limits.closeMs;
-        try {
+        const queue: { event: AguiEvent; size: number }[] = [];
+        let head = 0;
+        let queued = 0;
+        let end = undefined as { error?: unknown } | undefined;
+        let more = () => {};
+        let room = () => {};
+        void (async () => {
+          let carry = 0;
           while (true) {
-            const began = Date.now();
-            if (closing) idle = setTimeout(expire("close"), Math.max(0, closeLeft));
-            const chunk = await reader.read().catch((error: unknown) => {
-              throw stopped() ?? failure("unavailable", "stream failed", undefined, causeCode(error));
-            });
-            if (closing) {
-              clearTimeout(idle);
-              closeLeft -= Date.now() - began;
-            }
-            if (chunk.done) return;
+            if (queued > limits.eventChars) await new Promise<void>((resolve) => { room = resolve; });
+            const chunk = await reader.read();
+            if (chunk.done) break;
             arm();
-            for (const event of parse(() => parser.push(chunk.value))) {
+            carry += chunk.value.byteLength;
+            const events = parse(() => parser.push(chunk.value));
+            for (const [i, event] of events.entries()) {
               if (!closing && interrupted(event)) {
                 closing = true;
                 clearTimeout(idle);
+                idle = setTimeout(expire("close"), limits.closeMs);
               }
-              yield event;
-              const stop = stopped();
-              if (stop) throw stop;
+              const size = i === events.length - 1 ? carry : 0;
+              queue.push({ event, size });
+              queued += size;
             }
+            if (events.length) carry = 0;
+            more();
             parse(() => parser.rethrow());
           }
+          clearTimeout(idle);
+        })().then(() => {
+          end = {};
+        }, (error: unknown) => {
+          end = { error: stopped() ?? (error instanceof AguiError ? error
+            : failure("unavailable", "stream failed", undefined, causeCode(error))) };
+        }).finally(() => more());
+        try {
+          while (true) {
+            const next = queue[head];
+            if (next) {
+              if (++head === queue.length) queue.length = head = 0;
+              queued -= next.size;
+              room();
+              yield next.event;
+              const stop = stopped();
+              if (stop) throw stop;
+            } else if (end) {
+              if (end.error) throw end.error;
+              return;
+            } else {
+              await new Promise<void>((resolve) => { more = resolve; });
+            }
+          }
         } finally {
+          room();
           void reader.cancel().catch(() => {});
         }
       } finally {

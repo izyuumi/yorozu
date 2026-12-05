@@ -156,6 +156,12 @@ function child(container: unknown, key: string): unknown {
   return container[key];
 }
 
+function others(container: unknown, except?: string): boolean {
+  if (Array.isArray(container)) return container.length > (except === undefined ? 0 : 1);
+  for (const key in container as Json) if (key !== except) return true;
+  return false;
+}
+
 export type PatchResult = { value: unknown; dropped: string[]; rolledBack: boolean };
 
 export function applyPatch(doc: unknown, ops: unknown, limit: number): PatchResult {
@@ -188,22 +194,29 @@ export function applyPatch(doc: unknown, ops: unknown, limit: number): PatchResu
     }
     return [container, key];
   };
+  const member = (container: unknown, key: string, value: unknown) =>
+    jsonBytes(value) + (Array.isArray(container) ? 0 : jsonBytes(key) + 1);
   const add = (path: string[], value: unknown) => {
     const [container, key] = locate(path);
-    if (Array.isArray(container)) container.splice(index(container, key, true), 0, value);
-    else {
-      if (Object.hasOwn(container as Json, key)) size -= jsonBytes((container as Json)[key]);
+    if (Array.isArray(container)) {
+      const at = index(container, key, true);
+      size += member(container, key, value) + (container.length ? 1 : 0);
+      container.splice(at, 0, value);
+    } else if (Object.hasOwn(container as Json, key)) {
+      size += jsonBytes(value) - jsonBytes((container as Json)[key]);
+      (container as Json)[key] = value;
+    } else {
+      size += member(container, key, value) + (others(container) ? 1 : 0);
       (container as Json)[key] = value;
     }
-    size += jsonBytes(value);
   };
   const remove = (path: string[]) => {
     if (!path.length) throw new Inapplicable();
     const [container, key] = locate(path);
     const value = child(container, key);
+    size -= member(container, key, value) + (others(container, key) ? 1 : 0);
     if (Array.isArray(container)) container.splice(index(container, key, false), 1);
     else delete (container as Json)[key];
-    size -= jsonBytes(value);
     return value;
   };
   try {
@@ -239,7 +252,8 @@ export function emptyCheckpoint(threadId: string): AguiCheckpoint {
   return { threadId, messages: [], delivered: {}, hostIds: [], interrupts: [], pendingToolCallIds: [] };
 }
 
-type Item = { kind: "text" | "reasoning"; lane: string; live: boolean; root: boolean; bytes: number; truncated: boolean };
+type Item = { kind: "text" | "reasoning"; role: string; lane: string; live: boolean; root: boolean; bytes: number;
+  truncated: boolean };
 type Call = { call: Json; name: string };
 type Tool = { lane: string; open: boolean; bytes: number; truncated: boolean };
 type Lane = { kind: "text" | "reasoning" | "tool"; id: string };
@@ -312,12 +326,14 @@ export function createAguiRun(options: AguiRunOptions): AguiRun {
   const byId = new Map<string, AguiMessage>();
   const calls = new Map<string, Call>();
   const answered = new Set<string>();
+  const owners = new Map<string, string>();
   const reindex = () => {
     byId.clear();
     calls.clear();
     answered.clear();
     for (const message of messages) {
       byId.set(message.id, message);
+      if (typeof message.subagentRunId === "string") owners.set(message.id, message.subagentRunId);
       if (message.role === "tool" && typeof message.toolCallId === "string") answered.add(message.toolCallId);
       if (!Array.isArray(message.toolCalls)) continue;
       for (const call of message.toolCalls as Json[]) {
@@ -338,7 +354,7 @@ export function createAguiRun(options: AguiRunOptions): AguiRun {
   const liveCalls: { id: string; row: string; name: string }[] = [];
   const liveSubagents = new Map<string, { row: string; name: string; settled: boolean }>();
   const activities = new Map<string, { activityType: string; content: unknown }>();
-  const replayed = new Set<string>();
+  const established = new Set<string>();
   let pending: string[] = [];
   let run: { id: string; live: boolean } | undefined;
   let live: "pending" | "running" | "finished" | "failed" = "pending";
@@ -357,7 +373,16 @@ export function createAguiRun(options: AguiRunOptions): AguiRun {
   const emit = (effect: AguiEffect) => {
     if (run?.live) out.push(effect);
   };
+  const own = (message: AguiMessage) => {
+    const known = owners.get(message.id);
+    if (known === undefined) return;
+    if (message.subagentRunId === undefined) message.subagentRunId = known;
+    else if (message.subagentRunId !== known) fatal("a message id was reused by another owner");
+  };
   const add = (message: AguiMessage) => {
+    own(message);
+    if (typeof message.subagentRunId === "string") owners.set(message.id, message.subagentRunId);
+    established.add(message.id);
     messages.push(message);
     byId.set(message.id, message);
     return message;
@@ -370,8 +395,9 @@ export function createAguiRun(options: AguiRunOptions): AguiRun {
         keep.push(messageId);
         continue;
       }
-      const text = byId.get(messageId)?.content;
-      if (typeof text !== "string") continue;
+      const message = byId.get(messageId);
+      const text = message?.content;
+      if (typeof text !== "string" || message?.role !== "assistant" || message.subagentRunId !== undefined) continue;
       const suffix = text.slice(delivered.get(messageId) ?? 0);
       if (text) delivered.set(messageId, Math.max(text.length, delivered.get(messageId) ?? 0));
       if (!suffix.trim()) continue;
@@ -397,33 +423,34 @@ export function createAguiRun(options: AguiRunOptions): AguiRun {
     flush(kind === "text" ? messageId : undefined);
     if (items[kind].has(messageId)) fatal(kind + " message started twice");
     const existing = byId.get(messageId);
-    const replay = existing !== undefined && !run?.live && !replayed.has(messageId);
+    const replay = existing !== undefined && !run?.live && !established.has(messageId);
     if (hostIds.has(messageId) && !replay) fatal(kind + " message reuses a host message id");
-    let lane = laneId;
     if (existing) {
       if (existing.role !== role || (!replay && existing.content !== undefined && typeof existing.content !== "string")) {
         fatal(kind + " message reopened with another role");
       }
-      lane = (existing.subagentRunId as string | undefined) ?? "";
-      if (laneId && laneId !== lane) fatal(kind + " message reopened by another owner");
+      if (laneId && laneId !== ((existing.subagentRunId as string | undefined) ?? "")) {
+        fatal(kind + " message reopened by another owner");
+      }
       if (!replay) {
         if (existing.content === undefined) existing.content = "";
         pending = pending.filter((entry) => entry !== messageId);
       }
-    } else {
-      add({ id: messageId, role, content: "", ...(laneId ? { subagentRunId: laneId } : {}) });
-      if (!run?.live) replayed.add(messageId);
     }
-    const text = byId.get(messageId)?.content;
-    items[kind].set(messageId, { kind, lane, live: run?.live === true, root: kind === "text" && role === "assistant" && !lane,
-      bytes: typeof text === "string" ? bytes(text) : 0, truncated: replay });
+    const message = existing ?? add({ id: messageId, role, content: "", ...(laneId ? { subagentRunId: laneId } : {}) });
+    const lane = (message.subagentRunId as string | undefined) ?? "";
+    const text = message.content;
+    items[kind].set(messageId, { kind, role, lane, live: run?.live === true,
+      root: kind === "text" && role === "assistant" && !lane, bytes: typeof text === "string" ? bytes(text) : 0,
+      truncated: replay });
   }
 
   function appendMessage(kind: "text" | "reasoning", messageId: string, delta: string, event?: Json) {
     const item = items[kind].get(messageId) ?? fatal(kind + " content for a message that is not open");
     if (event) owner(item, event);
     if (item.truncated || !delta) return;
-    const message = byId.get(messageId) ?? add({ id: messageId, role: kind === "text" ? "assistant" : "reasoning", content: "" });
+    const message = byId.get(messageId)
+      ?? add({ id: messageId, role: item.role, content: "", ...(item.lane ? { subagentRunId: item.lane } : {}) });
     const text = typeof message.content === "string" ? message.content : "";
     item.bytes += bytes(delta);
     if (item.bytes <= TEXT_LIMIT) {
@@ -596,38 +623,57 @@ export function createAguiRun(options: AguiRunOptions): AguiRun {
         hold(message.id, message.activityType as string, message.content);
         continue;
       }
+      own(message);
       incoming.push(message);
     }
     const fresh = new Map(incoming.map((message) => [message.id, message]));
+    const touched = new Set(fresh.keys());
+    const length = (message: AguiMessage) => typeof message.content === "string" ? message.content.length : 0;
     const next: AguiMessage[] = [];
     for (const message of messages) {
       const replacement = fresh.get(message.id);
       if (replacement) {
-        if (message.subagentRunId !== undefined) {
-          if (replacement.subagentRunId === undefined) replacement.subagentRunId = message.subagentRunId;
-          else if (replacement.subagentRunId !== message.subagentRunId) fatal("MESSAGES_SNAPSHOT changed a message's owner");
-        }
         if (delivered.has(message.id) && !equal(replacement.content, message.content)) {
           note("a delivered message changed in MESSAGES_SNAPSHOT; not re-sent");
-          delivered.set(message.id, typeof replacement.content === "string" ? replacement.content.length : 0);
+          delivered.set(message.id, length(replacement));
         }
         next.push(replacement);
         fresh.delete(message.id);
       } else if (hostIds.has(message.id) || message.role === "reasoning") {
         next.push(message);
+      } else {
+        touched.add(message.id);
+        if (delivered.has(message.id)) delivered.set(message.id, 0);
       }
     }
     const added = [...fresh.values()];
+    for (const message of added) {
+      if (!delivered.has(message.id)) continue;
+      note("a delivered message changed in MESSAGES_SNAPSHOT; not re-sent");
+      delivered.set(message.id, length(message));
+    }
     next.push(...added);
     messages = next;
     reindex();
+    for (const message of incoming) established.add(message.id);
     for (const [messageId, item] of [...items.text, ...items.reasoning]) {
-      const text = byId.get(messageId)?.content;
-      item.bytes = typeof text === "string" ? bytes(text) : 0;
+      const current = byId.get(messageId);
+      item.bytes = typeof current?.content === "string" ? bytes(current.content) : 0;
+      if (!touched.has(messageId)) continue;
+      item.truncated = false;
+      if (!current) continue;
+      if (current.role !== item.role || (current.content !== undefined && typeof current.content !== "string")) {
+        fatal("MESSAGES_SNAPSHOT changed the role of an open message");
+      }
+      item.lane = (current.subagentRunId as string | undefined) ?? "";
+      item.root = item.kind === "text" && item.role === "assistant" && !item.lane;
     }
+    const snapshotCalls = new Set(incoming.flatMap((message) => Array.isArray(message.toolCalls)
+      ? (message.toolCalls as Json[]).map((call) => call.id) : []));
     for (const [toolCallId, tool] of tools) {
       const args = (calls.get(toolCallId)?.call.function as Json | undefined)?.arguments;
       tool.bytes = typeof args === "string" ? bytes(args) : 0;
+      if (snapshotCalls.has(toolCallId)) tool.truncated = false;
     }
     if (!run?.live) return;
     const lastUser = messages.findLastIndex((message) => message.role === "user");

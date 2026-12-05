@@ -223,7 +223,42 @@ test("an interrupt is armed only if the body closes within the close deadline", 
   assert.deepEqual(late.effects.at(-1), { kind: "fail", text: "Lost contact with Agent; the run may still be going." });
 });
 
-test("an error body is read only up to 4 KiB", { timeout: 3000 }, async (t) => {
+test("a body that closes after the deadline never arms an interrupt, however slowly the consumer pulls", { timeout: 5000 },
+  async (t) => {
+    const body = fixture("interrupt");
+    const at = body.indexOf("data: {\"type\":\"RUN_FINISHED\"");
+    const late = { afterMs: 80, body: ": late\n" };
+    const server = await fakeAgui(t, [
+      { path: "/agent", reply: { headers: sse, body, chunks: [late] } },
+      { path: "/agent", reply: { headers: sse, body, chunks: [late] } },
+      { path: "/agent", reply: { headers: sse, body: body.slice(0, at), chunks: [{ afterMs: 10, body: body.slice(at) }, late] } },
+    ]);
+    const client = createAguiClient({ url: server.url, token }, { ...fast, idleMs: 60_000, closeMs: 30 });
+    const pause = () => new Promise((resolve) => setTimeout(resolve, 130));
+    const drive = async (wait: (event: AguiEvent) => Promise<unknown> | undefined) => {
+      const reducer = createAguiRun({ threadId: "t1", runId: "r1", label: "Agent" });
+      const effects: AguiEffect[] = [];
+      let how: AguiEnd = "eof";
+      try {
+        for await (const event of client.run(input)) {
+          effects.push(...reducer.push(event));
+          await wait(event);
+        }
+      } catch (error) {
+        errorOf("timeout", { detail: /close timeout/ })(error);
+        how = "lost";
+      }
+      effects.push(...reducer.end(how));
+      assert.equal(how, "lost");
+      assert.equal(effects.some((effect) => effect.kind === "interrupt"), false);
+      assert.deepEqual(reducer.checkpoint().interrupts, []);
+    };
+    await drive(() => undefined);
+    await drive((event) => event.type === "RUN_FINISHED" ? pause() : undefined);
+    await drive((event) => event.type === "RUN_STARTED" ? pause() : undefined);
+  });
+
+test("an error body is read only up to 4 KiB",{ timeout: 3000 }, async (t) => {
   const server = await fakeAgui(t, [{ path: "/agent", reply: { status: 500, body: "x".repeat(5000), end: "hang" } }]);
   await assert.rejects(collect(createAguiClient({ url: server.url, token }, { ...fast, idleMs: 60_000 }).run(input)),
     errorOf("http", { status: 500 }));
