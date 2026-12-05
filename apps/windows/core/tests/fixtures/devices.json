@@ -1,0 +1,46 @@
+{
+  "deviceList": {
+    "kind": "device_list",
+    "data": {
+      "devices": [
+        {"id": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "name": "iPhone", "pairedAt": 1764460800000, "push": true, "current": false, "kex": "pq1"},
+        {"id": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", "pairedAt": 1764547200000, "push": false, "current": true, "kex": "classical"},
+        {"id": "", "pairedAt": 1, "push": true, "current": false},
+        {"id": "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC", "pairedAt": "soon", "push": true, "current": false}
+      ]
+    }
+  },
+  "deviceListUnreadable": {
+    "kind": "device_list",
+    "data": {
+      "devices": [
+        {"id": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "name": "iPhone", "pairedAt": "yesterday", "push": true, "current": false},
+        {"id": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", "pairedAt": 1764547200000, "push": false, "current": true}
+      ]
+    }
+  },
+  "deviceListIdless": {
+    "kind": "device_list",
+    "data": {
+      "devices": [
+        {"name": "iPhone", "pairedAt": 1764460800000, "push": true, "current": false},
+        {"id": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", "pairedAt": 1764547200000, "push": false, "current": true}
+      ]
+    }
+  },
+  "deviceListError": {"kind": "device_list", "data": {"error": "unknown device"}},
+  "deviceListRequest": {"kind": "device_list", "data": {}},
+  "pairInvite": {
+    "kind": "pair_invite",
+    "data": {
+      "link": "yorozu://pair?v=3&relay=wss%3A%2F%2Frelay.example.invalid",
+      "webLink": "https://example.invalid/pair#v=3",
+      "fingerprint": "AAAA BBBB CCCC DDDD",
+      "expiresAt": 1764461400000
+    }
+  },
+  "pairInviteLinkOnly": {"kind": "pair_invite", "data": {"link": "yorozu://pair?v=3"}},
+  "pairInviteError": {"kind": "pair_invite", "data": {"error": "relay unreachable"}},
+  "pairInviteBrowser": {"kind": "pair_invite", "data": {"target": "browser", "requestId": "AAAAAAAAAAAAAAAAAAAAAA", "link": "yorozu://pair?v=3", "webLink": "https://example.invalid/pair", "fingerprint": "AAAA", "expiresAt": 1}},
+  "pairInviteRequest": {"kind": "pair_invite", "data": {}}
+}

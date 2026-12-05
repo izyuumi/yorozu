@@ -19,6 +19,10 @@ fn main() {
         "load_older",
         "send_message",
         "retry_message",
+        "refresh_devices",
+        "remove_device",
+        "request_invite",
+        "revoke_this_device",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))
         .expect("tauri-build failed");
