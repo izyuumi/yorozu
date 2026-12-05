@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { axis, chartTable, estimate, fractions, labelStride, linkText, markdown, maxDepth, position, tickLabel, yInset, type Measure, type MdBlock } from "./cardModel.ts";
+import { readFileSync } from "node:fs";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import ts from "typescript";
+import { axis, chartTable, estimate, fractions, labelStride, markdown, maxDepth, position, tickLabel, yInset, type Measure, type MdBlock } from "./cardModel.ts";
 
 test("tiny all-negative data stays inside the axis domain with a visible extent", () => {
   for (const values of [[-1e-315], [-5e-324, -1e-320], [-0.0002, -0.0001], [-1e-300, -3e-300]]) {
@@ -44,12 +48,17 @@ test("text blocks keep safe link destinations and drop unsafe ones", () => {
   ] });
 });
 
-test("links render as plain text that shows the destination once", () => {
-  const [p] = markdown("[the report](https://example.com/r) and <https://example.com/x>");
-  assert.ok(p.kind === "paragraph");
-  assert.deepEqual(p.text.map(part => part.kind === "link" ? linkText(part) : part.text), [
-    "the report (https://example.com/r)", " and ", "https://example.com/x",
-  ]);
+test("links in a rendered text card are plain paragraph text that shows the destination once", async () => {
+  const source = readFileSync(new URL("./Card.tsx", import.meta.url), "utf8");
+  const code = ts.transpileModule(source, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText
+    .replace(/^import "\.\/card\.css";$/m, "")
+    .replace(/from "(react(?:\/jsx-runtime)?)"/g, (_, name: string) => `from "${import.meta.resolve(name)}"`)
+    .replace(/from "\.\/cardModel"/, `from "${new URL("./cardModel.ts", import.meta.url)}"`);
+  const { Card } = await import(`data:text/javascript,${encodeURIComponent(code)}`);
+  const text = "[the report](https://example.com/r) and <https://example.com/x>";
+  const html = renderToStaticMarkup(createElement(Card, { card: { blocks: [{ type: "text", text }] } }));
+  assert.deepEqual([...html.matchAll(/<p>(.*?)<\/p>/g)].map(m => m[1]), ["the report (https://example.com/r) and https://example.com/x"]);
+  assert.doesNotMatch(html, /<(a|button|span)[\s>]|href=|role=|tabindex=/i);
 });
 
 test("pipe tables keep rows, columns and alignment beside literal text", () => {

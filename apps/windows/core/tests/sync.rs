@@ -720,3 +720,82 @@ fn user_history_rows_drop_presentations_and_keep_their_text() {
     assert_eq!(items[0].presentation, None);
     assert_eq!(items[0].view(), ("Hi".to_string(), None));
 }
+fn refresh(m: &mut Machine, o: &outbox::Machine, now: u64, rows: Vec<Item>) {
+    m.step(Event::SessionOpened, o, now);
+    live(m, list(&["c"]), o, now);
+    live(m, page("c", None, rows, false), o, now);
+}
+fn live_done(m: &mut Machine, o: &outbox::Machine, now: u64) {
+    live(
+        m,
+        Envelope::Reply(Reply {
+            conv_id: "c".into(),
+            message_id: "random-delivery-id".into(),
+            text: "Done".into(),
+            ts: 77,
+            presentation: text_card("card"),
+        }),
+        o,
+        now,
+    );
+}
+#[test]
+fn repeated_reply_text_in_an_earlier_turn_does_not_take_the_live_card() {
+    let mut question = Item::live("user", "u1", "Again?", 40);
+    question.seq = Some(2);
+    for cached in [
+        vec![question.clone()],
+        vec![done("early", 1, None), question.clone()],
+    ] {
+        for later in [true, false] {
+            let mut m = Machine::default();
+            let o = outbox::Machine::default();
+            m.step(Event::Open(Some("c".into())), &o, 0);
+            refresh(&mut m, &o, 1, cached.clone());
+            live_done(&mut m, &o, 2);
+            let mut rows = vec![done("early", 1, None), question.clone()];
+            if later {
+                rows.push(done("transcript-id", 3, None));
+            }
+            refresh(&mut m, &o, 3, rows);
+            let items = &m.open.as_ref().unwrap().items;
+            let earlier = items.iter().find(|i| i.id == "early").unwrap();
+            assert!(earlier.presentation.is_none());
+            if later {
+                let later = items.iter().find(|i| i.id == "transcript-id").unwrap();
+                assert_eq!(later.presentation, text_card("card"));
+            }
+        }
+    }
+}
+#[test]
+fn a_live_card_arriving_during_a_request_survives_two_refreshes() {
+    let mut m = Machine::default();
+    let o = outbox::Machine::default();
+    m.step(Event::Open(Some("c".into())), &o, 0);
+    let mut question = Item::live("user", "u1", "Status?", 40);
+    question.seq = Some(1);
+    refresh(&mut m, &o, 1, vec![question.clone()]);
+    m.step(Event::SessionOpened, &o, 2);
+    live(&mut m, list(&["c"]), &o, 2);
+    live_done(&mut m, &o, 3);
+    let rows = vec![question, done("transcript-id", 2, None)];
+    live(&mut m, page("c", None, rows.clone(), false), &o, 4);
+    let ids = |m: &Machine| -> Vec<String> {
+        m.open
+            .as_ref()
+            .unwrap()
+            .items
+            .iter()
+            .map(|i| i.id.clone())
+            .collect()
+    };
+    assert_eq!(ids(&m), ["u1", "transcript-id", "random-delivery-id"]);
+    let live_card = text_card("card").unwrap();
+    for now in [5, 6] {
+        refresh(&mut m, &o, now, rows.clone());
+        assert_eq!(ids(&m), ["u1", "transcript-id"]);
+        let history_row = &m.open.as_ref().unwrap().items[1];
+        assert_eq!(history_row.presentation.as_ref(), Some(&live_card));
+    }
+}
