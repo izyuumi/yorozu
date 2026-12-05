@@ -128,9 +128,19 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn mac_name_is_never_the_windows_default() {
-        assert_eq!(DEFAULT_NAME, "Mac");
+    fn mac_falls_back_to_mac_and_keeps_a_configured_name() {
+        assert_eq!(
+            first_name(&[|| None, || None, || None], DEFAULT_NAME),
+            "Mac"
+        );
+        assert_eq!(
+            first_name(
+                &[|| Some("Windows PC".into()), || Some("host".into())],
+                DEFAULT_NAME
+            ),
+            "Windows PC"
+        );
         let name = SystemPlatform { dir: ".".into() }.computer_name();
-        assert!(!name.is_empty() && name != "Windows PC");
+        assert!(!name.is_empty());
     }
 }

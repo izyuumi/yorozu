@@ -8,6 +8,11 @@ cargo clippy -p yorozu-core --all-targets --features insecure-plaintext-store --
 cargo test -p yorozu-core
 cargo test -p yorozu-core --features insecure-plaintext-store
 
+echo "== desktop app"
+(cd app && pnpm install --frozen-lockfile && pnpm build)
+cargo clippy -p yorozu-windows --all-targets -- -D warnings
+cargo test -p yorozu-windows
+
 echo "== desktop Keychain and update identifiers"
 bash ci/identifier-guard.sh
 
