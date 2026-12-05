@@ -996,7 +996,7 @@ impl Driver {
                 conv_id: c.conv_id.clone(),
                 title: self.chat.title(c),
                 name: c.title.clone(),
-                renamable: self.chat.hosted(&c.conv_id, &self.outbox),
+                renamable: self.chat.hosted(&c.conv_id),
             })
             .collect();
         snapshot.erased = self

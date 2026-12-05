@@ -244,7 +244,7 @@ impl Machine {
                     .iter()
                     .find(|c| c.conv_id == conv_id)
                     .is_some_and(|c| c.title.as_deref().unwrap_or("") == title);
-                if self.online && self.hosted(&conv_id, outbox) && (outstanding || !same) {
+                if self.online && self.hosted(&conv_id) && (outstanding || !same) {
                     self.queue.retain(|r| !renaming(r));
                     self.queue.push_back(Request::Rename { conv_id, title });
                 }
@@ -321,7 +321,10 @@ impl Machine {
                                     o.items.push(item.clone());
                                 }
                                 o.older_more=more;
-                                effects.push(Effect::Page {conv_id,items:items.len(),more,newest,opened});
+                                effects.push(Effect::Page {conv_id:conv_id.clone(),items:items.len(),more,newest,opened});
+                            }
+                            if !items.is_empty() && !flight.obsolete {
+                                self.hosted.insert(conv_id);
                             }
                             self.flight=None;
                         }
@@ -399,7 +402,6 @@ impl Machine {
                         effects.push(Effect::Listed);
                     }
                     Envelope::Reply(r) => {
-                        self.hosted.insert(r.conv_id.clone());
                         let open = self.open.as_ref().is_some_and(|o| o.conv_id == r.conv_id);
                         let listed = self.list.iter().any(|c| c.conv_id == r.conv_id);
                         if !open && (!listed || self.stash.contains_key(&r.conv_id)) {
@@ -559,12 +561,8 @@ impl Machine {
         self.erased.push((self.erased_seq, conv_id.to_owned()));
         effects.push(Effect::Erased(conv_id.to_owned()));
     }
-    pub fn hosted(&self, conv_id: &str, outbox: &outbox::Machine) -> bool {
+    pub fn hosted(&self, conv_id: &str) -> bool {
         self.hosted.contains(conv_id)
-            || outbox.rows.iter().any(|r| {
-                r.message.conv_id == conv_id
-                    && matches!(r.mark, outbox::Mark::Delivered | outbox::Mark::Read)
-            })
     }
     fn drop_renames(&mut self, effects: &mut Vec<Effect>) {
         self.renames.clear();

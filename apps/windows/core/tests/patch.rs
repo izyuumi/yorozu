@@ -161,42 +161,105 @@ fn clearing_then_restoring_a_title_sends_both_in_order() {
     assert_eq!(m.list[0].title.as_deref(), Some("Trip"));
 }
 
-#[test]
-fn only_a_chat_the_host_has_can_be_renamed_so_a_new_draft_survives() {
-    let (mut m, o) = online(vec![conv(A)]);
+const B1: &str = "00000000-0000-4000-8000-0000000000b1";
+
+fn page(id: &str, items: Vec<Item>) -> Event {
+    Event::Live(Envelope::History(History {
+        conv_id: id.into(),
+        before: None,
+        items: Some(items),
+        more: false,
+    }))
+}
+
+fn stranded() -> (Machine, outbox::Machine) {
+    let (mut m, mut o) = online(vec![conv(A)]);
     assert!(sent(&m.step(rename(B, "Fresh"), &o, 1)).is_empty());
     m.step(Event::New(B.into()), &o, 2);
-    assert!(!m.hosted(B, &o));
+    assert!(!m.hosted(B));
     assert!(sent(&m.step(rename(B, "Local"), &o, 3)).is_empty());
-    let page = Envelope::History(History {
-        conv_id: B.into(),
-        before: None,
-        items: Some(vec![]),
-        more: false,
-    });
-    assert!(sent(&m.step(Event::Live(page), &o, 4)).is_empty());
+    assert!(sent(&m.step(page(B, vec![]), &o, 4)).is_empty());
+    assert!(!m.hosted(B));
     assert!(m.list.iter().any(|c| c.conv_id == B));
-    assert!(m.erased.is_empty());
 
-    let mut o = o;
     o.step(outbox::Event::SessionOpened);
     o.step(outbox::Event::Send(yorozu_core::events::Message {
         conv_id: B.into(),
-        message_id: "00000000-0000-4000-8000-0000000000b1".into(),
-        text: "hi".into(),
+        message_id: B1.into(),
+        text: "/login".into(),
     }));
-    assert!(!m.hosted(B, &o));
     o.step(outbox::Event::Delivered(yorozu_core::events::MessageRef {
         conv_id: B.into(),
-        message_id: "00000000-0000-4000-8000-0000000000b1".into(),
+        message_id: B1.into(),
     }));
-    assert!(m.hosted(B, &o));
-    assert_eq!(
-        sent(&m.step(rename(B, "Local"), &o, 5)),
-        vec![patch(json!({"convId":B,"title":"Local"}))]
+    assert!(o
+        .rows
+        .iter()
+        .any(|r| r.message.message_id == B1 && r.mark == outbox::Mark::Delivered));
+    let error = yorozu_core::events::ChatError {
+        conv_id: Some(B.into()),
+        message_id: Some(B1.into()),
+        code: "run_failed".into(),
+        message: "failed".into(),
+    };
+    o.step(outbox::Event::Error(error.clone()));
+    m.step(Event::Live(Envelope::MessageError(error)), &o, 5);
+    let reply = Envelope::Reply(yorozu_core::events::Reply {
+        conv_id: B.into(),
+        message_id: "00000000-0000-4000-8000-0000000000b2".into(),
+        text: "no".into(),
+        ts: 6,
+    });
+    m.step(Event::Live(reply), &o, 6);
+    assert!(!m.hosted(B));
+    assert!(sent(&m.step(rename(B, "Local"), &o, 7)).is_empty());
+    assert!(m.erased.is_empty());
+    assert!(m.list.iter().any(|c| c.conv_id == B));
+    assert!(o.rows.iter().any(|r| r.message.message_id == B1));
+    (m, o)
+}
+
+#[test]
+fn only_a_chat_the_host_has_can_be_renamed_so_a_new_draft_survives() {
+    let (mut m, o) = stranded();
+    m.step(Event::SessionOpened, &o, 8);
+    m.step(
+        Event::Live(Envelope::ConvList(ConvList {
+            raw: 2,
+            conversations: Some(vec![conv(A), conv(B)]),
+        })),
+        &o,
+        8,
     );
-    m.step(Event::SessionLost, &o, 6);
-    assert!(sent(&m.step(rename(A, "Offline"), &o, 7)).is_empty());
+    assert!(m.hosted(B));
+    assert!(sent(&m.step(rename(B, "Listed"), &o, 9)).is_empty());
+    assert_eq!(
+        sent(&m.step(page(B, vec![]), &o, 10)),
+        vec![patch(json!({"convId":B,"title":"Listed"}))]
+    );
+
+    let (mut m, o) = stranded();
+    m.step(update(B, None), &o, 8);
+    assert!(m.hosted(B));
+    assert_eq!(
+        sent(&m.step(rename(B, "Live"), &o, 9)),
+        vec![patch(json!({"convId":B,"title":"Live"}))]
+    );
+
+    let (mut m, o) = stranded();
+    m.step(Event::Open(Some(A.into())), &o, 8);
+    m.step(page(A, vec![]), &o, 9);
+    m.step(Event::Open(Some(B.into())), &o, 10);
+    let mut item = Item::live("agent", B1, "kept", 1);
+    item.seq = Some(1);
+    m.step(page(B, vec![item]), &o, 11);
+    assert!(m.hosted(B));
+    assert_eq!(
+        sent(&m.step(rename(B, "Paged"), &o, 12)),
+        vec![patch(json!({"convId":B,"title":"Paged"}))]
+    );
+    m.step(Event::SessionLost, &o, 13);
+    assert!(sent(&m.step(rename(A, "Offline"), &o, 14)).is_empty());
 }
 
 #[test]
