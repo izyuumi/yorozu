@@ -42,6 +42,10 @@ fn permissions_are_exact() {
         "allow-load-older",
         "allow-send-message",
         "allow-retry-message",
+        "allow-refresh-devices",
+        "allow-remove-device",
+        "allow-request-invite",
+        "allow-revoke-this-device",
     ];
     assert_eq!(capability["permissions"], json!(want));
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");

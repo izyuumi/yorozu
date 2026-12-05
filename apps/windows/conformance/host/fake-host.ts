@@ -29,15 +29,19 @@ export async function fakeHost() {
   const keys = { static: x25519Keypair(), room: roomId(signing.publicKey) };
   const pending = new PendingPairings();
   const devices = new Map<string, string>();
+  const paired = new Map<string, { pairedAt: number; push: boolean }>();
+  const held = new Set<string>();
+  const parked: (() => Promise<boolean>)[] = [];
+  const invites: { link: string; webLink: string }[] = [];
   const messages: Message[] = [];
   const store = new Map<string,{title?:string;updatedAt:number;items:HistoryItem[]}>();
   const cursors = new Map<string, Extract<Event,{kind:"read_cursor"}>["data"]>();
   let mac: Awaited<ReturnType<typeof connectMac>>;
   let link: Link;
   const announce = () => mac.send({ type: "devices", devices: [...devices.keys()] });
-  const pair = pairer({ pending, put: async d => { devices.set(d.signingPub, d.staticPub); announce(); return []; }, forget: () => {}, allowlist: async () => [...devices.keys()], relaySend: () => null });
+  const pair = pairer({ pending, put: async d => { devices.set(d.signingPub, d.staticPub); paired.set(d.signingPub, { pairedAt: Date.now(), push: true }); announce(); return []; }, forget: () => {}, allowlist: async () => [...devices.keys()], relaySend: () => null });
   const hub = new Hub({
-    keys, peerInfo: () => ({ app: "conformance", protocolMin: 3, protocolMax: 3, capabilities: ["devices", "unversioned-wire"] }),
+    keys, peerInfo: () => ({ app: "conformance", protocolMin: 3, protocolMax: 3, capabilities: ["devices", "invite", "unversioned-wire"] }),
     staticKeyOf: async key => devices.get(key), pair,
     refused: pubkey => mac.send({ type: "revoke", pubkey }),
     onMessage: message => {
@@ -48,7 +52,25 @@ export async function fakeHost() {
       row.items.push({kind:"user",id:message.messageId,seq,ts,text:message.text},{kind:"agent",id:reply.messageId,seq:seq+1,ts,text:reply.text});row.updatedAt=ts;store.set(message.convId,row);
       hub.broadcast([{kind:"run_started",data:message},{kind:"reply",data:reply}]);
     },
-    dispatch: async ({ event, reply }) => {
+    dispatch: async function answer(request): Promise<boolean> {
+      const { deviceKey, event, reply } = request;
+      if (held.has(event.kind)) { parked.push(() => answer(request)); return true; }
+      const deviceList = (): Event => ({ kind: "device_list", data: { devices: [...paired].map(([id, d]) => ({ id, pairedAt: d.pairedAt, push: d.push, current: id === deviceKey })) } });
+      if (event.kind === "device_list") { reply([deviceList()]); return true; }
+      if (event.kind === "device_patch") {
+        const { id, push, removed } = event.data;
+        const row = paired.get(id);
+        if (!row) { reply([{ kind: "device_list", data: { error: "unknown device" } }]); return true; }
+        if (removed) { devices.delete(id); paired.delete(id); announce(); mac.send({ type: "revoke", pubkey: id }); }
+        else if (push !== undefined) row.push = push;
+        reply([deviceList()]); return true;
+      }
+      if (event.kind === "pair_invite") {
+        const query = await inviteQuery();
+        const minted = { link: "yorozu://pair?" + query, webLink: "https://yorozu.yumi.to/pair#" + query };
+        invites.push(minted);
+        reply([{ kind: "pair_invite", data: { ...minted, fingerprint: "conformance", expiresAt: Date.now() + 600_000 } }]); return true;
+      }
       if (event.kind === "conv_list") { reply([{ kind: "conv_list", data: { conversations: [...store].map(([convId,row])=>({convId,updatedAt:row.updatedAt,rev:row.items.length,...(row.title ? {title:row.title}:{})})).sort((a,b)=>b.updatedAt-a.updatedAt).slice(0,2000) } }]); return true; }
       if (event.kind === "history") {
         const {convId,before}=event.data;
@@ -88,6 +110,7 @@ export async function fakeHost() {
     });
     mac.ws.on("close", () => hub.detach(thisLink));
   }
+  async function inviteQuery() { return pairingQuery({ relayUrl: `ws://127.0.0.1:${relay.port}`, hostStatic: keys.static.publicKey, token: await mintToken({ ...mac, next: async () => { while (true) { const value = await mac.next(); if (value.type === "token") return value; } } }), room: keys.room, secret: pending.add(Date.now() + 600_000) }); }
   await reconnect();
   return {
     relay, hub, devices, messages, reconnect,
@@ -98,7 +121,9 @@ export async function fakeHost() {
       else {const row=store.get(data.convId) ?? {items:[],updatedAt:Date.now()};row.title=data.title;store.set(data.convId,row);}
       hub.broadcast([{kind:"conv_update",data}]);
     },
-    async link() { return "yorozu://pair?" + pairingQuery({ relayUrl: `ws://127.0.0.1:${relay.port}`, hostStatic: keys.static.publicKey, token: await mintToken({ ...mac, next: async () => { while (true) { const value = await mac.next(); if (value.type === "token") return value; } } }), room: keys.room, secret: pending.add(Date.now() + 600_000) }); },
+    held, invites,
+    async release() { held.clear(); for (const run of parked.splice(0)) await run(); },
+    async link() { return "yorozu://pair?" + await inviteQuery(); },
     async close() { const closed = mac.closed; mac.ws.close(); await closed; },
     async stop() { await relay.close(); },
   };
