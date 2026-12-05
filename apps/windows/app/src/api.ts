@@ -9,6 +9,18 @@ export type PairingView =
 export type Mark = { state: "queued" | "sent" | "delivered" | "read" } | { state: "failed"; reason: string };
 export type Item = { id: string; kind: "user" | "agent" | "tools" | "reset"; text: string; tools: {callId:string;name:string;status:string}[]; mark: Mark | null; runFailed: boolean; presentation?: Presentation };
 export type OpenConv = { convId: string; title: string; items: Item[]; olderMore: boolean; typing: boolean };
+export type CronUnit = "day" | "hour" | "minute" | "second";
+export type CronSchedule = ({ kind: "once" | "onExit" | "stream" }
+  | { kind: "every"; n: number; unit: CronUnit }
+  | { kind: "hourly"; minute: number }
+  | { kind: "daily" | "weekdays"; hour: number; minute: number }
+  | { kind: "weekly"; weekday: number; hour: number; minute: number }
+  | { kind: "monthly"; day: number; hour: number; minute: number }) & { timeZone?: string };
+export type CronJob = {
+  id: string; name: string; enabled: boolean; schedule: CronSchedule | null; scheduleText: string;
+  nextRunAt: number | null; lastRunAt: number | null; lastStatus: string | null; lastError: string | null; convId: string | null;
+};
+export type Crons = { jobs: CronJob[] | null; error: string | null };
 export type Snapshot = {
   pairing: PairingView;
   deviceCode?: ReceiverCode | null;
@@ -18,11 +30,12 @@ export type Snapshot = {
   notice: { seq: number; text: string } | null;
   list: { convId: string; title: string }[];
   open: OpenConv | null;
+  crons?: Crons;
   version: string;
   build: string;
 };
 export const fetchSnapshot = () => invoke<Snapshot>("snapshot");
-export type Command = "submit_link" | "confirm_pairing" | "cancel_pairing" | "forget_pairing" | "pair_again" | "retry_connection" | "open_conversation" | "new_conversation" | "load_older" | "send_message" | "retry_message" | "start_device_code" | "stop_device_code";
+export type Command = "submit_link" | "confirm_pairing" | "cancel_pairing" | "forget_pairing" | "pair_again" | "retry_connection" | "open_conversation" | "new_conversation" | "load_older" | "send_message" | "retry_message" | "start_device_code" | "stop_device_code" | "refresh_crons";
 export const command = (name: Command, args?: { link?: string; convId?: string | null; text?: string; messageId?: string }) => invoke<void>(name, args);
 export function onChanged(callback: () => void): () => void {
   let active = true;

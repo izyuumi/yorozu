@@ -23,6 +23,8 @@ pub mod presentation;
 pub mod reads;
 pub mod sync;
 
+pub mod crons;
+
 #[cfg(test)]
 #[path = "../tests/pq/platform.rs"]
 mod pq_test_fixture;

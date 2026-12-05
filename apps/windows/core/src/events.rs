@@ -30,6 +30,7 @@ pub enum Envelope {
     History(History),
     ConvUpdate(crate::model::Conversation),
     ReadCursor(ReadCursor),
+    CronList(crate::crons::CronList),
     #[serde(other)]
     Unknown,
 }
@@ -40,7 +41,7 @@ impl PeerInfo {
             protocol_max: 3,
             app: crate::VERSION.into(),
             name: Some(if name.is_empty() {
-                "Windows PC".into()
+                crate::platform::DEFAULT_NAME.into()
             } else {
                 name.chars().take(64).collect()
             }),
@@ -74,6 +75,7 @@ impl Envelope {
                 | "history"
                 | "conv_update"
                 | "read_cursor"
+                | "cron_list"
         ) {
             return Some(Self::Unknown);
         }
@@ -147,6 +149,7 @@ impl Envelope {
                 "history" => serde_json::from_value(d).ok().map(Self::History),
                 "conv_update" => serde_json::from_value(d).ok().map(Self::ConvUpdate),
                 "read_cursor" => serde_json::from_value(d).ok().map(Self::ReadCursor),
+                "cron_list" => serde_json::from_value(d).ok().map(Self::CronList),
                 _ => None,
             }
         }
@@ -192,7 +195,10 @@ mod tests {
             Some(Envelope::Unknown)
         );
         assert_eq!(Envelope::decode(br#"{"kind":"error","data":{"code":"update_required","message":"update","extra":1}}"#),Some(Envelope::Error(ErrorInfo {code:"update_required".into(),message:"update".into()})));
-        assert_eq!(PeerInfo::client("").name.as_deref(), Some("Windows PC"));
+        assert_eq!(
+            PeerInfo::client("").name.as_deref(),
+            Some(crate::platform::DEFAULT_NAME)
+        );
     }
 }
 
