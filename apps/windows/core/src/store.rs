@@ -148,7 +148,7 @@ impl FileStore {
         result
     }
 }
-fn write_synced(path: &Path, data: &[u8]) -> io::Result<()> {
+pub(crate) fn write_synced(path: &Path, data: &[u8]) -> io::Result<()> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -161,11 +161,11 @@ fn write_synced(path: &Path, data: &[u8]) -> io::Result<()> {
     file.sync_all()
 }
 #[cfg(not(windows))]
-fn atomic_replace(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn atomic_replace(from: &Path, to: &Path) -> io::Result<()> {
     fs::rename(from, to)
 }
 #[cfg(windows)]
-fn atomic_replace(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn atomic_replace(from: &Path, to: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows::{
         core::PCWSTR,
