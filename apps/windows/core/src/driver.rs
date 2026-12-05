@@ -658,6 +658,13 @@ impl Driver {
         }
     }
     fn outbox_event(&mut self, event: outbox::Event) {
+        if let outbox::Event::Send(ChatMessage { conv_id, .. })
+        | outbox::Event::Retry { conv_id, .. } = &event
+        {
+            if self.chat.tombstones.blocks(conv_id) {
+                return;
+            }
+        }
         let before: Vec<_> = self
             .outbox
             .rows
@@ -704,7 +711,9 @@ impl Driver {
                     ));
                 }
                 outbox::Effect::Send(message) => {
-                    if self.conn.state != State::Open {
+                    if self.conn.state != State::Open
+                        || self.chat.tombstones.blocks(&message.conv_id)
+                    {
                         continue;
                     }
                     let frame = serde_json::to_vec(&Envelope::Message(message.clone()))
@@ -741,16 +750,20 @@ impl Driver {
         })
     }
     fn read_event(&mut self, event: reads::Event) {
-        for cursor in self.reads.step(event, &self.chat.tombstones) {
+        for cursor in self.reads.step(event, |id| self.chat.gate(id)) {
             self.send_envelope(&Envelope::ReadCursor(cursor));
         }
     }
     fn sync_event(&mut self, event: sync::Event) {
-        for effect in self.chat.step(event, &self.outbox, self.platform.now_ms()) {
+        let effects = self.chat.step(event, &self.outbox, self.platform.now_ms());
+        self.outbox
+            .rows
+            .retain(|r| !self.chat.tombstones.blocks(&r.message.conv_id));
+        self.read_event(reads::Event::Refresh);
+        for effect in effects {
             match effect {
                 sync::Effect::Send(e) => self.send_envelope(&e),
                 sync::Effect::Notice(text) => self.notice(text),
-                sync::Effect::Synced => self.read_event(reads::Event::Synced),
                 sync::Effect::Listed => (self.notify)(Notification::Chat(
                     json!({"ev":"list","convIds":self.chat.list.iter().map(|c|&c.conv_id).collect::<Vec<_>>()}),
                 )),

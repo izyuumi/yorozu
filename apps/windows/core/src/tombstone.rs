@@ -7,6 +7,11 @@ pub enum State {
     Pending { failed: bool },
     Deleted,
 }
+#[derive(Default)]
+pub struct Expiry {
+    pub retry: bool,
+    pub notify: bool,
+}
 struct Entry {
     state: State,
     deadline: u64,
@@ -56,31 +61,23 @@ impl Set {
         }
         list.retain(|c| !self.blocks(&c.conv_id));
     }
-    pub fn pending(&self) -> Vec<String> {
-        self.order
-            .iter()
-            .filter(|id| matches!(self.state(id), Some(State::Pending { .. })))
-            .cloned()
-            .collect()
-    }
     pub fn due(&self, now: u64) -> bool {
         self.entries
             .values()
             .any(|e| e.state != State::Deleted && now >= e.deadline)
     }
-    pub fn expire(&mut self, now: u64) -> Vec<(String, bool)> {
-        let mut expired = vec![];
-        for id in &self.order {
-            if let Some(e) = self
-                .entries
-                .get_mut(id)
-                .filter(|e| e.state != State::Deleted && now >= e.deadline)
-            {
-                e.deadline = now + RETRY_MS;
-                expired.push((id.clone(), !std::mem::replace(&mut e.reported, true)));
-            }
+    pub fn expire(&mut self, now: u64) -> Expiry {
+        let mut expiry = Expiry::default();
+        for e in self
+            .entries
+            .values_mut()
+            .filter(|e| e.state != State::Deleted && now >= e.deadline)
+        {
+            e.deadline = now + RETRY_MS;
+            expiry.retry = true;
+            expiry.notify |= !std::mem::replace(&mut e.reported, true);
         }
-        expired
+        expiry
     }
     fn insert(&mut self, conv_id: &str, state: State, deadline: u64) {
         if let Some(e) = self.entries.get_mut(conv_id) {

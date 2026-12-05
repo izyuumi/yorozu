@@ -12,7 +12,7 @@ pub struct PeerInfo {
 pub struct ErrorInfo {
     pub code: String,
     pub message: String,
-    #[serde(rename = "convId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "convId", default, skip_serializing)]
     pub conv_id: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

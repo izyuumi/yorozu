@@ -1,9 +1,14 @@
-use crate::{events::ReadCursor, tombstone};
+use crate::events::ReadCursor;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gate {
+    Send,
+    Wait,
+    Drop,
+}
 #[derive(Default)]
 pub struct Machine {
-    pending: Vec<ReadCursor>,
+    pending: Vec<(ReadCursor, bool)>,
     open: bool,
-    resend: bool,
     focused: bool,
 }
 pub enum Event {
@@ -11,9 +16,9 @@ pub enum Event {
     Reply(ReadCursor),
     Answer(ReadCursor),
     SessionOpened,
-    Synced,
     SessionLost,
     Focus(bool),
+    Refresh,
 }
 impl Machine {
     pub fn reset(&mut self) {
@@ -22,48 +27,42 @@ impl Machine {
             ..Self::default()
         };
     }
-    pub fn step(&mut self, event: Event, tombstones: &tombstone::Set) -> Vec<ReadCursor> {
-        self.pending.retain(|c| !tombstones.blocks(&c.conv_id));
+    pub fn step(&mut self, event: Event, gate: impl Fn(&str) -> Gate) -> Vec<ReadCursor> {
         match event {
-            Event::SessionOpened => {
-                self.open = true;
-                self.resend = true;
-                vec![]
+            Event::SessionOpened | Event::SessionLost => {
+                self.open = matches!(event, Event::SessionOpened);
+                for (_, sent) in &mut self.pending {
+                    *sent = false;
+                }
             }
-            Event::Synced if self.open && std::mem::take(&mut self.resend) => self.pending.clone(),
-            Event::Synced => vec![],
-            Event::SessionLost => {
-                self.open = false;
-                self.resend = false;
-                vec![]
-            }
-            Event::Focus(focused) => {
-                self.focused = focused;
-                vec![]
-            }
-            Event::Answer(cursor) => {
-                self.pending
-                    .retain(|c| c.conv_id != cursor.conv_id || c.ts > cursor.ts);
-                vec![]
-            }
-            Event::Reply(_) if !self.focused => vec![],
+            Event::Focus(focused) => self.focused = focused,
+            Event::Answer(cursor) => self
+                .pending
+                .retain(|(c, _)| c.conv_id != cursor.conv_id || c.ts > cursor.ts),
+            Event::Reply(_) if !self.focused => {}
             Event::Opened(cursor) | Event::Reply(cursor) => {
-                if tombstones.blocks(&cursor.conv_id)
-                    || self
-                        .pending
-                        .iter()
-                        .any(|c| c.conv_id == cursor.conv_id && c.ts >= cursor.ts)
+                if !self
+                    .pending
+                    .iter()
+                    .any(|(c, _)| c.conv_id == cursor.conv_id && c.ts >= cursor.ts)
                 {
-                    return vec![];
-                }
-                self.pending.retain(|c| c.conv_id != cursor.conv_id);
-                self.pending.push(cursor.clone());
-                if self.open {
-                    vec![cursor]
-                } else {
-                    vec![]
+                    self.pending.retain(|(c, _)| c.conv_id != cursor.conv_id);
+                    self.pending.push((cursor, false));
                 }
             }
+            Event::Refresh => {}
         }
+        self.pending.retain(|(c, _)| gate(&c.conv_id) != Gate::Drop);
+        if !self.open {
+            return vec![];
+        }
+        self.pending
+            .iter_mut()
+            .filter(|(c, sent)| !sent && gate(&c.conv_id) == Gate::Send)
+            .map(|(c, sent)| {
+                *sent = true;
+                c.clone()
+            })
+            .collect()
     }
 }
