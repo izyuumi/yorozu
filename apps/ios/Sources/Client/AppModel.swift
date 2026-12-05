@@ -72,6 +72,7 @@ final class AppModel {
         }
     }
     @ObservationIgnored private var inFlightTimer: Task<Void, Never>?
+    @ObservationIgnored private var healed: Set<String> = []
     @ObservationIgnored private var unplacedReads: [String: ReadCursor] = [:]
     @ObservationIgnored private var badge: Int?
     private(set) var hostInfo: PeerInfo?
@@ -1064,7 +1065,12 @@ final class AppModel {
                     conversation.updatedAt = time
                     store(conversation)
                 }
-                if conversation.rev != summary.rev { enqueue(catchUp(conversation)) }
+                if conversation.rev != summary.rev {
+                    enqueue(catchUp(conversation))
+                    if conversation.newestSeq != nil, healed.insert(conversation.id).inserted {
+                        enqueue(.historyRequest(HistoryRequest(convId: conversation.id)))
+                    }
+                }
             }
         case .history(let page):
             if queue.finish(answering: event) { settle() }
@@ -1207,14 +1213,17 @@ final class AppModel {
             read: unplacedReads.removeValue(forKey: page.convId))
         conversation.merge(page.items.map(ChatItem.init))
         let seqs = page.items.map(\.seq)
-        if let low = seqs.min(), page.after == nil { conversation.oldestSeq = min(conversation.oldestSeq ?? low, low) }
-        if let high = seqs.max(), page.before == nil { conversation.newestSeq = max(conversation.newestSeq ?? high, high) }
+        let low = seqs.min()
+        let gap = page.before == nil && page.after == nil && low.map { $0 > (conversation.newestSeq ?? .max) } == true
+        let holdsOlder = page.before == nil && low.map { $0 > (conversation.oldestSeq ?? .max) } == true
+        if let low, page.after == nil { conversation.oldestSeq = min(conversation.oldestSeq ?? low, low) }
+        if let high = seqs.max(), page.before == nil, !gap { conversation.newestSeq = max(conversation.newestSeq ?? high, high) }
         if page.before != nil || page.after == nil {
-            conversation.complete = !page.more
+            if !holdsOlder { conversation.complete = !page.more }
             queue.loadedOlder(page.convId)
         }
         if page.before == nil {
-            if page.after != nil && page.more {
+            if gap || (page.after != nil && page.more) {
                 enqueue(.historyRequest(HistoryRequest(convId: page.convId, after: conversation.newestSeq)), first: true)
             } else if page.rev > 0 || !page.items.isEmpty {
                 conversation.rev = page.rev
