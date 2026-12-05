@@ -73,6 +73,15 @@ pub enum Notification {
         has_token: bool,
         has_secret: bool,
     },
+    Reply {
+        conv_id: String,
+        title: String,
+        text: String,
+    },
+    Read {
+        conv_id: String,
+        read_up_to: Option<i64>,
+    },
 }
 #[derive(Clone)]
 pub struct Handle {
@@ -240,6 +249,12 @@ impl Driver {
                     }
                     Command::OpenConversation(id) => {
                         if id.as_deref().is_none_or(valid_id) {
+                            if let Some(conv_id) = &id {
+                                (self.notify)(Notification::Read {
+                                    conv_id: conv_id.clone(),
+                                    read_up_to: None,
+                                });
+                            }
                             self.sync_event(sync::Event::Open(id));
                         }
                     }
@@ -275,7 +290,17 @@ impl Driver {
                             new_id: uuid::Uuid::new_v4().to_string(),
                         });
                     }
-                    Command::Focus(focused) => self.read_event(reads::Event::Focus(focused)),
+                    Command::Focus(focused) => {
+                        self.read_event(reads::Event::Focus(focused));
+                        if focused {
+                            if let Some(open) = &self.chat.open {
+                                (self.notify)(Notification::Read {
+                                    conv_id: open.conv_id.clone(),
+                                    read_up_to: None,
+                                });
+                            }
+                        }
+                    }
                     Command::Quit => unreachable!(),
                 },
                 Input::DeviceCode(generation, result) => {
@@ -613,23 +638,54 @@ impl Driver {
                 }
             }
             Effect::Chat(event) => {
+                let mut notify_reply = None;
                 match &event {
                     Envelope::Delivered(r) => {
                         self.outbox_event(outbox::Event::Delivered(r.clone()))
                     }
                     Envelope::RunStarted(r) => self.outbox_event(outbox::Event::Read(r.clone())),
                     Envelope::MessageError(e) => self.outbox_event(outbox::Event::Error(e.clone())),
-                    Envelope::ReadCursor(c) => self.read_event(reads::Event::Answer(c.clone())),
+                    Envelope::ReadCursor(c) => {
+                        if !c.unread {
+                            (self.notify)(Notification::Read {
+                                conv_id: c.conv_id.clone(),
+                                read_up_to: Some(c.ts),
+                            });
+                        }
+                        self.read_event(reads::Event::Answer(c.clone()));
+                    }
                     Envelope::Reply(r) => {
                         use sha2::{Digest, Sha256};
                         (self.notify)(Notification::Chat(
                             json!({"ev":"reply","convId":r.conv_id,"messageId":r.message_id,"length":r.text.encode_utf16().count(),"sha256":format!("{:x}",Sha256::digest(r.text.as_bytes()))}),
                         ));
+                        let duplicate = self.chat.open.as_ref().is_some_and(|o| {
+                            o.conv_id == r.conv_id
+                                && o.items
+                                    .iter()
+                                    .any(|i| i.kind == "agent" && i.id == r.message_id)
+                        });
+                        if !duplicate {
+                            let title = self
+                                .chat
+                                .list
+                                .iter()
+                                .find(|c| c.conv_id == r.conv_id)
+                                .map_or_else(|| "New conversation".into(), |c| self.chat.title(c));
+                            notify_reply = Some((r.conv_id.clone(), title, r.text.clone()));
+                        }
                     }
                     _ => {}
                 }
                 let reply = matches!(&event, Envelope::Reply(r) if self.chat.open.as_ref().is_some_and(|o|o.conv_id==r.conv_id));
                 self.sync_event(sync::Event::Live(event));
+                if let Some((conv_id, title, text)) = notify_reply {
+                    (self.notify)(Notification::Reply {
+                        conv_id,
+                        title,
+                        text,
+                    });
+                }
                 if reply {
                     if let Some(cursor) = self.newest_cursor() {
                         self.read_event(reads::Event::Reply(cursor));
@@ -723,6 +779,12 @@ impl Driver {
     }
     fn read_event(&mut self, event: reads::Event) {
         for cursor in self.reads.step(event) {
+            if !cursor.unread {
+                (self.notify)(Notification::Read {
+                    conv_id: cursor.conv_id.clone(),
+                    read_up_to: Some(cursor.ts),
+                });
+            }
             self.send_envelope(&Envelope::ReadCursor(cursor));
         }
     }
