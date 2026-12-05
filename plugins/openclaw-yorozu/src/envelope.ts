@@ -32,18 +32,28 @@ export const FAILURE_REASONS = "failure-reasons";
 export const SESSION_REPORT = "session-report";
 export const PQ_KEX = "pq-kex-1";
 export const PQ_PUSH = "pq-push-1";
+export const INPUT_MODES = "input-modes-1";
 
 export const PEER_INFO: PeerInfo = {
   protocolMin: PROTOCOL_VERSION,
   protocolMax: PROTOCOL_VERSION,
   app: "0.1.0",
-  capabilities: [ATTACHMENTS, DEVICES, INVITE, REPLIES, REACTIONS, RESUME, UNVERSIONED_WIRE, PRESENTATION, FAILURE_REASONS, SESSION_REPORT, PQ_KEX, PQ_PUSH],
+  capabilities: [ATTACHMENTS, DEVICES, INVITE, REPLIES, REACTIONS, RESUME, UNVERSIONED_WIRE, PRESENTATION, FAILURE_REASONS, SESSION_REPORT, PQ_KEX, PQ_PUSH, INPUT_MODES],
 };
 
 export const CHUNK_BYTES = 160 * 1024;
 export type Attachment = { id: string; name: string; mime: string; size: number };
 export type ReplyTo = { messageId: string; text?: string };
-export type Message = { convId: string; messageId: string; text: string; attachments?: Attachment[]; replyTo?: ReplyTo };
+export type InputMode = "steer" | "queue";
+export type Message = { convId: string; messageId: string; text: string; attachments?: Attachment[]; replyTo?: ReplyTo; mode?: InputMode };
+export type InputDisposition = "waiting" | "steered" | "started" | "cancelled" | "dropped" | "unknown";
+export type InputState = {
+  convId: string; messageId: string; mode?: InputMode; state: InputDisposition; position?: number; reason?: string;
+  text?: string; attachments?: Attachment[]; replyTo?: ReplyTo; truncated?: true;
+};
+export type InputCancel = { convId: string; messageId?: string };
+export type InputQuery = { convId: string; messageIds?: string[] };
+export type InputSnapshot = { convId?: string; inputs: InputState[]; ended: InputState[]; more?: true; queried?: string[] };
 export type Reaction = { convId: string; messageId: string; emoji: string; remove?: boolean; by?: "user" | "agent" };
 export type Reactions = { user?: string; agent?: string };
 export type MessageRef = { convId: string; messageId: string };
@@ -132,7 +142,11 @@ export type Event =
   | { kind: "chunk"; data: Chunk }
   | { kind: "live_activity"; data: ActivityReport }
   | { kind: "push_token"; data: PushToken }
-  | { kind: "push_preview_key"; data: PushPreviewKey };
+  | { kind: "push_preview_key"; data: PushPreviewKey }
+  | { kind: "input_state"; data: InputState }
+  | { kind: "input_cancel"; data: InputCancel }
+  | { kind: "input_query"; data: InputQuery }
+  | { kind: "input_snapshot"; data: InputSnapshot };
 
 export type Invalid = { kind: "invalid"; name: string; convId?: string; messageId?: string; attachmentId?: string };
 export type Received = Event | Invalid | { kind: "unknown"; name: string };
@@ -180,7 +194,12 @@ const valid: Record<Event["kind"], (d: Fields) => boolean> = {
     Array.isArray(d.capabilities) &&
     d.capabilities.every(str) &&
     (d.mediaMaxBytes === undefined || nat(d.mediaMaxBytes)),
-  message: (d) => ref(d) && str(d.text) && attachments(d.attachments) && replyTo(d.replyTo),
+  message: (d) => ref(d) && str(d.text) && attachments(d.attachments) && replyTo(d.replyTo) &&
+    (d.mode === undefined || d.mode === "steer" || d.mode === "queue"),
+  input_state: (d) => ref(d) && str(d.state),
+  input_cancel: (d) => isId(d.convId) && (d.messageId === undefined || isId(d.messageId)),
+  input_query: (d) => isId(d.convId) && (d.messageIds === undefined || (Array.isArray(d.messageIds) && d.messageIds.every(isId))),
+  input_snapshot: (d) => Array.isArray(d.inputs) && Array.isArray(d.ended),
   delivered: ref,
   run_started: ref,
   typing: (d) => isId(d.convId) && typeof d.active === "boolean",
