@@ -123,6 +123,20 @@ impl Machine {
                             &row.message.text,
                             now as i64,
                         );
+                        item.attachments = row
+                            .message
+                            .attachments
+                            .iter()
+                            .map(|a| crate::model::Attachment {
+                                id: a.id.clone(),
+                                name: a.name.clone(),
+                                mime: a.mime.clone(),
+                                size: a.size,
+                                uploaded: Some(true),
+                                failure: None,
+                            })
+                            .collect();
+                        item.reply_to = row.message.reply_to.clone();
                         item.arrival = self.arrival;
                         o.items.push(item);
                     }
@@ -171,10 +185,21 @@ impl Machine {
                         deleted: false,
                     });
                 }
-                self.add(
-                    &message.conv_id,
-                    Item::live("user", &message.message_id, &message.text, now as i64),
-                );
+                let mut item = Item::live("user", &message.message_id, &message.text, now as i64);
+                item.attachments = message
+                    .attachments
+                    .iter()
+                    .map(|a| crate::model::Attachment {
+                        id: a.id.clone(),
+                        name: a.name.clone(),
+                        mime: a.mime.clone(),
+                        size: a.size,
+                        uploaded: Some(true),
+                        failure: None,
+                    })
+                    .collect();
+                item.reply_to = message.reply_to.clone();
+                self.add(&message.conv_id, item);
             }
             Event::Retried(id) => {
                 if let Some(o) = &mut self.open {

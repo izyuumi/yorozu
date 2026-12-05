@@ -7,6 +7,8 @@ fn message(id: &str, text: &str) -> Message {
         conv_id: "c".into(),
         message_id: id.into(),
         text: text.into(),
+        attachments: vec![],
+        reply_to: None,
     }
 }
 #[test]
@@ -45,6 +47,8 @@ fn marks_loss_retry_and_failed_rows_never_resend() {
         message: "oops".into(),
         conv_id: Some("c".into()),
         message_id: Some("b".into()),
+        reason: None,
+        provider: None,
     }));
     assert!(m.rows[1].run_failed);
     m.step(Event::Error(ChatError {
@@ -52,6 +56,8 @@ fn marks_loss_retry_and_failed_rows_never_resend() {
         message: "reason".into(),
         conv_id: Some("c".into()),
         message_id: Some("b".into()),
+        reason: None,
+        provider: None,
     }));
     assert_eq!(m.rows[1].mark, Mark::Failed("reason".into()));
     m.step(Event::SessionLost);

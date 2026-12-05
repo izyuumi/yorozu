@@ -53,6 +53,8 @@ pub struct Notice {
 pub struct ConvSummary {
     pub conv_id: String,
     pub title: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub needs_attention: bool,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -63,6 +65,10 @@ pub struct OpenConv {
     pub older_more: bool,
     pub title: String,
     pub typing: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub awaiting: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub stalled: bool,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -74,6 +80,10 @@ pub struct Item {
     pub tools: Vec<crate::model::ToolCall>,
     pub mark: Option<crate::outbox::Mark>,
     pub run_failed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure: Option<crate::liveness::FailedRowView>,
 }
 
 impl Snapshot {
@@ -117,6 +127,7 @@ mod tests {
         snapshot.list.push(ConvSummary {
             conv_id: "c".to_owned(),
             title: "t".to_owned(),
+            needs_attention: false,
         });
         snapshot.open = Some(OpenConv {
             conv_id: "c".to_owned(),
@@ -124,6 +135,8 @@ mod tests {
             older_more: true,
             title: "t".into(),
             typing: false,
+            awaiting: false,
+            stalled: false,
         });
         let got = serde_json::to_string(&snapshot).unwrap();
         assert!(got.contains(r#""notice":{"seq":1,"text":"n"}"#), "{got}");

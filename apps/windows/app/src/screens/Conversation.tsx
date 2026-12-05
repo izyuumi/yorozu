@@ -3,6 +3,7 @@ import { command, type OpenConv } from "../api";
 import { Composer } from "../components/Composer";
 import { Message } from "../components/Message";
 import { ChatHeader } from "../components/shared/ClientUI";
+import "../components/liveness.css";
 import { strings } from "../strings";
 
 type ReadingPosition = { id?: string; offset: number; top: number; follows: boolean };
@@ -63,15 +64,22 @@ export function Conversation({ conversation: c, memory, act, actions, status, na
       node.scrollTop += element && mark ? element.getBoundingClientRect().top - mark.top : node.scrollHeight - old.height;
       anchor.current = undefined;
       if (pageTimer.current) finishPage();
-    } else if (old.bottom && last !== old.last) node.scrollTop = node.scrollHeight;
+    } else if (old.bottom && (last !== old.last || c.typing)) node.scrollTop = node.scrollHeight;
     if (!c.olderMore && pageTimer.current) finishPage();
     const distance = node.scrollHeight - node.scrollTop - node.clientHeight;
     previous.current = { first, last, height: node.scrollHeight, bottom: distance < 48, offset: node.scrollTop };
     setShowLatest(distance >= 140);
     storeReadingPosition(node);
-  }, [c.items, c.olderMore]);
-  return <section className="conversation" aria-label={c.title}>
+  }, [c.items, c.olderMore, c.typing]);
+  const errorTargets = new Set(c.items.filter(i => i.kind === "error" && i.failure).map(i => i.failure!.originalMessageId));
+  return <section className="conversation" aria-label={c.title} data-awaiting={c.awaiting ? "true" : undefined}>
     <ChatHeader title={c.title || "New chat"} status={status} actions={actions} navigation={navigation} />
+    {c.stalled && <div className="status-banner" role="status">
+      <svg className="status-banner-icon" aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M5 22h14M5 2h14M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2" />
+      </svg>
+      <span>{strings.stalled}</span>
+    </div>}
     <div className="transcript" ref={scroll} tabIndex={0} role="region" aria-label="Message history" onScroll={e => {
       const node = e.currentTarget, top = node.scrollTop;
       if (pageTimer.current) takeAnchor();
@@ -85,8 +93,8 @@ export function Conversation({ conversation: c, memory, act, actions, status, na
       <div className="reading-column">
         {c.olderMore && <div className="history-control"><button disabled={loading} onClick={loadEarlier}>{loading ? "Loading earlier messages…" : "Load earlier messages"}</button></div>}
         {c.items.length === 0 && <div className="empty-chat"><h2>Start a chat</h2><p>Write a message to your Yorozu assistant.</p></div>}
-        <ol aria-label="Messages">{c.items.map(item => <Message key={`${item.kind}:${item.id}`} item={item} convId={c.convId} act={act} />)}</ol>
-        {c.typing && <p role="status">{strings.typing}</p>}
+        <ol aria-label="Messages">{c.items.map(item => <Message key={`${item.kind}:${item.id}`} item={item} convId={c.convId} act={act} hasErrorRow={item.kind === "user" && errorTargets.has(item.id)} />)}</ol>
+        {c.typing && <p className="typing-indicator" role="status">{strings.typing}</p>}
       </div>
     </div>
     <div className="composer-area"><div className="reading-column">

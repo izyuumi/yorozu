@@ -108,7 +108,8 @@ pub fn run() {
             commands::new_conversation,
             commands::load_older,
             commands::send_message,
-            commands::retry_message
+            commands::retry_message,
+            commands::resend_message
         ])
         .run(tauri::generate_context!())
         .expect("failed to run Yorozu");
