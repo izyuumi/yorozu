@@ -6,6 +6,8 @@ use crate::{
 };
 use std::collections::{HashMap, VecDeque};
 pub const REMOVED: &str = "This conversation was deleted on another device.";
+pub const UNSURE: &str =
+    "The host didn’t confirm a conversation change. Yorozu will check the list again.";
 #[derive(Default)]
 pub struct Machine {
     pub list: Vec<Conversation>,
@@ -13,6 +15,7 @@ pub struct Machine {
     seen: HashMap<String, Cached>,
     pending: HashMap<String, Conversation>,
     stale: Vec<ConvPatch>,
+    unsure: bool,
     online: bool,
     queue: VecDeque<Request>,
     flight: Option<Flight>,
@@ -257,10 +260,11 @@ impl Machine {
                             }
                         }
                         Some(Request::List) if !self.stale.is_empty() => {
-                            for p in std::mem::take(&mut self.stale) {
-                                self.reconcile(&p.conv_id);
+                            if !std::mem::replace(&mut self.unsure, true) {
+                                effects.push(Effect::Failed(UNSURE.into()));
                             }
-                            effects.push(Effect::Listed);
+                            self.queue.retain(|r| *r != Request::List);
+                            self.queue.push_front(Request::List);
                         }
                         _ => {}
                     }
@@ -565,6 +569,7 @@ impl Machine {
                 break;
             }
         }
+        self.unsure &= !self.stale.is_empty();
         if let Some(o) = &mut self.open {
             o.items
                 .sort_by_key(|i| (i.seq.is_none(), i.seq.unwrap_or(0), i.arrival));
@@ -615,7 +620,9 @@ impl Machine {
         }
     }
     fn settle(&mut self) -> bool {
-        self.stale.clear();
+        if !self.unsure {
+            self.stale.clear();
+        }
         let ids: Vec<String> = self.pending.keys().cloned().collect();
         for id in &ids {
             self.reconcile(id);

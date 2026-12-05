@@ -17,7 +17,8 @@ pub struct ConvPatch {
 pub const TITLE_MAX: usize = 60;
 
 pub fn clip_title(title: &str) -> String {
-    title.trim().chars().take(TITLE_MAX).collect()
+    let clipped: String = title.trim().chars().take(TITLE_MAX).collect();
+    clipped.trim_end().to_owned()
 }
 
 impl ConvPatch {

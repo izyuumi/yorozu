@@ -115,15 +115,34 @@ fn fold(chars: &[char]) -> Folded {
     let mut starts = Vec::with_capacity(chars.len() + 1);
     let mut bounds = Vec::with_capacity(chars.len() + 1);
     let mut buf = [0u8; 4];
+    let continues = |c: char, buf: &mut [u8; 4]| {
+        !c.is_ascii()
+            && (ccc.get_u8(c) != 0
+                || nfd
+                    .normalize(c.encode_utf8(buf))
+                    .chars()
+                    .next()
+                    .is_some_and(|d| ccc.get_u8(d) != 0))
+    };
     let mut prev = None;
-    for &c in chars {
-        starts.push(text.len());
-        bounds.push(!joins(prev, c, &ccc));
-        prev = Some(c);
-        if c.is_ascii() {
-            text.push(c.to_ascii_lowercase());
+    let mut k = 0;
+    while k < chars.len() {
+        let mut end = k + 1;
+        while end < chars.len() && continues(chars[end], &mut buf) {
+            end += 1;
+        }
+        let at = text.len();
+        for (j, &c) in chars[k..end].iter().enumerate() {
+            starts.push(at);
+            bounds.push(j == 0 && !joins(prev, c, &ccc));
+            prev = Some(c);
+        }
+        let segment = &chars[k..end];
+        if segment.len() == 1 && segment[0].is_ascii() {
+            text.push(segment[0].to_ascii_lowercase());
         } else {
-            for d in nfd.normalize(c.encode_utf8(&mut buf)).chars() {
+            let segment: String = segment.iter().collect();
+            for d in nfd.normalize(&segment).chars() {
                 for l in d.to_lowercase() {
                     match l {
                         'ß' => text.push_str("ss"),
@@ -133,6 +152,7 @@ fn fold(chars: &[char]) -> Folded {
                 }
             }
         }
+        k = end;
     }
     starts.push(text.len());
     bounds.push(true);
@@ -438,19 +458,31 @@ fn destination(inner: &[char]) -> bool {
         }
         &inner[end..]
     };
-    let title: String = rest.iter().collect();
-    let title = title.trim();
+    let gap = rest.iter().take_while(|c| c.is_whitespace()).count();
+    let title = &rest[gap..];
     if title.is_empty() {
         return true;
     }
-    if !rest.first().is_some_and(|c| c.is_whitespace()) {
+    if gap == 0 {
         return false;
     }
-    let mut ends = title.chars();
-    matches!(
-        (ends.next(), ends.next_back()),
-        (Some('"'), Some('"')) | (Some('\''), Some('\'')) | (Some('('), Some(')'))
-    )
+    let close = match title[0] {
+        '"' => '"',
+        '\'' => '\'',
+        '(' => ')',
+        _ => return false,
+    };
+    let mut i = 1;
+    loop {
+        match title.get(i).copied() {
+            None => return false,
+            Some('\\') => i += 2,
+            Some(c) if c == close => break,
+            Some('(') if close == ')' => return false,
+            _ => i += 1,
+        }
+    }
+    title[i + 1..].iter().all(|c| c.is_whitespace())
 }
 
 fn entity(name: &str) -> Option<char> {

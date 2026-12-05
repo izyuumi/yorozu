@@ -5,7 +5,7 @@ use yorozu_core::{
     outbox,
     patch::{self, ConvPatch},
     search,
-    sync::{Effect, Event, Machine},
+    sync::{self, Effect, Event, Machine},
 };
 
 const A: &str = "00000000-0000-4000-8000-00000000000a";
@@ -279,10 +279,91 @@ fn a_missing_confirmation_resyncs_the_list() {
     m.step(Event::Patch(ConvPatch::delete(A)), &o, 1);
     m.step(Event::Tick, &o, 30_001);
     let effects = m.step(Event::Tick, &o, 60_002);
-    assert!(effects.iter().any(|e| matches!(e, Effect::Listed)));
+    assert!(listed_sent(&effects));
+    assert_eq!(
+        effects
+            .iter()
+            .filter(|e| matches!(e, Effect::Failed(t) if t == sync::UNSURE))
+            .count(),
+        1
+    );
+    assert_eq!(title(&m, A), None);
+    m.step(list(vec![conv(A, true), conv(B, false)]), &o, 60_003);
     assert_eq!(title(&m, A), Some((None, true)));
-    let effects = m.step(Event::Patch(ConvPatch::delete(A)), &o, 60_003);
+    let effects = m.step(Event::Patch(ConvPatch::delete(A)), &o, 60_004);
     assert_eq!(sent(effects).len(), 1);
+}
+
+#[test]
+fn a_patch_and_its_recovery_list_both_timing_out_never_resurrect_a_deleted_chat() {
+    let (mut m, o) = online(vec![conv(A, true), conv(B, false)]);
+    m.step(Event::Patch(ConvPatch::delete(A)), &o, 1);
+    assert!(listed_sent(&m.step(Event::Tick, &o, 30_001)));
+    let effects = m.step(Event::Tick, &o, 60_002);
+    assert!(effects
+        .iter()
+        .any(|e| matches!(e, Effect::Failed(t) if t == sync::UNSURE)));
+    assert!(listed_sent(&effects));
+    assert_eq!(title(&m, A), None);
+    let effects = m.step(Event::Tick, &o, 90_003);
+    assert!(!failed(&effects));
+    assert!(listed_sent(&effects));
+    assert_eq!(title(&m, A), None);
+    m.step(Event::SessionLost, &o, 90_004);
+    assert_eq!(title(&m, A), None);
+    let effects = m.step(Event::SessionOpened, &o, 90_005);
+    assert!(listed_sent(&effects));
+    assert_eq!(title(&m, A), None);
+    m.step(list(vec![conv(B, false)]), &o, 90_006);
+    assert_eq!(title(&m, A), None);
+    assert_eq!(m.list.len(), 1);
+    m.step(Event::Tick, &o, 200_000);
+    m.step(Event::SessionLost, &o, 200_001);
+    m.step(Event::SessionOpened, &o, 200_002);
+    assert_eq!(title(&m, A), None);
+
+    let (mut m, o) = online(vec![conv(A, true), conv(B, false)]);
+    m.step(Event::Patch(ConvPatch::delete(A)), &o, 1);
+    m.step(Event::Tick, &o, 30_001);
+    m.step(Event::Tick, &o, 60_002);
+    m.step(list(vec![conv(B, false)]), &o, 60_500);
+    assert_eq!(title(&m, A), None);
+    assert_eq!(m.list.len(), 1);
+    m.step(Event::Patch(ConvPatch::archive(B, true)), &o, 60_600);
+    m.step(Event::Tick, &o, 90_601);
+    let effects = m.step(Event::Tick, &o, 120_602);
+    assert!(effects
+        .iter()
+        .any(|e| matches!(e, Effect::Failed(t) if t == sync::UNSURE)));
+    assert_eq!(title(&m, B), Some((None, true)));
+}
+
+#[test]
+fn a_clipped_rename_ending_in_a_space_is_confirmed_by_the_trimmed_host_title() {
+    let raw = format!("{} two", "a".repeat(59));
+    let host = "a".repeat(59);
+    assert_eq!(patch::clip_title(&raw), host);
+    let (mut m, o) = online(vec![conv(A, false), conv(B, false)]);
+    let effects = m.step(
+        Event::Patch(ConvPatch {
+            conv_id: A.into(),
+            title: Some(raw),
+            ..ConvPatch::default()
+        }),
+        &o,
+        1,
+    );
+    assert_eq!(
+        sent(effects),
+        vec![wire(json!({"convId": A, "title": host}))]
+    );
+    m.step(Event::Patch(ConvPatch::archive(B, true)), &o, 2);
+    let effects = m.step(update(A, Some(&host), false), &o, 3);
+    assert_eq!(
+        sent(effects),
+        vec![wire(json!({"convId": B, "archived": true}))]
+    );
+    assert_eq!(title(&m, A), Some((Some(host), false)));
 }
 
 #[test]
@@ -465,11 +546,31 @@ fn search_matches_case_and_canonical_equivalence_only() {
     assert_eq!(marks, vec![[0, 1]]);
     let (_, marks) = search::snippet("\u{1112}\u{1161}", &["\u{1112}".into()]);
     assert!(marks.is_empty());
+    let (_, marks) = search::snippet("a\u{315}\u{300}", &["à\u{315}".into()]);
+    assert_eq!(marks, vec![[0, 3]]);
+    let (_, marks) = search::snippet("x a\u{315}\u{300} y", &["À\u{315}".into()]);
+    assert_eq!(marks, vec![[2, 5]]);
+    let (_, marks) = search::snippet("a\u{315}\u{300}", &["a".into()]);
+    assert!(marks.is_empty());
+    let (_, marks) = search::snippet("à\u{315}", &["a\u{315}\u{300}".into()]);
+    assert_eq!(marks, vec![[0, 2]]);
     let (mut m, o) = online(vec![conv(A, false)]);
     m.step(Event::Open(Some(A.into())), &o, 1);
-    m.step(page(A, None, vec![seq(A, 1, "がっこう")], false), &o, 2);
+    m.step(
+        page(
+            A,
+            None,
+            vec![seq(A, 1, "がっこう"), seq(B, 2, "a\u{315}\u{300}")],
+            false,
+        ),
+        &o,
+        2,
+    );
     assert!(search::run(&m, "かっこう").unwrap().groups.is_empty());
     assert_eq!(search::run(&m, "がっこう").unwrap().groups.len(), 1);
+    let found = search::run(&m, "à\u{315}").unwrap();
+    assert_eq!(found.groups.len(), 1);
+    assert_eq!(found.groups[0].hits[0].highlights, vec![[0, 3]]);
 }
 
 #[test]
@@ -484,6 +585,44 @@ fn search_strips_only_valid_inline_link_destinations() {
     assert_eq!(search::plain("[a]()"), "a");
     assert_eq!(search::plain("[a](<b)"), "[a](<b)");
     assert_eq!(search::plain("[a](u t)"), "[a](u t)");
+    let malformed = r#"See [docs](url "a" garbage "b")"#;
+    assert_eq!(search::plain(malformed), malformed);
+    assert_eq!(search::plain(r#"See [docs](url "a \" b")"#), "See docs");
+    assert_eq!(search::plain(r#"See [docs](url "a" )"#), "See docs");
+    assert_eq!(
+        search::plain("See [docs](url 'a' b)"),
+        "See [docs](url 'a' b)"
+    );
+    assert_eq!(
+        search::plain(r#"See [docs](url "a)"#),
+        r#"See [docs](url "a)"#
+    );
+    let (mut m, o) = online(vec![conv(A, false)]);
+    m.step(Event::Open(Some(A.into())), &o, 1);
+    m.step(
+        page(
+            A,
+            None,
+            vec![
+                seq(A, 1, malformed),
+                seq(B, 2, r#"Read [guide](https://x.test "Quoted title")"#),
+            ],
+            false,
+        ),
+        &o,
+        2,
+    );
+    let hits = |q: &str| {
+        search::run(&m, q)
+            .unwrap()
+            .groups
+            .iter()
+            .map(|g| g.hits.len())
+            .sum::<usize>()
+    };
+    assert_eq!(hits("garbage"), 1);
+    assert_eq!(hits("guide"), 1);
+    assert_eq!(hits("Quoted"), 0);
     let (mut m, o) = online(vec![conv(A, false)]);
     m.step(Event::Open(Some(A.into())), &o, 1);
     m.step(
