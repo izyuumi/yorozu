@@ -2,6 +2,14 @@ import { useEffect, useRef, useState } from "react";
 import type { Reactions } from "../api";
 
 const quick = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
+const more = [
+  "😀", "😃", "😄", "😁", "😆", "😅", "🤣", "🙂", "😉", "😊", "😇", "🥰", "😍", "🤩", "😘", "😋",
+  "😜", "🤪", "🤔", "🤨", "😐", "😑", "😶", "🙄", "😏", "😬", "😌", "😴", "😷", "🤒", "🤯", "🥳",
+  "😎", "🤓", "😕", "😟", "🙁", "😯", "😲", "😳", "🥺", "😭", "😱", "😖", "😤", "😡", "🤬", "💀",
+  "👏", "🙌", "👋", "👌", "✌️", "🤞", "🤝", "💪", "👀", "🧠", "🫡", "🤗", "🤷", "🙈", "💯", "✅",
+  "❌", "⚠️", "❓", "❗", "🔥", "✨", "⭐", "🎉", "🎊", "🎁", "🏆", "💡", "📌", "📎", "📝", "📅",
+  "⏰", "🚀", "💰", "☕", "🍺", "🍕", "🍰", "🌸", "🌈", "☀️", "🌙", "⚡", "💔", "💙", "💚", "💛",
+];
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 function firstEmoji(text: string) {
@@ -51,5 +59,8 @@ function EmojiDialog({ onPick, onCancel }: { onPick: (emoji: string) => void; on
   return <dialog ref={dialog} className="settings-dialog emoji-dialog" aria-labelledby="emoji-dialog-title" onCancel={e => { e.preventDefault(); onCancel(); }}>
     <header><h2 id="emoji-dialog-title">Choose an Emoji</h2><button type="button" onClick={onCancel}>Cancel</button></header>
     <input ref={field} aria-label="Emoji" placeholder="Emoji" onChange={e => { const emoji = firstEmoji(e.currentTarget.value); if (emoji) onPick(emoji); }} />
+    <div className="emoji-grid" role="group" aria-label="Emoji">
+      {more.map(emoji => <button key={emoji} type="button" aria-label={emoji} onClick={() => onPick(emoji)}>{emoji}</button>)}
+    </div>
   </dialog>;
 }

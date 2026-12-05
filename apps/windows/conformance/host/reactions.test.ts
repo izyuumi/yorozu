@@ -19,21 +19,38 @@ async function open(capabilities: string[], t: { after(fn: () => unknown): void 
 
 test("reactions: pick, replace, take back, agent reaction, all through the host", async t => {
   const { host, p, convId, agentId } = await open(["reactions"], t);
+  const react = async (emoji: string) => {
+    const from = p.events.length;
+    p.send({ cmd: "react", convId, messageId: agentId, emoji });
+    const got = await p.wait(e => e.ev === "reaction", from);
+    return { got: got.reactions, from };
+  };
+  let step = await react("👍");
+  assert.deepEqual(step.got, { user: "👍", agent: "🎉" });
+  step = await react("❤️");
+  assert.deepEqual(step.got, { user: "❤️", agent: "🎉" });
+  step = await react("❤️");
+  assert.deepEqual(step.got, { agent: "🎉" });
+  assert.equal(p.events.slice(step.from).filter(e => e.ev === "reaction").length, 1);
+  assert.deepEqual(host.reactions.map(({ emoji, remove }) => ({ emoji, remove })), [
+    { emoji: "👍", remove: undefined }, { emoji: "❤️", remove: undefined }, { emoji: "❤️", remove: true },
+  ]);
   let from = p.events.length;
-  p.send({ cmd: "react", convId, messageId: agentId, emoji: "👍" });
-  const picked = await p.wait(e => e.ev === "reaction" && e.reactions.user === "👍", from);
-  assert.deepEqual(picked.reactions, { user: "👍", agent: "🎉" });
-  await p.wait(e => e.ev === "reaction" && e !== picked && e.reactions.user === "👍", from);
-  from = p.events.length;
-  p.send({ cmd: "react", convId, messageId: agentId, emoji: "👍" });
-  const back = await p.wait(e => e.ev === "reaction" && e.reactions.user === undefined, from);
-  assert.deepEqual(back.reactions, { agent: "🎉" });
-  from = p.events.length;
   host.broadcast([{ kind: "reaction", data: { convId, messageId: agentId, emoji: "🎉", remove: true, by: "agent" } }]);
   assert.deepEqual((await p.wait(e => e.ev === "reaction", from)).reactions, {});
   from = p.events.length;
   host.broadcast([{ kind: "reaction", data: { convId, messageId: agentId, emoji: "😮", by: "agent" } }]);
   assert.deepEqual((await p.wait(e => e.ev === "reaction", from)).reactions, { agent: "😮" });
+});
+
+test("reactions: a connection dropped before the host's echo leaves the chip and says so", async t => {
+  const { host, p, convId, agentId } = await open(["reactions"], t);
+  host.hold.reactions = true;
+  const from = p.events.length;
+  p.send({ cmd: "react", convId, messageId: agentId, emoji: "👍" });
+  p.send({ cmd: "drop" });
+  await p.wait(e => typeof e.notice === "string" && e.notice.includes("reaction was not sent"), from);
+  assert.equal(p.events.slice(from).filter(e => e.ev === "reaction").length, 0);
 });
 
 test("reactions: a host without the capability never gets one", async t => {
@@ -43,5 +60,6 @@ test("reactions: a host without the capability never gets one", async t => {
   p.send({ cmd: "send", convId, text: "after" });
   await p.wait(e => e.ev === "reply" && e.convId === convId, from);
   assert.equal(p.events.slice(from).filter(e => e.ev === "reaction").length, 0);
+  assert.equal(host.reactions.length, 0);
   assert.deepEqual(host.messages.map(m => m.text), ["after"]);
 });

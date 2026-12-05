@@ -3,6 +3,7 @@ use serde_json::Value;
 
 pub const CAPABILITY: &str = "reactions";
 pub const MAX_EMOJI: usize = 32;
+pub const NOT_SENT: &str = "Your reaction was not sent. Try again.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -45,7 +46,7 @@ impl Reaction {
         };
         let emoji = data.get("emoji")?.as_str().filter(|e| emoji_fits(e))?;
         let remove = match data.get("remove") {
-            None => None,
+            None | Some(Value::Null) => None,
             Some(v) => Some(v.as_bool()?),
         };
         let by = match data.get("by").and_then(Value::as_str) {

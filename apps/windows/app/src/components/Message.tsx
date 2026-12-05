@@ -10,10 +10,9 @@ export function Message({ item, convId, act, canReact = false, latest = false }:
   const mark = item.mark;
   const react = canReact ? (emoji: string) => act(command("react", { convId, messageId: item.id, emoji })) : undefined;
   const menu = react && reacting && <ReactionMenu current={item.reactions?.user} onReact={react} onClose={() => setReacting(false)} />;
-  return <TextMessage kind={item.kind} text={item.text} itemId={item.id} onContextMenu={react && item.kind === "user" ? e => { e.preventDefault(); setReacting(true); } : undefined}>
+  return <TextMessage kind={item.kind} text={item.text} itemId={item.id}>
     <ReactionChips reactions={item.reactions} onReact={react} />
-    {item.kind === "user" && menu}
-    {item.kind === "agent" && react && item.text && <div className={`message-actions${latest || reacting ? " shown" : ""}`}>
+    {react && item.text && <div className={`message-actions${(item.kind === "agent" && latest) || reacting ? " shown" : ""}`}>
       <button type="button" className="icon-button" title="React" aria-label="React" aria-haspopup="menu" aria-expanded={reacting} onMouseDown={e => e.preventDefault()} onClick={() => setReacting(!reacting)}>☺︎</button>
       {menu}
     </div>}

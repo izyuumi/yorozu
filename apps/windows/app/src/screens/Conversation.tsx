@@ -70,7 +70,7 @@ export function Conversation({ conversation: c, canReact, memory, act, actions, 
     setShowLatest(distance >= 140);
     storeReadingPosition(node);
   }, [c.items, c.olderMore]);
-  const lastAgent = [...c.items].reverse().find(item => item.kind === "agent");
+  const lastAgent = c.typing ? undefined : [...c.items].reverse().find(item => item.kind === "agent");
   return <section className="conversation" aria-label={c.title}>
     <ChatHeader title={c.title || "New chat"} status={status} actions={actions} navigation={navigation} />
     <div className="transcript" ref={scroll} tabIndex={0} role="region" aria-label="Message history" onScroll={e => {

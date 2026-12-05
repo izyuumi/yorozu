@@ -52,6 +52,12 @@ fn unknown_author_reads_as_absent_and_known_fields_decode() {
     };
     assert_eq!(known.by, Some(By::Agent));
     assert_eq!(known.remove, Some(true));
+    let mut null_remove = plain("👍");
+    null_remove.by = Some(By::User);
+    assert_eq!(
+        reaction(json!({"convId":CONV,"messageId":MSG,"emoji":"👍","by":"user","remove":null})),
+        Some(Envelope::Reaction(null_remove))
+    );
     for bad in [
         json!({"convId":"x","messageId":MSG,"emoji":"👍"}),
         json!({"convId":CONV,"emoji":"👍"}),

@@ -150,6 +150,7 @@ pub struct Driver {
     reads: reads::Machine,
     drop_on_accepted: Option<String>,
     host_reactions: bool,
+    reactions_pending: Vec<(String, String)>,
 }
 impl Driver {
     pub fn new(
@@ -187,6 +188,7 @@ impl Driver {
             reads: reads::Machine::default(),
             drop_on_accepted: None,
             host_reactions: false,
+            reactions_pending: Vec::new(),
         };
         (handle, driver)
     }
@@ -480,6 +482,10 @@ impl Driver {
             self.outbox_event(outbox::Event::SessionLost);
             self.read_event(reads::Event::SessionLost);
             self.sync_event(sync::Event::SessionLost);
+            if !self.reactions_pending.is_empty() {
+                self.reactions_pending.clear();
+                self.notice(crate::reactions::NOT_SENT);
+            }
         }
         for effect in effects {
             self.execute(effect);
@@ -592,15 +598,19 @@ impl Driver {
             }
             Effect::PersistKnown => self.pair_event(PairEvent::Joined),
             Effect::Init => self.start_handshake(),
-            Effect::PeerInfo => self.send_envelope(&Envelope::PeerInfo(PeerInfo::client(
-                &self.platform.computer_name(),
-            ))),
+            Effect::PeerInfo => {
+                self.send_envelope(&Envelope::PeerInfo(PeerInfo::client(
+                    &self.platform.computer_name(),
+                )));
+            }
             Effect::SendFlowAck(ack) => {
                 if let Ok(value) = serde_json::to_value(ack) {
                     self.send(value);
                 }
             }
-            Effect::Ping => self.send(json!({"type":"ping"})),
+            Effect::Ping => {
+                self.send(json!({"type":"ping"}));
+            }
             Effect::SessionOpened => {
                 self.pair_event(PairEvent::SessionOpened(self.platform.now_ms()));
                 self.outbox_event(outbox::Event::SessionOpened);
@@ -748,16 +758,18 @@ impl Driver {
             return;
         };
         let current = item.reactions.as_ref().and_then(|r| r.user.clone());
-        let mut reaction = crate::reactions::Reaction {
-            conv_id,
-            message_id,
+        let reaction = crate::reactions::Reaction {
+            conv_id: conv_id.clone(),
+            message_id: message_id.clone(),
             remove: (current.as_deref() == Some(emoji.as_str())).then_some(true),
             emoji,
             by: None,
         };
-        self.send_envelope(&Envelope::Reaction(reaction.clone()));
-        reaction.by = Some(crate::reactions::By::User);
-        self.sync_event(sync::Event::Live(Envelope::Reaction(reaction)));
+        if self.send_envelope(&Envelope::Reaction(reaction)) {
+            self.reactions_pending.push((conv_id, message_id));
+        } else {
+            self.notice(crate::reactions::NOT_SENT);
+        }
     }
     fn read_event(&mut self, event: reads::Event) {
         for cursor in self.reads.step(event) {
@@ -767,7 +779,9 @@ impl Driver {
     fn sync_event(&mut self, event: sync::Event) {
         for effect in self.chat.step(event, &self.outbox, self.platform.now_ms()) {
             match effect {
-                sync::Effect::Send(e) => self.send_envelope(&e),
+                sync::Effect::Send(e) => {
+                    self.send_envelope(&e);
+                }
                 sync::Effect::Notice(text) => self.notice(text),
                 sync::Effect::Listed => (self.notify)(Notification::Chat(
                     json!({"ev":"list","convIds":self.chat.list.iter().map(|c|&c.conv_id).collect::<Vec<_>>()}),
@@ -776,9 +790,13 @@ impl Driver {
                     conv_id,
                     message_id,
                     reactions,
-                } => (self.notify)(Notification::Chat(
-                    json!({"ev":"reaction","convId":conv_id,"messageId":message_id,"reactions":reactions}),
-                )),
+                } => {
+                    self.reactions_pending
+                        .retain(|(c, m)| *c != conv_id || *m != message_id);
+                    (self.notify)(Notification::Chat(
+                        json!({"ev":"reaction","convId":conv_id,"messageId":message_id,"reactions":reactions}),
+                    ));
+                }
                 sync::Effect::Page {
                     conv_id,
                     items,
@@ -798,13 +816,11 @@ impl Driver {
             }
         }
     }
-    fn send_envelope(&mut self, envelope: &Envelope) {
-        if let Some(frame) = serde_json::to_vec(envelope)
+    fn send_envelope(&mut self, envelope: &Envelope) -> bool {
+        serde_json::to_vec(envelope)
             .ok()
             .and_then(|bytes| self.session.as_mut().and_then(|s| s.seal(&bytes)))
-        {
-            self.send_frame(&frame);
-        }
+            .is_some_and(|frame| self.send_frame(&frame))
     }
     fn frame_value(&self, frame: &Frame) -> Option<Value> {
         let (ed, _, _) = self.record.as_ref().and_then(Pairing::keys)?;
@@ -906,17 +922,16 @@ impl Driver {
             self.conn_event(kind, Some(generation));
         }
     }
-    fn send_frame(&self, frame: &Frame) {
-        if let Some(value) = self.frame_value(frame) {
-            self.send(value);
-        }
+    fn send_frame(&self, frame: &Frame) -> bool {
+        self.frame_value(frame)
+            .is_some_and(|value| self.send(value))
     }
-    fn send(&self, value: Value) {
-        if value.to_string().len() <= 1_048_576 {
-            if let Some(tx) = &self.outgoing {
-                let _ = tx.send(value);
-            }
-        }
+    fn send(&self, value: Value) -> bool {
+        value.to_string().len() <= 1_048_576
+            && self
+                .outgoing
+                .as_ref()
+                .is_some_and(|tx| tx.send(value).is_ok())
     }
     fn close(&mut self) {
         self.outgoing = None;
