@@ -96,6 +96,10 @@ pub fn retry_message(
     )
 }
 #[tauri::command]
+pub fn ack_erased(core: State<'_, Core>, seq: u64) -> Result<(), String> {
+    send(core, Command::AckErased(seq))
+}
+#[tauri::command]
 pub fn refresh_crons(core: State<'_, Core>) -> Result<(), String> {
     send(core, Command::RefreshCrons)
 }

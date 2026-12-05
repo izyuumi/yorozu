@@ -34,13 +34,13 @@ export function App() {
     return () => { active = false; stop(); };
   }, []);
   useEffect(() => {
-    if (snapshot && snapshot.pairing.state !== "paired") {
-      conversationMemory.current.clear();
-      erasedSeen.current = 0;
-    }
+    if (snapshot && snapshot.pairing.state !== "paired") conversationMemory.current.clear();
     if (previousPairing.current === "paired" && snapshot?.pairing.state === "unpaired") document.getElementById("pairing-link")?.focus();
     previousPairing.current = snapshot?.pairing.state;
   }, [snapshot?.pairing.state]);
+  useEffect(() => {
+    if (snapshot?.erased?.length) act(command("ack_erased", { seq: erasedSeen.current }));
+  }, [snapshot]);
   useEffect(() => {
     const width = matchMedia("(max-width: 45rem)");
     const closeOnWide = () => { if (!width.matches) mobileChats.current?.close(); };

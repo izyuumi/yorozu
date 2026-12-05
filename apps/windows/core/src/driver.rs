@@ -5,7 +5,7 @@ use crate::{
     events::{Message as ChatMessage, ReadCursor},
     frame::{b64, Frame},
     model::valid_id,
-    outbox,
+    outbox, outgoing,
     pairing::{self, Effect as PairEffect, Event as PairEvent},
     platform::Platform,
     reads,
@@ -57,6 +57,7 @@ pub enum Command {
     },
     Focus(bool),
     RefreshCrons,
+    AckErased(u64),
 }
 #[derive(Clone, Debug)]
 pub enum Notification {
@@ -137,7 +138,7 @@ pub struct Driver {
     conn: Machine,
     record: Option<Pairing>,
     socket: Option<JoinHandle<()>>,
-    outgoing: Option<mpsc::UnboundedSender<Value>>,
+    outgoing: outgoing::Queue,
     timers: HashMap<Timer, JoinHandle<()>>,
     handshake: Option<PendingHandshake>,
     session: Option<Session>,
@@ -174,7 +175,7 @@ impl Driver {
             conn: Machine::new(Standing::CodeOnly),
             record: None,
             socket: None,
-            outgoing: None,
+            outgoing: Default::default(),
             timers: HashMap::new(),
             handshake: None,
             session: None,
@@ -281,6 +282,7 @@ impl Driver {
                         });
                     }
                     Command::Focus(focused) => self.read_event(reads::Event::Focus(focused)),
+                    Command::AckErased(seq) => self.chat.acknowledge(seq),
                     Command::RefreshCrons => {
                         if self.conn.state == State::Open {
                             self.send_envelope(&Envelope::CronList(Default::default()));
@@ -395,7 +397,7 @@ impl Driver {
                     self.record = None;
                     self.conn.pq = false;
                     self.conn.pq_error = None;
-                    self.chat = sync::Machine::default();
+                    self.chat.reset();
                     self.outbox = outbox::Machine::default();
                     self.reads.reset();
                     self.drop_on_accepted = None;
@@ -720,7 +722,7 @@ impl Driver {
                                         sig: sig.into(),
                                     });
                                 }
-                                self.send(value);
+                                self.outgoing.send_for(&message.conv_id, value);
                             } else {
                                 self.outbox_event(outbox::Event::RefusedFrame(message.message_id));
                             }
@@ -742,7 +744,7 @@ impl Driver {
     }
     fn read_event(&mut self, event: reads::Event) {
         for cursor in self.reads.step(event) {
-            self.send_envelope(&Envelope::ReadCursor(cursor));
+            self.send_for(&cursor.conv_id.clone(), &Envelope::ReadCursor(cursor));
         }
     }
     fn sync_event(&mut self, event: sync::Event) {
@@ -753,6 +755,7 @@ impl Driver {
                 sync::Effect::Erased(conv_id) => {
                     self.outbox.forget(&conv_id);
                     self.reads.forget(&conv_id);
+                    self.outgoing.cancel(&conv_id);
                 }
                 sync::Effect::Listed => (self.notify)(Notification::Chat(
                     json!({"ev":"list","convIds":self.chat.list.iter().map(|c|&c.conv_id).collect::<Vec<_>>()}),
@@ -883,13 +886,21 @@ impl Driver {
     }
     fn send(&self, value: Value) {
         if value.to_string().len() <= 1_048_576 {
-            if let Some(tx) = &self.outgoing {
-                let _ = tx.send(value);
-            }
+            self.outgoing.send(value);
+        }
+    }
+    fn send_for(&mut self, conv_id: &str, envelope: &Envelope) {
+        if let Some(value) = serde_json::to_vec(envelope)
+            .ok()
+            .and_then(|bytes| self.session.as_mut().and_then(|s| s.seal(&bytes)))
+            .and_then(|frame| self.frame_value(&frame))
+            .filter(|v| v.to_string().len() <= 1_048_576)
+        {
+            self.outgoing.send_for(conv_id, value);
         }
     }
     fn close(&mut self) {
-        self.outgoing = None;
+        self.outgoing.close();
         if let Some(task) = self.socket.take() {
             task.abort();
         }
@@ -913,8 +924,7 @@ impl Driver {
             .append_pair("room", &record.room);
         let generation = self.conn.socket_generation;
         let tx = self.handle.tx.clone();
-        let (outgoing, mut rx) = mpsc::unbounded_channel::<Value>();
-        self.outgoing = Some(outgoing);
+        let mut rx = self.outgoing.open();
         static TLS_PROVIDER: std::sync::Once = std::sync::Once::new();
         TLS_PROVIDER.call_once(|| {
             let _ = rustls::crypto::ring::default_provider().install_default();

@@ -20,6 +20,7 @@ fn main() {
         "send_message",
         "retry_message",
         "refresh_crons",
+        "ack_erased",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))
         .expect("tauri-build failed");
