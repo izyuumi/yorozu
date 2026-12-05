@@ -30,16 +30,36 @@ export async function requeue(message: Message): Promise<void> {
   await store().register(message.messageId, { message, attempt: 1, due: Date.now() });
 }
 
-type Claim = { holders: number; cancelled?: true };
+export const parked = async (messageId: string): Promise<boolean> => (await store().lookup(messageId)) !== undefined;
+
+type Claim = { holders: number; cancelled?: true; done: Promise<void>; release: () => void };
 const claims = new Map<string, Claim>();
 
+function claimOf(messageId: string): Claim {
+  let claim = claims.get(messageId);
+  if (!claim) {
+    let release = () => {};
+    const done = new Promise<void>((resolve) => { release = resolve; });
+    claims.set(messageId, claim = { holders: 0, done, release });
+  }
+  claim.holders++;
+  return claim;
+}
+
 export async function withdraw(messageId: string): Promise<boolean> {
-  const cancelClaim = () => {
-    const claim = claims.get(messageId);
-    if (claim) claim.cancelled = true;
-    return !!claim;
-  };
-  return cancelClaim() || (await store().delete(messageId)) !== false || cancelClaim();
+  try {
+    for (;;) {
+      const claim = claims.get(messageId);
+      if (claim) {
+        claim.cancelled = true;
+        await claim.done;
+      }
+      await store().delete(messageId);
+      if (!claims.has(messageId)) return true;
+    }
+  } catch {
+    return false;
+  }
 }
 
 export function runParked(signal: AbortSignal, run: (message: Message, attempt: number) => void): void {
@@ -53,9 +73,7 @@ export function runParked(signal: AbortSignal, run: (message: Message, attempt: 
         if (signal.aborted) break;
         if (value.due > now) continue;
         const { messageId } = value.message;
-        const claim = claims.get(messageId) ?? { holders: 0 };
-        claims.set(messageId, claim);
-        claim.holders++;
+        const claim = claimOf(messageId);
         try {
           if ((await store().delete(messageId)) === false) continue;
           if (isSignIn(value.message.text)) continue;
@@ -66,7 +84,10 @@ export function runParked(signal: AbortSignal, run: (message: Message, attempt: 
           }
           if (!claim.cancelled) run(value.message, value.attempt);
         } finally {
-          if (!--claim.holders) claims.delete(messageId);
+          if (!--claim.holders) {
+            claims.delete(messageId);
+            claim.release();
+          }
         }
       }
     } finally {

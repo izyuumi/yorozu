@@ -1,15 +1,16 @@
 import type { Event, InputCancel, InputDisposition, InputMode, InputSnapshot, InputState, Message } from "./envelope.js";
-import { isSignIn, type RunRecord, type RunState } from "./ledger.js";
-import { broadcast } from "./relay.js";
+import { isSignIn, type Ledger, type RunRecord, type RunState } from "./ledger.js";
+import { activityTurn, broadcast } from "./relay.js";
 import { withdraw } from "./retry.js";
 import { currentLedger } from "./runs.js";
-import { hasTurn, onIdle, runningTurn } from "./turns.js";
+import { dropTurn, hasTurn, onIdle, runningTurn } from "./turns.js";
 
 const LIMIT = 10;
 const QUERY_MAX = 50;
 const CONTENT_MAX = 16 * 1024;
 const SESSION_MAX = 64 * 1024;
 const RETRY_MS = 5_000;
+const STALE_MS = 30_000;
 const WAITS: RunState[] = ["accepted", "handed", "parked"];
 const NOTICES = ["Your followup has started.", "Your message is queued for a new turn"];
 
@@ -30,7 +31,9 @@ export type Dispatch = {
   };
   begin(): Promise<boolean>;
   refused(): boolean;
+  refuse(reason: string): void;
   dropped(): void;
+  settled(): void;
   started(): void;
   returned(result: Returned, wrapped: boolean): void;
   ended(): void;
@@ -44,9 +47,11 @@ type Item = {
   run: Run;
   phase: "held" | "gated" | "flying" | "waiting" | "started";
   sent?: true;
-  direct?: Promise<boolean>;
+  closing?: true;
   pending?: true;
   abandoned?: true;
+  adopted?: true;
+  ran?: true;
   returned?: true;
   refused?: true;
   backoff?: ReturnType<typeof setTimeout>;
@@ -59,21 +64,38 @@ type Conv = {
   gated: { item?: Item; go: () => void }[];
   flying: number;
   controllers: Map<string, AbortController>;
+  legacy: Set<string>;
+  stale?: ReturnType<typeof setTimeout>;
+  live?: string;
 };
 
 const convs = new Map<string, Conv>();
 const told = new Map<string, number>();
 const outside = new Map<string, Set<string>>();
+const tails = new Map<string, Promise<unknown>>();
+
+function serial<T>(convId: string, task: () => T | Promise<T>): Promise<T> {
+  const next = (tails.get(convId) ?? Promise.resolve()).then(task, task);
+  tails.set(convId, next);
+  void next.catch(() => {}).then(() => {
+    if (tails.get(convId) === next) tails.delete(convId);
+  });
+  return next;
+}
+
+export const tracked = (): number => convs.size;
 
 function conv(convId: string): Conv {
   let c = convs.get(convId);
-  if (!c) convs.set(convId, c = { items: new Map(), held: [], gated: [], flying: 0, controllers: new Map() });
+  if (!c) convs.set(convId, c = { items: new Map(), held: [], gated: [], flying: 0, controllers: new Map(), legacy: new Set() });
   return c;
 }
 
 const send = (data: InputState) => void broadcast([{ kind: "input_state", data }]);
 const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
 const cut = (text: string, size: number) => Buffer.from(text).subarray(0, Math.max(0, size)).toString().replace(/�$/, "");
+const waits = (record?: RunRecord): boolean =>
+  record?.input?.disposition === "waiting" && !record.input.cancel && WAITS.includes(record.state);
 
 function content({ text, attachments, replyTo }: Message) {
   const over = () => bytes({ text, attachments, replyTo }) - CONTENT_MAX;
@@ -108,8 +130,9 @@ function announce(convId: string, ...fresh: string[]): void {
   });
 }
 
-const quiet = (c: Conv, convId: string) =>
-  !c.gate && !c.flying && !hasTurn(convId) && ![...c.items.values()].some((item) => item.phase !== "held");
+const quiet = (c: Conv, convId: string, self: Item) =>
+  !c.gate && !c.flying && !c.legacy.size && !hasTurn(convId, self.message.messageId) &&
+  ![...c.items.values()].some((item) => item.phase !== "held");
 
 function openGate(c: Conv, item: Item): void {
   if (c.gate !== item) return;
@@ -118,11 +141,17 @@ function openGate(c: Conv, item: Item): void {
 }
 
 function leave(c: Conv, item: Item): void {
+  const { messageId } = item.message;
   clearTimeout(item.backoff);
-  c.items.delete(item.message.messageId);
+  if (c.items.get(messageId) === item) c.items.delete(messageId);
+  if (item.over) c.controllers.delete(messageId);
   c.held = c.held.filter((held) => held !== item);
   c.gated = c.gated.filter((waiter) => waiter.item !== item);
   openGate(c, item);
+}
+
+function clearTurn(convId: string, messageId: string): void {
+  if (dropTurn(convId, messageId)) activityTurn(convId, { kind: "gone" });
 }
 
 function began(c: Conv, item: Item, write = false): void {
@@ -147,15 +176,24 @@ async function finish(
   const durable = await currentLedger()?.setInput(messageId, convId, input, disposition === "steered" ? undefined : "settled");
   leave(c, item);
   told.delete(messageId);
-  if (!silent) send(disposition === "cancelled" && !durable ? { convId, messageId, mode: item.mode, state: "unknown" } : { convId, messageId, ...input, state: disposition });
+  if (!silent) send(durable || disposition === "steered" ? { convId, messageId, ...input, state: disposition } : { convId, messageId, mode: item.mode, state: "unknown" });
   announce(convId);
+  check(convId);
+}
+
+async function folded(c: Conv, item: Item): Promise<void> {
+  const { convId, messageId } = item.message;
+  began(c, item);
+  item.over = true;
+  await currentLedger()?.setInput(messageId, convId, { mode: item.mode, disposition: "started" }, "settled");
+  leave(c, item);
   check(convId);
 }
 
 function pump(convId: string): void {
   const c = convs.get(convId);
   const head = c?.held[0];
-  if (!c || !head || head.backoff || !quiet(c, convId)) return;
+  if (!c || !head || head.backoff || head.closing || !quiet(c, convId, head)) return;
   if (!head.message.text.trim() && !head.external && outside.get(convId)?.size) return;
   c.held.shift();
   c.gate = head;
@@ -167,10 +205,17 @@ function pump(convId: string): void {
 function check(convId: string): void {
   const c = convs.get(convId);
   if (!c) return;
-  if (!c.flying && !hasTurn(convId)) {
-    for (const item of [...c.items.values()]) if (item.pending && item.returned) void finish(c, item, "unknown");
-  }
   pump(convId);
+  clearTimeout(c.stale);
+  c.stale = undefined;
+  if (c.legacy.size && !c.flying && !hasTurn(convId)) {
+    c.stale = setTimeout(() => {
+      c.legacy.clear();
+      check(convId);
+    }, STALE_MS);
+    c.stale.unref();
+  }
+  if (!c.items.size && !c.gate && !c.gated.length && !c.flying && !c.controllers.size && !c.legacy.size && !c.live) convs.delete(convId);
 }
 
 onIdle(check);
@@ -223,39 +268,59 @@ function fly(c: Conv, message: Message, run: Run, item?: Item): void {
   });
 }
 
-function dispatchOf(c: Conv, message: Message, controller: AbortController, item?: Item): Dispatch {
-  const { convId, messageId } = message;
-  const ended = () => {
-    c.controllers.delete(messageId);
-    if (item?.refused && item.phase !== "started" && !item.over) return item.pending ? void finish(c, item, "cancelled") : rehold(c, item);
-    if (item && !item.pending) leave(c, item);
+function legacyDispatch(c: Conv, { convId, messageId }: Message, controller: AbortController): Dispatch {
+  let ran = false;
+  let gone = false;
+  const left = (ended: boolean) => () => {
+    gone = true;
+    c.legacy.delete(messageId);
+    if (ended || !ran) c.controllers.delete(messageId);
     check(convId);
   };
-  if (!item) return { signal: controller.signal, begin: async () => true, refused: () => false, dropped() {}, started() {}, returned() {}, ended };
+  return {
+    signal: controller.signal, begin: async () => true, refused: () => false, refuse() {},
+    dropped: left(false), settled: left(false), ended: left(true),
+    started() { ran = true; },
+    returned({ deferred }) { if (deferred === "followup" && !gone) c.legacy.add(messageId); },
+  };
+}
+
+function dispatchOf(c: Conv, message: Message, controller: AbortController, item?: Item): Dispatch {
+  if (!item) return legacyDispatch(c, message, controller);
+  const { convId, messageId } = message;
   const { mode } = item;
+  const mine = () => !item.over && c.items.get(messageId) === item;
   const dropped = () => void finish(c, item, "dropped", "queue-full");
   return {
     signal: controller.signal,
     mode,
     lifecycle: {
-      onAdopted() {},
+      onAdopted() { item.adopted = true; },
       ...(!message.text.trim() && !item.external && { onDeferred() { item.refused = true; return false; } }),
       onAbandoned() { item.abandoned = true; },
       onDropped: dropped,
       onSettled() {
-        if (!item.abandoned || item.phase === "started" || (item.refused && !item.pending)) return;
-        void finish(c, item, item.pending ? "cancelled" : "dropped", item.pending ? undefined : "refused");
+        if (!mine() || item.ran || (item.refused && !item.pending)) return;
+        if (item.abandoned) return void (item.phase !== "started" && finish(c, item, item.pending ? "cancelled" : "dropped", item.pending ? undefined : "refused"));
+        if (item.adopted) return void folded(c, item);
+        if (item.phase === "waiting") void finish(c, item, "unknown");
       },
-      onCancellationRetired() {},
+      onCancellationRetired() { if (item.adopted && mine()) began(c, item, true); },
     },
-    async begin() {
-      if (item.over || (item.direct && (await item.direct))) return false;
-      item.sent = true;
-      return true;
-    },
+    begin: () => serial(convId, () => {
+      const record = currentLedger()?.get(messageId);
+      const go = mine() && !item.closing && (!record?.input || waits(record));
+      if (go) item.sent = true;
+      return go;
+    }),
     refused: () => item.refused === true,
+    refuse: (reason) => void finish(c, item, "dropped", reason),
     dropped,
-    started: () => began(c, item),
+    settled() {},
+    started() {
+      item.ran = true;
+      began(c, item);
+    },
     returned({ deferred, refused, replied, failed, parked }, wrapped) {
       item.returned = true;
       if (item.over || item.phase === "started" || item.refused) return;
@@ -267,57 +332,73 @@ function dispatchOf(c: Conv, message: Message, controller: AbortController, item
         void currentLedger()?.setInput(messageId, convId, { mode, disposition: "waiting", ...(reason && { reason }) });
         return announce(convId, messageId);
       }
-      if (parked) return leave(c, item);
-      if (item.pending) return;
+      if (parked) return item.pending ? void finish(c, item, "unknown") : leave(c, item);
       if (refused) return void finish(c, item, "dropped", "refused");
       if (failed) return void finish(c, item, "dropped", "refused", true);
       if (!wrapped && replied) return began(c, item, true);
       void finish(c, item, "unknown");
     },
-    ended,
+    ended() {
+      c.controllers.delete(messageId);
+      if (item.refused && item.phase !== "started" && !item.over) return item.pending ? void finish(c, item, "cancelled") : rehold(c, item);
+      leave(c, item);
+      check(convId);
+    },
   };
 }
 
-export function admit(message: Message, run: Run, options: { external?: boolean } = {}): void {
+function enter(ledger: Ledger, message: Message, mode: InputMode, run: Run, external: boolean): unknown {
   const { convId, messageId } = message;
-  const ledger = currentLedger();
-  const c = conv(convId);
-  const mode = ledger && !isSignIn(message.text) ? message.mode : undefined;
-  if (!ledger || !mode) return gated(c, undefined, () => fly(c, message, run));
   const record = ledger.get(messageId);
+  if (convs.get(convId)?.items.has(messageId)) return;
+  if (record?.input && !waits(record)) return clearTurn(convId, messageId);
   if (!record?.input) void ledger.setInput(messageId, convId, { mode, disposition: "waiting" }, record?.state ?? "accepted", { body: message });
-  if (waiting(convId).filter((row) => row.messageId !== messageId).length >= LIMIT) {
-    void ledger.setInput(messageId, convId, { mode, disposition: "dropped", reason: "queue-full" }, "settled");
-    return send({ convId, messageId, mode, state: "dropped", reason: "queue-full" });
-  }
-  const item: Item = { message, mode, external: !!options.external, at: record?.at ?? Date.now(), run, phase: "held" };
-  c.items.set(messageId, item);
-  const free = quiet(c, convId) && !outside.get(convId)?.size;
-  if (mode === "steer" && !item.external && (message.text.trim() || free)) return gated(c, item, () => fly(c, message, run, item));
-  hold(c, item);
-  pump(convId);
-  if (item.phase !== "held") return;
-  if (mode === "steer") void ledger.setInput(messageId, convId, { mode, disposition: "waiting", reason: "steering-unavailable" });
-  announce(convId, messageId);
+  const full = waiting(convId).filter((row) => row.messageId !== messageId).length >= LIMIT;
+  const admitted = () => {
+    const c = conv(convId);
+    const item: Item = { message, mode, external, at: record?.at ?? Date.now(), run, phase: "held" };
+    c.items.set(messageId, item);
+    const free = quiet(c, convId, item) && !outside.get(convId)?.size;
+    if (mode === "steer" && !external && (message.text.trim() || free)) return gated(c, item, () => fly(c, message, run, item));
+    hold(c, item);
+    pump(convId);
+    if (item.phase !== "held") return;
+    if (mode === "steer") void ledger.setInput(messageId, convId, { mode, disposition: "waiting", reason: "steering-unavailable" });
+    announce(convId, messageId);
+  };
+  if (!full) return admitted();
+  return ledger.setInput(messageId, convId, { mode, disposition: "dropped", reason: "queue-full" }, "settled").then((durable) => {
+    if (!durable) return admitted();
+    send({ convId, messageId, mode, state: "dropped", reason: "queue-full" });
+  });
 }
 
-async function cancelItem(c: Conv, item: Item, stop = false): Promise<void> {
+export function admit(message: Message, run: Run, options: { external?: boolean } = {}): void {
+  const { convId } = message;
   const ledger = currentLedger();
+  const mode = ledger && !isSignIn(message.text) ? message.mode : undefined;
+  if (!ledger || !mode) {
+    const c = conv(convId);
+    return gated(c, undefined, () => fly(c, message, run));
+  }
+  void serial(convId, () => enter(ledger, message, mode, run, !!options.external)).catch(() => {});
+}
+
+async function cancelItem(ledger: Ledger, c: Conv, item: Item, stop = false): Promise<void> {
   const { convId, messageId } = item.message;
   const { mode } = item;
-  if (!ledger || item.over || item.direct || item.pending) return;
+  if (item.over || item.pending) return;
   if (item.phase === "started") return stop ? undefined : send({ convId, messageId, mode, state: "started" });
   if (!item.sent) {
-    item.direct = ledger.setInput(messageId, convId, { mode, disposition: "cancelled" }, "settled");
-    const durable = await item.direct;
-    item.direct = undefined;
+    item.closing = true;
+    const durable = await ledger.setInput(messageId, convId, { mode, disposition: "cancelled" }, "settled");
+    item.closing = undefined;
     if (!durable) return send({ convId, messageId, mode, state: "unknown" });
     item.over = true;
     leave(c, item);
     told.delete(messageId);
     send({ convId, messageId, mode, state: "cancelled" });
-    announce(convId);
-    return check(convId);
+    return announce(convId);
   }
   item.pending = true;
   const input = ledger.get(messageId)?.input ?? { mode, disposition: "waiting" as const };
@@ -328,45 +409,54 @@ async function cancelItem(c: Conv, item: Item, stop = false): Promise<void> {
   if (item.pending) c.controllers.get(messageId)?.abort();
 }
 
-async function cancelRecord(c: Conv, messageId: string, record: RunRecord): Promise<void> {
-  const ledger = currentLedger();
-  if (!ledger) return;
+async function cancelRecord(ledger: Ledger, messageId: string, record: RunRecord): Promise<void> {
   const { convId } = record;
   const mode = record.input?.mode;
-  await withdraw(messageId);
-  const item = c.items.get(messageId);
-  if (item) return cancelItem(c, item);
-  const durable = await ledger.setInput(messageId, convId, { ...(mode && { mode }), disposition: "cancelled" }, "settled");
-  told.delete(messageId);
-  send({ convId, messageId, ...(mode && { mode }), state: durable ? "cancelled" : "unknown" });
+  const cancelled = (await withdraw(messageId)) &&
+    (await ledger.setInput(messageId, convId, { ...(mode && { mode }), disposition: "cancelled" }, "settled"));
+  if (cancelled) {
+    told.delete(messageId);
+    clearTurn(convId, messageId);
+  }
+  send({ convId, messageId, ...(mode && { mode }), state: cancelled ? "cancelled" : "unknown" });
   announce(convId);
+}
+
+async function cancelOne(ledger: Ledger, convId: string, messageId: string, answer: (data: InputState) => void): Promise<void> {
+  const item = convs.get(convId)?.items.get(messageId);
+  if (item) return cancelItem(ledger, conv(convId), item);
+  const record = ledger.get(messageId);
+  if (!record) {
+    await ledger.setInput(messageId, convId, { disposition: "unknown" }, "settled");
+    return answer({ convId, messageId, state: "unknown" });
+  }
+  if (record.convId !== convId || !record.input) return answer({ convId, messageId, state: "unknown" });
+  if (record.input.disposition !== "waiting") return answer(entry(messageId, record));
+  if (!waits(record)) return answer({ ...entry(messageId, record), state: "unknown" });
+  return cancelRecord(ledger, messageId, record);
+}
+
+async function stop(ledger: Ledger, convId: string, owner?: AbortController): Promise<void> {
+  const c = convs.get(convId);
+  const stray = waiting(convId).filter((row) => !c?.items.has(row.messageId) && !row.record.input!.cancel);
+  await Promise.all([
+    ...[...c?.items.values() ?? []].map((item) => cancelItem(ledger, c!, item, true)),
+    ...stray.map((row) => cancelRecord(ledger, row.messageId, row.record)),
+  ]);
+  owner?.abort();
 }
 
 export async function cancel({ convId, messageId }: InputCancel, reply: (events: Event[]) => unknown): Promise<void> {
   const ledger = currentLedger();
   const answer = (data: InputState) => void reply([{ kind: "input_state", data }]);
   if (!ledger) return messageId ? answer({ convId, messageId, state: "unknown" }) : undefined;
-  const c = conv(convId);
-  if (!messageId) {
-    const stray = waiting(convId).filter((row) => !c.items.has(row.messageId) && !row.record.input!.cancel);
-    await Promise.all([
-      ...[...c.items.values()].map((item) => cancelItem(c, item, true)),
-      ...stray.map((row) => cancelRecord(c, row.messageId, row.record)),
-    ]);
-    c.controllers.get(runningTurn(convId)?.messageId ?? "")?.abort();
-    return;
+  const c = convs.get(convId);
+  const owner = c?.controllers.get(runningTurn(convId)?.messageId ?? c.live ?? "");
+  try {
+    await serial(convId, () => messageId ? cancelOne(ledger, convId, messageId, answer) : stop(ledger, convId, owner));
+  } finally {
+    check(convId);
   }
-  const item = c.items.get(messageId);
-  if (item) return cancelItem(c, item);
-  const record = ledger.get(messageId);
-  if (!record) {
-    await ledger.setInput(messageId, convId, { disposition: "unknown" }, "settled");
-    return answer({ convId, messageId, state: "unknown" });
-  }
-  if (!record.input) return answer({ convId, messageId, state: "unknown" });
-  if (record.input.disposition !== "waiting") return answer(entry(messageId, record));
-  if (!WAITS.includes(record.state) || record.input.cancel) return answer({ ...entry(messageId, record), state: "unknown" });
-  return cancelRecord(c, messageId, record);
 }
 
 export function stateOf(messageId: string): Event | undefined {
@@ -401,16 +491,21 @@ export function snapshot(convId?: string, messageIds?: string[]): Event {
 
 export function turnStarted({ convId, messageId }: Message): void {
   const c = convs.get(convId);
-  const item = c?.items.get(messageId);
-  if (c && item) began(c, item);
+  if (!c) return;
+  c.live = messageId;
+  const item = c.items.get(messageId);
+  if (item) began(c, item);
 }
 
 export function turnEnded({ convId, messageId }: Message): void {
   const c = convs.get(convId);
   if (!c) return;
   c.controllers.delete(messageId);
+  c.legacy.delete(messageId);
+  if (c.live === messageId) c.live = undefined;
   const item = c.items.get(messageId);
-  if (item) leave(c, item);
+  if (item?.pending && item.phase !== "started") void finish(c, item, "cancelled");
+  else if (item) leave(c, item);
   check(convId);
 }
 

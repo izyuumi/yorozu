@@ -490,19 +490,24 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function attach(r: Run): Promise<void> {
+async function attach(r: Run, signal?: AbortSignal): Promise<void> {
   const { client, log } = r.deps;
-  r.t.started();
+  if (!signal?.aborted) r.t.started();
   const abort = new AbortController();
   const cap = timer(CAP_MS, CAP);
   r.cap = cap;
-  const within = <T>(work: Promise<T>) => Promise.race([work, cap.promise]);
+  const stopped = new Promise<typeof CAP>((resolve) => {
+    if (signal?.aborted) resolve(CAP);
+    signal?.addEventListener("abort", () => resolve(CAP), { once: true });
+  });
+  const within = <T>(work: Promise<T>) => Promise.race([work, cap.promise, stopped]);
   const capped = async () => {
     abort.abort();
     await client.stop(r.runId).catch(() => {});
     await r.deps.keys.register(r.message.messageId, { keyAttempt: r.keyAttempt, session: r.session, ended: true })
       .catch((error: unknown) => log?.warn(`yorozu: hermes request key not stored: ${errorTag(error)}`));
-    r.end("capped", CAPPED);
+    if (cap.fired) r.end("capped", CAPPED);
+    else r.end("cancelled");
   };
   const stream = client.events(r.runId, abort.signal)[Symbol.asyncIterator]();
   try {
@@ -553,7 +558,7 @@ async function attach(r: Run): Promise<void> {
   }
 }
 
-async function delegate(deps: HermesDeps, message: Message, retryAttempt: number, t: ExternalTurn, tally: Tally): Promise<void> {
+async function delegate(deps: HermesDeps, message: Message, retryAttempt: number, t: ExternalTurn, tally: Tally, signal?: AbortSignal): Promise<void> {
   const { client, state, keys, log } = deps;
   const { convId, messageId } = message;
   const finish = (outcome: TurnOutcome, failText?: string) => end(log, messageId, t, tally, outcome, failText);
@@ -610,6 +615,7 @@ async function delegate(deps: HermesDeps, message: Message, retryAttempt: number
     return finish("rejected", `Hermes answered ${answer}.`);
   };
 
+  if (signal?.aborted) return void finish("cancelled");
   await t.handing();
   let created;
   try {
@@ -647,16 +653,16 @@ async function delegate(deps: HermesDeps, message: Message, retryAttempt: number
     tally.usage = run.usage;
     if ((await byStatus(r, run.status, "replay", run)) === "ended") return;
   }
-  await attach(r);
+  await attach(r, signal);
 }
 
-export async function hermesTurn(raw: HermesDeps, message: Message, retryAttempt = 0): Promise<void> {
+export async function hermesTurn(raw: HermesDeps, message: Message, retryAttempt = 0, signal?: AbortSignal): Promise<void> {
   const deps = redacted(raw);
   const tally: Tally = {};
   let t: ExternalTurn | undefined;
   try {
     t = externalTurn(deps.turn, message, retryAttempt);
-    await delegate(deps, message, retryAttempt, t, tally);
+    await delegate(deps, message, retryAttempt, t, tally, signal);
   } catch (error) {
     crashed(deps.turn, deps.log, message, retryAttempt, error, t, tally);
   }
@@ -694,7 +700,7 @@ async function routed(deps: HermesDeps, message: Message, dispatch?: Dispatch): 
     if (isOptIn(message.text)) return await optIn(deps, message);
     if (!deps.state.routedToHermes(message.convId)) return await handleMessage(deps.turn, message, 0, undefined, dispatch);
     if (isReset(message.text)) return await resetRoute(deps, message);
-    await hermesTurn(deps, message);
+    await hermesTurn(deps, message, 0, dispatch?.signal);
   } catch (error) {
     crashed(deps.turn, deps.log, message, 0, error);
   }
@@ -736,7 +742,7 @@ export async function routedRerun(
       return;
     }
     await enqueue(deps.state, convId, async () => {
-      if (deps.state.routedToHermes(convId)) return hermesTurn(deps, message, retryAttempt);
+      if (deps.state.routedToHermes(convId)) return hermesTurn(deps, message, retryAttempt, dispatch?.signal);
       end(deps.log, messageId, externalTurn(deps.turn, message, retryAttempt), {}, "off", BACK_ON_OPENCLAW);
     });
   } catch (error) {

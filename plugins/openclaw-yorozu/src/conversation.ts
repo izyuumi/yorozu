@@ -26,6 +26,7 @@ import { runFailed } from "./failures.js";
 import { isTemporary, park } from "./retry.js";
 import { currentLedger } from "./runs.js";
 import { yorozuRuntime } from "./runtime.js";
+import { sessionEntry } from "./session-store.js";
 import { maybeTitle } from "./sessions.js";
 import { isSignInStop, loginHeading, redactLoginCompletion, rewriteLoginHeading, SIGN_IN_BUSY, signIns, type SignInAnswer, type SignInClaim, type SignInRecord } from "./signin.js";
 import { PEER } from "./target.js";
@@ -47,6 +48,14 @@ export function resolveOwnerRoute(cfg: OpenClawConfig, agentId: string, accountI
     peer: { kind: "direct", id: PEER },
     dmScope: "per-channel-peer",
   });
+}
+
+const QUEUE_MODE = /^(interrupts?|abort|steer(ing|[+_-]backlog)?|followups?|follow-ups|collect|coalesce|queued?)$/;
+
+async function interrupts(cfg: OpenClawConfig, agentId: string, sessionKey: string): Promise<boolean> {
+  const queue = cfg.messages?.queue;
+  const persisted = String((await sessionEntry({ agentId, sessionKey }))?.queueMode ?? "").trim().toLowerCase();
+  return /^(interrupts?|abort)$/.test(QUEUE_MODE.test(persisted) ? persisted : queue?.byChannel?.[CHANNEL_ID] ?? queue?.mode ?? "");
 }
 
 export function replyEvents(
@@ -194,8 +203,8 @@ export async function handleMessage(
     const usedReplies = new Set<string>();
     let toolRan = false;
     let started = false;
-    const runStarted = () => {
-      if (started) return;
+    const runStarted = (proven = !dispatch?.mode) => {
+      if (started || !(proven || turn.started)) return;
       started = true;
       send({ kind: "run_started", data: { convId, messageId } });
     };
@@ -265,6 +274,11 @@ export async function handleMessage(
       return undefined;
     };
     try {
+      if (dispatch?.mode && !words && (await interrupts(cfg, route.agentId, sessionKey))) {
+        dispatch.refuse("interrupt-mode");
+        ended = "gone";
+        return;
+      }
       if (dispatch && !(await dispatch.begin())) {
         ended = "gone";
         return;
@@ -303,7 +317,7 @@ export async function handleMessage(
                 const codeForReply = signInClaim && replyText ? signInState?.remember(convId, signInClaim, replyText) : undefined;
                 const card = payloadCard({ text: replyText, presentation: heading || codeForReply ? undefined : payload.presentation }, ctx.presentationSdk, log);
                 if (!card.text.trim() && !urls.length && !card.presentation) return;
-                runStarted();
+                runStarted(!dispatch?.mode || !payload.isError);
                 const ids = !card.presentation
                   ? payload.text?.trim() || urls.length ? await liveReplyIds(route.agentId, sessionKey, messageId, usedReplies) : undefined
                   : payload.text?.trim() ? await liveReplyIds(route.agentId, sessionKey, messageId, usedReplies, payload.text) : undefined;
@@ -342,8 +356,14 @@ export async function handleMessage(
               ...(dispatch?.lifecycle && { turnAdoptionLifecycle: dispatch.lifecycle }),
               onPreparedAgentRunStart: onRunStart,
               onAgentRunStart: onRunStart,
-              onAgentRunTerminalOutcome: turn.terminal,
-              onQueuedFollowupSettled: turn.queuedFollowupSettled,
+              onAgentRunTerminalOutcome: (outcome) => {
+                turn.terminal(outcome);
+                dispatch?.settled();
+              },
+              onQueuedFollowupSettled: () => {
+                turn.queuedFollowupSettled();
+                dispatch?.settled();
+              },
               onToolStart: ({ toolCallId, name, phase }) => {
                 if (!phase || phase === "start") tool(toolCallId, name, "running");
               },

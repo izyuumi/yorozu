@@ -2,7 +2,7 @@ import type { ChannelGatewayContext } from "openclaw/plugin-sdk/channel-contract
 import type { OpenClawConfig } from "openclaw/plugin-sdk/channel-core";
 import { findUserMessage, turnStatus } from "./history.js";
 import { createLedger, type Ledger, type RunRecord } from "./ledger.js";
-import { requeue } from "./retry.js";
+import { parked, requeue } from "./retry.js";
 import { yorozuRuntime } from "./runtime.js";
 
 type LedgerContext = { cfg: OpenClawConfig; agent: string; log?: ChannelGatewayContext["log"] };
@@ -28,7 +28,7 @@ export async function openLedger(ctx: LedgerContext): Promise<Ledger> {
   if (!processState[counted]) {
     processState[counted] = true;
     for (const line of current.counts()) bound.log?.info?.(line);
-    await current.sweep(requeue).catch((error: unknown) => bound.log?.warn?.(`yorozu: restart sweep failed: ${String(error)}`));
+    await current.sweep(requeue, parked).catch((error: unknown) => bound.log?.warn?.(`yorozu: restart sweep failed: ${String(error)}`));
   }
   return current;
 }
