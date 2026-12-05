@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import "./card.css";
-import { axis, chartTable, estimate, fractions, labelStride, markdown, position, tickLabel, yInset, type Inline, type Measure, type MdBlock } from "./cardModel";
+import { axis, chartTable, estimate, fractions, labelStride, linkText, markdown, position, tickLabel, yInset, type Inline, type Measure, type MdBlock } from "./cardModel";
 
 type Cell = number | string;
 type Table = { caption?: string; headers: string[]; rows: Cell[][]; rowHeaderColumnIndex?: number };
@@ -53,7 +53,7 @@ function Inlines({ parts }: { parts: Inline[] }) {
     : part.kind === "em" ? <em key={i}>{part.text}</em>
     : part.kind === "code" ? <code key={i}>{part.text}</code>
     : part.kind === "del" ? <del key={i}>{part.text}</del>
-    : part.kind === "link" ? <span key={i} className="md-link">{part.text}{part.text !== part.href && <span className="md-href"> ({part.href})</span>}</span>
+    : part.kind === "link" ? linkText(part)
     : part.text)}</>;
 }
 

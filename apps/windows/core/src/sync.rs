@@ -237,9 +237,9 @@ impl Machine {
                                 for n in 0..items.len() {
                                     let p = &items[n];
                                     if !newest || seen[n] || matched[n].is_some() || p.kind != "agent" { continue; }
-                                    let rows: Vec<usize> = (n..items.len()).filter(|&j| !seen[j] && matched[j].is_none() && items[j].kind == "agent" && items[j].ts == p.ts && items[j].text.trim() == p.text.trim()).collect();
+                                    let rows: Vec<usize> = (n..items.len()).filter(|&j| !seen[j] && matched[j].is_none() && items[j].kind == "agent" && items[j].text.trim() == p.text.trim()).collect();
                                     for &j in &rows { seen[j] = true; }
-                                    let mut lives: Vec<usize> = (0..o.items.len()).filter(|&k| { let i = &o.items[k]; !used[k] && i.seq.is_none() && i.kind == "agent" && i.arrival <= flight.arrival && i.ts == p.ts && i.text.trim() == p.text.trim() }).collect();
+                                    let mut lives: Vec<usize> = (0..o.items.len()).filter(|&k| { let i = &o.items[k]; !used[k] && i.seq.is_none() && i.kind == "agent" && i.arrival <= flight.arrival && i.text.trim() == p.text.trim() }).collect();
                                     let mut open = vec![];
                                     for j in rows {
                                         match &items[j].presentation {

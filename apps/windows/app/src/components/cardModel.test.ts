@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { axis, chartTable, estimate, fractions, labelStride, markdown, maxDepth, position, tickLabel, yInset, type Measure, type MdBlock } from "./cardModel.ts";
+import { axis, chartTable, estimate, fractions, labelStride, linkText, markdown, maxDepth, position, tickLabel, yInset, type Measure, type MdBlock } from "./cardModel.ts";
 
 test("tiny all-negative data stays inside the axis domain with a visible extent", () => {
   for (const values of [[-1e-315], [-5e-324, -1e-320], [-0.0002, -0.0001], [-1e-300, -3e-300]]) {
@@ -42,6 +42,14 @@ test("text blocks keep safe link destinations and drop unsafe ones", () => {
     { kind: "text", text: " or " }, { kind: "link", text: "https://example.com/x", href: "https://example.com/x" },
     { kind: "text", text: ", not " }, { kind: "text", text: "this" }, { kind: "text", text: "." },
   ] });
+});
+
+test("links render as plain text that shows the destination once", () => {
+  const [p] = markdown("[the report](https://example.com/r) and <https://example.com/x>");
+  assert.ok(p.kind === "paragraph");
+  assert.deepEqual(p.text.map(part => part.kind === "link" ? linkText(part) : part.text), [
+    "the report (https://example.com/r)", " and ", "https://example.com/x",
+  ]);
 });
 
 test("pipe tables keep rows, columns and alignment beside literal text", () => {

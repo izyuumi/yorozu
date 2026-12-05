@@ -8,7 +8,7 @@
 .tone-danger { color: var(--tone-danger); }
 .message .card p { margin: 0; }
 .message > p:empty { display: none; }
-.card-text { display: flex; flex-direction: column; gap: var(--yorozu-inner); min-width: 0; }
+.card-text { display: flex; flex-direction: column; gap: var(--yorozu-inner); min-width: 0; overflow-wrap: anywhere; }
 .card-text code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .9em; }
 .md-heading { font-weight: 700; }
 .md-h1 { font-size: 1.3rem; }
@@ -34,8 +34,6 @@
 .card-table .numeric, .card-table .align-right { text-align: end; }
 .card-table .align-center { text-align: center; }
 .md-literal { white-space: pre-wrap; overflow-wrap: anywhere; }
-.md-link { text-decoration: underline; }
-.md-href { color: var(--yorozu-subtle); overflow-wrap: anywhere; user-select: text; }
 .card-chart { width: 100%; min-width: 0; height: 220px; }
 .card-chart svg { display: block; }
 .card-grid { stroke: var(--yorozu-border); stroke-width: 1; }

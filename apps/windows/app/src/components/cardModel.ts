@@ -119,6 +119,8 @@ export function safeHref(destination: string) {
   }
 }
 
+export const linkText = (link: { text: string; href: string }) => link.text === link.href ? link.text : `${link.text} (${link.href})`;
+
 export function inline(text: string): Inline[] {
   const out: Inline[] = [];
   let last = 0;
