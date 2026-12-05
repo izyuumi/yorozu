@@ -14,9 +14,8 @@ import {
 import { ml_kem768 } from "./vendor/noble/post-quantum/ml-kem.js";
 
 export const LEGACY_VERSION = 3;
-const BROWSER_INIT = 0x21;
 const FRAME_TYPE = { init: 0x11, response: 0x12, box: 0x13 } as const;
-export const PQ_FRAME = { init: 0x15, response: 0x16, browserInit: 0x25 } as const;
+export const PQ_FRAME = { init: 0x15, response: 0x16 } as const;
 export const PROTOCOL_NAME = "Noise_IK_25519_ChaChaPoly_SHA256";
 export const PQ_PROTOCOL_NAME = "Noise_IKhfs_25519+MLKEM768_ChaChaPoly_SHA256";
 export const MLKEM768 = { ek: 1184, ct: 1088, seed: 64, m: 32 } as const;
@@ -86,9 +85,9 @@ export const helloProof = (secret: string, pub: string, spub: string): string =>
 export const fingerprint = (hostStaticPub: Uint8Array): string =>
   (Buffer.from(hostStaticPub).subarray(0, 8).toString("hex").toUpperCase().match(/.{1,4}/g) ?? []).join(" ");
 
-export const prologue = (room: string, deviceSigningPub: Uint8Array, legacy = false, browser = false, pq = false): Buffer =>
+export const prologue = (room: string, deviceSigningPub: Uint8Array, legacy = false, pq = false): Buffer =>
   Buffer.from(
-    `${pq ? (browser ? "yorozu-browser-pq1" : "yorozu-pq1") : browser ? "yorozu-browser-v1" : legacy ? "yorozu-v3" : "yorozu"}|${room}|${b64u(deviceSigningPub)}`,
+    `${pq ? "yorozu-pq1" : legacy ? "yorozu-v3" : "yorozu"}|${room}|${b64u(deviceSigningPub)}`,
     "utf8",
   );
 
@@ -373,7 +372,7 @@ function encapsulate(ek: Uint8Array, m: Uint8Array): { cipherText: Uint8Array; s
 }
 
 export type Frame = { legacy?: boolean } & (
-  | { type: "init"; browser?: true; pq?: true; deviceSigningKey: Buffer; message: Buffer }
+  | { type: "init"; pq?: true; deviceSigningKey: Buffer; message: Buffer }
   | { type: "response"; pq?: true; sid: Buffer; message: Buffer }
   | { type: "box"; sid: Buffer; counter: number; ciphertext: Buffer }
 );
@@ -383,9 +382,9 @@ export const frameSid = (frame: Frame): Buffer =>
 
 export function encodeFrame(frame: Frame): string {
   const head = Buffer.from(
-    frame.type === "init" && frame.pq ? [frame.browser ? PQ_FRAME.browserInit : PQ_FRAME.init] :
+    frame.type === "init" && frame.pq ? [PQ_FRAME.init] :
       frame.type === "response" && frame.pq ? [PQ_FRAME.response] :
-      frame.type === "init" && frame.browser ? [BROWSER_INIT] : frame.legacy ? [LEGACY_VERSION, { init: 1, response: 2, box: 3 }[frame.type]] : [FRAME_TYPE[frame.type]],
+      frame.legacy ? [LEGACY_VERSION, { init: 1, response: 2, box: 3 }[frame.type]] : [FRAME_TYPE[frame.type]],
   );
   if (frame.type === "init") return b64u(Buffer.concat([head, frame.deviceSigningKey, frame.message]));
   if (frame.type === "response") return b64u(Buffer.concat([head, frame.sid, frame.message]));
@@ -397,11 +396,10 @@ export function encodeFrame(frame: Frame): string {
 export function decodeFrame(payload: string): Frame | null {
   const b = fromB64u(payload);
   if (!b || b.length < 2) return null;
-  if (b[0] === PQ_FRAME.init || b[0] === PQ_FRAME.browserInit) {
+  if (b[0] === PQ_FRAME.init) {
     const body = b.subarray(1);
     if (body.length < 32 + PQ_INIT_MIN || body.length > 32 + NOISE_MAX) return null;
-    const browser = b[0] === PQ_FRAME.browserInit;
-    return { legacy: false, type: "init", ...(browser && { browser: true }), pq: true, deviceSigningKey: body.subarray(0, 32), message: body.subarray(32) };
+    return { legacy: false, type: "init", pq: true, deviceSigningKey: body.subarray(0, 32), message: body.subarray(32) };
   }
   if (b[0] === PQ_FRAME.response) {
     const body = b.subarray(1);
@@ -409,11 +407,10 @@ export function decodeFrame(payload: string): Frame | null {
     return { legacy: false, type: "response", pq: true, sid: body.subarray(0, SID_BYTES), message: body.subarray(SID_BYTES) };
   }
   const legacy = b.readUInt8(0) === LEGACY_VERSION;
-  const browser = b[0] === BROWSER_INIT;
-  const type = browser ? 1 : legacy ? b.readUInt8(1) : b.readUInt8(0) - 0x10;
+  const type = legacy ? b.readUInt8(1) : b.readUInt8(0) - 0x10;
   const body = b.subarray(legacy ? 2 : 1);
   if (type === 1 && body.length >= 32 + 96 && body.length <= 32 + 65_535) {
-    return { legacy, type: "init", ...(browser && { browser: true }), deviceSigningKey: body.subarray(0, 32), message: body.subarray(32) };
+    return { legacy, type: "init", deviceSigningKey: body.subarray(0, 32), message: body.subarray(32) };
   }
   if (type === 2 && body.length >= SID_BYTES + 48 && body.length <= SID_BYTES + 65_535) {
     return { legacy, type: "response", sid: body.subarray(0, SID_BYTES), message: body.subarray(SID_BYTES) };
@@ -478,7 +475,6 @@ export const PQ_RESPONSE_PAYLOAD = Buffer.from(JSON.stringify({ kex: "pq1" }), "
 
 export type AcceptedHandshake = {
   sid: string;
-  browser?: true;
   kex: Kex;
   deviceSigningKey: Buffer;
   deviceStatic: Buffer;
@@ -503,7 +499,7 @@ export function respondHandshake(opts: HandshakeRequest): AcceptedHandshake {
   if (!verifyFrame(frame.deviceSigningKey, opts.payload, opts.sig)) throw new HandshakeError("signature");
   const pq = frame.pq === true;
   try {
-    const prologueBytes = prologue(opts.room, frame.deviceSigningKey, frame.legacy, frame.browser, pq);
+    const prologueBytes = prologue(opts.room, frame.deviceSigningKey, frame.legacy, pq);
     const noise = pq
       ? new NoiseIKhfs("responder", opts.host, null, prologueBytes, { ephemeral: opts.ephemeral, encapsRandomness: opts.encapsRandomness })
       : new NoiseIK("responder", opts.host, null, prologueBytes, opts.ephemeral);
@@ -519,7 +515,6 @@ export function respondHandshake(opts: HandshakeRequest): AcceptedHandshake {
     session.kex = pq ? "pq1" : "classical";
     return {
       sid: b64u(sid),
-      browser: frame.browser,
       kex: pq ? "pq1" : "classical",
       deviceSigningKey: frame.deviceSigningKey,
       deviceStatic: noise.remoteStatic,

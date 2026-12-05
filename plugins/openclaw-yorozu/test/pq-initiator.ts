@@ -21,15 +21,13 @@ export function pqInitiator(opts: {
   room: string;
   ts?: number;
   proof?: string;
-  browser?: boolean;
   inputs?: PqHandshakeInputs;
 }) {
-  const browser = opts.browser === true;
-  const noise = new NoiseIKhfs("initiator", opts.device.static, opts.hostStatic, prologue(opts.room, opts.device.signing.publicKey, false, browser, true), opts.inputs);
+  const noise = new NoiseIKhfs("initiator", opts.device.static, opts.hostStatic, prologue(opts.room, opts.device.signing.publicKey, false, true), opts.inputs);
   const ts = opts.ts ?? Date.now();
   const body = Buffer.from(JSON.stringify(opts.proof === undefined ? { ts } : { ts, proof: opts.proof }), "utf8");
   const message = noise.writeMessage(body);
-  const payload = encodeFrame({ type: "init", pq: true, ...(browser && { browser: true as const }), deviceSigningKey: opts.device.signing.publicKey, message });
+  const payload = encodeFrame({ type: "init", pq: true, deviceSigningKey: opts.device.signing.publicKey, message });
   return {
     noise,
     body,

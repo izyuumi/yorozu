@@ -30,8 +30,8 @@ jobs:
             files="$(git diff --name-only --no-renames "$BEFORE" "$GITHUB_SHA")"
             if [[ "$(git rev-list --count "$BEFORE..$GITHUB_SHA")" != 1 ]] ||
                ! grep -q '^plugins/openclaw-yorozu/' <<< "$files" ||
-               grep -qvE '^(plugins/openclaw-yorozu/|apps/web/browser/|apps/windows/|\.github/workflows/(browser-client|deploy-web)\.yml$)' <<< "$files"; then
-              echo "A host-only release marker requires a single reviewed host/browser commit." >&2
+               grep -qvE '^(plugins/openclaw-yorozu/|apps/windows/|\.github/workflows/deploy-web\.yml$)' <<< "$files"; then
+              echo "A host-only release marker requires a single reviewed host commit." >&2
               exit 1
             fi
             publish=false

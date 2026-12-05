@@ -42,4 +42,4 @@ Each feature file starts with an H1 and one paragraph on the user-visible behavi
 
 - The Mac app (blocked: shared Keychain service, see SKILL.md).
 - Ad-hoc-signed dev builds, including this skill's simulator build, show a Keychain prompt after every rebuild (see SKILL.md).
-- Share extension, widgets, Live Activities, notification service, voice input (needs a microphone or the preview clip), the browser client (`openclaw yorozu pair-browser`, a Playwright surface for a later map entry), the Windows app.
+- Share extension, widgets, Live Activities, notification service, voice input (needs a microphone or the preview clip), the Windows app.

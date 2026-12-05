@@ -23,16 +23,14 @@ const raw = (payload: string) => hex(Buffer.from(payload, "base64url"));
 const newDevice = (): Device => ({ static: x25519Keypair(), signing: ed25519Keypair() });
 const convId = "055890de-de0f-48be-88f3-5e009fd04491";
 const clientPeer: PeerInfo = { app: "test", protocolMin: 3, protocolMax: 3, capabilities: [] };
-const browserPeer: PeerInfo = { ...clientPeer, capabilities: ["browser-ephemeral-v1"] };
 const handshakeError = (message: string) => ({ name: "HandshakeError", message });
 
-function classicalInit(device: Device, hostStatic: Uint8Array, room: string, format: "legacy" | "unversioned" | "browser", proof?: string) {
+function classicalInit(device: Device, hostStatic: Uint8Array, room: string, format: "legacy" | "unversioned", proof?: string) {
   const legacy = format === "legacy";
-  const browser = format === "browser";
-  const noise = new NoiseIK("initiator", device.static, hostStatic, prologue(room, device.signing.publicKey, legacy, browser));
+  const noise = new NoiseIK("initiator", device.static, hostStatic, prologue(room, device.signing.publicKey, legacy));
   const ts = Date.now();
   const message = noise.writeMessage(Buffer.from(JSON.stringify(proof === undefined ? { ts } : { ts, proof })));
-  const payload = encodeFrame({ type: "init", legacy, ...(browser && { browser: true as const }), deviceSigningKey: device.signing.publicKey, message });
+  const payload = encodeFrame({ type: "init", legacy, deviceSigningKey: device.signing.publicKey, message });
   return {
     noise, message, payload, sig: signFrame(device.signing.privateKey, payload),
     finish(response: string) {
@@ -69,7 +67,7 @@ function pqHost(strictPq?: boolean) {
     pinPq: async (key) => {
       pins.push(key);
       const entry = listed.get(key);
-      if (entry && ("staticPub" in entry || "browser" in entry)) listed.set(key, { ...entry, kex: "pq1" });
+      if (entry && "staticPub" in entry) listed.set(key, { ...entry, kex: "pq1" });
     },
     pair: pairer({
       pending,
@@ -78,17 +76,6 @@ function pqHost(strictPq?: boolean) {
       allowlist: async () => [...listed.keys()],
       relaySend: () => null,
     }),
-    browser: {
-      canPair: (accepted, now) => pending.acceptsBrowser(accepted.payload.proof, b64u(accepted.deviceStatic), b64u(accepted.deviceSigningKey), now),
-      authorize: async (accepted, known) => {
-        const id = b64u(accepted.deviceSigningKey);
-        const entry = listed.get(id);
-        if (known) return !!entry && "browser" in entry;
-        if (entry || !pending.spend(accepted.payload.proof, b64u(accepted.deviceStatic), id, Date.now(), true)) return false;
-        listed.set(id, { browser: true });
-        return true;
-      },
-    },
     log: { info: (message) => logs.push(message), warn: (message) => logs.push(message) },
     onMessage: (message) => { received.push(message.text); },
     dispatch: async () => false,
@@ -141,45 +128,39 @@ test("the shared vector fixture is exactly what the generator makes from its inp
   assert.equal(bin(fixture.kemCiphertext).length, MLKEM768.ct);
 });
 
-for (const browser of [false, true]) {
-  const variant = browser ? "browser" : "native";
-  const field = (name: string) => fixture[browser ? `browser${name[0]!.toUpperCase()}${name.slice(1)}` : name]!;
-
-  test(`${variant} vectors: the TS initiator reproduces the init frame and signature`, () => {
-    const device = { static: x25519Keypair(bin(fixture.deviceStaticPrivate)), signing: ed25519Keypair(bin(fixture.deviceSigningSeed)) };
-    const init = pqInitiator({
-      device, hostStatic: bin(fixture.hostStaticPublic), room: fixture.room, ts: fixture.ts, browser,
-      inputs: { ephemeral: bin(fixture.initiatorEphemeralPrivate), kemSeed: Buffer.concat([bin(fixture.kemSeedD), bin(fixture.kemSeedZ)]) },
-    });
-    assert.equal(hex(init.body), fixture.initPayload);
-    assert.equal(hex(init.message), field("message1"));
-    assert.equal(raw(init.payload), field("initFrame"));
-    assert.equal(raw(init.sig), field("initSignature"));
-    assert.equal(bin(field("initFrame"))[0], browser ? PQ_FRAME.browserInit : PQ_FRAME.init);
-    assert.equal(prologue(fixture.room, device.signing.publicKey, false, browser, true).toString("hex"), field("prologue"));
+test("native vectors: the TS initiator reproduces the init frame and signature", () => {
+  const device = { static: x25519Keypair(bin(fixture.deviceStaticPrivate)), signing: ed25519Keypair(bin(fixture.deviceSigningSeed)) };
+  const init = pqInitiator({
+    device, hostStatic: bin(fixture.hostStaticPublic), room: fixture.room, ts: fixture.ts,
+    inputs: { ephemeral: bin(fixture.initiatorEphemeralPrivate), kemSeed: Buffer.concat([bin(fixture.kemSeedD), bin(fixture.kemSeedZ)]) },
   });
+  assert.equal(hex(init.body), fixture.initPayload);
+  assert.equal(hex(init.message), fixture.message1);
+  assert.equal(raw(init.payload), fixture.initFrame);
+  assert.equal(raw(init.sig), fixture.initSignature);
+  assert.equal(bin(fixture.initFrame)[0], PQ_FRAME.init);
+  assert.equal(prologue(fixture.room, device.signing.publicKey, false, true).toString("hex"), fixture.prologue);
+});
 
-  test(`${variant} vectors: the responder reproduces the response, h, both split keys and the first boxes`, () => {
-    const accepted = respondHandshake({
-      host: x25519Keypair(bin(fixture.hostStaticPrivate)), room: fixture.room, now: fixture.ts,
-      payload: b64u(bin(field("initFrame"))), sig: b64u(bin(field("initSignature"))),
-      ephemeral: bin(fixture.responderEphemeralPrivate), encapsRandomness: bin(fixture.encapsRandomnessM),
-    });
-    assert.equal(accepted.kex, "pq1");
-    assert.equal(accepted.browser, browser ? true : undefined);
-    assert.equal(accepted.sid, b64u(bin(fixture.sid)));
-    assert.equal(hex(accepted.deviceStatic), fixture.deviceStaticPublic);
-    assert.equal(raw(accepted.response), field("responseFrame"));
-    assert.equal(bin(field("responseFrame"))[0], PQ_FRAME.response);
-    assert.equal(hex(accepted.session.handshakeHash), field("handshakeHash"));
-    assert.equal(hex(accepted.session["recvKey"]), field("initiatorSendKey"));
-    assert.equal(hex(accepted.session["sendKey"]), field("initiatorReceiveKey"));
-    const box = decodeFrame(b64u(bin(field("initiatorFirstBox"))));
-    assert.ok(box?.type === "box" && !box.legacy);
-    assert.equal(hex(accepted.session.open(box)!), fixture.boxPlaintext);
-    assert.equal(raw(accepted.session.seal(bin(fixture.boxPlaintext))), field("responderFirstBox"));
+test("native vectors: the responder reproduces the response, h, both split keys and the first boxes", () => {
+  const accepted = respondHandshake({
+    host: x25519Keypair(bin(fixture.hostStaticPrivate)), room: fixture.room, now: fixture.ts,
+    payload: b64u(bin(fixture.initFrame)), sig: b64u(bin(fixture.initSignature)),
+    ephemeral: bin(fixture.responderEphemeralPrivate), encapsRandomness: bin(fixture.encapsRandomnessM),
   });
-}
+  assert.equal(accepted.kex, "pq1");
+  assert.equal(accepted.sid, b64u(bin(fixture.sid)));
+  assert.equal(hex(accepted.deviceStatic), fixture.deviceStaticPublic);
+  assert.equal(raw(accepted.response), fixture.responseFrame);
+  assert.equal(bin(fixture.responseFrame)[0], PQ_FRAME.response);
+  assert.equal(hex(accepted.session.handshakeHash), fixture.handshakeHash);
+  assert.equal(hex(accepted.session["recvKey"]), fixture.initiatorSendKey);
+  assert.equal(hex(accepted.session["sendKey"]), fixture.initiatorReceiveKey);
+  const box = decodeFrame(b64u(bin(fixture.initiatorFirstBox)));
+  assert.ok(box?.type === "box" && !box.legacy);
+  assert.equal(hex(accepted.session.open(box)!), fixture.boxPlaintext);
+  assert.equal(raw(accepted.session.seal(bin(fixture.boxPlaintext))), fixture.responderFirstBox);
+});
 
 test("a live pq1 handshake carries 100 box frames each way, advertises pq-kex-1 and pins the device once", async () => {
   const h = pqHost();
@@ -221,7 +202,7 @@ test("every pq1 msg1 carries a fresh ML-KEM key; the responder keeps no ek or ct
   const keys = new Set<string>();
   for (let i = 0; i < 8; i++) {
     const init = pqInitiator({ device, hostStatic: host.publicKey, room });
-    const responder = new NoiseIKhfs("responder", host, null, prologue(room, device.signing.publicKey, false, false, true));
+    const responder = new NoiseIKhfs("responder", host, null, prologue(room, device.signing.publicKey, false, true));
     responder.readMessage(init.message);
     const ek = responder["re1"]!;
     assert.equal(ek.length, MLKEM768.ek);
@@ -242,7 +223,7 @@ test("every pq1 msg1 carries a fresh ML-KEM key; the responder keeps no ek or ct
   assert.equal(keys.size, 8, "no ML-KEM key pair is reused");
 });
 
-test("a host refuses classical inits (0x11, 0x03, 0x21) from a device key pinned to pq1, then still takes pq1", async () => {
+test("a host refuses classical inits (0x11, 0x03) from a device key pinned to pq1, then still takes pq1", async () => {
   const h = pqHost();
   const device = newDevice();
   const key = b64u(device.signing.publicKey);
@@ -253,8 +234,7 @@ test("a host refuses classical inits (0x11, 0x03, 0x21) from a device key pinned
   assert.equal(await h.hub.handshake(upgrade.payload, upgrade.sig, h.link), key);
   assert.deepEqual(h.listed.get(key), { staticPub: b64u(device.static.publicKey), kex: "pq1" });
   h.sent.length = 0;
-  for (const format of ["unversioned", "legacy", "browser"] as const) {
-    if (format === "browser") h.listed.set(key, { browser: true, kex: "pq1" });
+  for (const format of ["unversioned", "legacy"] as const) {
     const init = classicalInit(device, h.keys.static.publicKey, h.keys.room, format);
     assert.equal(await h.hub.handshake(init.payload, init.sig, h.link), null, format);
     assert.deepEqual(h.sent, [], `${format}: no response, no session`);
@@ -289,14 +269,12 @@ test("a flipped byte in ek, ct or the pq1 prologue fails the handshake with an A
   }
   const init = pqInitiator({ device, hostStatic: host.publicKey, room, ts: now });
   assert.throws(() => respondHandshake({ host, room: `${room}x`, payload: init.payload, sig: init.sig, now }), handshakeError("decrypt"));
-  const flipped = prologue(room, device.signing.publicKey, false, false, true);
+  const flipped = prologue(room, device.signing.publicKey, false, true);
   flipped[0] ^= 1;
   const noise = new NoiseIKhfs("initiator", device.static, host.publicKey, flipped);
   const message = noise.writeMessage(Buffer.from(JSON.stringify({ ts: now })));
   const payload = encodeFrame({ type: "init", pq: true, deviceSigningKey: device.signing.publicKey, message });
   assert.throws(() => respondHandshake({ host, room, payload, sig: signFrame(device.signing.privateKey, payload), now }), handshakeError("decrypt"));
-  const asBrowser = encodeFrame({ type: "init", pq: true, browser: true, deviceSigningKey: device.signing.publicKey, message: init.message });
-  assert.throws(() => respondHandshake({ host, room, payload: asBrowser, sig: signFrame(device.signing.privateKey, asBrowser), now }), handshakeError("decrypt"));
 });
 
 test("splicing a classical message with a pq1 message fails closed in both directions", () => {
@@ -333,12 +311,11 @@ test("splicing a classical message with a pq1 message fails closed in both direc
   assert.throws(() => fresh.noise.readMessage(pqResponse.message), handshakeError("decrypt"));
 });
 
-test("strict mode refuses every classical init (0x11, 0x03, 0x21) and still takes pq1", async () => {
+test("strict mode refuses every classical init (0x11, 0x03) and still takes pq1", async () => {
   const h = pqHost(true);
-  for (const format of ["unversioned", "legacy", "browser"] as const) {
+  for (const format of ["unversioned", "legacy"] as const) {
     const device = newDevice();
-    if (format === "browser") h.listed.set(b64u(device.signing.publicKey), { browser: true });
-    else h.allow(device);
+    h.allow(device);
     const init = classicalInit(device, h.keys.static.publicKey, h.keys.room, format);
     assert.equal(await h.hub.handshake(init.payload, init.sig, h.link), null, format);
     assert.deepEqual(h.sent, []);
@@ -376,25 +353,7 @@ for (const format of ["legacy", "unversioned"] as const) {
   });
 }
 
-test("a classical browser client (0x21) still pairs and syncs with the new host when strict mode is off", async () => {
-  const h = pqHost();
-  const device = newDevice();
-  const key = b64u(device.signing.publicKey);
-  const secret = h.pending.add(Date.now() + 60_000, Date.now(), true);
-  const init = classicalInit(device, h.keys.static.publicKey, h.keys.room, "browser", helloProof(secret, b64u(device.static.publicKey), key));
-  assert.equal(await h.hub.handshake(init.payload, init.sig, h.link), key);
-  assert.equal(h.sent.length, 1);
-  const session = init.finish(h.sent.shift()!);
-  assert.equal(await deliver(h, session, { kind: "peer_info", data: browserPeer }), true);
-  assert.deepEqual(h.listed.get(key), { browser: true });
-  const [peer] = readAll(h, session);
-  assert.ok(peer?.kind === "peer_info" && peer.data.capabilities.includes("browser-ephemeral-v1") && peer.data.capabilities.includes(PQ_KEX));
-  assert.equal(await deliver(h, session, { kind: "message", data: { convId, messageId: "055890de-de0f-48be-88f3-5e009fd04493", text: "browser hello" } }), true);
-  assert.deepEqual(h.received, ["browser hello"]);
-  assert.deepEqual(h.pins, []);
-});
-
-test("new devices pair over pq1 (0x15 and browser 0x25) and are pinned at once", async () => {
+test("new devices pair over pq1 (0x15) and are pinned at once", async () => {
   const h = pqHost();
   const native = newDevice();
   const nativeKey = b64u(native.signing.publicKey);
@@ -403,24 +362,7 @@ test("new devices pair over pq1 (0x15 and browser 0x25) and are pinned at once",
   assert.equal(await h.hub.handshake(init.payload, init.sig, h.link), nativeKey);
   assert.deepEqual(h.listed.get(nativeKey), { staticPub: b64u(native.static.publicKey), kex: "pq1" });
   init.finish(h.sent[0]!);
-  h.sent.length = 0;
-
-  const browser = newDevice();
-  const browserKey = b64u(browser.signing.publicKey);
-  const browserSecret = h.pending.add(Date.now() + 60_000, Date.now(), true);
-  const browserInit = pqInitiator({
-    device: browser, hostStatic: h.keys.static.publicKey, room: h.keys.room, browser: true,
-    proof: helloProof(browserSecret, b64u(browser.static.publicKey), browserKey),
-  });
-  assert.equal(Buffer.from(browserInit.payload, "base64url")[0], PQ_FRAME.browserInit);
-  assert.equal(await h.hub.handshake(browserInit.payload, browserInit.sig, h.link), browserKey);
-  const session = browserInit.finish(h.sent.shift()!);
-  assert.equal(await deliver(h, session, { kind: "peer_info", data: browserPeer }), true);
-  assert.deepEqual(h.listed.get(browserKey), { browser: true, kex: "pq1" });
-  assert.deepEqual(h.pins, [nativeKey, browserKey]);
-  const classical = classicalInit(browser, h.keys.static.publicKey, h.keys.room, "browser");
-  assert.equal(await h.hub.handshake(classical.payload, classical.sig, h.link), null);
-  assert.equal(h.logs.at(-1), "yorozu: handshake dropped (classical refused (pinned))");
+  assert.deepEqual(h.pins, [nativeKey]);
 });
 
 test("peer_info lists pq-kex-1; the pairing query adds pq=1 without changing its version", () => {
@@ -430,22 +372,18 @@ test("peer_info lists pq-kex-1; the pairing query adds pq=1 without changing its
   assert.equal(v3, "v=3&relay=wss://relay.example/ws&key=" + b64u(base.hostStatic) + "&token=tok&room=room&secret=sec");
   const pq = new URLSearchParams(pairingQuery({ ...base, pq: true }));
   assert.equal(pq.get("pq"), "1");
-  assert.equal(pq.get("v"), "3", "Swift and Windows read only v=3 (v=4 is the browser invite)");
+  assert.equal(pq.get("v"), "3", "Swift and Windows read only v=3");
   for (const name of ["v", "relay", "key", "token", "room", "secret"]) assert.equal(pq.get(name), new URLSearchParams(v3).get(name), name);
   const hinted = new URLSearchParams(pairingQuery({ ...base, pq: true, hints: { port: 8738, lan: [{ address: "10.0.0.4", prefix: 24 }], tailscale: [] } }));
   assert.equal(hinted.get("port"), "8738");
   assert.equal(hinted.get("pq"), "1");
-  const browser = new URLSearchParams(pairingQuery({ ...base, browser: true, pq: true }));
-  assert.equal(browser.get("v"), "4");
-  assert.equal(browser.get("pq"), "1");
   assert.equal(new URLSearchParams(v3).get("pq"), null);
 });
 
 test("pq1 frames round-trip with their heads and enforce the new minimum lengths", () => {
   const init = { type: "init" as const, pq: true as const, deviceSigningKey: Buffer.alloc(32, 1), message: Buffer.alloc(32 + 1200 + 48 + 16, 2) };
-  const browser = { ...init, browser: true as const };
   const response = { type: "response" as const, pq: true as const, sid: Buffer.alloc(8, 3), message: Buffer.alloc(32 + 1104 + 16, 4) };
-  for (const [frame, head] of [[init, 0x15], [browser, 0x25], [response, 0x16]] as const) {
+  for (const [frame, head] of [[init, 0x15], [response, 0x16]] as const) {
     const payload = encodeFrame(frame);
     const bytes = Buffer.from(payload, "base64url");
     assert.equal(bytes[0], head);
@@ -456,7 +394,7 @@ test("pq1 frames round-trip with their heads and enforce the new minimum lengths
 });
 
 function initWithEk(device: Device, hostStatic: Uint8Array, room: string, firstCoefficient: number, ts = Date.now()) {
-  const noise = new NoiseIKhfs("initiator", device.static, hostStatic, prologue(room, device.signing.publicKey, false, false, true));
+  const noise = new NoiseIKhfs("initiator", device.static, hostStatic, prologue(room, device.signing.publicKey, false, true));
   const state = noise["state"];
   const e = x25519Keypair();
   state.mixHash(e.publicKey);
@@ -588,14 +526,13 @@ test("a tampered msg 1 from a pinned device neither unpins nor changes its entry
   assert.equal(await h.hub.handshake(classical.payload, classical.sig, h.link), null, "still pinned");
 });
 
-test("0x15 / 0x25 / 0x16 length boundaries: one short and over 65,535 are refused, the minimum and 65,535 decode", () => {
+test("0x15 / 0x16 length boundaries: one short and over 65,535 are refused, the minimum and 65,535 decode", () => {
   const initMin = 32 + MLKEM768.ek + 16 + 48 + 16;
   const responseMin = 32 + MLKEM768.ct + 16 + 16;
-  const initFrame = (n: number, browser: boolean) =>
-    ({ type: "init" as const, pq: true as const, ...(browser && { browser: true as const }), deviceSigningKey: Buffer.alloc(32, 1), message: Buffer.alloc(n, 2) });
+  const initFrame = (n: number) =>
+    ({ type: "init" as const, pq: true as const, deviceSigningKey: Buffer.alloc(32, 1), message: Buffer.alloc(n, 2) });
   const cases = [
-    { head: PQ_FRAME.init, min: initMin, make: (n: number) => initFrame(n, false) },
-    { head: PQ_FRAME.browserInit, min: initMin, make: (n: number) => initFrame(n, true) },
+    { head: PQ_FRAME.init, min: initMin, make: initFrame },
     { head: PQ_FRAME.response, min: responseMin, make: (n: number) => ({ type: "response" as const, pq: true as const, sid: Buffer.alloc(8, 3), message: Buffer.alloc(n, 4) }) },
   ];
   for (const { head, min, make } of cases) {
@@ -613,12 +550,10 @@ test("0x15 / 0x25 / 0x16 length boundaries: one short and over 65,535 are refuse
   const device = newDevice();
   const room = "length-room";
   for (const [n, reason] of [[initMin - 1, "frame"], [initMin, "decrypt"], [65_535, "decrypt"], [65_536, "frame"]] as const) {
-    for (const browser of [false, true]) {
-      const payload = encodeFrame({ ...initFrame(n, browser), deviceSigningKey: device.signing.publicKey });
-      assert.throws(() => respondHandshake({ host, room, payload, sig: signFrame(device.signing.privateKey, payload) }), handshakeError(reason), `${n} ${browser}`);
-    }
+    const payload = encodeFrame({ ...initFrame(n), deviceSigningKey: device.signing.publicKey });
+    assert.throws(() => respondHandshake({ host, room, payload, sig: signFrame(device.signing.privateKey, payload) }), handshakeError(reason), String(n));
   }
-  const responder = () => new NoiseIKhfs("responder", host, null, prologue(room, device.signing.publicKey, false, false, true));
+  const responder = () => new NoiseIKhfs("responder", host, null, prologue(room, device.signing.publicKey, false, true));
   assert.throws(() => responder().readMessage(Buffer.alloc(initMin - 1)), handshakeError("length"));
   assert.throws(() => responder().readMessage(Buffer.alloc(65_536)), handshakeError("length"));
   for (const n of [responseMin - 1, 65_536]) {

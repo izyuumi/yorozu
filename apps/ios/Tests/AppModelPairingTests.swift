@@ -207,17 +207,6 @@ import YorozuWire
         #expect(model.submit(macAddCode().link) == unpairedScan)
     }
 
-    @Test func aBrowserCodeNamesAHostWithoutBrowserPairing() async throws {
-        _ = try store(paired: true)
-        let model = try await harness.openFirstSession(capabilities: [Invite.capability])
-        var browser = macAddCode()
-        browser.relayUrl = "wss://relay.test"
-        browser.name = "Yorozu Web"
-        browser.target = .browser
-        #expect(model.submit(browser.link) == String(localized: "Your host’s Yorozu plugin is older than this browser, or browser pairing is off. Update the plugin and set YOROZU_BROWSER_EPHEMERAL=1 on the host."))
-        #expect(model.pendingDevice == nil)
-    }
-
     @Test(arguments: [true, false]) func aFailedConnectKeepsTheStoredPairing(paired: Bool) throws {
         let pairing = try store(paired: paired)
         let model = makeModel()

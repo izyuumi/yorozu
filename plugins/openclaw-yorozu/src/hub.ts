@@ -7,7 +7,6 @@ import {
   negotiate,
   parseEvent,
   PRESENTATION,
-  PQ_KEX,
   SESSION_REPORT,
   PROTOCOL_VERSION,
   REACTIONS,
@@ -20,7 +19,7 @@ import {
 } from "./envelope.js";
 import { AUTH_HEALTH, AUTH_LOGIN, authHealthForPeer, type AuthHealth } from "./authhealth.js";
 import type { Claim } from "./ledger.js";
-import { acceptHandshake, b64u, HANDSHAKE_MAX_AGE_MS, type AcceptedHandshake, type Frame, type Keypair, type Session } from "./wire.js";
+import { acceptHandshake, b64u, HANDSHAKE_MAX_AGE_MS, type Frame, type Keypair, type Session } from "./wire.js";
 
 const TAKEN_MS = 24 * 60 * 60 * 1000;
 const TAKEN_MAX = 10_000;
@@ -30,9 +29,9 @@ export const CLOSE = { unauthorized: 4101, replaced: 4102, tooLarge: 4103 } as c
 export type Log = { info: (message: string) => void; warn: (message: string) => void };
 export type Path = "relay" | "direct";
 export type Link = { path: Path; send: (payloads: string[]) => void; close?: (code: number, reason: string) => void };
-export type DeviceSession = { browser?: true } & (
+export type DeviceSession =
   | { phase: "awaitingPeer"; session: Session; link: Link }
-  | { phase: "live"; session: Session; link: Link; peer: PeerInfo; foreground?: string; active?: boolean; authHealthKey?: string });
+  | { phase: "live"; session: Session; link: Link; peer: PeerInfo; foreground?: string; active?: boolean; authHealthKey?: string };
 export type Opened = { deviceKey: string; entry: DeviceSession; plain: Buffer };
 export type Request = {
   deviceKey: string;
@@ -41,7 +40,7 @@ export type Request = {
   refuse: (data: ErrorInfo) => void;
 };
 
-export type StaticKey = (({ browser: true } | { staticPub: string }) & { kex?: "pq1" }) | { absent: true } | { unread: true };
+export type StaticKey = { staticPub: string; kex?: "pq1" } | { absent: true } | { unread: true };
 
 export type HubOptions = {
   keys: { static: Keypair; room: string };
@@ -50,10 +49,6 @@ export type HubOptions = {
   strictPq?: boolean;
   pinPq?: (deviceKey: string) => Promise<void>;
   pair?: (proof: string | undefined, staticPub: string, deviceKey: string, now: number, path: Path) => Promise<boolean>;
-  browser?: {
-    canPair: (accepted: AcceptedHandshake, now: number) => boolean;
-    authorize: (accepted: AcceptedHandshake, wasKnown: boolean, stillPending: () => boolean) => Promise<boolean>;
-  };
   refused?: (deviceKey: string) => void;
   directHints?: () => DirectHints | undefined;
   authHealth?: () => AuthHealth | undefined;
@@ -112,29 +107,12 @@ export function downgrade(event: Event, peer: PeerInfo): Event {
   return { kind: "reply", data: { ...reply, text: [reply.text, ...lines].filter(Boolean).join("\n\n") } };
 }
 
-type BrowserChallenge = { deviceKey: string; entry: DeviceSession; accepted: AcceptedHandshake; known: boolean; expires: number; confirming?: boolean };
-
 const seal = (session: Session, event: Event): string => session.seal(encodeEvent(event));
-
-export function browserOutput(event: Event): Event[] {
-  if (event.kind === "error") return [withoutReason(event)];
-  if (event.kind === "reply") {
-    const {convId, messageId, text, ts} = event.data;
-    return [{kind: "reply", data: {convId, messageId, text, ts}}];
-  }
-  if (event.kind === "history" && "items" in event.data) {
-    const items = event.data.items.flatMap((item) => item.kind === "user" || item.kind === "agent"
-      ? [{kind: item.kind, id: item.id, seq: item.seq, ts: item.ts, text: item.text}] : []);
-    return [{kind: "history", data: {...event.data, items, browserOldest: event.data.items[0]?.seq}}];
-  }
-  return ["conv_list", "conv_update", "delivered", "run_started", "typing", "error"].includes(event.kind) ? [event] : [];
-}
 
 export class Hub {
   readonly served = new Map<string, DeviceSession>();
   private readonly bySid = new Map<string, string>();
   private readonly answered = new Map<string, number>();
-  private readonly browserChallenges = new Map<string, BrowserChallenge>();
   private readonly taken = new Map<string, number>();
   private readonly opts: HubOptions;
 
@@ -156,12 +134,10 @@ export class Hub {
   }
 
   revoke(deviceKey: string): void {
-    for (const [sid, challenge] of this.browserChallenges) if (challenge.deviceKey === deviceKey) this.browserChallenges.delete(sid);
     this.end(deviceKey, { code: CLOSE.unauthorized, reason: "revoked" });
   }
 
   detach(link: Link): void {
-    for (const [sid, value] of this.browserChallenges) if (value.entry.link === link) this.browserChallenges.delete(sid);
     for (const [key, entry] of this.served) if (entry.link === link) this.end(key);
   }
 
@@ -181,21 +157,6 @@ export class Hub {
     if ("unread" in listed) return this.drop("device allowlist unreadable");
     const pinned = "kex" in listed && listed.kex === "pq1";
     if (classical && pinned) return this.drop("classical refused (pinned)");
-    if (accepted.browser) {
-      const browser = this.opts.browser;
-      if (!browser || link.path !== "relay") return this.drop("browser mode unavailable");
-      const known = "browser" in listed;
-      if (!known && (!("absent" in listed) || !browser.canPair(accepted, now))) return this.drop("browser not authorized");
-      for (const [sid, challenge] of this.browserChallenges) if (challenge.expires <= now) this.browserChallenges.delete(sid);
-      if (this.answered.has(accepted.sid) || this.bySid.has(accepted.sid) || this.browserChallenges.has(accepted.sid) ||
-          this.browserChallenges.size >= 32 || this.answered.size >= 4096) return this.drop("browser init replayed or at capacity");
-      this.answered.set(accepted.sid, now + 2 * HANDSHAKE_MAX_AGE_MS);
-      const entry: DeviceSession = { phase: "awaitingPeer", session: accepted.session, link, browser: true };
-      this.browserChallenges.set(accepted.sid, { deviceKey, entry, accepted, known, expires: now + 15_000 });
-      link.send([accepted.response]);
-      return deviceKey;
-    }
-    if ("browser" in listed) return this.drop("mode mismatch");
     const known = "staticPub" in listed && listed.staticPub === staticPub;
     const paired = !known && (await this.opts.pair?.(accepted.payload.proof, staticPub, deviceKey, now, link.path));
     if (!known && !paired) {
@@ -223,11 +184,6 @@ export class Hub {
   }
 
   open(frame: Frame, link: Link): Opened | null {
-    const pending = frame.type === "box" ? this.browserChallenges.get(b64u(frame.sid)) : undefined;
-    if (pending?.entry.link === link && !pending.confirming && pending.expires > Date.now()) {
-      const plain = pending.entry.session.open(frame);
-      return plain ? { deviceKey: pending.deviceKey, entry: pending.entry, plain } : null;
-    }
     const deviceKey = frame.type === "box" ? this.bySid.get(b64u(frame.sid)) : undefined;
     const entry = deviceKey ? this.served.get(deviceKey) : undefined;
     const plain = entry?.link === link ? entry.session.open(frame) : null;
@@ -241,29 +197,6 @@ export class Hub {
   async handle({ deviceKey, entry, plain }: Opened): Promise<void> {
     const { log } = this.opts;
     const event = parseEvent(plain);
-    const sid = entry.browser ? b64u(entry.session.sid) : undefined;
-    const challenge = sid ? this.browserChallenges.get(sid) : undefined;
-    if (sid && challenge?.entry === entry) {
-      if (challenge.confirming) return;
-      if (event?.kind !== "peer_info" || negotiate(this.opts.peerInfo(), event.data) === null ||
-          !event.data.capabilities.includes("browser-ephemeral-v1")) { this.browserChallenges.delete(sid); return; }
-      challenge.confirming = true;
-      const stillPending = () => this.browserChallenges.get(sid) === challenge && challenge.expires > Date.now();
-      if (!stillPending() || !(await this.opts.browser?.authorize(challenge.accepted, challenge.known, stillPending)) || !stillPending()) {
-        this.browserChallenges.delete(sid);
-        return;
-      }
-      this.browserChallenges.delete(sid);
-      const old = this.served.get(deviceKey);
-      this.end(deviceKey, old && old.link !== entry.link ? { code: CLOSE.replaced, reason: "replaced" } : undefined);
-      this.served.set(deviceKey, entry);
-      this.bySid.set(sid, deviceKey);
-      const hostPeer = this.opts.peerInfo();
-      entry.link.send([seal(entry.session, { kind: "peer_info", data: {
-        ...hostPeer, capabilities: ["browser-ephemeral-v1", PQ_KEX],
-      } })]);
-      if (challenge.accepted.kex === "pq1") await this.pin(deviceKey);
-    }
     if (this.served.get(deviceKey) !== entry) return;
     const refuse = (data: ErrorInfo) => {
       log?.warn(`yorozu: refused a device event: ${data.code}: ${data.message}`);
@@ -279,7 +212,7 @@ export class Hub {
     const reply = (events: Event[]): boolean => {
       const now = this.served.get(deviceKey);
       if (now?.phase !== "live") return false;
-      const allowed = now.browser ? events.flatMap(browserOutput) : events.map((answer) => downgrade(answer, now.peer));
+      const allowed = events.map((answer) => downgrade(answer, now.peer));
       if (allowed.length) now.link.send(allowed.map((answer) => seal(now.session, answer)));
       for (const answer of allowed) {
         if (answer.kind === "auth_health") now.authHealthKey = JSON.stringify(answer.data);
@@ -299,13 +232,13 @@ export class Hub {
       const peer = hostPeer.capabilities.includes(AUTH_LOGIN) ? event.data : {
         ...event.data, capabilities: event.data.capabilities.filter((capability) => capability !== AUTH_LOGIN),
       };
-      this.served.set(deviceKey, { phase: "live", session: entry.session, link: entry.link, peer, ...(entry.browser && { browser: true }) });
-      const hints = entry.browser ? undefined : this.opts.directHints?.();
+      this.served.set(deviceKey, { phase: "live", session: entry.session, link: entry.link, peer });
+      const hints = this.opts.directHints?.();
       if (hints && event.data.capabilities.includes(DIRECT)) reply([{ kind: "direct_hints", data: hints }]);
-      const health = entry.browser ? undefined : this.opts.authHealth?.();
+      const health = this.opts.authHealth?.();
       if (health && event.data.capabilities.includes(AUTH_HEALTH)) reply([{ kind: "auth_health", data: health }]);
       await this.opts.onPeer?.(request);
-      if (!entry.browser && event.data.capabilities.includes(SESSION_REPORT)) {
+      if (event.data.capabilities.includes(SESSION_REPORT)) {
         const owed = await this.opts.report?.(deviceKey).catch((error: unknown) => {
           log?.warn(`yorozu: session report failed: ${String(error)}`);
           return [];
@@ -320,13 +253,7 @@ export class Hub {
       }
       return log?.info(`yorozu: peer_info received (protocol ${PROTOCOL_VERSION})`);
     }
-    if (entry.browser && !["message", "history", "conv_list", "foreground", "peer_info"].includes(event.kind)) {
-      return refuse({ code: "unsupported", message: "browser devices can only chat" });
-    }
     if (event.kind === "message") {
-      if (entry.browser && (Object.keys(event.data).length !== 3 || !event.data.text.trim() || event.data.text.length > 60_000)) {
-        return refuse({ code: "unsupported", message: "browser messages accept only text", convId: event.data.convId, messageId: event.data.messageId });
-      }
       const { convId, messageId } = event.data;
       const claimed = this.opts.claim?.(event.data, deviceKey);
       const claim = claimed instanceof Promise ? await claimed : claimed;
@@ -360,23 +287,22 @@ export class Hub {
 
   broadcast(events: Event[]): number {
     const live = [...this.served.values()].filter((entry) => entry.phase === "live");
-    const takes = (event: Event, peer: PeerInfo, browser?: true) =>
-      event.kind === "direct_hints" ? !browser && !!this.opts.directHints?.() && peer.capabilities.includes(DIRECT) :
-        event.kind === "auth_health" ? !browser && peer.capabilities.includes(AUTH_HEALTH) :
+    const takes = (event: Event, peer: PeerInfo) =>
+      event.kind === "direct_hints" ? !!this.opts.directHints?.() && peer.capabilities.includes(DIRECT) :
+        event.kind === "auth_health" ? peer.capabilities.includes(AUTH_HEALTH) :
         event.kind !== "reaction" || peer.capabilities.includes(REACTIONS);
     const out = new Map<Link, string[]>();
     for (const event of events) {
       for (const entry of live) {
-        if (!takes(event, entry.peer, entry.browser)) continue;
+        if (!takes(event, entry.peer)) continue;
         const payloads = out.get(entry.link) ?? [];
-        const allowed = entry.browser ? browserOutput(event) : [downgrade(event, entry.peer)];
-        if (allowed[0]?.kind === "auth_health") {
-          const key = JSON.stringify(allowed[0].data);
+        const answer = downgrade(event, entry.peer);
+        if (answer.kind === "auth_health") {
+          const key = JSON.stringify(answer.data);
           if (key === entry.authHealthKey) continue;
           entry.authHealthKey = key;
         }
-        if (!allowed.length) continue;
-        payloads.push(...allowed.map((answer) => seal(entry.session, answer)));
+        payloads.push(seal(entry.session, answer));
         out.set(entry.link, payloads);
       }
     }
@@ -392,11 +318,6 @@ export class Hub {
 
   direct(): Set<string> {
     return new Set([...this.served].filter(([, entry]) => entry.link.path === "direct").map(([key]) => key));
-  }
-
-  browserRelayDown(link: Link): void {
-    for (const [sid, value] of this.browserChallenges) if (value.entry.link === link) this.browserChallenges.delete(sid);
-    for (const [key, entry] of this.served) if (entry.browser && entry.link === link) this.end(key);
   }
 
   relayGone(): void {

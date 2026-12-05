@@ -1,6 +1,7 @@
 import { yorozuRuntime } from "./runtime.js";
 
-export type Device = ({ staticPub: string; browser?: never } | { browser: true; staticPub?: never }) & {
+export type Device = {
+  staticPub: string;
   signingPub: string;
   name?: string;
   pairedAt: number;
@@ -11,13 +12,19 @@ export type Device = ({ staticPub: string; browser?: never } | { browser: true; 
 
 export const MAX_DEVICES = 16;
 
-const store = () =>
-  yorozuRuntime.getRuntime().state.openKeyedStore<Device>({ namespace: "devices", retention: "retained" });
+type StoredDevice = Omit<Device, "staticPub"> & { staticPub?: string };
+const hasStaticKey = (device: StoredDevice): device is Device => typeof device.staticPub === "string";
 
-export const getDevice = (signingPub: string): Promise<Device | undefined> => store().lookup(signingPub);
+const store = () =>
+  yorozuRuntime.getRuntime().state.openKeyedStore<StoredDevice>({ namespace: "devices", retention: "retained" });
+
+export async function getDevice(signingPub: string): Promise<Device | undefined> {
+  const device = await store().lookup(signingPub);
+  return device && hasStaticKey(device) ? device : undefined;
+}
 
 export async function listDevices(): Promise<Device[]> {
-  return (await store().entries()).map((entry) => entry.value).sort((a, b) => a.pairedAt - b.pairedAt);
+  return (await store().entries()).map((entry) => entry.value).filter(hasStaticKey).sort((a, b) => a.pairedAt - b.pairedAt);
 }
 
 export async function putDevice(device: Device): Promise<string[]> {
@@ -39,5 +46,5 @@ export function mutateDevices<T>(fn: () => Promise<T>): Promise<T> {
 
 export const setPreviewKey = (signingPub: string, previewKey: string): Promise<void> => mutateDevices(async () => {
   const device = await getDevice(signingPub);
-  if (device && !device.browser) await putDevice({ ...device, previewKey });
+  if (device) await putDevice({ ...device, previewKey });
 });

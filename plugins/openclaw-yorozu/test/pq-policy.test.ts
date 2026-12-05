@@ -5,7 +5,7 @@ import type { StaticKey } from "../src/hub.ts";
 import { pqInitiator, type Device } from "./pq-initiator.ts";
 
 const { yorozuPlugin } = await import("../src/channel.ts");
-const { getDevice, mutateDevices, putDevice } = await import("../src/devices.ts");
+const { getDevice, listDevices, mutateDevices, putDevice } = await import("../src/devices.ts");
 const { Hub } = await import("../src/hub.ts");
 const { PEER_INFO } = await import("../src/envelope.ts");
 const { pairer, PendingPairings } = await import("../src/pairing.ts");
@@ -38,6 +38,20 @@ function classicalInit(device: Device, hostStatic: Uint8Array, room: string) {
   };
 }
 
+test("stored pairings need a static key to join the relay allowlist", async () => {
+  const { host } = await import("./genui-host.js");
+  const paired = { signingPub: "paired", staticPub: "static", pairedAt: 1, kex: "pq1" };
+  const retired = { signingPub: "retired", pairedAt: 2, push: false };
+  host.stores.set("devices", new Map<string, unknown>([[paired.signingPub, paired], [retired.signingPub, retired]]));
+  try {
+    assert.deepEqual(await listDevices(), [paired]);
+    assert.deepEqual(await getDevice(paired.signingPub), paired);
+    assert.equal(await getDevice(retired.signingPub), undefined);
+  } finally {
+    host.stores.delete("devices");
+  }
+});
+
 test("re-pairing through the pairing put path drops the pq1 pin until the next pq1 handshake", async () => {
   const keys = { static: x25519Keypair(), room: roomId(ed25519Keypair().publicKey) };
   const pending = new PendingPairings();
@@ -54,7 +68,7 @@ test("re-pairing through the pairing put path drops the pq1 pin until the next p
     keys,
     peerInfo: () => PEER_INFO,
     staticKeyOf: (key) => getDevice(key).then((device): StaticKey => device
-      ? { ...(device.browser ? { browser: true as const } : { staticPub: device.staticPub }), ...(device.kex === "pq1" && { kex: device.kex }) }
+      ? { staticPub: device.staticPub, ...(device.kex === "pq1" && { kex: device.kex }) }
       : { absent: true }),
     pinPq: (key) => mutateDevices(async () => {
       const device = await getDevice(key);

@@ -54,7 +54,6 @@ export default defineChannelPluginEntry({
     });
     const admin = { scope: "operator.admin" } as const;
     api.registerGatewayMethod("yorozu.pair.begin", method(() => beginPairing()), admin);
-    api.registerGatewayMethod("yorozu.pair.browser", method(() => beginPairing(true)), admin);
     api.registerGatewayMethod(
       "yorozu.devices.list",
       method(async () => ({

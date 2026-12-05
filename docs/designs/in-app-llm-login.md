@@ -57,7 +57,7 @@ For Claude: status and the host command; no in-app sign-in. Phase 1 covers ChatG
 10. As the owner, I want the banner to clear on every device once no stuck or failed sign-in is left, and otherwise to name the one host step left, so that I know whether it worked.
 11. As the owner with a broken Claude sign-in, I want status plus the host command to run, and no in-app Claude login, so that phase 1 stays within what I decided.
 12. As the owner whose host does not list the owner sender in `commands.ownerAllowFrom`, I want today's banner with no Sign in button, and OpenClaw's own refusal text if I type `/login`, so that the app offers no button that cannot work.
-13. As the owner on an older app, the Windows app or the browser client, I want no new fields or kinds, so that a newer plugin breaks nothing.
+13. As the owner on an older app or the Windows app, I want no new fields or kinds, so that a newer plugin breaks nothing.
 14. As the owner on an older app that lists `auth-health`, I want the new cases in today's banner and a plain text reply to `/login codex`, so that I still learn of the problem.
 15. As the owner, I want no token, profile id, account label or email to leave the host, so that the feature adds no personal data to the relay.
 16. As the owner with a sign-in already running, I want a second Sign in, from any device or after a relaunch, to show the running code with Cancel while the plugin still holds it, and otherwise to tell me to send `/stop` or wait, so that I never start a second 15-minute login by accident.
@@ -67,7 +67,7 @@ For Claude: status and the host command; no in-app sign-in. Phase 1 covers ChatG
 - Claude sign-in of any kind in the app, setup-token or API-key entry.
 - PKCE "Sign in with ChatGPT", paste-back flows, `/login refresh` UI.
 - Banners for the eligibility status `unavailable`, and `expiring` warnings.
-- Windows and browser client UI, push notifications for sign-in health.
+- Windows UI, push notifications for sign-in health.
 - Relay, pairing and Gateway start-up changes.
 - Reordering or removing auth profiles ([phase 2](#phase-2-not-in-this-change)).
 
@@ -134,7 +134,7 @@ OpenClaw's rule (`resolveOwnerAllowFromList`, `src/auto-reply/command-owner-fact
 
 So an entry counts when, trimmed, it is `owner`, or a prefix that lowercases to `yorozu`, then `:owner`. A test pins `yorozu:owner`, ` Yorozu:owner `, `owner`, `*` and `telegram:owner`.
 
-A config reload restarts the channel account, so the capability follows config changes. The iPhone, iPad and Mac client lists it. The Windows app and the browser client do not.
+A config reload restarts the channel account, so the capability follows config changes. The iPhone, iPad and Mac client lists it. The Windows app does not.
 
 ### `auth_health` additions, only for peers that list `auth-login`
 
@@ -325,7 +325,7 @@ The code is held in: the live delivery; the plugin's memory for up to five minut
 - **State lost on restart.** The stuck first-seen time and the "cleared by a completed call" marker stay in memory. After a restart the 60 s spacing starts again, and a cleared host-step provider may show the banner again until the next completed call. Accepted.
 - **Stale sign-in record after a restart.** If the turn ended while the channel restarted, the record outlives it, and Sign in gets "A sign-in is already running. Send /stop to cancel it, or wait M min." with no card for up to 15 minutes. Mitigation: `/stop` in the Host sign-in conversation always clears the record; the text names it.
 - **The `model_call_ended` clear may not exist.** If the hook cannot be registered or does not fire, a host-step banner clears only when the stuck profile is gone. Mitigation: the host-step text says exactly what to remove.
-- **Older clients preview the code.** Older Apple builds, the Windows app and the browser client get the note's text with the code and may index or preview it. Mitigation: no push carries it; single use, 15 minutes. Accepted.
+- **Older clients preview the code.** Older Apple builds and the Windows app get the note's text with the code and may index or preview it. Mitigation: no push carries it; single use, 15 minutes. Accepted.
 - **False no-credential banner** for a fallback signed out on purpose. Mitigation: dismiss it or drop that fallback; `status.md` records it.
 - **False stuck-refresh banner** from a healthy refresh slower than 60 s. Mitigation: two successful checks at least 60 s apart (tested); the banner clears on the next check, and the owner can dismiss it.
 - **OpenClaw changes the device-code wording, the redaction or the queueing.** The parse fails closed to plain text, pinned by a fixture; verify-yorozu checks the redaction; `/stop` still works.

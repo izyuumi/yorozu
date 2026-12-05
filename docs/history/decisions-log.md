@@ -1254,3 +1254,7 @@ The owner's request: "Can we make it so that the user can login to chatgpt and c
 - **Dedicated Host sign-in conversation.** Every sign-in runs in one "Host sign-in" conversation per host, shared by all devices, rather than in the current chat.
 - **No credential, primary and fallback only.** A provider with no credential raises the banner only when it serves the primary or a fallback model.
 - The owner accepted that whoever approves a sign-in code binds the host to their account; the card says to approve only a sign-in the owner started.
+
+## 2026-12-06 — Client platforms and Windows UI
+
+The owner, 00:33 JST: "Let's get rid of the browser completely. No need to think about the Windows or browser UI sharing, but Windows UI should be similar to what it is on the Mac."

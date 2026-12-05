@@ -6,47 +6,19 @@ struct PairingTests {
     let key = Data(repeating: 7, count: 32).base64URLEncodedString()
     let base = "yorozu://pair?v=3&relay=wss://relay.example/ws&key=\(Data(repeating: 7, count: 32).base64URLEncodedString())&token=tok&room=room&secret=sec"
 
-    @Test func browserDeviceCodeKeepsNativeAndBrowserInvitationsSeparate() throws {
-        let (native, privateKey) = DeviceCode.make(name: "Test device")
-        #expect(DeviceCode.decode(native.link) == native)
-        #expect(native.link.contains("#v=1&"))
-        #expect(DeviceCode.decode(native.link + "&target=browser") == nil)
-
-        var browser = native
-        browser.name = "Test browser"
-        browser.target = .browser
-        let decoded = try #require(DeviceCode.decode(browser.link))
-        #expect(decoded == browser)
-        #expect(browser.link.contains("#v=2&"))
-        #expect(DeviceCode.decode(browser.link.replacingOccurrences(of: "&target=browser", with: "")) == nil)
-        #expect(DeviceCode.decode(browser.link + "&target=browser") == nil)
-        #expect(DeviceCode.decode(browser.link.replacingOccurrences(of: "wss:", with: "ws:")) == nil)
-        #expect(decoded.matchesRelay("wss://relay.yumi.to/"))
-        #expect(!decoded.matchesRelay("wss://another.invalid"))
-        #expect(try DeviceCode.open(browser.seal("browser invite"), privateKey: privateKey) == "browser invite")
+    @Test func nativeDeviceCodeRoundTrip() throws {
+        let (code, privateKey) = DeviceCode.make(name: "A+B")
+        #expect(DeviceCode.decode(code.link) == code)
+        #expect(code.link.contains("#v=1&"))
+        #expect(DeviceCode.decode(code.link + "&target=other") == nil)
+        let letter = try code.seal(base)
+        #expect(try DeviceCode.open(letter, privateKey: privateKey) == base)
         let (_, otherPrivateKey) = DeviceCode.make(name: "Other device")
-        #expect(throws: (any Error).self) { try DeviceCode.open(browser.seal("browser invite"), privateKey: otherPrivateKey) }
+        #expect(throws: (any Error).self) { try DeviceCode.open(letter, privateKey: otherPrivateKey) }
     }
 
-    @Test func aBrowserLinkFromTheWebClientKeepsSpacesInItsName() throws {
-        let box = Data(repeating: 1, count: 16).base64URLEncodedString()
-        let link = "https://yorozu.yumi.to/add#v=2&target=browser&relay=wss%3A%2F%2Frelay.yumi.to&box=\(box)&key=\(key)&name=Yorozu%20Web"
-        #expect(try #require(DeviceCode.decode(link)).name == "Yorozu Web")
-        #expect(try #require(DeviceCode.decode(link.replacingOccurrences(of: "%20", with: "+"))).name == "Yorozu Web")
-        #expect(try #require(DeviceCode.decode(link.replacingOccurrences(of: "%20", with: "%2B"))).name == "Yorozu+Web")
-        let native = DeviceCode(relayUrl: "wss://relay.yumi.to", box: box, key: key, name: "A+B")
-        #expect(DeviceCode.decode(native.link)?.name == "A+B")
-    }
-
-    @Test func browserInviteTargetIsExplicitAndLegacyRequestStaysEmpty() throws {
-        let encoder = JSONEncoder()
-        let legacy = try JSONSerialization.jsonObject(with: encoder.encode(PairInvite())) as? [String: String]
-        #expect(legacy == [:])
-        var request = PairInvite()
-        request.target = .browser
-        let typed = try JSONSerialization.jsonObject(with: encoder.encode(request)) as? [String: String]
-        #expect(typed == ["target": "browser"])
-        #expect(try JSONDecoder().decode(PairInvite.self, from: encoder.encode(request)).target == .browser)
+    @Test func nativeInviteRequestStaysEmpty() throws {
+        #expect(try JSONEncoder().encode(PairInvite()) == Data("{}".utf8))
     }
 
     @Test func hintsRoundTrip() throws {

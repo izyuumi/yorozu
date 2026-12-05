@@ -43,12 +43,11 @@ extension AppModel {
             return
         }
         deviceAdding = .asking(code)
-        requestInvite(target: code.target, requestId: code.target == .browser ? code.box : nil)
+        requestInvite()
     }
 
     func deliver(_ answer: PairInvite, to code: DeviceCode) {
-        guard answer.target == code.target, code.target == nil || answer.requestId == code.box,
-              let link = code.target == .browser ? answer.link : answer.webLink,
+        guard let link = answer.webLink,
               let fingerprint = answer.fingerprint, let url = code.mailbox(websocket: false),
               let letter = try? code.seal(link) else {
             deviceAdding = .failed(answer.error ?? String(localized: "The host could not make a pairing code."))
