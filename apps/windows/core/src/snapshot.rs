@@ -74,6 +74,10 @@ pub struct Item {
     pub tools: Vec<crate::model::ToolCall>,
     pub mark: Option<crate::outbox::Mark>,
     pub run_failed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub presentation: Option<crate::presentation::Presentation>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub card_only: bool,
 }
 
 impl Snapshot {

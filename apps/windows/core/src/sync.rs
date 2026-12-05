@@ -289,10 +289,9 @@ impl Machine {
                         if let Some(o) = self.open.as_mut().filter(|o| o.conv_id == r.conv_id) {
                             o.typing_until = None;
                         }
-                        self.add(
-                            &r.conv_id,
-                            Item::live("agent", &r.message_id, &r.text, r.ts),
-                        );
+                        let mut item = Item::live("agent", &r.message_id, &r.text, r.ts);
+                        item.presentation = r.presentation;
+                        self.add(&r.conv_id, item);
                     }
                     Envelope::RunStarted(r) => {
                         if self.open.as_ref().is_some_and(|o| {

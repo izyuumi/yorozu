@@ -111,6 +111,7 @@ fn newest_replaces_except_pending_and_late_seqless_then_older_pages_merge() {
             message_id: "late".into(),
             text: "late".into(),
             ts: 2,
+            presentation: None,
         }),
         &o,
         2,
