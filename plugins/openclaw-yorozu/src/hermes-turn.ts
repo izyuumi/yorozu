@@ -3,7 +3,7 @@ import { sendDurableMessageBatch } from "openclaw/plugin-sdk/channel-outbound";
 import { resolveThreadSessionKeys } from "openclaw/plugin-sdk/routing";
 import type { HermesBackend, HermesState, KeyRecord } from "./backends.js";
 import { errorTag, type Keyed } from "./cards.js";
-import { externalTurn, handleMessage, resolveOwnerRoute, type ConversationContext, type ExternalTurn } from "./conversation.js";
+import { externalTurn, handleMessage, reportInput, resolveOwnerRoute, type ConversationContext, type ExternalTurn } from "./conversation.js";
 import type { Message } from "./envelope.js";
 import { createHermesClient, HermesError, mapRunUsage, type HermesClient, type RunEvent, type RunStatus } from "./hermes-client.js";
 import { liveSessionId } from "./history.js";
@@ -196,6 +196,7 @@ async function notice(deps: HermesDeps, message: Message, text: string, opts: { 
   }
   const status = await sendText(deps.turn, convId, text, entry);
   if (status !== "sent") deps.log?.warn(`yorozu: hermes notice not sent: ${status}`);
+  if (opts.user) await reportInput(message, "handled", {}, deps.log);
   if (opts.ledger) currentLedger()?.turnEnded(messageId, convId, { parked: false, queued: false });
 }
 
@@ -491,7 +492,10 @@ function sleep(ms: number): Promise<void> {
 
 async function attach(r: Run): Promise<void> {
   const { client, log } = r.deps;
-  r.t.started();
+  r.t.started(() => client.stop(r.runId).then(() => true, (error: unknown) => {
+    log?.warn(`yorozu: hermes stop failed ${r.runId}: ${tagOf(error)}`);
+    return false;
+  }));
   const abort = new AbortController();
   const cap = timer(CAP_MS, CAP);
   r.cap = cap;

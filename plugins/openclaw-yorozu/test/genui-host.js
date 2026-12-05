@@ -30,6 +30,7 @@ export const host = {
   runStart: undefined,
   skillCalls: [],
   skillPrepare: undefined,
+  files: undefined,
 };
 
 const openKeyedStore = ({ namespace, maxEntries, retention }) => {
@@ -99,7 +100,16 @@ export const prepareSessionEntryPatch = ({ prepare, ...params }) => patchSession
 export const deleteSessionEntry = async ({ sessionKey }) => void host.sessions.delete(sessionKey);
 export const generateConversationLabel = async () => null;
 export const buildChannelInboundEventContext = (context) => context;
-export const toInboundMediaFactsWithMetadata = async () => [];
+const authorizeCommands = async ({ ctx, cfg }) => {
+  const lists = cfg.commands?.allowFrom;
+  const list = lists?.[ctx.Provider] ?? lists?.["*"];
+  return { isAuthorizedSender: !Array.isArray(list) || list.includes("*") || list.includes(ctx.SenderId) };
+};
+export let resolveCommandAuthorizationAsync = authorizeCommands;
+export const offerCommandAuthorization = (offered) => {
+  resolveCommandAuthorizationAsync = offered ? authorizeCommands : undefined;
+};
+export const toInboundMediaFactsWithMetadata = async (files) => (host.files ? files : []);
 export const getAgentScopedMediaLocalRoots = () => [];
 export const createTypingCallbacks = ({ start, stop }) => ({ onReplyStart: start, onIdle: stop, onCleanup: stop });
 export const runChannelInboundEvent = async ({ adapter }) => {
@@ -175,7 +185,7 @@ export const offerPrepareSkillCommands = (offered) => {
 export const listChatCommands = ({ skillCommands = [] } = {}) => {
   claimCheck();
   return [
-    ...(host.chatCommands ?? []),
+    ...(host.chatCommands ?? [{ key: "steer", textAliases: ["/steer", "/tell"] }, { key: "followup", textAliases: ["/followup"] }]),
     ...skillCommands.map((spec) => ({ key: `skill:${spec.skillName}`, nativeName: spec.name, textAliases: [`/${spec.name}`] })),
   ];
 };
@@ -202,7 +212,7 @@ export const requeue = (message) => openKeyedStore({ namespace: "retry" }).regis
 export const messageTime = async (_convId, _rev, read, fallback) => (await read()) ?? fallback;
 export const revOf = async (_agent, _sessionKey, sessionId) => (host.transcripts.get(sessionId) ?? []).length;
 export const stageOutbound = async (urls) => host.stage?.(urls) ?? { attachments: [], failures: [] };
-export const uploadedFiles = async () => [];
+export const uploadedFiles = async () => host.files ?? [];
 export const attachmentAt = () => undefined;
 export const attachmentsOf = () => [];
 export const reactionsOf = (messageId) => host.reactions.get(messageId);
