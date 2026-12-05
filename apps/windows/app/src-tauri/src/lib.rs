@@ -3,15 +3,17 @@ mod smoke;
 
 use std::sync::Arc;
 use tauri::{Emitter, Manager};
+#[cfg(target_os = "macos")]
+use yorozu_core::store::{KeychainProtector, DESKTOP_KEYCHAIN_SERVICE};
 use yorozu_core::{
     driver::{Driver, Notification, Options},
     platform::SystemPlatform,
     store::Protector,
 };
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 struct UnsupportedProtector;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 impl Protector for UnsupportedProtector {
     fn protect(&self, _: &[u8]) -> std::io::Result<Vec<u8>> {
         Err(std::io::Error::other("DPAPI requires Windows"))
@@ -53,7 +55,10 @@ pub fn run() {
                 let dir = app.path().app_local_data_dir()?;
                 #[cfg(windows)]
                 let protector: Box<dyn Protector> = Box::new(yorozu_core::store::DpapiProtector);
-                #[cfg(not(windows))]
+                #[cfg(target_os = "macos")]
+                let protector: Box<dyn Protector> =
+                    Box::new(KeychainProtector::new(DESKTOP_KEYCHAIN_SERVICE));
+                #[cfg(not(any(windows, target_os = "macos")))]
                 let protector: Box<dyn Protector> = Box::new(UnsupportedProtector);
                 let events = app.handle().clone();
                 let (handle, driver) = Driver::new(
