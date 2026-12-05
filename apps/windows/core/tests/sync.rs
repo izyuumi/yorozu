@@ -1,5 +1,6 @@
 use yorozu_core::{
     events::{ChatError, ConvList, Envelope, History, Message, Reply},
+    gate::Verdict,
     model::{Conversation, Item},
     outbox,
     sync::{Effect, Event, Machine},
@@ -35,29 +36,50 @@ fn list(ids: &[&str]) -> Envelope {
 fn live(m: &mut Machine, e: Envelope, o: &outbox::Machine, now: u64) -> Vec<Effect> {
     m.step(Event::Live(e), o, now)
 }
+fn ids(m: &Machine) -> Vec<&str> {
+    m.list.iter().map(|c| c.conv_id.as_str()).collect()
+}
 #[test]
-fn list_drop_rule_and_three_exceptions() {
+fn full_list_tombstones_known_chats_and_keeps_local_ones() {
     let mut m = Machine::default();
     let mut o = outbox::Machine::default();
-    m.list = vec![conv("drop"), conv("open"), conv("pending")];
-    o.step(outbox::Event::Send(Message {
-        conv_id: "pending".into(),
-        message_id: "p".into(),
-        text: "p".into(),
-    }));
-    m.step(Event::Open(Some("open".into())), &o, 0);
     m.step(Event::SessionOpened, &o, 0);
-    live(&mut m, list(&[]), &o, 1);
-    assert_eq!(
-        m.list
-            .iter()
-            .map(|c| c.conv_id.as_str())
-            .collect::<Vec<_>>(),
-        vec!["open", "pending"]
-    );
+    live(&mut m, list(&["drop", "open", "pending"]), &o, 1);
+    for c in ["pending", "local"] {
+        o.step(
+            outbox::Event::Send(Message {
+                conv_id: c.into(),
+                message_id: c.into(),
+                text: "p".into(),
+            }),
+            |_| Verdict::Send,
+        );
+    }
+    m.step(Event::New("empty".into()), &o, 2);
+    m.step(Event::New("local".into()), &o, 2);
+    m.step(Event::Open(Some("open".into())), &o, 2);
+    m.step(Event::SessionLost, &o, 3);
+    m.step(Event::SessionOpened, &o, 4);
+    let effects = live(&mut m, list(&[]), &o, 5);
+    assert!(effects
+        .iter()
+        .any(|e| matches!(e, Effect::Notice(n) if *n == yorozu_core::sync::REMOVED)));
+    assert!(m.open.is_none());
+    assert_eq!(ids(&m), vec!["local"]);
+    for id in ["drop", "open", "pending"] {
+        assert_eq!(m.gate.verdict(id), Verdict::Drop);
+    }
+    assert_eq!(m.gate.verdict("local"), Verdict::Send);
+}
+#[test]
+fn capped_or_partly_decoded_lists_hold_omitted_chats() {
+    let mut m = Machine::default();
+    let o = outbox::Machine::default();
+    m.step(Event::SessionOpened, &o, 0);
+    live(&mut m, list(&["kept"]), &o, 1);
     m.step(Event::SessionLost, &o, 2);
-    m.list.push(conv("capped"));
     m.step(Event::SessionOpened, &o, 3);
+    assert_eq!(m.gate.verdict("kept"), Verdict::Hold);
     let rows = (0..2000).map(|n| conv(&n.to_string())).collect();
     live(
         &mut m,
@@ -68,20 +90,61 @@ fn list_drop_rule_and_three_exceptions() {
         &o,
         4,
     );
-    assert!(m.list.iter().any(|c| c.conv_id == "capped"));
+    assert!(m.list.iter().any(|c| c.conv_id == "kept"));
+    assert_eq!(m.gate.verdict("kept"), Verdict::Hold);
+    assert_eq!(m.gate.verdict("7"), Verdict::Send);
     m.step(Event::SessionLost, &o, 5);
-    m.list = vec![conv("raw")];
     m.step(Event::SessionOpened, &o, 6);
-    let mut rows = vec![serde_json::json!({"convId":"malformed"})];
-    for n in 0..1999 {
-        let id = format!("00000000-0000-0000-0000-{n:012}");
-        rows.push(serde_json::json!({"convId":id,"updatedAt":1}));
-    }
-    let answer = serde_json::json!({"kind":"conv_list","data":{"conversations":rows}});
+    let answer = serde_json::json!({"kind":"conv_list","data":{"conversations":[
+        {"convId":"malformed","updatedAt":1},
+        {"convId":"00000000-0000-0000-0000-000000000001","updatedAt":1}
+    ]}});
     let bytes = serde_json::to_vec(&answer).unwrap();
     live(&mut m, Envelope::decode(&bytes).unwrap(), &o, 7);
-    assert_eq!(m.list.len(), 2000);
-    assert!(m.list.iter().any(|c| c.conv_id == "raw"));
+    assert!(m.list.iter().any(|c| c.conv_id == "kept"));
+    assert_eq!(m.gate.verdict("kept"), Verdict::Hold);
+}
+#[test]
+fn list_retries_with_backoff_behind_queued_work_and_a_late_answer_counts() {
+    let mut m = Machine::default();
+    let o = outbox::Machine::default();
+    m.step(Event::SessionOpened, &o, 0);
+    m.step(Event::Open(Some("c".into())), &o, 0);
+    let unscoped =
+        Envelope::decode(br#"{"kind":"error","data":{"code":"internal","message":"x"}}"#).unwrap();
+    assert_eq!(
+        history_sends(&live(&mut m, unscoped.clone(), &o, 1)),
+        [None]
+    );
+    assert!(!m.due(1000));
+    assert!(m.due(1001));
+    assert!(live(&mut m, unscoped, &o, 2).is_empty());
+    assert!(m.step(Event::Tick, &o, 1001).is_empty());
+    let list_sent = |e: &[Effect]| {
+        e.iter()
+            .any(|e| matches!(e, Effect::Send(Envelope::ConvList(_))))
+    };
+    assert!(list_sent(&live(
+        &mut m,
+        page("c", None, vec![], false),
+        &o,
+        3
+    )));
+    assert!(!list_sent(&m.step(Event::Tick, &o, 30_003)));
+    assert!(!m.due(32_002));
+    assert!(list_sent(&m.step(Event::Tick, &o, 32_003)));
+    assert!(live(&mut m, list(&["c"]), &o, 32_004)
+        .iter()
+        .any(|e| matches!(e, Effect::Listed)));
+    m.step(Event::Tick, &o, 62_004);
+    assert!(!m.due(u64::MAX));
+    m.step(Event::SessionLost, &o, 62_005);
+    m.step(Event::SessionOpened, &o, 62_006);
+    m.step(Event::Tick, &o, 92_006);
+    assert!(live(&mut m, list(&["c"]), &o, 92_007)
+        .iter()
+        .any(|e| matches!(e, Effect::Listed)));
+    assert_eq!(m.gate.verdict("c"), Verdict::Send);
 }
 #[test]
 fn newest_replaces_except_pending_and_late_seqless_then_older_pages_merge() {
@@ -90,11 +153,14 @@ fn newest_replaces_except_pending_and_late_seqless_then_older_pages_merge() {
     m.step(Event::Open(Some("c".into())), &o, 0);
     m.step(Event::SessionOpened, &o, 0);
     live(&mut m, list(&["c"]), &o, 1);
-    o.step(outbox::Event::Send(Message {
-        conv_id: "c".into(),
-        message_id: "p".into(),
-        text: "pending".into(),
-    }));
+    o.step(
+        outbox::Event::Send(Message {
+            conv_id: "c".into(),
+            message_id: "p".into(),
+            text: "pending".into(),
+        }),
+        |_| Verdict::Send,
+    );
     m.step(
         Event::Outgoing(Message {
             conv_id: "c".into(),
@@ -214,8 +280,10 @@ fn queue_releases_on_answer_unscoped_error_timeout_and_loss() {
         Some(Effect::Send(Envelope::History(_)))
     ));
     m.step(Event::Open(Some("d".into())), &o, 30_001);
-    let e = Envelope::decode(br#"{"kind":"error","data":{"code":"internal","message":"oops"}}"#)
-        .unwrap();
+    let e = Envelope::decode(
+        br#"{"kind":"error","data":{"code":"internal","message":"oops","convId":"c"}}"#,
+    )
+    .unwrap();
     assert!(matches!(
         live(&mut m, e, &o, 30_002).first(),
         Some(Effect::Send(Envelope::History(_)))
@@ -236,11 +304,14 @@ fn open_keeps_pending_rows_and_live_run_fetches_after_current_page() {
     use yorozu_core::model::ToolCall;
     let mut m = Machine::default();
     let mut o = outbox::Machine::default();
-    o.step(outbox::Event::Send(Message {
-        conv_id: "c".into(),
-        message_id: "pending".into(),
-        text: "First line\nsecond".into(),
-    }));
+    o.step(
+        outbox::Event::Send(Message {
+            conv_id: "c".into(),
+            message_id: "pending".into(),
+            text: "First line\nsecond".into(),
+        }),
+        |_| Verdict::Send,
+    );
     m.step(Event::Open(Some("c".into())), &o, 0);
     assert_eq!(m.open.as_ref().unwrap().items.len(), 1);
     m.step(Event::SessionOpened, &o, 0);

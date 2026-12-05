@@ -1,18 +1,24 @@
 use crate::{
-    events::{ConvList, Envelope, History, Message},
+    events::{ConvList, Envelope, ErrorInfo, History, Message},
+    gate::{Gate, Listing},
     model::{Conversation, Item},
     outbox,
 };
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 pub const REMOVED: &str = "This conversation was archived or deleted on another device.";
 #[derive(Default)]
 pub struct Machine {
     pub list: Vec<Conversation>,
     pub open: Option<Open>,
+    pub gate: Gate,
     online: bool,
     queue: VecDeque<Request>,
     flight: Option<Flight>,
     arrival: u64,
+    listed: bool,
+    retry: Option<u64>,
+    attempt: u32,
+    stale: HashMap<String, usize>,
 }
 pub struct Open {
     pub conv_id: String,
@@ -83,6 +89,11 @@ impl Machine {
                 self.online = true;
                 self.queue.clear();
                 self.flight = None;
+                self.listed = false;
+                self.retry = None;
+                self.attempt = 0;
+                self.stale.clear();
+                self.gate.session_lost();
                 self.queue.push_back(Request::List);
                 if let Some(o) = &self.open {
                     self.queue.push_back(Request::History {
@@ -95,12 +106,17 @@ impl Machine {
                 self.online = false;
                 self.queue.clear();
                 self.flight = None;
+                self.retry = None;
+                self.stale.clear();
+                self.gate.session_lost();
                 if let Some(o) = &mut self.open {
                     o.typing_until = None;
                 }
             }
             Event::Open(id) => {
-                if self.open.as_ref().map(|o| &o.conv_id) == id.as_ref() {
+                if self.open.as_ref().map(|o| &o.conv_id) == id.as_ref()
+                    || id.as_deref().is_some_and(|id| self.gate.hidden(id))
+                {
                     return effects;
                 }
                 self.open = id.map(|conv_id| Open {
@@ -138,6 +154,9 @@ impl Machine {
                 }
             }
             Event::New(id) => {
+                if !self.gate.create(&id) {
+                    return effects;
+                }
                 self.upsert(Conversation {
                     conv_id: id.clone(),
                     updated_at: now as i64,
@@ -162,6 +181,9 @@ impl Machine {
                 }
             }
             Event::Outgoing(message) => {
+                if self.gate.hidden(&message.conv_id) {
+                    return effects;
+                }
                 if !self.list.iter().any(|c| c.conv_id == message.conv_id) {
                     self.upsert(Conversation {
                         conv_id: message.conv_id.clone(),
@@ -182,8 +204,16 @@ impl Machine {
                 }
             }
             Event::Tick => {
-                if self.flight.as_ref().is_some_and(|f| now >= f.deadline) {
-                    self.flight = None;
+                if let Some(flight) = self.flight.take_if(|f| now >= f.deadline) {
+                    match flight.request {
+                        Request::List => self.list_failed(now),
+                        Request::History { conv_id, .. } => {
+                            *self.stale.entry(conv_id).or_default() += 1
+                        }
+                    }
+                }
+                if self.retry.take_if(|at| now >= *at).is_some() {
+                    self.enqueue(Request::List);
                 }
                 if let Some(o) = &mut self.open {
                     if o.typing_until.is_some_and(|t| now >= t) {
@@ -196,22 +226,33 @@ impl Machine {
                     Envelope::ConvList(ConvList {
                         conversations: Some(rows),
                         raw,
-                    }) if matches!(
-                        self.flight.as_ref().map(|f| &f.request),
-                        Some(Request::List)
-                    ) =>
+                    }) if !self.listed
+                        || matches!(
+                            self.flight.as_ref().map(|f| &f.request),
+                            Some(Request::List)
+                        ) =>
                     {
-                        let capped = raw.max(rows.len()) >= 2000;
-                        self.list.retain(|c| {
-                            !rows.iter().any(|r| r.conv_id == c.conv_id)
-                                && (capped
+                        self.flight.take_if(|f| f.request == Request::List);
+                        self.listed = true;
+                        self.retry = None;
+                        self.queue.retain(|r| *r != Request::List);
+                        let listing = Listing::of(raw, rows.len());
+                        let absent = self
+                            .gate
+                            .listed(rows.iter().map(|c| c.conv_id.as_str()), listing);
+                        if listing == Listing::Full {
+                            self.list.retain(|c| {
+                                self.gate.known(&c.conv_id)
                                     || self.open.as_ref().is_some_and(|o| o.conv_id == c.conv_id)
-                                    || outbox.pending(&c.conv_id, None))
-                        });
+                                    || outbox.pending(&c.conv_id, None)
+                            });
+                        }
                         for c in rows {
                             self.upsert(c);
                         }
-                        self.flight = None;
+                        for id in absent {
+                            self.remove(&id, &mut effects);
+                        }
                         effects.push(Effect::Listed);
                     }
                     Envelope::History(History {
@@ -241,9 +282,28 @@ impl Machine {
                                 effects.push(Effect::Page {conv_id,items:items.len(),more,newest,opened});
                             }
                             self.flight=None;
+                        } else {
+                            self.settle_stale(&conv_id);
                         }
                     }
-                    Envelope::Error(_) => self.flight = None,
+                    Envelope::Error(ErrorInfo {
+                        conv_id: Some(conv_id),
+                        code,
+                        ..
+                    }) => {
+                        if self.flight.as_ref().is_some_and(|f| {
+                            matches!(&f.request, Request::History { conv_id: id, .. } if *id == conv_id)
+                        }) {
+                            self.flight = None;
+                        } else if !self.settle_stale(&conv_id) && code == "internal" {
+                            self.gate.delete_failed(&conv_id);
+                        }
+                    }
+                    Envelope::Error(_) => {
+                        if self.flight.take_if(|f| f.request == Request::List).is_some() {
+                            self.list_failed(now);
+                        }
+                    }
                     Envelope::MessageError(e) if e.code == "run_failed" => {
                         if let Some(o) = self
                             .open
@@ -258,12 +318,13 @@ impl Machine {
                         }
                     }
                     Envelope::ConvUpdate(mut c) => {
-                        if c.archived || c.deleted {
-                            self.list.retain(|old| old.conv_id != c.conv_id);
-                            if self.open.as_ref().is_some_and(|o| o.conv_id == c.conv_id) {
-                                self.open = None;
-                                effects.push(Effect::Notice(REMOVED));
-                            }
+                        if c.deleted {
+                            self.gate.delete(&c.conv_id);
+                        } else {
+                            self.gate.prove(&c.conv_id);
+                        }
+                        if c.archived || self.gate.hidden(&c.conv_id) {
+                            self.remove(&c.conv_id, &mut effects);
                         } else {
                             c.updated_at = self
                                 .list
@@ -274,7 +335,8 @@ impl Machine {
                         }
                         effects.push(Effect::Listed);
                     }
-                    Envelope::Reply(r) => {
+                    Envelope::Reply(r) if !self.gate.hidden(&r.conv_id) => {
+                        self.gate.learn(&r.conv_id);
                         if let Some(c) = self.list.iter_mut().find(|c| c.conv_id == r.conv_id) {
                             c.updated_at = c.updated_at.max(r.ts);
                         } else {
@@ -367,6 +429,7 @@ impl Machine {
     }
     pub fn due(&self, now: u64) -> bool {
         self.flight.as_ref().is_some_and(|f| now >= f.deadline)
+            || self.retry.is_some_and(|at| now >= at)
             || self
                 .open
                 .as_ref()
@@ -380,9 +443,34 @@ impl Machine {
             self.queue.push_back(request);
         }
     }
+    fn list_failed(&mut self, now: u64) {
+        if !self.listed {
+            self.retry = Some(now + (1000 << self.attempt.min(5)));
+            self.attempt += 1;
+        }
+    }
+    fn settle_stale(&mut self, conv_id: &str) -> bool {
+        match self.stale.get_mut(conv_id) {
+            Some(n) if *n > 1 => *n -= 1,
+            Some(_) => {
+                self.stale.remove(conv_id);
+            }
+            None => return false,
+        }
+        true
+    }
+    fn remove(&mut self, conv_id: &str, effects: &mut Vec<Effect>) {
+        self.list.retain(|c| c.conv_id != conv_id);
+        self.queue
+            .retain(|r| !matches!(r, Request::History { conv_id: id, .. } if id == conv_id));
+        if self.open.as_ref().is_some_and(|o| o.conv_id == conv_id) {
+            self.open = None;
+            effects.push(Effect::Notice(REMOVED));
+        }
+    }
     fn upsert(&mut self, conv: Conversation) {
         self.list.retain(|c| c.conv_id != conv.conv_id);
-        if !conv.archived && !conv.deleted {
+        if !conv.archived && !conv.deleted && !self.gate.hidden(&conv.conv_id) {
             self.list.push(conv);
         }
     }

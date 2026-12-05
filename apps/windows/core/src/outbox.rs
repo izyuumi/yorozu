@@ -1,4 +1,7 @@
-use crate::events::{ChatError, Message, MessageRef};
+use crate::{
+    events::{ChatError, Message, MessageRef},
+    gate::Verdict,
+};
 use serde::Serialize;
 pub const TOO_LONG: &str = "This message is too long. The limit is 60,000 characters.";
 pub fn relay_fits(message: &str) -> bool {
@@ -33,6 +36,7 @@ pub struct Row {
     pub mark: Mark,
     pub sig: Option<String>,
     pub run_failed: bool,
+    pub sent: bool,
 }
 #[derive(Default)]
 pub struct Machine {
@@ -57,6 +61,7 @@ pub enum Event {
         new_id: String,
     },
     RefusedFrame(String),
+    Release,
 }
 #[derive(Debug, PartialEq, Eq)]
 pub enum Effect {
@@ -71,66 +76,51 @@ impl Machine {
                 && r.mark.pending()
         })
     }
-    pub fn step(&mut self, event: Event) -> Vec<Effect> {
+    pub fn step(&mut self, event: Event, verdict: impl Fn(&str) -> Verdict) -> Vec<Effect> {
+        let mut effects = vec![];
         match event {
             Event::Send(message) => {
                 if message.text.trim().is_empty() {
-                    return vec![];
+                    return effects;
                 }
                 if message.text.encode_utf16().count() > 60_000 {
                     return vec![Effect::Refused(TOO_LONG.into())];
                 }
                 self.rows.push(Row {
-                    message: message.clone(),
+                    message,
                     mark: Mark::Queued,
                     sig: None,
                     run_failed: false,
+                    sent: false,
                 });
-                if self.open {
-                    vec![Effect::Send(message)]
-                } else {
-                    vec![]
-                }
             }
             Event::Retry {
                 conv_id,
                 message_id,
                 new_id,
             } => {
-                let Some(row) = self.rows.iter_mut().find(|r| {
+                if let Some(row) = self.rows.iter_mut().find(|r| {
                     r.message.conv_id == conv_id
                         && r.message.message_id == message_id
                         && matches!(r.mark, Mark::Failed(_))
-                }) else {
-                    return vec![];
-                };
-                row.message.message_id = new_id;
-                row.mark = Mark::Queued;
-                row.sig = None;
-                row.run_failed = false;
-                if self.open {
-                    vec![Effect::Send(row.message.clone())]
-                } else {
-                    vec![]
+                }) {
+                    row.message.message_id = new_id;
+                    row.mark = Mark::Queued;
+                    row.sig = None;
+                    row.run_failed = false;
+                    row.sent = false;
                 }
             }
-            Event::SessionOpened => {
-                self.open = true;
-                self.rows
-                    .iter()
-                    .filter(|r| r.mark.pending())
-                    .map(|r| Effect::Send(r.message.clone()))
-                    .collect()
-            }
+            Event::SessionOpened => self.open = true,
             Event::SessionLost => {
                 self.open = false;
                 for row in &mut self.rows {
                     row.sig = None;
+                    row.sent = false;
                     if row.mark == Mark::Sent {
                         row.mark = Mark::Queued;
                     }
                 }
-                vec![]
             }
             other => {
                 for row in &mut self.rows {
@@ -178,8 +168,21 @@ impl Machine {
                         _ => {}
                     }
                 }
-                vec![]
             }
         }
+        self.rows
+            .retain(|r| verdict(&r.message.conv_id) != Verdict::Drop);
+        if self.open {
+            for row in &mut self.rows {
+                if row.mark == Mark::Queued
+                    && !row.sent
+                    && verdict(&row.message.conv_id) == Verdict::Send
+                {
+                    row.sent = true;
+                    effects.push(Effect::Send(row.message.clone()));
+                }
+            }
+        }
+        effects
     }
 }

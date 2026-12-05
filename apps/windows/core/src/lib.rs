@@ -17,6 +17,7 @@ pub mod status;
 pub mod store;
 pub mod wire;
 
+pub mod gate;
 pub mod model;
 pub mod outbox;
 pub mod reads;

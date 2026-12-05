@@ -216,78 +216,7 @@ impl Driver {
             };
             match input {
                 Input::Command(Command::Quit) => break,
-                Input::Command(cmd) => match cmd {
-                    Command::SubmitLink(link) => {
-                        self.receiver = None;
-                        self.pair_event(PairEvent::LinkSubmitted(link));
-                    }
-                    Command::StartDeviceCode => self.start_device_code(),
-                    Command::StopDeviceCode => self.receiver = None,
-                    Command::Confirm => self.pair_event(PairEvent::Confirm),
-                    Command::Cancel => self.pair_event(PairEvent::Cancel),
-                    Command::Forget => self.pair_event(PairEvent::Forget),
-                    Command::PairAgain => self.pair_event(PairEvent::PairAgain),
-                    Command::Retry => {
-                        if self.pairing == pairing::State::Paired
-                            && self.conn.state
-                                == State::Idle(Some(connection::Terminal::UpdateRequired))
-                        {
-                            self.conn_event(EventKind::Start, None);
-                        }
-                    }
-                    Command::Drop => self.conn_event(EventKind::Error, None),
-                    Command::NewConversation(id) => {
-                        let id = id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-                        if valid_id(&id) {
-                            self.sync_event(sync::Event::New(id.clone()));
-                            (self.notify)(Notification::Chat(json!({"ev":"conv","convId":id})));
-                        }
-                    }
-                    Command::OpenConversation(id) => {
-                        if id.as_deref().is_none_or(valid_id) {
-                            self.sync_event(sync::Event::Open(id));
-                        }
-                    }
-                    Command::LoadOlder(id) => {
-                        if valid_id(&id) {
-                            self.sync_event(sync::Event::Older(id));
-                        }
-                    }
-                    Command::SendMessage {
-                        conv_id,
-                        text,
-                        drop_on_accepted,
-                    } => {
-                        if valid_id(&conv_id) {
-                            let id = uuid::Uuid::new_v4().to_string();
-                            if drop_on_accepted {
-                                self.drop_on_accepted = Some(id.clone());
-                            }
-                            self.outbox_event(outbox::Event::Send(ChatMessage {
-                                conv_id,
-                                message_id: id,
-                                text,
-                            }));
-                        }
-                    }
-                    Command::RetryMessage {
-                        conv_id,
-                        message_id,
-                    } => {
-                        self.outbox_event(outbox::Event::Retry {
-                            conv_id,
-                            message_id,
-                            new_id: uuid::Uuid::new_v4().to_string(),
-                        });
-                    }
-                    Command::Focus(focused) => self.read_event(reads::Event::Focus(focused)),
-                    Command::RefreshCrons => {
-                        if self.conn.state == State::Open {
-                            self.send_envelope(&Envelope::CronList(Default::default()));
-                        }
-                    }
-                    Command::Quit => unreachable!(),
-                },
+                Input::Command(cmd) => self.command(cmd),
                 Input::DeviceCode(generation, result) => {
                     self.device_code_finished(generation, result)
                 }
@@ -316,6 +245,79 @@ impl Driver {
         self.close();
         for (_, task) in self.timers.drain() {
             task.abort();
+        }
+    }
+    fn command(&mut self, cmd: Command) {
+        match cmd {
+            Command::SubmitLink(link) => {
+                self.receiver = None;
+                self.pair_event(PairEvent::LinkSubmitted(link));
+            }
+            Command::StartDeviceCode => self.start_device_code(),
+            Command::StopDeviceCode => self.receiver = None,
+            Command::Confirm => self.pair_event(PairEvent::Confirm),
+            Command::Cancel => self.pair_event(PairEvent::Cancel),
+            Command::Forget => self.pair_event(PairEvent::Forget),
+            Command::PairAgain => self.pair_event(PairEvent::PairAgain),
+            Command::Retry => {
+                if self.pairing == pairing::State::Paired
+                    && self.conn.state == State::Idle(Some(connection::Terminal::UpdateRequired))
+                {
+                    self.conn_event(EventKind::Start, None);
+                }
+            }
+            Command::Drop => self.conn_event(EventKind::Error, None),
+            Command::NewConversation(id) => {
+                let id = id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+                if valid_id(&id) && !self.chat.gate.hidden(&id) {
+                    self.sync_event(sync::Event::New(id.clone()));
+                    (self.notify)(Notification::Chat(json!({"ev":"conv","convId":id})));
+                }
+            }
+            Command::OpenConversation(id) => {
+                if id.as_deref().is_none_or(valid_id) {
+                    self.sync_event(sync::Event::Open(id));
+                }
+            }
+            Command::LoadOlder(id) => {
+                if valid_id(&id) {
+                    self.sync_event(sync::Event::Older(id));
+                }
+            }
+            Command::SendMessage {
+                conv_id,
+                text,
+                drop_on_accepted,
+            } => {
+                if valid_id(&conv_id) {
+                    let id = uuid::Uuid::new_v4().to_string();
+                    if drop_on_accepted {
+                        self.drop_on_accepted = Some(id.clone());
+                    }
+                    self.outbox_event(outbox::Event::Send(ChatMessage {
+                        conv_id,
+                        message_id: id,
+                        text,
+                    }));
+                }
+            }
+            Command::RetryMessage {
+                conv_id,
+                message_id,
+            } => {
+                self.outbox_event(outbox::Event::Retry {
+                    conv_id,
+                    message_id,
+                    new_id: uuid::Uuid::new_v4().to_string(),
+                });
+            }
+            Command::Focus(focused) => self.read_event(reads::Event::Focus(focused)),
+            Command::RefreshCrons => {
+                if self.conn.state == State::Open {
+                    self.send_envelope(&Envelope::CronList(Default::default()));
+                }
+            }
+            Command::Quit => {}
         }
     }
     fn start_device_code(&mut self) {
@@ -602,9 +604,9 @@ impl Driver {
             Effect::Ping => self.send(json!({"type":"ping"})),
             Effect::SessionOpened => {
                 self.pair_event(PairEvent::SessionOpened(self.platform.now_ms()));
+                self.sync_event(sync::Event::SessionOpened);
                 self.outbox_event(outbox::Event::SessionOpened);
                 self.read_event(reads::Event::SessionOpened);
-                self.sync_event(sync::Event::SessionOpened);
                 self.send_envelope(&Envelope::CronList(Default::default()));
             }
             Effect::Terminal(terminal) => self.pair_event(PairEvent::Terminal(terminal)),
@@ -664,7 +666,8 @@ impl Driver {
             .iter()
             .map(|r| (r.message.message_id.clone(), r.mark.clone()))
             .collect();
-        let effects = self.outbox.step(event);
+        let gate = &self.chat.gate;
+        let effects = self.outbox.step(event, |id| gate.verdict(id));
         let added: Vec<_> = self
             .outbox
             .rows
@@ -714,8 +717,9 @@ impl Driver {
                         if let Some(value) = self.frame_value(&frame) {
                             let encoded = value.to_string();
                             if outbox::relay_fits(&encoded) {
+                                self.chat.gate.transmitted(&message.conv_id);
                                 if let Some(sig) = value.get("sig").and_then(Value::as_str) {
-                                    self.outbox.step(outbox::Event::Frame {
+                                    self.outbox_event(outbox::Event::Frame {
                                         message_id: message.message_id,
                                         sig: sig.into(),
                                     });
@@ -741,11 +745,20 @@ impl Driver {
         })
     }
     fn read_event(&mut self, event: reads::Event) {
-        for cursor in self.reads.step(event) {
+        let gate = &self.chat.gate;
+        for cursor in self.reads.step(event, |id| gate.verdict(id)) {
             self.send_envelope(&Envelope::ReadCursor(cursor));
         }
     }
     fn sync_event(&mut self, event: sync::Event) {
+        let revision = self.chat.gate.revision();
+        self.sync_effects(event);
+        if self.chat.gate.revision() != revision {
+            self.outbox_event(outbox::Event::Release);
+            self.read_event(reads::Event::Release);
+        }
+    }
+    fn sync_effects(&mut self, event: sync::Event) {
         for effect in self.chat.step(event, &self.outbox, self.platform.now_ms()) {
             match effect {
                 sync::Effect::Send(e) => self.send_envelope(&e),
@@ -1103,3 +1116,7 @@ mod device_code_tests {
 #[cfg(all(test, feature = "insecure-plaintext-store"))]
 #[path = "../tests/pq/negotiation.rs"]
 mod pq_tests;
+
+#[cfg(test)]
+#[path = "../tests/driver/tombstones.rs"]
+mod tombstone_tests;
