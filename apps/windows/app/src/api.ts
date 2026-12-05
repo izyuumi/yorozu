@@ -30,7 +30,7 @@ export type Snapshot = {
   lastClose?: string;
   updateRequired?: boolean;
   notice: { seq: number; text: string } | null;
-  list: { convId: string; title: string; name?: string }[];
+  list: { convId: string; title: string; name?: string; renamable?: boolean }[];
   erased?: Erased[];
   open: OpenConv | null;
   crons?: Crons;

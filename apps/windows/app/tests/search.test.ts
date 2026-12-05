@@ -8,6 +8,16 @@ test("empty quotes have no terms so the sidebar keeps the chat list", () => {
   assert.deepEqual(searchTerms("「\"」"), ["\""]);
 });
 
+test("terms split on Unicode whitespace exactly like the core, next line included", () => {
+  for (const space of ["\u0085", " ", " ", " ", " ", " ", "　"]) {
+    assert.deepEqual(searchTerms(space), [], JSON.stringify(space));
+    assert.deepEqual(searchTerms(`a${space}b`), ["a", "b"]);
+    assert.deepEqual(searchTerms(`"${space}"`), []);
+  }
+  assert.deepEqual(searchTerms(" \u0085　 "), []);
+  assert.deepEqual(searchTerms("﻿"), ["﻿"]);
+});
+
 test("highlights split the snippet at UTF-16 offsets and skip bad ranges", () => {
   assert.deepEqual(highlightParts("🙂 CAFÉ x", [[3, 7]]), [{ text: "🙂 ", mark: false }, { text: "CAFÉ", mark: true }, { text: " x", mark: false }]);
   assert.deepEqual(highlightParts("ﬀ", [[0, 1]]), [{ text: "ﬀ", mark: true }]);

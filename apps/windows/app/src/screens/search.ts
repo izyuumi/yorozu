@@ -2,19 +2,20 @@ export const SEARCH_MAX = 200;
 export const SEARCH_DELAY = 200;
 
 const QUOTES: Record<string, string> = { "\"": "\"", "「": "」", "“": "”" };
+const SPACE = /\p{White_Space}/u;
 
 export function searchTerms(query: string): string[] {
   const terms: string[] = [];
   let current = "";
   let closer: string | null = null;
-  const flush = () => { const term = current.trim(); if (term) terms.push(term); current = ""; };
+  const flush = () => { const term = current.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, ""); if (term) terms.push(term); current = ""; };
   for (const c of query) {
     if (closer !== null) {
       if (c === closer) { flush(); closer = null; } else current += c;
     } else if (QUOTES[c]) {
       flush();
       closer = QUOTES[c];
-    } else if (/\s/u.test(c)) flush();
+    } else if (SPACE.test(c)) flush();
     else current += c;
   }
   flush();

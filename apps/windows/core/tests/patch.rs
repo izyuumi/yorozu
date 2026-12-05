@@ -162,27 +162,82 @@ fn clearing_then_restoring_a_title_sends_both_in_order() {
 }
 
 #[test]
-fn rename_needs_only_a_session_and_the_host_decides_the_id() {
+fn only_a_chat_the_host_has_can_be_renamed_so_a_new_draft_survives() {
     let (mut m, o) = online(vec![conv(A)]);
-    assert_eq!(
-        sent(&m.step(rename(B, "Fresh"), &o, 1)),
-        vec![patch(json!({"convId":B,"title":"Fresh"}))]
-    );
-    m.step(failed(B), &o, 2);
-    m.step(Event::New(B.into()), &o, 3);
-    assert!(sent(&m.step(rename(B, "Local"), &o, 4)).is_empty());
+    assert!(sent(&m.step(rename(B, "Fresh"), &o, 1)).is_empty());
+    m.step(Event::New(B.into()), &o, 2);
+    assert!(!m.hosted(B, &o));
+    assert!(sent(&m.step(rename(B, "Local"), &o, 3)).is_empty());
     let page = Envelope::History(History {
         conv_id: B.into(),
         before: None,
         items: Some(vec![]),
         more: false,
     });
+    assert!(sent(&m.step(Event::Live(page), &o, 4)).is_empty());
+    assert!(m.list.iter().any(|c| c.conv_id == B));
+    assert!(m.erased.is_empty());
+
+    let mut o = o;
+    o.step(outbox::Event::SessionOpened);
+    o.step(outbox::Event::Send(yorozu_core::events::Message {
+        conv_id: B.into(),
+        message_id: "00000000-0000-4000-8000-0000000000b1".into(),
+        text: "hi".into(),
+    }));
+    assert!(!m.hosted(B, &o));
+    o.step(outbox::Event::Delivered(yorozu_core::events::MessageRef {
+        conv_id: B.into(),
+        message_id: "00000000-0000-4000-8000-0000000000b1".into(),
+    }));
+    assert!(m.hosted(B, &o));
     assert_eq!(
-        sent(&m.step(Event::Live(page), &o, 5)),
+        sent(&m.step(rename(B, "Local"), &o, 5)),
         vec![patch(json!({"convId":B,"title":"Local"}))]
     );
     m.step(Event::SessionLost, &o, 6);
     assert!(sent(&m.step(rename(A, "Offline"), &o, 7)).is_empty());
+}
+
+#[test]
+fn a_late_rename_error_spares_the_history_page_in_flight() {
+    let (mut m, o) = online(vec![conv(A)]);
+    m.step(rename(A, "Trip"), &o, 1);
+    assert!(sent(&m.step(Event::Open(Some(A.into())), &o, 2)).is_empty());
+    let effects = m.step(Event::Tick, &o, 5_001);
+    assert_eq!(
+        sent(&effects),
+        vec![json!({"kind":"history","data":{"convId":A}})]
+    );
+    m.step(update(A, Some("Pinned elsewhere")), &o, 5_002);
+    let effects = m.step(failed(A), &o, 5_003);
+    assert!(noticed(&effects));
+    assert!(m.due(35_001));
+    let mut item = Item::live("agent", A, "kept", 1);
+    item.seq = Some(1);
+    let page = Envelope::History(History {
+        conv_id: A.into(),
+        before: None,
+        items: Some(vec![item]),
+        more: false,
+    });
+    m.step(Event::Live(page), &o, 5_004);
+    assert_eq!(m.open.as_ref().unwrap().items.len(), 1);
+    assert_eq!(m.list[0].title.as_deref(), Some("Pinned elsewhere"));
+    assert!(!m.due(35_001));
+}
+
+#[test]
+fn a_confirmed_rename_leaves_a_later_error_to_the_history_request() {
+    let (mut m, o) = online(vec![conv(A)]);
+    m.step(rename(A, "Trip"), &o, 1);
+    m.step(Event::Open(Some(A.into())), &o, 2);
+    m.step(Event::Tick, &o, 5_001);
+    m.step(update(A, Some("Trip")), &o, 5_002);
+    let effects = m.step(failed(A), &o, 5_003);
+    assert!(!noticed(&effects));
+    assert!(!m.due(35_001));
+    assert_eq!(m.list[0].title.as_deref(), Some("Trip"));
 }
 
 #[test]

@@ -375,10 +375,78 @@ fn a_newest_page_refresh_keeps_older_cached_pages() {
 
     m.step(Event::Open(Some(A.into())), &o, 9);
     m.step(newest(A, vec![n(9, "far")], true), &o, 10);
-    assert_eq!(seqs(&m), vec![9]);
+    assert_eq!(seqs(&m), vec![1, 2, 3, 4, 5, 9]);
+    assert_eq!(hits(&m, "oldest"), 1);
     m.step(Event::Open(Some(B.into())), &o, 11);
     m.step(newest(B, vec![], false), &o, 11);
+    assert_eq!(hits(&m, "oldest"), 1);
     m.step(Event::Open(Some(A.into())), &o, 12);
-    m.step(newest(A, vec![n(5, "e"), n(9, "far")], false), &o, 13);
-    assert_eq!(seqs(&m), vec![5, 9]);
+    m.step(newest(A, vec![n(9, "far"), n(10, "near")], true), &o, 13);
+    assert_eq!(older_request(&mut m, &o, 14), Some(9));
+    m.step(older_page(vec![n(7, "g"), n(8, "h")], 9, true), &o, 15);
+    assert_eq!(older_request(&mut m, &o, 16), Some(7));
+    m.step(older_page(vec![n(5, "e"), n(6, "f")], 7, true), &o, 17);
+    assert_eq!(seqs(&m), vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    assert_eq!(older_request(&mut m, &o, 18), Some(1));
+}
+
+fn older_page(items: Vec<Item>, before: i64, more: bool) -> Event {
+    Event::Live(Envelope::History(History {
+        conv_id: A.into(),
+        before: Some(before),
+        items: Some(items),
+        more,
+    }))
+}
+
+fn older_request(m: &mut Machine, o: &outbox::Machine, now: u64) -> Option<i64> {
+    m.step(Event::Older(A.into()), o, now)
+        .iter()
+        .find_map(|e| match e {
+            yorozu_core::sync::Effect::Send(Envelope::History(h)) => h.before,
+            _ => None,
+        })
+}
+
+#[test]
+fn reconnecting_with_the_chat_open_merges_an_overlapping_page() {
+    let (mut m, o) = online(vec![conv(A)]);
+    m.step(Event::Open(Some(A.into())), &o, 1);
+    m.step(newest(A, vec![n(3, "c"), n(4, "d")], true), &o, 2);
+    m.step(Event::Older(A.into()), &o, 3);
+    m.step(
+        older_page(vec![n(1, "oldest note"), n(2, "b")], 3, false),
+        &o,
+        4,
+    );
+    assert_eq!(seqs(&m), vec![1, 2, 3, 4]);
+    m.step(Event::SessionLost, &o, 5);
+    m.step(Event::SessionOpened, &o, 6);
+    m.step(
+        Event::Live(Envelope::ConvList(ConvList {
+            raw: 1,
+            conversations: Some(vec![conv(A)]),
+        })),
+        &o,
+        7,
+    );
+    m.step(newest(A, vec![n(4, "d"), n(5, "e")], true), &o, 8);
+    assert_eq!(seqs(&m), vec![1, 2, 3, 4, 5]);
+    assert_eq!(hits(&m, "oldest"), 1);
+}
+
+#[test]
+fn next_line_and_other_unicode_spaces_make_no_terms() {
+    for space in [
+        '\u{85}', '\u{a0}', '\u{1680}', '\u{2003}', '\u{2028}', '\u{202f}', '\u{3000}',
+    ] {
+        let q = format!("{space}");
+        assert!(search::terms(&q).is_empty(), "{:?}", q);
+        assert_eq!(search::terms(&format!("a{space}b")), vec!["a", "b"]);
+        assert_eq!(search::terms(&format!("\"{space}\"")), Vec::<String>::new());
+    }
+    let m = opened(vec![seq(A, 1, "a\u{85}b")]);
+    assert!(search::run(&m, "\u{85}").is_none());
+    assert!(search::run(&m, " \u{85}\u{3000} ").is_none());
+    assert_eq!(search::terms("\u{feff}"), vec!["\u{feff}"]);
 }

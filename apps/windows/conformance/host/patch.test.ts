@@ -39,8 +39,10 @@ test("conv_patch rename and search round trip through the plugin hub", async t =
   const fresh = (await p.wait(e => e.ev === "conv", from)).convId;
   p.send({cmd:"rename", convId:fresh, title:"Fresh"});
   p.send({cmd:"rename", convId, title:""});
-  await until(() => host.patches.length === 3, "clearing never reached the host");
-  assert.deepEqual(host.patches.slice(1), [{convId:fresh, title:"Fresh"}, {convId, title:""}]);
+  await until(() => host.patches.length === 2, "clearing never reached the host");
+  assert.deepEqual(host.patches.slice(1), [{convId, title:""}]);
+  await new Promise(r => setTimeout(r, 300));
+  assert.equal(host.patches.length, 2);
   await snapshot(s => s.list.some((c: any) => c.convId === convId && c.name === undefined && c.title === "Pack the blue tent"));
 
   p.send({cmd:"search", query:"\"BLUE tent\""});

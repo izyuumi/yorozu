@@ -63,6 +63,8 @@ pub struct ConvSummary {
     pub title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub renamable: bool,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -141,6 +143,7 @@ mod tests {
             conv_id: "c".to_owned(),
             title: "t".to_owned(),
             name: None,
+            renamable: false,
         });
         snapshot.open = Some(OpenConv {
             conv_id: "c".to_owned(),

@@ -13,7 +13,7 @@ export function useConversationSearch(act: Act): SearchField {
   const sent = useRef("");
   useEffect(() => {
     if (query === sent.current) return;
-    const timer = setTimeout(() => { sent.current = query; act(command("search_conversations", { query })); }, query.trim() ? SEARCH_DELAY : 0);
+    const timer = setTimeout(() => { sent.current = query; act(command("search_conversations", { query })); }, searchTerms(query).length ? SEARCH_DELAY : 0);
     return () => clearTimeout(timer);
   }, [query]);
   return { query, setQuery };
@@ -68,6 +68,7 @@ export function List({ conversations, activeId, act, automations, canPatch = fal
   useEffect(() => { if (renaming) dialog.current?.showModal(); }, [renaming]);
   const open = (convId: string) => act(command("open_conversation", { convId }));
   const searching = !!field && searchTerms(field.query).length > 0;
+  const renamable = (conv: Conv) => canPatch && !!conversations.find(c => c.convId === conv.convId)?.renamable;
   const closeMenu = () => { menu?.from?.focus(); setMenu(null); };
   const showMenu = (c: Conv) => (e: MouseEvent<HTMLElement>) => {
     e.preventDefault();
@@ -89,12 +90,12 @@ export function List({ conversations, activeId, act, automations, canPatch = fal
       <ul>{conversations.map(c => <li key={c.convId}><button aria-current={activeId === c.convId ? "true" : undefined} aria-haspopup="menu"
         title={c.title} onClick={() => open(c.convId)} onContextMenu={showMenu(c)}>{c.title || "Untitled chat"}</button></li>)}</ul>
     </>}
-    {menu && <RenameMenu conv={menu.conv} x={menu.x} y={menu.y} enabled={canPatch} close={closeMenu}
+    {menu && <RenameMenu conv={menu.conv} x={menu.x} y={menu.y} enabled={renamable(menu.conv)} close={closeMenu}
       rename={() => { setTitle(menu.conv.name ?? ""); setRenaming(menu.conv); }} />}
     <dialog ref={dialog} className="settings-dialog conv-dialog" aria-labelledby={`${id}-rename`} aria-describedby={`${id}-rename-note`} onClose={() => setRenaming(null)}>
       <form onSubmit={e => {
         e.preventDefault();
-        if (renaming && canPatch) act(command("rename_conversation", { convId: renaming.convId, title }));
+        if (renaming && renamable(renaming)) act(command("rename_conversation", { convId: renaming.convId, title }));
         dialog.current?.close();
       }}>
         <h2 id={`${id}-rename`}>Rename Conversation</h2>
@@ -102,7 +103,7 @@ export function List({ conversations, activeId, act, automations, canPatch = fal
         <input aria-label="Title" placeholder="Title" value={title} onChange={e => setTitle(e.target.value)} autoFocus />
         <div className="dialog-actions">
           <button type="button" onClick={() => dialog.current?.close()}>Cancel</button>
-          <button type="submit" className="primary-button" disabled={!canPatch}>Rename</button>
+          <button type="submit" className="primary-button" disabled={!renaming || !renamable(renaming)}>Rename</button>
         </div>
       </form>
     </dialog>
