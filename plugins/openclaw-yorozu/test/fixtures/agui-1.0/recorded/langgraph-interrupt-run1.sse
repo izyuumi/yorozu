@@ -1,0 +1,78 @@
+data: {"type":"RUN_STARTED","threadId":"t-lg-1","runId":"run-1","protocolVersion":"1.0"}
+
+data: {"type":"STEP_STARTED","stepName":"draft"}
+
+data: {"type":"TEXT_MESSAGE_START","messageId":"msg-1","role":"assistant"}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"msg-1","delta":"I"}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"msg-1","delta":" "}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"msg-1","delta":"can"}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"msg-1","delta":" "}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"msg-1","delta":"run"}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"msg-1","delta":" "}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"msg-1","delta":"that"}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"msg-1","delta":" "}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"msg-1","delta":"for"}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"msg-1","delta":" "}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"msg-1","delta":"you."}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"msg-1","delta":" "}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"msg-1","delta":"I"}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"msg-1","delta":" "}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"msg-1","delta":"need"}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"msg-1","delta":" "}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"msg-1","delta":"your"}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"msg-1","delta":" "}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"msg-1","delta":"approval"}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"msg-1","delta":" "}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"msg-1","delta":"before"}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"msg-1","delta":" "}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"msg-1","delta":"I"}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"msg-1","delta":" "}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"msg-1","delta":"send"}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"msg-1","delta":" "}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"msg-1","delta":"it."}
+
+data: {"type":"TEXT_MESSAGE_END","messageId":"msg-1"}
+
+data: {"type":"STATE_SNAPSHOT","snapshot":{"messages":[{"content":"I can run that for you. I need your approval before I send it.","additional_kwargs":{},"response_metadata":{},"type":"ai","name":null,"id":"msg-1","tool_calls":[],"invalid_tool_calls":[],"usage_metadata":null}],"tools":[]}}
+
+data: {"type":"STEP_FINISHED","stepName":"draft"}
+
+data: {"type":"STEP_STARTED","stepName":"approve"}
+
+data: {"type":"STATE_SNAPSHOT","snapshot":{"messages":[{"content":"Send the weekly report.","additional_kwargs":{},"response_metadata":{},"type":"human","name":null,"id":"u1"},{"content":"I can run that for you. I need your approval before I send it.","additional_kwargs":{},"response_metadata":{},"type":"ai","name":null,"id":"msg-1","tool_calls":[],"invalid_tool_calls":[],"usage_metadata":null}]}}
+
+data: {"type":"MESSAGES_SNAPSHOT","messages":[{"id":"u1","role":"user","content":"Send the weekly report."},{"id":"msg-1","role":"assistant","content":"I can run that for you. I need your approval before I send it."}]}
+
+data: {"type":"STEP_FINISHED","stepName":"approve"}
+
+data: {"type":"CUSTOM","name":"on_interrupt","value":"{\"question\": \"Send the report to the team?\", \"options\": [\"yes\", \"no\"]}"}
+
+data: {"type":"RUN_FINISHED","threadId":"t-lg-1","runId":"run-1","outcome":{"type":"interrupt","interrupts":[{"id":"interrupt-1","reason":"langgraph:interrupt","metadata":{"langgraph":{"raw":{"question":"Send the report to the team?","options":["yes","no"]},"ns":null,"resumable":null,"when":null}}}]}}
+

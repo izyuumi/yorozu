@@ -1,0 +1,4 @@
+Recorded 2026-12-06 (JST) on macOS arm64, Python 3.12.12, servers bound to 127.0.0.1.
+langgraph-interrupt-run1.sse / -run2.sse: ag-ui-langgraph 0.1.0 (ag-ui-protocol 1.0.0, langgraph 1.2.25, langchain-core 1.9.1, fastapi 0.165.2, uvicorn 0.55.0), LangGraphAgent(emit_interrupt_outcome=True, emit_raw_events=False). Run 2 is the resume run (resume[] with status "resolved", payload "yes").
+pydantic-ai-tool-call.sse: pydantic-ai-slim 2.79.0 AGUIAdapter (ag-ui-protocol 1.0.0, starlette 1.10.0, uvicorn 0.55.0), one tool call.
+Model output is scripted: both servers use a local fake model (no LLM, no network, no credentials). The AG-UI events are real output of each integration.
