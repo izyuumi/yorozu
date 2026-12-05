@@ -440,6 +440,7 @@ impl Machine {
         self.list.retain(|c| c.conv_id != conv_id);
         self.close(conv_id, effects);
         self.stash.remove(conv_id);
+        self.cards.retain(|(id, _)| id != conv_id);
         self.queue
             .retain(|r| !matches!(r, Request::History { conv_id: id, .. } if id == conv_id));
         if let Some(f) = self
