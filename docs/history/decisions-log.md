@@ -1257,4 +1257,4 @@ The owner's request: "Can we make it so that the user can login to chatgpt and c
 
 ## 2026-11-30 — Parallel Tauri Mac beta (updated 2026-12-06)
 
-The owner picked "Start the parallel Tauri Mac beta" (2026-11-30): the Tauri app in `apps/windows` becomes a second Mac client next to the SwiftUI Mac app, with no switch-over until the owner's separate go. On 2026-12-06 the owner dropped the browser client and had Fable or Astra review the rewrite. The full entry, with the proposals awaiting the owner and the open pairing decision: [OWNER_DECISIONS.md](../../OWNER_DECISIONS.md#tauri-desktop-beta).
+The owner picked "Start the parallel Tauri Mac beta" (2026-11-30): the Tauri app in `apps/windows` becomes a second Mac client next to the SwiftUI Mac app, with no switch-over until the owner's separate go. On 2026-12-06 the owner dropped the browser client and had Fable or Astra review the rewrite. The full entry, with the separate-device pairing path the owner is confirming and the proposals awaiting the owner: [OWNER_DECISIONS.md](../../OWNER_DECISIONS.md#tauri-desktop-beta).
