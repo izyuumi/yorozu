@@ -22,10 +22,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        Arc, RwLock,
-    },
+    sync::{Arc, RwLock},
     time::Duration,
 };
 use tokio::{sync::mpsc, task::JoinHandle};
@@ -109,6 +106,25 @@ enum Input {
     Socket(u64, SocketEvent),
     DeviceCode(u64, device_code::Outcome),
     Timer(Timer, u64),
+    Reaction(u64, bool),
+}
+struct Settle {
+    id: u64,
+    tx: mpsc::UnboundedSender<Input>,
+    done: bool,
+}
+impl Settle {
+    fn finish(mut self, sent: bool) {
+        self.done = true;
+        let _ = self.tx.send(Input::Reaction(self.id, sent));
+    }
+}
+impl Drop for Settle {
+    fn drop(&mut self) {
+        if !self.done {
+            let _ = self.tx.send(Input::Reaction(self.id, false));
+        }
+    }
 }
 enum SocketEvent {
     Open,
@@ -144,7 +160,7 @@ pub struct Driver {
     conn: Machine,
     record: Option<Pairing>,
     socket: Option<JoinHandle<()>>,
-    outgoing: Option<mpsc::UnboundedSender<Value>>,
+    outgoing: Option<mpsc::UnboundedSender<(Value, Option<Settle>)>>,
     timers: HashMap<Timer, JoinHandle<()>>,
     handshake: Option<PendingHandshake>,
     session: Option<Session>,
@@ -153,9 +169,8 @@ pub struct Driver {
     reads: reads::Machine,
     drop_on_accepted: Option<String>,
     host_reactions: bool,
-    reactions_pending: Vec<u64>,
-    queued: u64,
-    written: Arc<AtomicU64>,
+    reactions_pending: Vec<(u64, String, String)>,
+    reaction_seq: u64,
 }
 impl Driver {
     pub fn new(
@@ -194,8 +209,7 @@ impl Driver {
             drop_on_accepted: None,
             host_reactions: false,
             reactions_pending: Vec::new(),
-            queued: 0,
-            written: Arc::new(AtomicU64::new(0)),
+            reaction_seq: 0,
         };
         (handle, driver)
     }
@@ -305,6 +319,7 @@ impl Driver {
                 Input::Timer(timer, generation) => {
                     self.conn_event(EventKind::Timer(timer), Some(generation))
                 }
+                Input::Reaction(id, sent) => self.reaction_settled(id, sent),
                 Input::Socket(generation, event) => {
                     if generation != self.conn.socket_generation {
                         continue;
@@ -489,12 +504,6 @@ impl Driver {
             self.outbox_event(outbox::Event::SessionLost);
             self.read_event(reads::Event::SessionLost);
             self.sync_event(sync::Event::SessionLost);
-            let written = self.written.load(Ordering::Acquire);
-            let lost = self.reactions_pending.iter().any(|&seq| seq > written);
-            self.reactions_pending.clear();
-            if lost {
-                self.notice(crate::reactions::NOT_SENT);
-            }
         }
         for effect in effects {
             self.execute(effect);
@@ -607,19 +616,15 @@ impl Driver {
             }
             Effect::PersistKnown => self.pair_event(PairEvent::Joined),
             Effect::Init => self.start_handshake(),
-            Effect::PeerInfo => {
-                self.send_envelope(&Envelope::PeerInfo(PeerInfo::client(
-                    &self.platform.computer_name(),
-                )));
-            }
+            Effect::PeerInfo => self.send_envelope(&Envelope::PeerInfo(PeerInfo::client(
+                &self.platform.computer_name(),
+            ))),
             Effect::SendFlowAck(ack) => {
                 if let Ok(value) = serde_json::to_value(ack) {
                     self.send(value);
                 }
             }
-            Effect::Ping => {
-                self.send(json!({"type":"ping"}));
-            }
+            Effect::Ping => self.send(json!({"type":"ping"})),
             Effect::SessionOpened => {
                 self.pair_event(PairEvent::SessionOpened(self.platform.now_ms()));
                 self.outbox_event(outbox::Event::SessionOpened);
@@ -770,17 +775,32 @@ impl Driver {
         };
         let current = item.reactions.as_ref().and_then(|r| r.user.clone());
         let reaction = crate::reactions::Reaction {
-            conv_id,
-            message_id,
+            conv_id: conv_id.clone(),
+            message_id: message_id.clone(),
             remove: (current.as_deref() == Some(emoji.as_str())).then_some(true),
             emoji,
             by: None,
         };
-        if self.send_envelope(&Envelope::Reaction(reaction)) {
-            let written = self.written.load(Ordering::Acquire);
-            self.reactions_pending.retain(|&seq| seq > written);
-            self.reactions_pending.push(self.queued);
-        } else {
+        let Some(value) = self
+            .seal(&Envelope::Reaction(reaction))
+            .and_then(|frame| self.frame_value(&frame))
+        else {
+            self.notice(crate::reactions::NOT_SENT);
+            return;
+        };
+        self.reaction_seq += 1;
+        let id = self.reaction_seq;
+        self.reactions_pending.push((id, conv_id, message_id));
+        let settle = Settle {
+            id,
+            tx: self.handle.tx.clone(),
+            done: false,
+        };
+        self.queue(value, Some(settle));
+    }
+    fn reaction_settled(&mut self, id: u64, sent: bool) {
+        self.reactions_pending.retain(|(seq, ..)| *seq != id);
+        if !sent {
             self.notice(crate::reactions::NOT_SENT);
         }
     }
@@ -792,9 +812,7 @@ impl Driver {
     fn sync_event(&mut self, event: sync::Event) {
         for effect in self.chat.step(event, &self.outbox, self.platform.now_ms()) {
             match effect {
-                sync::Effect::Send(e) => {
-                    self.send_envelope(&e);
-                }
+                sync::Effect::Send(e) => self.send_envelope(&e),
                 sync::Effect::Notice(text) => self.notice(text),
                 sync::Effect::Listed => (self.notify)(Notification::Chat(
                     json!({"ev":"list","convIds":self.chat.list.iter().map(|c|&c.conv_id).collect::<Vec<_>>()}),
@@ -827,11 +845,15 @@ impl Driver {
             }
         }
     }
-    fn send_envelope(&mut self, envelope: &Envelope) -> bool {
+    fn send_envelope(&mut self, envelope: &Envelope) {
+        if let Some(frame) = self.seal(envelope) {
+            self.send_frame(&frame);
+        }
+    }
+    fn seal(&mut self, envelope: &Envelope) -> Option<Frame> {
         serde_json::to_vec(envelope)
             .ok()
             .and_then(|bytes| self.session.as_mut().and_then(|s| s.seal(&bytes)))
-            .is_some_and(|frame| self.send_frame(&frame))
     }
     fn frame_value(&self, frame: &Frame) -> Option<Value> {
         let (ed, _, _) = self.record.as_ref().and_then(Pairing::keys)?;
@@ -933,18 +955,20 @@ impl Driver {
             self.conn_event(kind, Some(generation));
         }
     }
-    fn send_frame(&mut self, frame: &Frame) -> bool {
-        self.frame_value(frame)
-            .is_some_and(|value| self.send(value))
+    fn send_frame(&self, frame: &Frame) {
+        if let Some(value) = self.frame_value(frame) {
+            self.send(value);
+        }
     }
-    fn send(&mut self, value: Value) -> bool {
-        let sent = value.to_string().len() <= 1_048_576
-            && self
-                .outgoing
-                .as_ref()
-                .is_some_and(|tx| tx.send(value).is_ok());
-        self.queued += u64::from(sent);
-        sent
+    fn send(&self, value: Value) {
+        self.queue(value, None);
+    }
+    fn queue(&self, value: Value, settle: Option<Settle>) {
+        if value.to_string().len() <= 1_048_576 {
+            if let Some(tx) = &self.outgoing {
+                let _ = tx.send((value, settle));
+            }
+        }
     }
     fn close(&mut self) {
         self.outgoing = None;
@@ -971,11 +995,8 @@ impl Driver {
             .append_pair("room", &record.room);
         let generation = self.conn.socket_generation;
         let tx = self.handle.tx.clone();
-        let (outgoing, mut rx) = mpsc::unbounded_channel::<Value>();
+        let (outgoing, mut rx) = mpsc::unbounded_channel::<(Value, Option<Settle>)>();
         self.outgoing = Some(outgoing);
-        self.queued = 0;
-        self.written = Arc::new(AtomicU64::new(0));
-        let written = self.written.clone();
         static TLS_PROVIDER: std::sync::Once = std::sync::Once::new();
         TLS_PROVIDER.call_once(|| {
             let _ = rustls::crypto::ring::default_provider().install_default();
@@ -994,7 +1015,8 @@ impl Driver {
             let (mut write, mut read) = socket.split();
             loop {
                 tokio::select! {
-                    value=rx.recv()=>match value { Some(value)=>if write.send(Message::Text(value.to_string().into())).await.is_err() { break; } else { written.fetch_add(1, Ordering::Release); },None=>break },
+                    value=rx.recv()=>match value { Some((value,settle))=>{ let sent=write.send(Message::Text(value.to_string().into())).await.is_ok(); if let Some(settle)=settle { settle.finish(sent); }
+                        if !sent { break; } },None=>break },
                     incoming=read.next()=>match incoming {
                         Some(Ok(Message::Text(text)))=>if let Ok(value)=serde_json::from_str(&text) { let _=tx.send(Input::Socket(generation,SocketEvent::Json(value))); },
                         Some(Ok(Message::Close(close)))=> { let (code,reason)=close.map_or((1005,String::new()),|c|(u16::from(c.code),c.reason.to_string()));let _=tx.send(Input::Socket(generation,SocketEvent::Close(code,reason)));return; },
@@ -1055,6 +1077,10 @@ impl Driver {
                                 && r.run_failed
                         }),
                     reactions: i.reactions.clone(),
+                    reaction_pending: self
+                        .reactions_pending
+                        .iter()
+                        .any(|(_, c, m)| *c == o.conv_id && *m == i.id),
                 })
                 .collect(),
             older_more: o.older_more,
@@ -1188,7 +1214,9 @@ mod reaction_tests {
         }
     }
 
-    fn open() -> (Handle, Driver, mpsc::UnboundedReceiver<Value>) {
+    type Writer = mpsc::UnboundedReceiver<(Value, Option<Settle>)>;
+
+    fn open() -> (Handle, Driver, Writer) {
         let (handle, mut driver) = Driver::new(
             Arc::new(SystemPlatform {
                 dir: std::env::temp_dir(),
@@ -1238,11 +1266,29 @@ mod reaction_tests {
         handle.snapshot().notice.map_or(0, |n| n.seq)
     }
 
-    fn write(driver: &Driver, rx: &mut mpsc::UnboundedReceiver<Value>) {
-        while let Ok(value) = rx.try_recv() {
-            assert_eq!(value["type"], "frame");
-            driver.written.fetch_add(1, Ordering::Release);
+    fn take(rx: &mut Writer) -> Settle {
+        let (value, settle) = rx.try_recv().unwrap();
+        assert_eq!(value["type"], "frame");
+        settle.unwrap()
+    }
+
+    fn write(rx: &mut Writer) {
+        while let Ok((_, settle)) = rx.try_recv() {
+            settle.unwrap().finish(true);
         }
+    }
+
+    fn settle(driver: &mut Driver) {
+        while let Ok(input) = driver.rx.try_recv() {
+            if let Input::Reaction(id, sent) = input {
+                driver.reaction_settled(id, sent);
+            }
+        }
+        driver.publish();
+    }
+
+    fn pending(handle: &Handle) -> bool {
+        handle.snapshot().open.unwrap().items[0].reaction_pending
     }
 
     #[tokio::test]
@@ -1250,8 +1296,11 @@ mod reaction_tests {
         let (handle, mut driver, mut rx) = open();
         pick(&mut driver, "👍");
         pick(&mut driver, "❤️");
-        write(&driver, &mut rx);
-        assert_eq!(driver.written.load(Ordering::Acquire), 2);
+        settle(&mut driver);
+        assert!(pending(&handle));
+        write(&mut rx);
+        settle(&mut driver);
+        assert!(!pending(&handle));
         echo(&mut driver, "🎉", By::Agent);
         echo(&mut driver, "👍", By::User);
         let chips = |d: &Driver| d.chat.open.as_ref().unwrap().items[0].reactions.clone();
@@ -1263,8 +1312,27 @@ mod reaction_tests {
         driver.sync_event(sync::Event::Open(Some(OTHER.into())));
         echo(&mut driver, "❤️", By::User);
         driver.conn_event(EventKind::Stop, None);
+        settle(&mut driver);
         assert_ne!(driver.conn.state, State::Open);
         assert_eq!(notices(&handle), 0);
+    }
+
+    #[tokio::test]
+    async fn a_write_in_flight_across_session_loss_that_completes_is_not_reported() {
+        for lost in [EventKind::Stop, EventKind::Error] {
+            let (handle, mut driver, mut rx) = open();
+            pick(&mut driver, "👍");
+            let in_flight = take(&mut rx);
+            driver.conn_event(lost, None);
+            assert_ne!(driver.conn.state, State::Open);
+            settle(&mut driver);
+            assert_eq!(notices(&handle), 0);
+            assert!(pending(&handle));
+            in_flight.finish(true);
+            settle(&mut driver);
+            assert_eq!(notices(&handle), 0);
+            assert!(!pending(&handle));
+        }
     }
 
     #[tokio::test]
@@ -1272,37 +1340,57 @@ mod reaction_tests {
         let (handle, mut driver, mut rx) = open();
         pick(&mut driver, "👍");
         pick(&mut driver, "👍");
-        write(&driver, &mut rx);
+        write(&mut rx);
         echo(&mut driver, "👍", By::User);
         driver.conn_event(EventKind::Stop, None);
+        settle(&mut driver);
         assert_eq!(notices(&handle), 0);
     }
 
     #[tokio::test]
     async fn a_failed_write_reports_failure_despite_a_matching_broadcast() {
-        let (handle, mut driver, _rx) = open();
+        let (handle, mut driver, mut rx) = open();
         pick(&mut driver, "👍");
         echo(&mut driver, "👍", By::User);
         let got = driver.chat.open.as_ref().unwrap().items[0]
             .reactions
             .clone();
         assert_eq!(got.unwrap().user.as_deref(), Some("👍"));
-        driver.conn_event(EventKind::Error, None);
-        assert_ne!(driver.conn.state, State::Open);
+        take(&mut rx).finish(false);
+        settle(&mut driver);
         assert_eq!(notices(&handle), 1);
         assert_eq!(handle.snapshot().notice.unwrap().text, NOT_SENT);
+        assert!(!pending(&handle));
     }
 
     #[tokio::test]
     async fn an_abandoned_write_reports_failure_after_earlier_picks_were_written() {
         let (handle, mut driver, mut rx) = open();
         pick(&mut driver, "👍");
-        write(&driver, &mut rx);
+        write(&mut rx);
         pick(&mut driver, "❤️");
         echo(&mut driver, "👍", By::Agent);
         driver.conn_event(EventKind::Stop, None);
+        settle(&mut driver);
+        assert_eq!(notices(&handle), 0);
+        drop(rx);
+        settle(&mut driver);
         assert_eq!(notices(&handle), 1);
         assert_eq!(handle.snapshot().notice.unwrap().text, NOT_SENT);
+        assert!(!pending(&handle));
+    }
+
+    #[tokio::test]
+    async fn a_write_cancelled_mid_send_reports_failure() {
+        let (handle, mut driver, mut rx) = open();
+        pick(&mut driver, "👍");
+        let in_flight = take(&mut rx);
+        settle(&mut driver);
+        assert!(pending(&handle));
+        drop(in_flight);
+        settle(&mut driver);
+        assert_eq!(notices(&handle), 1);
+        assert!(!pending(&handle));
     }
 
     #[tokio::test]
@@ -1310,6 +1398,7 @@ mod reaction_tests {
         let (handle, mut driver, _rx) = open();
         driver.outgoing = None;
         pick(&mut driver, "👍");
+        settle(&mut driver);
         assert_eq!(notices(&handle), 1);
         let (handle, mut driver, _rx) = open();
         driver.conn_event(EventKind::Stop, None);

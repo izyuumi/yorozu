@@ -31,6 +31,7 @@ main:has(.chat) > .app-notice { align-self: center; margin: .4rem; }
 .reaction-chip { font-size: .9rem; line-height: 1.4; padding: var(--yorozu-hair) var(--yorozu-inner); min-height: 0; border: 0; border-radius: 999px; background: var(--yorozu-muted-fill); }
 .reaction-chip.mine { background: color-mix(in srgb, var(--yorozu-accent) 20%, transparent); cursor: pointer; }
 .reaction-chip.mine:disabled { cursor: default; opacity: 1; }
+.reaction-chip.pending { color: var(--yorozu-subtle); }
 .message { position: relative; }
 .message-actions { opacity: 0; }
 .message:hover .message-actions, .message-actions:focus-within, .message-actions.shown { opacity: 1; }

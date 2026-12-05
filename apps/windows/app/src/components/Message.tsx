@@ -1,22 +1,24 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useReducer, useRef } from "react";
 import { command, type Item } from "../api";
 import { strings } from "../strings";
+import { closedPicker, picker } from "./reactionPicker";
 import { ReactionChips, ReactionMenu } from "./Reactions";
 import { TextMessage } from "./shared/ClientUI";
 export function Message({ item, convId, act, canReact = false, latest = false }: { item: Item; convId: string; act: (task: Promise<void>) => void; canReact?: boolean; latest?: boolean }) {
-  const [reacting, setReacting] = useState(false);
+  const [state, dispatch] = useReducer(picker, closedPicker);
+  const reacting = state.open;
   const trigger = useRef<HTMLButtonElement>(null);
-  const refocus = useRef(false);
-  useEffect(() => { if (!reacting && refocus.current) { refocus.current = false; trigger.current?.focus(); } }, [reacting]);
+  useEffect(() => { dispatch({ type: "available", canReact }); }, [canReact]);
+  useEffect(() => { if (state.refocus) trigger.current?.focus(); }, [state]);
   if (item.kind === "reset") return <li className="session-divider">{strings.newSession}</li>;
   if (item.kind === "tools") return <li className="tools"><ul>{item.tools.map(tool => <li key={tool.callId}>{tool.name}: {tool.status}</li>)}</ul></li>;
   const mark = item.mark;
   const react = canReact ? (emoji: string) => act(command("react", { convId, messageId: item.id, emoji })) : undefined;
-  const menu = react && reacting && <ReactionMenu current={item.reactions?.user} onReact={react} onClose={restore => { refocus.current = restore; setReacting(false); }} />;
+  const menu = react && reacting && <ReactionMenu current={item.reactions?.user} onReact={react} onClose={refocus => dispatch({ type: "close", refocus })} />;
   return <TextMessage kind={item.kind} text={item.text} itemId={item.id}>
-    <ReactionChips reactions={item.reactions} onReact={react} />
+    <ReactionChips reactions={item.reactions} onReact={react} pending={item.reactionPending} />
     {react && item.text && <div className={`message-actions${(item.kind === "agent" && latest) || reacting ? " shown" : ""}`}>
-      <button ref={trigger} type="button" className="icon-button" title="React" aria-label="React" aria-haspopup="menu" aria-expanded={reacting} onMouseDown={e => e.preventDefault()} onClick={() => setReacting(!reacting)}>☺︎</button>
+      <button ref={trigger} type="button" className="icon-button" title="React" aria-label="React" aria-haspopup="menu" aria-expanded={reacting} onMouseDown={e => e.preventDefault()} onClick={() => dispatch({ type: "toggle" })}>☺︎</button>
       {menu}
     </div>}
     {mark && <div className="mark">{mark.state === "failed" ? <>

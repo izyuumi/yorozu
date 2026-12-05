@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Reactions } from "../api";
+import { holdFocus } from "./reactionPicker";
 
 const quick = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
 const more = [
@@ -20,12 +21,13 @@ function firstEmoji(text: string) {
   return undefined;
 }
 
-export function ReactionChips({ reactions, onReact }: { reactions?: Reactions; onReact?: (emoji: string) => void }) {
+export function ReactionChips({ reactions, onReact, pending = false }: { reactions?: Reactions; onReact?: (emoji: string) => void; pending?: boolean }) {
   const { agent, user } = reactions ?? {};
-  if (!agent && !user) return null;
-  return <div className="reaction-chips">
+  if (!agent && !user && !pending) return null;
+  return <div className="reaction-chips" aria-busy={pending}>
     {agent && <span className="reaction-chip" role="img" aria-label={`Agent reacted ${agent}`}>{agent}</span>}
     {user && <button type="button" className="reaction-chip mine" disabled={!onReact} title="Remove Reaction" aria-label={`You reacted ${user}`} onClick={() => onReact?.(user)}>{user}</button>}
+    {pending && <span className="reaction-chip pending" role="status" aria-label="Sending reaction">…</span>}
   </div>;
 }
 
@@ -47,6 +49,7 @@ export function ReactionMenu({ current, onReact, onClose }: { current?: string; 
         items[(at + (e.key === "ArrowRight" ? 1 : items.length - 1)) % items.length]?.focus();
       }
     }}
+    onMouseDown={holdFocus}
     onBlur={e => { if (!choosingRef.current && !e.currentTarget.contains(e.relatedTarget)) onClose(false); }}>
     {choices.map(emoji => <button key={emoji} type="button" role="menuitemradio" aria-checked={emoji === current} className={emoji === current ? "current" : undefined} onClick={() => pick(emoji)}>{emoji}</button>)}
     <button type="button" role="menuitem" className="more" onClick={() => { choosingRef.current = true; setChoosing(true); }}>More…</button>

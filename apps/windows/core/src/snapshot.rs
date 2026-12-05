@@ -78,6 +78,8 @@ pub struct Item {
     pub run_failed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reactions: Option<crate::reactions::Reactions>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub reaction_pending: bool,
 }
 
 impl Snapshot {
