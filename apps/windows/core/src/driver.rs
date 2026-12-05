@@ -644,6 +644,21 @@ impl Driver {
                             json!({"ev":"reply","convId":r.conv_id,"messageId":r.message_id,"length":r.text.encode_utf16().count(),"sha256":format!("{:x}",Sha256::digest(r.text.as_bytes()))}),
                         ));
                     }
+                    Envelope::ConvList(crate::events::ConvList {
+                        conversations: Some(rows),
+                        raw,
+                    }) if self.chat.listing() => {
+                        let (chat, outbox) = (&self.chat, &self.outbox);
+                        let gone =
+                            self.unread
+                                .catalog(rows, sync::capped(*raw, rows.len()), |id| {
+                                    chat.open.as_ref().is_some_and(|o| o.conv_id == id)
+                                        || outbox.pending(id, None)
+                                });
+                        for conv_id in gone {
+                            self.reads.forget(&conv_id);
+                        }
+                    }
                     Envelope::ConvUpdate(c) if c.deleted => {
                         self.unread.remove(&c.conv_id);
                         self.reads.forget(&c.conv_id);
@@ -1207,6 +1222,9 @@ mod desktop_tests {
     }
 
     fn list(driver: &mut Driver, ids: &[&str]) {
+        listed(driver, ids, ids.len());
+    }
+    fn listed(driver: &mut Driver, ids: &[&str], raw: usize) {
         driver.execute(Effect::Chat(Envelope::ConvList(crate::events::ConvList {
             conversations: Some(
                 ids.iter()
@@ -1219,7 +1237,7 @@ mod desktop_tests {
                     })
                     .collect(),
             ),
-            raw: ids.len(),
+            raw,
         })));
         driver.publish();
     }
@@ -1335,6 +1353,55 @@ mod desktop_tests {
         driver.focus(true);
         let sent = driver.reads.pending().last().cloned().unwrap();
         assert_eq!((sent.message_id.as_str(), sent.unread), ("a2", true));
+    }
+
+    fn unread_closed_chat_b() -> (Handle, Driver) {
+        let (handle, mut driver) = driver();
+        driver.focus(true);
+        driver.sync_event(sync::Event::SessionOpened);
+        driver.read_event(reads::Event::SessionOpened);
+        list(&mut driver, &[A, B]);
+        driver.sync_event(sync::Event::Open(Some(B.into())));
+        reply(&mut driver, B, "b1", 10);
+        cursor(&mut driver, B, "b1", 10, true);
+        reply(&mut driver, B, "b2", 20);
+        driver.sync_event(sync::Event::Open(Some(A.into())));
+        reply(&mut driver, B, "b3", 30);
+        reply(&mut driver, B, "b4", 40);
+        assert_eq!(handle.unread(), 2);
+        assert!(driver.reads.pending().iter().any(|c| c.conv_id == B));
+        reconnect(&mut driver);
+        (handle, driver)
+    }
+
+    #[tokio::test]
+    async fn a_closed_chat_deleted_while_offline_leaves_no_count_or_pending_cursor() {
+        let (handle, mut driver) = unread_closed_chat_b();
+        list(&mut driver, &[A]);
+        assert_eq!(handle.unread(), 0);
+        assert!(!driver.reads.pending().iter().any(|c| c.conv_id == B));
+    }
+
+    #[tokio::test]
+    async fn a_capped_catalog_keeps_the_count_of_a_chat_it_does_not_list() {
+        let (handle, mut driver) = unread_closed_chat_b();
+        listed(&mut driver, &[A], 2000);
+        assert_eq!(handle.unread(), 2);
+        assert!(driver.reads.pending().iter().any(|c| c.conv_id == B));
+    }
+
+    #[tokio::test]
+    async fn a_catalog_keeps_the_count_of_a_live_chat_it_never_listed() {
+        let (handle, mut driver) = driver();
+        driver.sync_event(sync::Event::SessionOpened);
+        list(&mut driver, &[A]);
+        reply(&mut driver, B, "b1", 10);
+        reconnect(&mut driver);
+        list(&mut driver, &[A]);
+        assert_eq!(handle.unread(), 1);
+        reconnect(&mut driver);
+        list(&mut driver, &[A]);
+        assert_eq!(handle.unread(), 1);
     }
 
     #[tokio::test]

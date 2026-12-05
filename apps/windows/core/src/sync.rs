@@ -58,7 +58,16 @@ pub enum Effect {
         opened: bool,
     },
 }
+pub fn capped(raw: usize, rows: usize) -> bool {
+    raw.max(rows) >= 2000
+}
 impl Machine {
+    pub fn listing(&self) -> bool {
+        matches!(
+            self.flight.as_ref().map(|f| &f.request),
+            Some(Request::List)
+        )
+    }
     pub fn title(&self, conv: &Conversation) -> String {
         conv.title
             .clone()
@@ -196,12 +205,8 @@ impl Machine {
                     Envelope::ConvList(ConvList {
                         conversations: Some(rows),
                         raw,
-                    }) if matches!(
-                        self.flight.as_ref().map(|f| &f.request),
-                        Some(Request::List)
-                    ) =>
-                    {
-                        let capped = raw.max(rows.len()) >= 2000;
+                    }) if self.listing() => {
+                        let capped = capped(raw, rows.len());
                         self.list.retain(|c| {
                             !rows.iter().any(|r| r.conv_id == c.conv_id)
                                 && (capped

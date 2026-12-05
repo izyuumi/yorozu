@@ -62,8 +62,6 @@ pub fn open(app: &AppHandle) {
             if !keep {
                 return window.close();
             }
-            #[cfg(windows)]
-            window.remove_menu()?;
             crate::zoom::apply(&window)
         });
         if let Err(error) = ready {

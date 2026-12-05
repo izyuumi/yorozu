@@ -1,5 +1,5 @@
-use crate::events::ReadCursor;
-use std::collections::HashMap;
+use crate::{events::ReadCursor, model::Conversation};
+use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
 struct Conv {
@@ -33,6 +33,7 @@ impl Conv {
 pub struct Tally {
     convs: HashMap<String, Conv>,
     total: usize,
+    catalogued: HashSet<String>,
 }
 
 impl Tally {
@@ -80,9 +81,45 @@ impl Tally {
         self.convs.get(conv_id).is_none_or(|c| ts > c.read_up_to())
     }
     pub fn remove(&mut self, conv_id: &str) {
+        self.catalogued.remove(conv_id);
         if let Some(conv) = self.convs.remove(conv_id) {
             self.total -= conv.count;
         }
+    }
+    pub fn catalog(
+        &mut self,
+        rows: &[Conversation],
+        capped: bool,
+        kept: impl Fn(&str) -> bool,
+    ) -> Vec<String> {
+        let listed: HashSet<&str> = rows
+            .iter()
+            .filter(|c| !c.deleted)
+            .map(|c| c.conv_id.as_str())
+            .collect();
+        let deleted = |id: &str| rows.iter().any(|c| c.deleted && c.conv_id == id);
+        let gone: Vec<String> = self
+            .convs
+            .keys()
+            .filter(|id| {
+                deleted(id)
+                    || (!capped
+                        && self.catalogued.contains(*id)
+                        && !listed.contains(id.as_str())
+                        && !kept(id))
+            })
+            .cloned()
+            .collect();
+        for id in &gone {
+            self.remove(id);
+        }
+        if !capped {
+            self.catalogued.retain(|id| kept(id));
+        }
+        self.catalogued.retain(|id| !deleted(id));
+        self.catalogued
+            .extend(listed.into_iter().map(str::to_owned));
+        gone
     }
     pub fn count(&self, conv_id: &str) -> usize {
         self.convs.get(conv_id).map_or(0, |c| c.count)
@@ -124,6 +161,42 @@ mod tests {
         assert_eq!(tally.total(), 1);
         tally.remove("b");
         assert_eq!(tally.total(), 0);
+    }
+
+    fn conv(conv_id: &str, archived: bool, deleted: bool) -> Conversation {
+        Conversation {
+            conv_id: conv_id.into(),
+            updated_at: 1,
+            title: None,
+            archived,
+            deleted,
+        }
+    }
+
+    #[test]
+    fn a_catalog_evicts_only_catalogued_chats_it_no_longer_lists() {
+        let mut tally = Tally::default();
+        assert!(tally
+            .catalog(
+                &[conv("a", false, false), conv("b", true, false)],
+                false,
+                |_| false
+            )
+            .is_empty());
+        tally.reply("a", "a1", 10);
+        tally.reply("b", "b1", 10);
+        tally.reply("c", "c1", 10);
+        tally.reply("d", "d1", 10);
+        assert_eq!(tally.total(), 4);
+        assert!(tally.catalog(&[], true, |_| false).is_empty());
+        assert_eq!(tally.total(), 4);
+        let mut gone = tally.catalog(&[conv("d", false, true)], false, |id| id == "b");
+        gone.sort();
+        assert_eq!(gone, ["a", "d"]);
+        assert_eq!((tally.count("b"), tally.count("c")), (1, 1));
+        assert_eq!(tally.total(), 2);
+        assert_eq!(tally.catalog(&[], false, |_| false), ["b"]);
+        assert_eq!(tally.total(), 1);
     }
 
     #[test]

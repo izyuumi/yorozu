@@ -18,13 +18,30 @@ fn file(app: &AppHandle) -> tauri::Result<PathBuf> {
     Ok(app.path().app_config_dir()?.join("zoom"))
 }
 
-pub fn manage(app: &AppHandle) {
-    let step = file(app)
-        .ok()
-        .and_then(|path| fs::read_to_string(path).ok())
-        .and_then(|text| text.trim().parse().ok())
-        .map_or(0, clamped);
+fn unreadable(error: impl std::fmt::Display) -> Option<String> {
+    Some(format!(
+        "Yorozu could not read the saved zoom level, so it uses Actual Size: {error}"
+    ))
+}
+
+pub fn load(path: &std::path::Path) -> (i32, Option<String>) {
+    match fs::read_to_string(path) {
+        Ok(text) => match text.trim().parse::<i32>() {
+            Ok(step) => (clamped(step), None),
+            Err(error) => (0, unreadable(error)),
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => (0, None),
+        Err(error) => (0, unreadable(error)),
+    }
+}
+
+pub fn manage(app: &AppHandle) -> Option<String> {
+    let (step, problem) = match file(app) {
+        Ok(path) => load(&path),
+        Err(error) => (0, unreadable(error)),
+    };
     app.manage(Zoom(Mutex::new(step)));
+    problem
 }
 
 fn step(app: &AppHandle) -> i32 {
@@ -94,6 +111,33 @@ mod tests {
         let path = dir.join("nested").join("zoom");
         save(&path, 2).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "2");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn load_defaults_silently_only_when_missing() {
+        let dir = std::env::temp_dir().join(format!("yorozu-zoom-load-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        assert_eq!(load(&dir.join("absent")), (0, None));
+        let saved = dir.join("saved");
+        fs::write(&saved, "3\n").unwrap();
+        assert_eq!(load(&saved), (3, None));
+        fs::write(&saved, "9").unwrap();
+        assert_eq!(load(&saved), (4, None));
+        let malformed = dir.join("malformed");
+        fs::write(&malformed, "large").unwrap();
+        let (step, problem) = load(&malformed);
+        assert_eq!(step, 0);
+        assert!(problem
+            .unwrap()
+            .contains("could not read the saved zoom level"));
+        let unreadable = dir.join("directory");
+        fs::create_dir_all(&unreadable).unwrap();
+        let (step, problem) = load(&unreadable);
+        assert_eq!(step, 0);
+        assert!(problem
+            .unwrap()
+            .contains("could not read the saved zoom level"));
         fs::remove_dir_all(dir).unwrap();
     }
 }

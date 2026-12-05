@@ -53,6 +53,14 @@ fn permissions_are_exact() {
 }
 
 #[test]
+fn settings_window_keeps_the_app_menu_for_its_shortcuts() {
+    let settings = read("src/settings.rs");
+    assert!(!settings.contains("remove_menu"));
+    assert!(!settings.contains(".menu("));
+    assert!(read("src/lib.rs").contains(".menu(menu::build)"));
+}
+
+#[test]
 fn no_dev_tools_feature() {
     assert!(!read("Cargo.toml").contains("devtools"));
 }

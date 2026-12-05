@@ -64,7 +64,7 @@ pub fn run() {
             if let Err(error) = terminate::install(app.handle()) {
                 eprintln!("Yorozu could not hold Dock Quit for unsent messages: {error}");
             }
-            zoom::manage(app.handle());
+            let zoom_problem = zoom::manage(app.handle());
             if let Some(window) = app.get_webview_window("main") {
                 zoom::apply(&window)?;
             }
@@ -116,6 +116,9 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             let restored = core.clone();
             app.manage(commands::Core(core));
+            if let Some(problem) = zoom_problem {
+                notice::show(app.handle(), &problem);
+            }
             #[cfg(target_os = "macos")]
             if let Some(handle) = restored {
                 badge::update(app.handle(), handle.unread());
