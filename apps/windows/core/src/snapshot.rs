@@ -14,6 +14,8 @@ pub struct Snapshot {
     pub notice: Option<Notice>,
     pub list: Vec<ConvSummary>,
     pub open: Option<OpenConv>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub crons: Option<crate::crons::CronsView>,
     pub version: String,
     pub build: String,
 }
@@ -87,6 +89,7 @@ impl Snapshot {
             notice: None,
             list: Vec::new(),
             open: None,
+            crons: None,
             version: version.to_owned(),
             build: build.to_owned(),
         }

@@ -30,6 +30,7 @@ pub enum Envelope {
     History(History),
     ConvUpdate(crate::model::Conversation),
     ReadCursor(ReadCursor),
+    CronList(crate::crons::CronList),
     #[serde(other)]
     Unknown,
 }
@@ -74,6 +75,7 @@ impl Envelope {
                 | "history"
                 | "conv_update"
                 | "read_cursor"
+                | "cron_list"
         ) {
             return Some(Self::Unknown);
         }
@@ -147,6 +149,7 @@ impl Envelope {
                 "history" => serde_json::from_value(d).ok().map(Self::History),
                 "conv_update" => serde_json::from_value(d).ok().map(Self::ConvUpdate),
                 "read_cursor" => serde_json::from_value(d).ok().map(Self::ReadCursor),
+                "cron_list" => serde_json::from_value(d).ok().map(Self::CronList),
                 _ => None,
             }
         }

@@ -4,6 +4,8 @@ import { Pairing } from "./screens/Pairing";
 import { Status } from "./screens/Status";
 import { Removed } from "./screens/Removed";
 import { List } from "./screens/List";
+import { Crons } from "./screens/Crons";
+import { startAutomationChat } from "./screens/automation";
 import { Conversation, type ConversationMemory } from "./screens/Conversation";
 import { ChatHeader, ClientIcon } from "./components/shared/ClientUI";
 import "./components/chat.css";
@@ -18,6 +20,7 @@ export function App() {
   const conversationMemory = useRef(new Map<string, ConversationMemory>());
   const settings = useRef<HTMLDialogElement>(null);
   const [settingsSession, setSettingsSession] = useState(0);
+  const [section, setSection] = useState<"chats" | "crons">("chats");
   const act = (task: Promise<void>) => { void task.catch(e => setError(String(e))); };
   useEffect(() => {
     let active = true;
@@ -49,6 +52,13 @@ export function App() {
     memory = { draft: "" };
     conversationMemory.current.set(snapshot.open.convId, memory);
   }
+  const crons = snapshot.crons;
+  const showCrons = section === "crons" && !!crons;
+  const chatAct = (task: Promise<void>) => { setSection("chats"); act(task); };
+  const activeId = showCrons ? undefined : snapshot.open?.convId;
+  const automations = (close?: () => void) => crons && ({ current: showCrons, show: () => {
+    close?.(); setSection("crons"); act(command("open_conversation", { convId: null }));
+  } });
   return <div className="app">
     <main>
       {snapshot.notice && snapshot.notice.seq > dismissed && <div className="app-notice"><p role="status">{snapshot.notice.text}</p><button aria-label="Dismiss status" onClick={() => setDismissed(snapshot.notice!.seq)}>×</button></div>}
@@ -56,10 +66,13 @@ export function App() {
       {snapshot.pairing.state === "removed" ? <Removed reason={snapshot.pairing.reason} act={act} /> : snapshot.pairing.state === "paired" ? <>
         <div className="chat">
           <aside id="win-sidebar">
-            <List conversations={snapshot.list} activeId={snapshot.open?.convId} act={act} />
+            <List conversations={snapshot.list} activeId={activeId} act={chatAct} automations={automations()} />
           </aside>
           <div className="chat-content">
-            {snapshot.open && memory ? <Conversation key={snapshot.open.convId} conversation={snapshot.open} memory={memory} act={act} actions={actions} status={status} navigation={navigation} /> :
+            {showCrons ? <Crons crons={crons} ready={snapshot.status === null} offline={snapshot.status || "Connecting…"}
+              open={convId => chatAct(command("open_conversation", { convId }))}
+              edit={job => chatAct(startAutomationChat(conversationMemory.current, job, () => crypto.randomUUID(), convId => command("new_conversation", { convId })))} act={act} header={{ navigation, actions }} /> :
+            snapshot.open && memory ? <Conversation key={snapshot.open.convId} conversation={snapshot.open} memory={memory} act={act} actions={actions} status={status} navigation={navigation} /> :
               <section className="conversation">
                 <ChatHeader title="Chats" navigation={navigation} status={status} actions={actions} />
                 <div className="empty-chat"><h2>Start a chat</h2><p>Pick a recent conversation or start a new one.</p>
@@ -70,7 +83,8 @@ export function App() {
         </div>
         <dialog ref={mobileChats} id="win-mobile-chats" aria-labelledby="windows-chats">
           <header><h2 id="windows-chats">Chats</h2><form method="dialog"><button aria-label="Close chats" className="icon-button">×</button></form></header>
-          <List conversations={snapshot.list} activeId={snapshot.open?.convId} act={task => { mobileChats.current?.close(); act(task); }} />
+          <List conversations={snapshot.list} activeId={activeId} act={task => { mobileChats.current?.close(); chatAct(task); }}
+            automations={automations(() => mobileChats.current?.close())} />
         </dialog>
         <dialog ref={settings} className="settings-dialog" aria-labelledby="windows-settings">
           <header><h2 id="windows-settings">Settings</h2><form method="dialog"><button aria-label="Close" className="icon-button">×</button></form></header>
