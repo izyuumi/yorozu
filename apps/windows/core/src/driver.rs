@@ -109,7 +109,7 @@ enum Input {
     Socket(u64, SocketEvent),
     DeviceCode(u64, device_code::Outcome),
     Timer(Timer, u64),
-    Revoked,
+    RevokeTimeout(u64),
 }
 enum SocketEvent {
     Open,
@@ -154,6 +154,7 @@ pub struct Driver {
     reads: reads::Machine,
     drop_on_accepted: Option<String>,
     devices: devices::Machine,
+    revoke_generation: u64,
 }
 impl Driver {
     pub fn new(
@@ -191,6 +192,7 @@ impl Driver {
             reads: reads::Machine::default(),
             drop_on_accepted: None,
             devices: devices::Machine::default(),
+            revoke_generation: 0,
         };
         (handle, driver)
     }
@@ -293,13 +295,18 @@ impl Driver {
                     }
                     Command::RemoveDevice(id) => self.devices_event(devices::Event::Remove(id)),
                     Command::RequestInvite => self.devices_event(devices::Event::RequestInvite),
-                    Command::RevokeThisDevice => self.devices_event(devices::Event::RevokeSelf),
+                    Command::RevokeThisDevice => {
+                        self.revoke_generation = self.revoke_generation.wrapping_add(1);
+                        self.devices_event(devices::Event::RevokeSelf(self.revoke_generation))
+                    }
                     Command::Quit => unreachable!(),
                 },
                 Input::DeviceCode(generation, result) => {
                     self.device_code_finished(generation, result)
                 }
-                Input::Revoked => self.revoked(),
+                Input::RevokeTimeout(generation) => {
+                    self.devices_event(devices::Event::RevokeTimeout(generation))
+                }
                 Input::Timer(timer, generation) => {
                     self.conn_event(EventKind::Timer(timer), Some(generation))
                 }
@@ -365,6 +372,7 @@ impl Driver {
     }
     fn pair_event(&mut self, event: PairEvent) {
         let before = self.pairing.clone();
+        let revoking = self.devices.revoking();
         let (state, effects) = pairing::step(self.pairing.clone(), event);
         self.pairing = state;
         if self.pairing != pairing::State::Unpaired {
@@ -426,6 +434,9 @@ impl Driver {
                     self.persist();
                 }
             }
+        }
+        if revoking && self.pairing == pairing::State::Removed(pairing::Removed::Revoked) {
+            self.pair_event(PairEvent::PairAgain);
         }
     }
     fn notice(&mut self, text: &str) {
@@ -491,6 +502,9 @@ impl Driver {
         }
         for effect in effects {
             self.execute(effect);
+        }
+        if before == State::Open && self.conn.state != State::Open {
+            self.devices_event(devices::Event::Lost);
         }
     }
     fn persist_pq(&mut self) -> bool {
@@ -746,33 +760,25 @@ impl Driver {
     }
     fn devices_event(&mut self, event: devices::Event) {
         let open = self.conn.state == State::Open && self.pairing == pairing::State::Paired;
-        let mut sent = false;
+        let mut lost = false;
         for effect in self.devices.step(event, open) {
             match effect {
-                devices::Effect::Send(envelope) => {
-                    self.send_envelope(&envelope);
-                    sent = true;
+                devices::Effect::Send(envelope) => lost |= !self.transmit(&envelope),
+                devices::Effect::Changed => {
+                    (self.notify)(Notification::Chat(self.devices.redacted()))
                 }
-                devices::Effect::Changed => (self.notify)(Notification::Chat(
-                    json!({"ev":"devices","devices":self.devices.devices,"error":self.devices.error,"invite":self.devices.invite}),
-                )),
-                devices::Effect::Forget if sent => {
+                devices::Effect::AwaitRevoke(generation) => {
                     let tx = self.handle.tx.clone();
                     let platform = self.platform.clone();
                     tokio::spawn(async move {
-                        platform.sleep(Duration::from_millis(1000)).await;
-                        let _ = tx.send(Input::Revoked);
+                        platform.sleep(Duration::from_secs(10)).await;
+                        let _ = tx.send(Input::RevokeTimeout(generation));
                     });
                 }
-                devices::Effect::Forget => self.revoked(),
             }
         }
-    }
-    fn revoked(&mut self) {
-        match self.pairing {
-            pairing::State::Removed(_) => self.pair_event(PairEvent::PairAgain),
-            pairing::State::Paired => self.pair_event(PairEvent::Forget),
-            _ => {}
+        if lost {
+            self.devices_event(devices::Event::Lost);
         }
     }
     fn read_event(&mut self, event: reads::Event) {
@@ -808,12 +814,19 @@ impl Driver {
         }
     }
     fn send_envelope(&mut self, envelope: &Envelope) {
-        if let Some(frame) = serde_json::to_vec(envelope)
+        self.transmit(envelope);
+    }
+    fn transmit(&mut self, envelope: &Envelope) -> bool {
+        serde_json::to_vec(envelope)
             .ok()
             .and_then(|bytes| self.session.as_mut().and_then(|s| s.seal(&bytes)))
-        {
-            self.send_frame(&frame);
-        }
+            .and_then(|frame| self.frame_value(&frame))
+            .filter(|value| value.to_string().len() <= 1_048_576)
+            .is_some_and(|value| {
+                self.outgoing
+                    .as_ref()
+                    .is_some_and(|tx| tx.send(value).is_ok())
+            })
     }
     fn frame_value(&self, frame: &Frame) -> Option<Value> {
         let (ed, _, _) = self.record.as_ref().and_then(Pairing::keys)?;

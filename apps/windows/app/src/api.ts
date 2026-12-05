@@ -10,7 +10,7 @@ export type Item = { id: string; kind: "user" | "agent" | "tools" | "reset"; tex
 export type OpenConv = { convId: string; title: string; items: Item[]; olderMore: boolean; typing: boolean };
 export type DeviceInfo = { id: string; name?: string; pairedAt: number; push: boolean; current: boolean };
 export type Invite = { link?: string; webLink?: string; fingerprint?: string; expiresAt?: number; error?: string };
-export type DevicesView = { available: boolean; inviteAvailable: boolean; ready: boolean; devices: DeviceInfo[] | null; error: string | null; invite: Invite | null };
+export type DevicesView = { available: boolean; inviteAvailable: boolean; ready: boolean; roster: number; devices: DeviceInfo[] | null; error: string | null; invite: Invite | null; invitePending: boolean; revoke: "pending" | "failed" | null };
 export type Snapshot = {
   pairing: PairingView;
   deviceCode?: ReceiverCode | null;

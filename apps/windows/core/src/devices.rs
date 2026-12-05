@@ -112,15 +112,43 @@ pub struct Invite {
     pub error: Option<String>,
 }
 
+pub const LOST_INVITE: &str = "Lost the connection to the host before it made a code.";
+
+fn lost_invite() -> Invite {
+    Invite {
+        link: None,
+        web_link: None,
+        fingerprint: None,
+        expires_at: None,
+        error: Some(LOST_INVITE.into()),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RevokeView {
+    Pending,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Revoke {
+    Pending(u64),
+    Failed,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct View {
     pub available: bool,
     pub invite_available: bool,
     pub ready: bool,
+    pub roster: u64,
     pub devices: Option<Vec<DeviceInfo>>,
     pub error: Option<String>,
     pub invite: Option<Invite>,
+    pub invite_pending: bool,
+    pub revoke: Option<RevokeView>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -131,22 +159,27 @@ pub enum Event {
     SetPush { id: String, push: bool },
     Remove(String),
     RequestInvite,
-    RevokeSelf,
+    RevokeSelf(u64),
+    RevokeTimeout(u64),
+    Lost,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
     Send(Envelope),
     Changed,
-    Forget,
+    AwaitRevoke(u64),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Machine {
     pub capabilities: Vec<String>,
+    pub roster: u64,
     pub devices: Option<Vec<DeviceInfo>>,
     pub error: Option<String>,
     pub invite: Option<Invite>,
+    pub invite_pending: bool,
+    pub revoke: Option<Revoke>,
 }
 
 impl Machine {
@@ -174,6 +207,7 @@ impl Machine {
                 }
                 if let Some(devices) = list.devices {
                     self.devices = Some(devices);
+                    self.roster = self.roster.wrapping_add(1);
                 }
                 self.error = list.error;
                 effects.push(Effect::Changed);
@@ -182,6 +216,7 @@ impl Machine {
                 if answer.target.is_some() || (answer.link.is_none() && answer.error.is_none()) {
                     return effects;
                 }
+                self.invite_pending = false;
                 self.invite = Some(Invite {
                     link: answer.link,
                     web_link: answer.web_link,
@@ -222,31 +257,91 @@ impl Machine {
             Event::RequestInvite => {
                 if open && self.invite_available() {
                     self.invite = None;
+                    self.invite_pending = true;
                     effects.push(Effect::Changed);
                     effects.push(Effect::Send(Envelope::PairInvite(PairInvite::default())));
+                } else if self.invite_available() {
+                    self.invite_pending = false;
+                    self.invite = Some(lost_invite());
+                    effects.push(Effect::Changed);
                 }
             }
-            Event::RevokeSelf => {
-                if let Some(me) = self.current().filter(|_| open && self.available()) {
-                    effects.push(Effect::Send(Envelope::DevicePatch(DevicePatch {
-                        id: me.id.clone(),
-                        push: None,
-                        removed: Some(true),
-                    })));
+            Event::RevokeSelf(generation) => {
+                if matches!(self.revoke, Some(Revoke::Pending(_))) {
+                    return effects;
                 }
-                effects.push(Effect::Forget);
+                match self.current().filter(|_| open && self.available()) {
+                    Some(me) => {
+                        let id = me.id.clone();
+                        self.revoke = Some(Revoke::Pending(generation));
+                        effects.push(Effect::Changed);
+                        effects.push(Effect::Send(Envelope::DevicePatch(DevicePatch {
+                            id,
+                            push: None,
+                            removed: Some(true),
+                        })));
+                        effects.push(Effect::AwaitRevoke(generation));
+                    }
+                    None => {
+                        self.revoke = Some(Revoke::Failed);
+                        effects.push(Effect::Changed);
+                    }
+                }
+            }
+            Event::RevokeTimeout(generation) => {
+                if self.revoke == Some(Revoke::Pending(generation)) {
+                    self.revoke = Some(Revoke::Failed);
+                    effects.push(Effect::Changed);
+                }
+            }
+            Event::Lost => {
+                if matches!(self.revoke, Some(Revoke::Pending(_))) {
+                    self.revoke = Some(Revoke::Failed);
+                    effects.push(Effect::Changed);
+                }
+                if self.invite_pending {
+                    self.invite_pending = false;
+                    self.invite = Some(lost_invite());
+                    effects.push(Effect::Changed);
+                }
             }
         }
         effects
+    }
+    pub fn revoking(&self) -> bool {
+        matches!(self.revoke, Some(Revoke::Pending(_)))
     }
     pub fn view(&self, open: bool) -> View {
         View {
             available: self.available(),
             invite_available: self.invite_available(),
             ready: open,
+            roster: self.roster,
             devices: self.devices.clone(),
             error: self.error.clone(),
             invite: self.invite.clone(),
+            invite_pending: self.invite_pending,
+            revoke: self.revoke.map(|r| match r {
+                Revoke::Pending(_) => RevokeView::Pending,
+                Revoke::Failed => RevokeView::Failed,
+            }),
         }
+    }
+    pub fn redacted(&self) -> serde_json::Value {
+        let view = self.view(false);
+        serde_json::json!({
+            "ev": "devices",
+            "roster": view.roster,
+            "devices": view.devices,
+            "error": view.error,
+            "invite": view.invite.map(|i| serde_json::json!({
+                "hasLink": i.link.is_some() || i.web_link.is_some(),
+                "fingerprint": i.fingerprint,
+                "expiresAt": i.expires_at,
+                "error": i.error,
+            })),
+            "invitePending": view.invite_pending,
+            "revoke": view.revoke,
+        })
     }
 }

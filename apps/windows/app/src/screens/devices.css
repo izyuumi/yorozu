@@ -15,4 +15,6 @@
 .add-device-fingerprint { display: grid; gap: var(--yorozu-tight, 6px); justify-items: center; }
 .add-device-fingerprint code { user-select: text; }
 .add-device-done, .add-device-error, .add-device-expired { display: grid; gap: var(--yorozu-inner, 8px); justify-items: center; }
+.add-device-copy { display: grid; gap: var(--yorozu-tight, 6px); width: 100%; }
+.add-device-copy input { width: 100%; user-select: text; }
 .add-device-check { font-size: 2rem; color: var(--yorozu-accent); }
