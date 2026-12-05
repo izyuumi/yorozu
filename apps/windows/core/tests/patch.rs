@@ -486,7 +486,6 @@ fn swift_encoded_patch_vectors_decode() {
 fn rename_clips_to_the_host_limit_before_sending() {
     let (mut m, o) = online(vec![conv(A, false)]);
     let long = "a".repeat(59) + "é";
-    m.list[0].title = Some(long.clone());
     let effects = m.step(
         Event::Patch(ConvPatch::rename(A, &format!("  {long} more  "))),
         &o,
@@ -507,11 +506,216 @@ fn rename_clips_to_the_host_limit_before_sending() {
         &o,
         2,
     );
+    assert!(sent(effects).is_empty());
+    m.step(update(A, Some("Other"), false), &o, 3);
+    let effects = m.step(
+        Event::Patch(ConvPatch {
+            conv_id: A.into(),
+            title: Some(format!("{long}🙂🙂")),
+            ..ConvPatch::default()
+        }),
+        &o,
+        4,
+    );
     assert_eq!(
         sent(effects),
         vec![wire(json!({"convId": A, "title": long}))]
     );
     assert_eq!(patch::clip_title(&"字".repeat(70)).chars().count(), 60);
+}
+
+struct DedupingHost {
+    rows: Vec<Conversation>,
+    last: Vec<Conversation>,
+}
+impl DedupingHost {
+    fn new(rows: Vec<Conversation>) -> Self {
+        Self { last: vec![], rows }
+    }
+    fn answer(&mut self, effects: &[Effect]) -> Vec<Envelope> {
+        let mut out = vec![];
+        for effect in effects {
+            let Effect::Send(Envelope::ConvPatch(p)) = effect else {
+                continue;
+            };
+            let Some(row) = self.rows.iter_mut().find(|r| r.conv_id == p.conv_id) else {
+                continue;
+            };
+            if let Some(t) = &p.title {
+                row.title = (!t.is_empty()).then(|| t.clone());
+            }
+            if let Some(a) = p.archived {
+                row.archived = a;
+            }
+            row.deleted |= p.deleted == Some(true);
+            let row = row.clone();
+            if self.last.contains(&row) {
+                continue;
+            }
+            self.last.retain(|r| r.conv_id != row.conv_id);
+            self.last.push(row.clone());
+            out.push(Envelope::ConvUpdate(row));
+        }
+        out
+    }
+}
+
+#[test]
+fn a_repeated_rename_never_holds_up_the_next_load() {
+    let (mut m, o) = online(vec![conv(A, false), conv(B, false)]);
+    let mut host = DedupingHost::new(vec![conv(A, false), conv(B, false)]);
+    let effects = m.step(Event::Patch(ConvPatch::rename(A, "X")), &o, 1);
+    let answers = host.answer(&effects);
+    assert_eq!(sent(effects).len(), 1);
+    for e in answers {
+        m.step(Event::Live(e), &o, 2);
+    }
+    let effects = m.step(Event::Patch(ConvPatch::rename(A, " X ")), &o, 3);
+    assert!(host.answer(&effects).is_empty());
+    assert!(sent(effects).is_empty());
+    let effects = m.step(Event::Patch(ConvPatch::archive(A, false)), &o, 3);
+    assert!(sent(effects).is_empty());
+    let effects = m.step(Event::Open(Some(B.into())), &o, 4);
+    assert!(history_sent(&effects, B));
+    assert_eq!(title(&m, A), Some((Some("X".into()), false)));
+
+    let (mut m, o) = online(vec![conv(A, false), conv(B, false)]);
+    let mut host = DedupingHost::new(vec![conv(A, false), conv(B, false)]);
+    let first = m.step(Event::Patch(ConvPatch::rename(A, "X")), &o, 1);
+    let second = m.step(Event::Patch(ConvPatch::rename(A, "X")), &o, 2);
+    assert!(sent(second).is_empty());
+    for e in host.answer(&first) {
+        m.step(Event::Live(e), &o, 3);
+    }
+    let effects = m.step(Event::Open(Some(B.into())), &o, 4);
+    assert!(history_sent(&effects, B));
+}
+
+#[test]
+fn another_devices_title_does_not_confirm_an_archive() {
+    let (mut m, o) = online(vec![conv(A, false), conv(B, false)]);
+    let effects = m.step(Event::Patch(ConvPatch::archive(A, true)), &o, 1);
+    assert_eq!(sent(effects).len(), 1);
+    let effects = m.step(Event::Open(Some(B.into())), &o, 2);
+    assert!(!history_sent(&effects, B));
+    let effects = m.step(update(A, Some("Elsewhere"), false), &o, 3);
+    assert!(!history_sent(&effects, B));
+    assert_eq!(title(&m, A), Some((Some("Elsewhere".into()), true)));
+    let effects = m.step(Event::Live(error(A)), &o, 4);
+    assert!(failed(&effects));
+    assert!(history_sent(&effects, B));
+    assert_eq!(title(&m, A), Some((Some("Elsewhere".into()), false)));
+
+    let (mut m, o) = online(vec![conv(A, false), conv(B, false)]);
+    m.step(Event::Patch(ConvPatch::archive(A, true)), &o, 1);
+    m.step(Event::Open(Some(B.into())), &o, 2);
+    m.step(update(A, Some("Elsewhere"), false), &o, 3);
+    let effects = m.step(update(A, Some("Elsewhere"), true), &o, 4);
+    assert!(history_sent(&effects, B));
+    let effects = m.step(Event::Live(error(B)), &o, 5);
+    assert!(!failed(&effects));
+    assert_eq!(title(&m, A), Some((Some("Elsewhere".into()), true)));
+}
+
+#[test]
+fn a_delete_never_follows_a_failed_archive() {
+    let (mut m, o) = online(vec![conv(A, false), conv(B, false)]);
+    let effects = m.step(Event::Patch(ConvPatch::archive(A, true)), &o, 1);
+    assert_eq!(sent(effects).len(), 1);
+    let effects = m.step(Event::Patch(ConvPatch::delete(A)), &o, 2);
+    assert!(sent(effects).is_empty());
+    assert_eq!(title(&m, A), None);
+    let effects = m.step(Event::Live(error(A)), &o, 3);
+    assert_eq!(
+        effects
+            .iter()
+            .filter(|e| matches!(e, Effect::Failed(_)))
+            .count(),
+        2
+    );
+    assert!(sent(effects).is_empty());
+    assert_eq!(title(&m, A), Some((None, false)));
+    let effects = m.step(Event::Tick, &o, 60_000);
+    assert!(sent(effects).is_empty());
+
+    let (mut m, o) = online(vec![conv(A, false), conv(B, false)]);
+    m.step(Event::Patch(ConvPatch::archive(A, true)), &o, 1);
+    m.step(Event::Patch(ConvPatch::delete(A)), &o, 2);
+    let effects = m.step(update(A, None, true), &o, 3);
+    assert_eq!(
+        sent(effects),
+        vec![wire(json!({"convId": A, "deleted": true}))]
+    );
+}
+
+#[test]
+fn a_failed_recovery_list_restores_a_timed_out_delete() {
+    let (mut m, o) = online(vec![conv(A, true), conv(B, false)]);
+    m.step(Event::Patch(ConvPatch::delete(A)), &o, 1);
+    let effects = m.step(Event::Tick, &o, 30_001);
+    assert!(effects
+        .iter()
+        .any(|e| matches!(e, Effect::Send(Envelope::ConvList(_)))));
+    assert_eq!(title(&m, A), None);
+    let refused = Envelope::decode(
+        br#"{"kind":"error","data":{"code":"internal","message":"store offline"}}"#,
+    )
+    .unwrap();
+    let effects = m.step(Event::Live(refused), &o, 30_002);
+    assert!(effects
+        .iter()
+        .any(|e| matches!(e, Effect::Failed(t) if t.contains("store offline"))));
+    assert!(effects.iter().any(|e| matches!(e, Effect::Listed)));
+    assert_eq!(title(&m, A), Some((None, true)));
+    assert!(!m.due(120_000));
+}
+
+#[test]
+fn receipts_and_tools_leave_search_results_alone() {
+    let (mut m, o) = online(vec![conv(A, false)]);
+    let before = m.revision();
+    let delivered = Envelope::decode(
+        format!(r#"{{"kind":"delivered","data":{{"convId":"{A}","messageId":"{B}"}}}}"#).as_bytes(),
+    )
+    .unwrap();
+    m.step(Event::Live(delivered), &o, 1);
+    assert_eq!(m.revision(), before);
+}
+
+#[test]
+fn search_matches_hangul_in_either_form_and_whole_characters_only() {
+    let composed = "\u{D55C}";
+    let decomposed = "\u{1112}\u{1161}\u{11AB}";
+    let (_, marks) = search::snippet(decomposed, &[composed.into()]);
+    assert_eq!(marks, vec![[0, 3]]);
+    let (_, marks) = search::snippet(&format!("x{composed}y"), &[decomposed.into()]);
+    assert_eq!(marks, vec![[1, 2]]);
+    let (_, marks) = search::snippet(decomposed, &["\u{D558}".into()]);
+    assert!(marks.is_empty());
+    let (_, marks) = search::snippet(composed, &["\u{D558}".into()]);
+    assert!(marks.is_empty());
+    let (_, marks) = search::snippet("ß", &["s".into()]);
+    assert!(marks.is_empty());
+    let (_, marks) = search::snippet("ßs", &["s".into()]);
+    assert_eq!(marks, vec![[1, 2]]);
+    let (_, marks) = search::snippet("cafe\u{301} x", &["café".into()]);
+    assert_eq!(marks, vec![[0, 5]]);
+    let (mut m, o) = online(vec![conv(A, false)]);
+    m.step(Event::Open(Some(A.into())), &o, 1);
+    m.step(page(A, None, vec![seq(A, 1, "Maß")], false), &o, 2);
+    assert!(search::run(&m, "mas").unwrap().groups.is_empty());
+    assert_eq!(search::run(&m, "MASS").unwrap().groups.len(), 1);
+}
+
+#[test]
+fn search_resolves_mixed_unmatched_delimiters_in_linear_time() {
+    let mixed = "*a_ ".repeat(100_000);
+    let started = std::time::Instant::now();
+    assert_eq!(search::plain(&mixed), mixed);
+    let other = "~a* _b* ".repeat(50_000);
+    assert_eq!(search::plain(&other), other);
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    assert_eq!(search::plain("*a _b* c_"), "a _b c_");
 }
 
 fn error(conv_id: &str) -> Envelope {

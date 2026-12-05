@@ -78,6 +78,14 @@ pub fn terms(query: &str) -> Vec<String> {
 struct Folded {
     text: String,
     starts: Vec<usize>,
+    prev: Vec<usize>,
+    next: Vec<usize>,
+}
+
+fn joins(c: char, ccc: &CanonicalCombiningClassMapBorrowed) -> bool {
+    ccc.get_u8(c) != 0
+        || ('\u{1160}'..='\u{11FF}').contains(&c)
+        || ('\u{D7B0}'..='\u{D7FF}').contains(&c)
 }
 
 fn fold(chars: &[char]) -> Folded {
@@ -85,13 +93,13 @@ fn fold(chars: &[char]) -> Folded {
     let ccc = CanonicalCombiningClassMapBorrowed::new();
     let mut text = String::with_capacity(chars.len());
     let mut starts = Vec::with_capacity(chars.len() + 1);
+    let mut bounds = Vec::with_capacity(chars.len() + 1);
     let mut buf = [0u8; 4];
     for &c in chars {
         starts.push(text.len());
+        bounds.push(!joins(c, &ccc));
         if c.is_ascii() {
             text.push(c.to_ascii_lowercase());
-        } else if ('\u{AC00}'..='\u{D7A3}').contains(&c) {
-            text.push(c);
         } else {
             for d in nfkd.normalize(c.encode_utf8(&mut buf)).chars() {
                 if ccc.get_u8(d) == 0 {
@@ -107,7 +115,21 @@ fn fold(chars: &[char]) -> Folded {
         }
     }
     starts.push(text.len());
-    Folded { text, starts }
+    bounds.push(true);
+    let mut prev = Vec::with_capacity(bounds.len());
+    for (k, &b) in bounds.iter().enumerate() {
+        prev.push(if b || k == 0 { k } else { prev[k - 1] });
+    }
+    let mut next = vec![0; bounds.len()];
+    for k in (0..bounds.len()).rev() {
+        next[k] = if bounds[k] { k } else { next[k + 1] };
+    }
+    Folded {
+        text,
+        starts,
+        prev,
+        next,
+    }
 }
 
 pub fn fold_term(term: &str) -> String {
@@ -118,12 +140,18 @@ fn find(f: &Folded, term: &str, from: usize) -> Option<(usize, usize)> {
     if term.is_empty() {
         return None;
     }
-    let at = f.starts[from];
-    let a = at + f.text[at..].find(term)?;
-    let b = a + term.len();
-    let start = f.starts.partition_point(|&s| s <= a) - 1;
-    let end = f.starts.partition_point(|&s| s < b);
-    Some((start, end))
+    let mut at = f.starts[from];
+    while at < f.text.len() {
+        let a = at + f.text[at..].find(term)?;
+        let b = a + term.len();
+        let start = f.prev[f.starts.partition_point(|&s| s <= a) - 1];
+        let end = f.next[f.starts.partition_point(|&s| s < b)];
+        if start >= from && f.starts[start] == a && f.starts[end] == b {
+            return Some((start, end));
+        }
+        at = a + f.text[a..].chars().next().map_or(1, char::len_utf8);
+    }
+    None
 }
 
 fn matches(text: &str, terms: &[String]) -> bool {
@@ -275,19 +303,20 @@ fn run_of(chars: &[char], i: usize) -> usize {
 
 fn resolve(pieces: Vec<Piece>) -> String {
     let mut used = vec![0; pieces.len()];
-    let mut stack: Vec<usize> = vec![];
+    let mut stacks: [Vec<usize>; 3] = Default::default();
+    let kind = |c: char| match c {
+        '*' => 0,
+        '_' => 1,
+        _ => 2,
+    };
     for i in 0..pieces.len() {
         let Piece::Run { c, n, open, close } = pieces[i] else {
             continue;
         };
         while close && used[i] < n {
-            let Some(at) = stack
-                .iter()
-                .rposition(|&j| matches!(pieces[j], Piece::Run { c: d, .. } if d == c))
-            else {
+            let Some(&j) = stacks[kind(c)].last() else {
                 break;
             };
-            let j = stack[at];
             let Piece::Run { n: m, .. } = pieces[j] else {
                 break;
             };
@@ -300,10 +329,17 @@ fn resolve(pieces: Vec<Piece>) -> String {
             };
             used[i] += k;
             used[j] += k;
-            stack.truncate(if used[j] == m { at } else { at + 1 });
+            for stack in &mut stacks {
+                while stack.last().is_some_and(|&top| top > j) {
+                    stack.pop();
+                }
+            }
+            if used[j] == m {
+                stacks[kind(c)].pop();
+            }
         }
         if open && used[i] < n {
-            stack.push(i);
+            stacks[kind(c)].push(i);
         }
     }
     let mut out = String::new();

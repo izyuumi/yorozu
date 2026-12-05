@@ -89,7 +89,14 @@ impl Machine {
         let mut effects = vec![];
         let quiet = matches!(
             event,
-            Event::Tick | Event::Live(Envelope::Typing(_) | Envelope::ReadCursor(_))
+            Event::Tick
+                | Event::Live(
+                    Envelope::Typing(_)
+                        | Envelope::ReadCursor(_)
+                        | Envelope::Delivered(_)
+                        | Envelope::Tool(_)
+                        | Envelope::RunStarted(_)
+                )
         );
         match event {
             Event::SessionOpened => {
@@ -215,6 +222,16 @@ impl Machine {
                     break 'patch;
                 };
                 if !self.online || (patch.deleted == Some(true) && !self.list[i].archived) {
+                    break 'patch;
+                }
+                let row = &self.list[i];
+                let redundant = patch.deleted != Some(true)
+                    && patch.pinned.is_none()
+                    && patch.archived.is_none_or(|a| a == row.archived)
+                    && patch.title.as_ref().is_none_or(|t| {
+                        row.title.as_deref() == Some(t.as_str()) || (t.is_empty() && row.title.is_none())
+                    });
+                if redundant {
                     break 'patch;
                 }
                 let id = patch.conv_id.clone();
@@ -351,7 +368,19 @@ impl Machine {
                             Some(Request::History { conv_id, .. }) if ours(conv_id) => {
                                 self.flight = None
                             }
-                            Some(Request::List) => self.flight = None,
+                            Some(Request::List) => {
+                                self.flight = None;
+                                if !self.stale.is_empty() {
+                                    for p in std::mem::take(&mut self.stale) {
+                                        self.reconcile(&p.conv_id);
+                                    }
+                                    effects.push(Effect::Failed(format!(
+                                        "The host couldn’t refresh the conversation list: {}",
+                                        e.message
+                                    )));
+                                    effects.push(Effect::Listed);
+                                }
+                            }
                             _ => {}
                         }
                     }
@@ -370,7 +399,21 @@ impl Machine {
                     }
                     Envelope::ConvUpdate(mut c) => {
                         let id = c.conv_id.clone();
-                        if matches!(self.flight.as_ref().map(|f| &f.request), Some(Request::Patch(p)) if p.conv_id == id)
+                        let before = self
+                            .pending
+                            .get(&id)
+                            .or(self.list.iter().find(|old| old.conv_id == id))
+                            .and_then(|old| old.title.clone());
+                        let confirms = |p: &ConvPatch| {
+                            c.deleted
+                                || (p.deleted != Some(true)
+                                    && p.archived.is_none_or(|a| a == c.archived)
+                                    && p.title.as_ref().is_none_or(|t| match t.as_str() {
+                                        "" => c.title.is_none() || c.title != before,
+                                        t => c.title.as_deref() == Some(t),
+                                    }))
+                        };
+                        if matches!(self.flight.as_ref().map(|f| &f.request), Some(Request::Patch(p)) if p.conv_id == id && confirms(p))
                         {
                             self.flight = None;
                         }
@@ -464,13 +507,21 @@ impl Machine {
                 }
             }
         }
-        if let Some(o) = &mut self.open {
-            o.items
-                .sort_by_key(|i| (i.seq.is_none(), i.seq.unwrap_or(0), i.arrival));
-        }
-        self.list.sort_by_key(|c| std::cmp::Reverse(c.updated_at));
         if self.online && self.flight.is_none() {
-            if let Some(request) = self.queue.pop_front() {
+            while let Some(request) = self.queue.pop_front() {
+                if let Request::Patch(p) = &request {
+                    if p.deleted == Some(true)
+                        && !self.pending.get(&p.conv_id).is_some_and(|b| b.archived)
+                    {
+                        let id = p.conv_id.clone();
+                        self.reconcile(&id);
+                        effects.push(Effect::Failed(
+                            "This conversation wasn’t deleted because it isn’t archived.".into(),
+                        ));
+                        effects.push(Effect::Listed);
+                        continue;
+                    }
+                }
                 let envelope = match &request {
                     Request::List => Envelope::ConvList(ConvList {
                         conversations: None,
@@ -490,9 +541,15 @@ impl Machine {
                     deadline: now + 30_000,
                 });
                 effects.push(Effect::Send(envelope));
+                break;
             }
         }
-        if !quiet || !effects.is_empty() {
+        if let Some(o) = &mut self.open {
+            o.items
+                .sort_by_key(|i| (i.seq.is_none(), i.seq.unwrap_or(0), i.arrival));
+        }
+        self.list.sort_by_key(|c| std::cmp::Reverse(c.updated_at));
+        if !quiet || effects.iter().any(|e| !matches!(e, Effect::Send(_))) {
             self.revision += 1;
         }
         effects

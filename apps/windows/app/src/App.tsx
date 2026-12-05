@@ -33,8 +33,14 @@ export function App() {
     const stop = onChanged(refresh); refresh();
     return () => { active = false; stop(); };
   }, []);
+  const shown = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (!leaving.current || !snapshot?.open || snapshot.open.convId === leaving.current) return;
+    const previous = shown.current;
+    shown.current = snapshot?.open?.convId;
+    if (!snapshot?.open || snapshot.open.convId === previous) return;
+    const removed = previous !== undefined && !snapshot.list.some(c => c.convId === previous);
+    const orphaned = !document.activeElement || document.activeElement === document.body;
+    if (leaving.current ? snapshot.open.convId === leaving.current : !(removed && orphaned)) return;
     leaving.current = undefined;
     document.getElementById("message")?.focus();
   }, [snapshot?.open?.convId]);
