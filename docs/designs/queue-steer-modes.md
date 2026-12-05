@@ -55,7 +55,7 @@ App (iPhone, iPad and Mac share one source tree; Windows is a separate Tauri app
 
 Plugin:
 
-- Every message goes through `handleMessage` (`conversation.ts:150-400`), which calls `runChannelInboundEvent` once per message with `dispatchReplyFromConfig` (`:288-359`). No mode is passed. The `replyOptions` at `:344-356` carry only callbacks. So the mode is OpenClaw's default, `steer`, for everything.
+- Every message enters `handleMessage` (`conversation.ts:150-400`). On the OpenClaw path it calls `runChannelInboundEvent` once per message with `dispatchReplyFromConfig` (`:288-359`). No mode is passed there. The `replyOptions` at `:344-356` carry three boolean options (`:345-347`) and callbacks, and none of them is a mode. So the mode is OpenClaw's default, `steer`, for every message on this path. Hermes-routed conversations have their own dispatch (below).
 - `delivered` is broadcast for every message on receipt (`hub.ts:326-337`). `run_started` is sent only from `onRunStart`, typing start or a delivered reply (`conversation.ts:204-208`, `:218-222`, `:270-278`, `:314`). A steered message triggers none of them.
 - After the dispatch returns, the plugin reads `deferredToActiveRun` only to set `queued` and log it (`conversation.ts:361-363`; `ledger.ts:321-325`). Nothing is sent to the app.
 - Cleanup at dispatch return assumes one message equals one run (`conversation.ts:370-399`): typing off (`:372`), `activityTurn(… "gone" | "done")` (`:375`), `ledger.turnEnded` (`:394`, `ledger.ts:326-328`).
@@ -72,23 +72,23 @@ Evidence grades: **V** = verified in code and in a log line. **C** = read from c
 | 1 | The mode is invisible and fixed. The app cannot choose, the plugin passes none, and the host has no `messages.queue`, so every mid-run message steers. A user who wants "wait for the answer" cannot get it. A user who wants to steer cannot tell that it happened. | `conversation.ts:288-359`; `YorozuIOS/Chat.swift:233-248`, `:875-947`; the owner's Gateway config has no `messages.queue`; OpenClaw `auto-reply/reply/queue/settings.ts:14-19` | V |
 | 2 | A mid-run message gets no feedback beyond "Delivered". For a steered message the host sends `delivered` only: no `run_started`, no state, no reply addressed to it. The bubble never reaches "Read". | The Gateway log, 2026-12-05: a run started at 01:42:13 JST; at 01:42:19 JST a second message logged `dispatch returned … deferred steer started false`; that message never logged `run started`; the run ended at 01:43:16 JST. `hub.ts:333`; `conversation.ts:204-208`, `:270-278` | V |
 | 3 | Steer falls back to a queue silently. OpenClaw has five fallback reasons. The plugin gets `deferredToActiveRun: "followup"` and only logs it. The user believes they steered; the message waits unseen. | OpenClaw `agent-runner-steer-adoption.ts:162-253`, `dispatch-from-config.finalize.ts:623`; `conversation.ts:361-363` | C (the path is certain; no live fallback in the log window) |
-| 4 | Per-handler cleanup ends shared state early. When a deferred message's dispatch returns: `typing: false` is sent if that handler's typing started (the queued path starts one on purpose, OpenClaw `agent-runner-run.ts:374-383`). The legacy Live Activity job for the conversation is removed by `gone` (`liveactivity.ts:98-99`, `activitywatch.ts:472-473`; the seeded lifetime is guarded by `liveTurn`, `activitywatch.ts:461-468`). The ledger marks a steered message `settled` (`ledger.ts:326-328`), while a queued one stays `handed` (`ledger.ts:327`) and is judged by the restart sweep (`ledger.ts:243-257`, `:272-298`), which can report "interrupted by a host restart" for a message OpenClaw still holds durably (OpenClaw `docs/concepts/queue.md:58-64`). | `conversation.ts:370-399`; `ledger.ts` | C |
+| 4 | Per-handler cleanup ends shared state early. When a deferred message's dispatch returns: `typing: false` is sent if that handler's typing started (the queued path starts one on purpose, OpenClaw `agent-runner-run.ts:374-383`). The legacy Live Activity job for the conversation is removed by `gone` (`liveactivity.ts:98-99`, `activitywatch.ts:472-473`; the seeded lifetime is guarded by `liveTurn`, `activitywatch.ts:461-468`). The ledger marks a steered message `settled` (`ledger.ts:326-328`), while a queued one stays `handed` (`ledger.ts:327`) and is judged by the restart sweep (`ledger.ts:243-257`, `:272-298`), which can report "interrupted by a host restart" for a message OpenClaw may still hold (OpenClaw `docs/concepts/queue.md:58-64` describes queued turns as durable; see Restart). | `conversation.ts:370-399`; `ledger.ts` | C |
 | 5 | `runningTurns` can go stale. A queued follow-up fires `onRunStart` after its dispatch already returned and deleted its entry. `onRunStart` sets the entry again (`conversation.ts:270-278`), but the delete at `:371` has already run, so the entry outlives its turn. It then misroutes later message-tool deliveries and makes `/login` answer "busy" (`conversation.ts:173`, `:283`, `:524`, `:571`, `:629`). | The code order of `conversation.ts:270-278` against `:371`. The `afterReturn` ledger path (`ledger.ts:315-320`) exists because this happens. | C |
 | 6 | History anchoring after a steer. Replies land under the first user message, and a phone with a newer cursor never fetches them again. Same family, same fix surface. | `history.ts:250`, `:572`, `:589`; `Client/AppModel.swift:985`, `:1111`, `:1211`; handoff `20261206-0036` | Y |
-| 7 | Nothing replays input state after a connection flap. The relay socket closed with code 1006 eleven times between 2026-12-05 00:56 and 2026-12-06 00:12 JST (00:56, 00:59, 05:35, 07:41, 08:54, 11:19, 13:35, 15:51, 18:56 and 20:33 on 12-05; 00:12 on 12-06). Typing, and any "waiting" or "steered" state, would ride live events only. | The Gateway logs, 2026-12-05 and 2026-12-06 | V |
+| 7 | Nothing replays input state after a connection flap. The relay socket closed with code 1006 eleven times in a window of about 23 hours on 2026-12-05 and 2026-12-06. Typing, and any "waiting" or "steered" state, would ride live events only. | The Gateway logs, 2026-12-05 and 2026-12-06 | V |
 | 8 | No Stop control. The only abort the app can send is the sign-in `/stop`. A user who queued or steered the wrong thing can only wait. | A search of `apps/ios/Sources` finds `/stop` only at `Client/AppModel.swift:418-422` and `:429` | V |
 | 9 | Queue overflow is silent. The default cap is 20 with `summarize`, which folds the oldest messages into one turn. The app would show N bubbles and get one answer. | OpenClaw `auto-reply/reply/queue/state.ts:26-28`, `docs/concepts/queue.md:104` | C |
 
-The three "yorozu stopped/started" pairs in the Gateway log at 2026-12-06 00:33-00:37 JST belong to the post-quantum plugin install, not to this analysis.
+The three "yorozu stopped/started" pairs in the same Gateway log belong to a plugin install, not to this analysis.
 
 ## Solution
 
 - **Two modes, named for the user.** Steer ("Steer now") maps to OpenClaw `steer`. Queue ("Send after") maps to OpenClaw `followup`.
 - **Plain Send steers.** While the agent is working, Send steers. Long-press on the send button (iOS), or Option+Return (Mac and iPad keyboards), queues. A per-device Settings row flips the default (owner, 2026-12-06 00:53 JST).
-- **The host tells the app what happened to each message.** A new `input_state` event says waiting, steered, started, cancelled or dropped. A steer that fell back to the queue says so.
+- **The host tells the app what happened to each message.** A new `input_state` event says waiting, steered, started, cancelled or dropped. A steer that fell back to the queue says so. "Cancelled" is shown only when the host says so, never on the app's guess.
 - **Waiting messages sit in a tray above the composer**, not in the transcript. Each can be edited or cancelled.
-- **Stop exists.** It aborts the active run and withdraws every waiting message.
-- **State survives a reconnect.** The host keeps mode and state in the run ledger and replays every non-terminal input on session open and after history.
+- **Stop exists.** It aborts the active run and withdraws every waiting message. How the host does this without leaving a `/stop` row is not proven yet; PR 3 must prove it (Host mapping).
+- **State survives a reconnect.** The host keeps each input's mode and disposition in the run ledger. On session open and after history it sends a complete snapshot: what is waiting, with its text, and what ended while the device was away.
 - **A deferred message no longer ends shared state.** Typing, the Live Activity and the ledger entry of the running turn belong to the run owner only.
 - **Old apps and old hosts behave as today.** Everything new is behind the capability `input-modes-1`. The protocol version stays 3. The relay and the cryptography are untouched.
 
@@ -105,7 +105,7 @@ The three "yorozu stopped/started" pairs in the Gateway log at 2026-12-06 00:33-
 9. As the owner, I want a Stop button while a run is active, so that I can end the run and withdraw everything waiting. Withdrawn messages show "Cancelled" with "Send again".
 10. As the owner, when I cancel too late, I want the app to say "Already started" and keep the message, so that the screen matches what the agent is doing.
 11. As the owner, after a connection drop, a background or a force-quit, I want the tray and the steer captions rebuilt from the host, so that what I see is the truth.
-12. As the owner, when the host restarts while a message is waiting and OpenClaw still holds it, I want no "interrupted by a host restart" row for it and no second run.
+12. As the owner, when the host restarts while a message is waiting, I want it to run exactly once: sent again once if the restart lost it, never run a second time, and an "interrupted by a host restart" row only when it really was cut off.
 13. As the owner, I want at most 10 waiting messages per conversation, with the app saying so when the limit is reached, so that OpenClaw never merges several of my messages into one turn.
 14. As the owner, I want the typing indicator to stay on while the conversation has a live run, even when a later message's handler has finished.
 15. As the owner, I want a queued message's reply, and anything the agent sends with the message tool during that turn, to appear at the bottom in order on every device, also on one that was offline.
@@ -120,19 +120,24 @@ The three "yorozu stopped/started" pairs in the Gateway log at 2026-12-06 00:33-
 Additive. The protocol version stays 3. The relay does not change. The post-quantum handshake is untouched. All new events ride the existing encrypted session.
 
 - **Capability `input-modes-1`.** Added to `PEER_INFO` (`envelope.ts:40`) and to the Swift and Rust peer info. Hosts advertise it. An app sends the new fields and events only to a host that advertises it. A host sends the new events only to a device whose `peer_info` lists it, gated per device in `hub.ts` the way `auth_health` is (`hub.ts:305-306`).
-- **`message.mode?: "steer" | "queue"`** (app to host). The host's validator ignores unknown fields (`envelope.ts:183`), so an old host steers by its default. A missing mode on a new host means today's behaviour, OpenClaw's default (D4).
-- **`input_state`** (host to app): `{convId, messageId, mode, state, position?, reason?}`.
+- **`message.mode?: "steer" | "queue"`** (app to host). The host's validator ignores unknown fields (`envelope.ts:183`), so an old host steers by its default. A missing mode on a new host means today's behaviour, OpenClaw's configured default (D4). A message with attachments and no text never carries a mode (Host mapping).
+- **`input_state`** (host to app): `{convId, messageId, mode?, state, position?, reason?, text?, attachments?, replyTo?}`. `mode` is the mode the message asked for. It is left out when the message asked for none. A `waiting` event also carries the message's `text`, its `attachments` (the refs of `envelope.ts:44`) and its `replyTo`, so that a device that did not send the message can show its tray row and Edit it. They ride the encrypted session like the message itself, and the app fetches the files the way it fetches history attachments.
 
   | `state` | Meaning |
   |---|---|
-  | `waiting` | Held behind a run. `position` is 1-based. `reason` is `steering-unavailable` when a steer fell back to the queue. |
-  | `steered` | Accepted into the live run. |
+  | `waiting` | Held behind a run. `position` is 1-based. `reason` is `steering-unavailable` only when the message asked for `steer` and OpenClaw queued it instead. A message with mode `queue`, or with no mode, gets `waiting` with no reason. |
+  | `steered` | OpenClaw confirmed the injection into the live run. It does not say that the model acted on the message (S5). |
   | `started` | Its own turn began. Sent next to the existing `run_started`. |
-  | `cancelled` | Withdrawn by the user, alone or by Stop. |
-  | `dropped` | Not run. `reason` is `queue-full`, `restart` or `refused`. |
+  | `cancelled` | Withdrawn, alone or by Stop. Sent only after OpenClaw confirmed the withdrawal (state machine below). |
+  | `dropped` | Not run. `reason` is `queue-full` or `refused`. |
 
-  Failures keep using the existing `error` event.
-- **`input_cancel`** (app to host): `{convId, messageId?}`. With `messageId` it withdraws that waiting message. Without it, it is Stop: abort the active run and withdraw every waiting message, mirroring `/stop` (OpenClaw `reply/abort.types.ts:18-28`). The answer is the truth, as `input_state`: `cancelled`, or `started` or `steered` when the cancel came too late.
+  Failures keep using the existing `error` event. A message cut off by a host restart gets the existing `error` with reason `interrupted`, so the spec's `dropped` reason `restart` is not used (Restart below).
+- **`input_cancel`** (app to host): `{convId, messageId?}`. With `messageId` it asks to withdraw that message. Without it, it is Stop: end the active run and withdraw every waiting message. The answer is the truth, as `input_state` per message: `cancelled` once the withdrawal is confirmed, or `started` or `steered` when the cancel came too late. Nothing is answered before the host knows which.
+- **`input_snapshot`** (host to app): `{convId?, inputs, ended}`. The complete state, for replay (Replay below).
+  - `inputs` lists every non-terminal input in queue order: `{convId, messageId, mode?, state, position?, reason?, text?, attachments?, replyTo?}`, with the content fields on `waiting` entries. An empty list is sent as an empty list.
+  - `ended` lists the `cancelled` and `dropped` inputs this device sent and has not acknowledged: `{convId, messageId, state, reason?}`.
+  - With `convId` it covers that conversation. Without it, it covers every conversation.
+- **`input_ack`** (app to host): `{messageIds}`. The app sends it for every `cancelled` or `dropped` it has applied, from a live `input_state` or from a snapshot. The host then stops listing those in `ended`.
 - **Limit.** At most 10 waiting messages per conversation. The app enforces it and the host refuses the eleventh with `dropped` and reason `queue-full`. This stays under OpenClaw's cap of 20, so `summarize` never merges. OpenClaw's cap and drop settings are not changed (D5).
 - Apps ignore `input_state` values they do not know.
 
@@ -143,7 +148,13 @@ Additive. The protocol version stays 3. The relay does not change. The post-quan
   1. A public typed per-message override, if the pinned SDK exposes one. Today it does not.
   2. `/followup` and `/steer` command routing through `commandBody`, keeping `bodyForAgent` and the transcript text bare. Yorozu already sets `access.commands.authorized: true` and a `commandBody` (`conversation.ts:257`, `:263`). The command handler rewrites the body to the bare message and returns the override.
   3. Never the persisted per-session `/queue` directive: it races and leaves hidden state.
-- Cancel handle: every dispatch gets its own `AbortController`, passed as `replyOptions.abortSignal` and kept in a per-message map until the message's turn ends. Cancelling a waiting message aborts only its controller (S2 proves the active run keeps going). Stop uses OpenClaw's stop path, not a transcript row (S3).
+- Attachment-only messages take no command. `/followup` and `/steer` with empty arguments answer with usage text (S1), and an attachment-only send is valid (`Client/AppModel.swift:875`) and reaches `commandBody` as empty text today (`conversation.ts:257`). A made-up placeholder text is not acceptable: it would reach the agent and the transcript. So:
+  - A message whose trimmed text is empty is dispatched as today, with no command, whatever `mode` it carries. OpenClaw's configured default decides, and the host reports the result as `input_state` like for any mode-less message.
+  - The app sends no `mode` for an attachment-only message and disables the mode chip and the Queue override for it (UX).
+  - Required test in PR 3: an attachment-only message sent mid-run with mode `steer`, `queue` and none. Each time the media reaches the agent, the transcript row is bare, no usage reply appears, and the `input_state` matches what OpenClaw did.
+- Cancel handle: every dispatch gets its own `AbortController`, passed as `replyOptions.abortSignal` and kept in a per-message map until the message's turn ends. Cancelling a waiting message aborts only its controller (S2 proves the active run keeps going). The abort is a request. The host reports `cancelled` only when OpenClaw confirms the withdrawal through the `turnAdoptionLifecycle` callbacks (state machine below).
+- Stop is unproven. S3 found no public in-process stop that leaves the transcript alone. The plan builds Stop from handles the plugin owns: abort every waiting message's controller, then abort the run owner's own `abortSignal`. No spike ran this sequence. PR 3 must prove it with a test on the plugin path, through `handleMessage` and the SDK dispatch and not through OpenClaw internals. The test shows: the run stops, every waiting message is withdrawn, the transcript gains no `/stop` user row and no acknowledgement row, and no acknowledgement reaches the conversation.
+- Stop fallback, only if that test cannot pass: dispatch an authorized `/stop` through the SDK. S3 measured it. It aborts the run and the backlog and reports `queuedCancelled`. It also writes two things into the transcript: a `/stop` user row and an acknowledgement. History must then hide both rows, and the acknowledgement must not be delivered as a reply, each with its own test. If either cannot be hidden, the fallback does not ship without the owner's OK. The PR records which Stop shipped.
 - Hermes-routed conversations ignore the mode. The host answers `input_state` `waiting` while its serial queue holds the message, and the app shows the same tray (D10).
 - The Gateway WebSocket API is not used (D13).
 
@@ -156,18 +167,23 @@ A new module, `plugins/openclaw-yorozu/src/inputs.ts`, owns one state machine pe
 | (none) | Host claims the message | accepted | none (`delivered`, as today) |
 | accepted | Dispatch returns with no deferral, or its own run starts | started | `started`, next to `run_started` |
 | accepted | Dispatch returns `deferredToActiveRun: "steer"` | steered | `steered` |
-| accepted | Dispatch returns `deferredToActiveRun: "followup"`, mode queue | waiting | `waiting` with `position` |
-| accepted | Dispatch returns `deferredToActiveRun: "followup"`, mode steer or absent | waiting | `waiting` with `position` and reason `steering-unavailable` |
+| accepted | Dispatch returns `deferredToActiveRun: "followup"`, mode queue or absent | waiting | `waiting` with `position`, no reason |
+| accepted | Dispatch returns `deferredToActiveRun: "followup"`, mode steer | waiting | `waiting` with `position` and reason `steering-unavailable` |
 | accepted | The conversation already holds 10 waiting messages | terminal | `dropped`, reason `queue-full` |
 | waiting | Its own run starts (`onAgentRunStart` after the dispatch returned) | started | `started`, next to `run_started` |
-| waiting | `input_cancel` for it, or Stop | terminal | `cancelled` |
+| accepted or waiting | `input_cancel` for it, or Stop | cancel pending | none. The host aborts the message's controller, records the request in the ledger and waits for OpenClaw. |
+| cancel pending | OpenClaw confirms the withdrawal: `onAbandoned()` and `onSettled()` before adoption (S2) | terminal | `cancelled` |
+| cancel pending | The cancellation was retired (`onCancellationRetired()`): the message was claimed for its own turn, or the runtime took the steer | started or steered | `started` or `steered` (too late) |
+| (none) | `input_cancel` for a `messageId` the host has not received | terminal | `cancelled`. The ledger keeps the id, so a later copy of that message is a duplicate claim, is not run, and is answered `cancelled` again. |
 | waiting | A message ahead of it leaves the queue | waiting | `waiting` with the new `position` |
-| waiting | The restart sweep finds OpenClaw no longer holds it | terminal | `dropped`, reason `restart` |
+| waiting or cancel pending, on an earlier boot | The restart sweep | see Restart | see Restart |
 | steered | The run it was steered into ends | terminal | none |
 | started | Its run's terminal outcome | terminal | none (replies and `error` as today) |
 | steered or started | `input_cancel` for it | unchanged | `steered` or `started` again (too late) |
 
-Whether `steered` can be split into "accepted" and "injected" depends on S5.
+- An absent mode uses OpenClaw's configured behaviour (D4), so a follow-up can be what the host was set to do. Only a message that asked for `steer` can report `steering-unavailable`.
+- `cancelled` is never sent on the request alone. S2 shows that adoption can retire a cancellation before the start callback. PR 3 proves by test which callback fires in each window: before the enqueue, while waiting, and between claim and start. A window with no confirming callback gets no `cancelled`; the message keeps its last state.
+- `steered` is one state, not two. S5: `deferredToActiveRun: "steer"` already means OpenClaw confirmed the injection. Nothing visible to the plugin says whether the model acted on it, so the host never claims that.
 
 ### Lifecycle rules
 
@@ -178,39 +194,70 @@ Whether `steered` can be split into "accepted" and "injected" depends on S5.
 
 ### Ledger and formal model
 
-- `RunRecord` gains `mode` and `state`. Older records without them still load and behave as today.
-- A steered record settles when the run it joined ends. A waiting record stays open until its own turn ends or it is cancelled or dropped.
-- The restart sweep reads `state`. A waiting message that OpenClaw still holds is neither run again nor reported "interrupted by a host restart". How the sweep learns that OpenClaw still holds it comes from S4, and is the open point named in Risks.
-- The formal model in `docs/formal/run-ledger` changes in the same PR as the ledger. The "formal" CI job (`.github/workflows/formal.yml`) must pass with model and code in sync. No existing invariant is weakened.
+- `RunRecord.state` keeps its six values and their meaning. It already decides body retention and restart recovery (`ledger.ts:4-10`, `:80`, `:243-256`), and this work does not touch that.
+- `RunRecord` gains one optional field: `input?: {mode?: "steer" | "queue", disposition: "waiting" | "steered" | "started" | "cancelled" | "dropped", reason?, cancel?: true, owed?: true}`. A record without it loads and behaves as today. After a rollback an older plugin ignores the field and sweeps by `state`, as it does now.
+- How the two fit together:
+  - A waiting record stays `handed`, as today (`ledger.ts:326-328`). `handed` keeps the body, so the host has the text and attachment refs for the tray after a restart.
+  - A steered record settles when its dispatch returns, as today, with `input.disposition: "steered"`.
+  - `input.cancel` is set when an `input_cancel` arrives and is still unanswered.
+  - A cancelled or dropped record is `settled`. `input.owed` stays set until the sending device acknowledges with `input_ack`, or the record ages out.
+- The formal model in `docs/formal/run-ledger` changes in the same PR as the ledger. The change is additive: one new optional variable for the input disposition, and no change to the existing run states or transitions. The "formal" CI job (`.github/workflows/formal.yml`) must pass with model and code in sync. No existing invariant is weakened.
+
+### Restart
+
+- The transcript cannot prove custody. S4: a pending input has no transcript row, even while OpenClaw holds it. So `missing` does not tell "still held" from "lost".
+- The per-message abort controllers and run observers are plugin process memory. A restart loses them.
+- Rule: after a restart the plugin treats OpenClaw's in-process mailbox as lost, as [restart-interrupted-turns.md](restart-interrupted-turns.md) already does ("Never-held"). A waiting record from an earlier boot is a `handed` record and takes that design's sweep rows unchanged. At most one requeue, ever.
+
+  | Record from an earlier boot | Sweep outcome | The app sees |
+  |---|---|---|
+  | waiting, not requeued, body present, transcript `missing`, inside the awaiting window | Requeued once, with its `mode`. It goes through admission again. | The snapshot lists it as `waiting` until its new dispatch returns, then the usual `input_state`. |
+  | waiting, transcript `found` | OpenClaw admitted it before the restart (the row is written at admission). Not run again. | The existing Interrupted row (`error`, reason `interrupted`). |
+  | waiting, already requeued, or transcript `unreadable`, or too old | Not run again. | The existing Interrupted row. |
+  | cancel pending (`input.cancel`), transcript `missing` | Not requeued. The mailbox is gone, so the withdrawal holds. | `cancelled` |
+  | cancel pending, transcript `found` | Not run again. | The existing Interrupted row. |
+  | steered or started | As today. | As today. |
+
+- Before PR 3 relies on the rule, it tests the pinned OpenClaw: restart a throwaway instance while a follow-up waits, and observe that the message does not run by itself. If it does run by itself, OpenClaw holds it durably and a requeue would run it twice. PR 3 then stops: the sweep must leave such a message alone, and the design comes back for a custody signal and for cancel after a restart. The sweep does one of the two, never both.
+- PR 3 has one test per row of the table.
 
 ### Replay
 
-- On session open the host sends `input_state` again for every non-terminal input, next to the session report (`hub.ts:308-320`), to devices that list `input-modes-1`.
-- After each history response for a conversation, the host sends `input_state` again for that conversation's non-terminal inputs.
-- The app rebuilds the tray and the steer captions from the replay. Its locally stored waiting messages only bridge the gap until the replay arrives.
+- On session open the host sends one `input_snapshot` without `convId`, next to the session report (`hub.ts:308-320`), to each device that lists `input-modes-1`. It is sent also when both lists are empty.
+- After each history response for a conversation, the host sends an `input_snapshot` with that `convId`.
+- A snapshot is authoritative for its scope. The app drops every tray row and steer caption in scope that the snapshot does not list.
+- A message of this device that the snapshot lists in neither `inputs` nor `ended`:
+  - `.delivered` or later: it started or finished. History shows it.
+  - `.sending` or `.sent`: the host may not have it. The outbox sends it again, as today.
+- `ended` is how a device that was offline learns `cancelled` or `dropped`. The app shows "Cancelled" or the drop reason, then sends `input_ack`.
+- A second device gets the waiting text, attachment refs and reply reference from the `waiting` entries. That is enough for its tray and for Edit.
+- The app's locally stored waiting messages only bridge the gap until the snapshot arrives.
+- PR 3 checks the largest snapshot (10 waiting messages of maximum text length) against the session's frame limit. If it does not fit, the host sends the session-open snapshot as one event per conversation plus a final one without `convId` whose entries carry no content; the PR records which form shipped.
 
 ### UX (iOS and Mac)
 
 - **When.** The new controls show while a run is active: the typing flag is set, or any input is waiting.
 - **Default.** Plain Send steers. A per-device Settings row flips the default to Queue (D3 and the 00:53 decision).
-- **Mode chip.** A small chip above the text field shows "Steer" or "Queue". A tap flips it for the next message only; then it returns to the device default.
+- **Mode chip.** A small chip above the text field shows "Steer" or "Queue". A tap flips it for the next message only; then it returns to the device default. While the composer holds attachments and no text, the chip is dimmed and the Queue override (long-press, menu, Option+Return) is off: the message goes without a mode, and the bubble or tray shows what the host reports.
 - **Send button.** It shows the current mode's glyph. Long-press on iOS sends in the other mode, which is Queue under the shipped default. On Mac, right-click opens a menu with "Steer now: change what the agent is doing" and "Send after: wait for it to finish". Use SF Symbols that exist on the minimum OS.
 - **Keyboard (Mac and iPad).** Return and Cmd+Return send in the chip's mode. Option+Return sends in the other mode.
 - **Voice and the Share extension** send in the device default.
 - **Stop.** A square Stop button replaces the mic while the field is empty.
 - **Queue tray.** Waiting messages are not in the transcript. They sit in a tray directly above the composer, oldest first. Each row has the text (2 lines), "Waiting, 1st of 2", Edit and Cancel. Swipe left cancels. Rows have VoiceOver labels. When a message starts, it animates into the bottom of the transcript and the tray shrinks; with Reduce Motion it moves without animation. The tray avoids an ordering jump: a local bubble would sit above the in-flight replies and then move below them after history catch-up.
-- **Edit.** Pulls the text and attachments back into the composer and sends `input_cancel`. If the host answers `started` or `steered`, the app keeps the message and shows "Already started". Edited text re-enters at the tail of the queue; OpenClaw cannot edit in place (D7).
-- **Not yet on the host.** For a message in `.queued`, `.sending` or `.sent`, Cancel is the existing local `discard` (`Client/AppModel.swift:1241-1249`), with nothing on the wire.
-- **Steer caption.** The user bubble says "Steering…" after `delivered` and "Steered into the current task" on `steered`. If the steer fell back, the bubble moves to the tray with "Couldn't steer right now, so it's queued".
-- **Stop result.** Waiting messages show "Cancelled" with a "Send again" action that puts the text back in the composer.
-- **Offline.** Cancel and Stop are disabled with a one-line reason. Waiting messages persist locally, and the tray is rebuilt from the replay on reconnect.
+- **Cancel.** The row shows "Cancelling…" from the tap until the host answers. It shows "Cancelled" only on the host's `cancelled`, and "Already started" on `started` or `steered`.
+- **Edit.** Pulls the text and attachments back into the composer and sends `input_cancel`. If the host answers `started` or `steered`, the app keeps the message and shows "Already started". Edited text re-enters at the tail of the queue; OpenClaw cannot edit in place (D7). On a device that did not send the message, the text and attachments come from the `waiting` event or the snapshot.
+- **Not yet sent.** Only a message in `.queued` is provably unsent. For it, Cancel is the existing local `discard` (`Client/AppModel.swift:1241-1249`), with nothing on the wire. It works offline.
+- **Sent, not yet answered.** A message in `.sending` or `.sent` may already be on the host: the app marks `.sending` after transmission and `.sent` on the relay's acknowledgement (`Client/AppModel.swift:960-961`). Cancel sends `input_cancel` and waits for the host's disposition. The app keeps the pending cancel across a reconnect and sends it again on session open, before the outbox, so a late copy of the message is not run. If the host does not advertise `input-modes-1`, these messages have no Cancel, as today.
+- **Steer caption.** The user bubble says "Steering…" after `delivered` and "Steered into the current task" on `steered`. The caption says the message was put into the task. It does not say the agent acted on it; the host cannot know that (S5). If the steer fell back, the bubble moves to the tray with "Couldn't steer right now, so it's queued". A message that did not ask for Steer moves to the tray without that line.
+- **Stop result.** Each waiting message shows "Cancelled" once the host says `cancelled`, with a "Send again" action that puts the text back in the composer. One that started first shows "Already started".
+- **Offline.** Cancel of a host-held message and Stop are disabled with a one-line reason. Waiting messages persist locally, and the tray is rebuilt from the snapshot on reconnect.
 - **Old host.** No chip, no menu, no Stop, no tray. The app sends no `mode` and no `input_cancel`.
 - Layout follows [docs/ui-layout.md](../ui-layout.md): the tray and chip size from their container.
 
 ### History
 
 - **Steer.** The user row appears at the transcript position where OpenClaw records the injection, after the in-flight tool results (OpenClaw `docs/concepts/queue-steering.md`, "Runtime boundary", step 6). Replies after it anchor by the YOR-19 fix. This work does not alter the anchoring in `history.ts` (D14).
-- **Queue.** The message is not in history until its turn starts. S4 confirmed that OpenClaw writes the user row only when the turn is admitted, so history needs no filter and the tray stays the single place. Once started, the row and its reply are ordinary transcript content, anchored by their own turn.
+- **Queue.** The message is not in history until its turn starts. S4 reads from OpenClaw's code that the user row is written only when the turn is admitted, so history needs no filter and the tray stays the single place. PR 3 confirms it with a plugin test: `historyPage` returns no row for a waiting message. Once started, the row and its reply are ordinary transcript content, anchored by their own turn.
 - **Required test.** A queued turn's final reply is returned by `historyPage` for `after` set to the cursor from before it (the YOR-19 cursor pattern). The same holds for a message-tool send during a queued turn.
 
 ### Windows
@@ -235,15 +282,15 @@ Method: the plugin test harness and a throwaway OpenClaw instance with a tempora
 
 ## Spike results (S1-S5)
 
-Run on 2026-12-06 against OpenClaw 2026.12.1 (`6da6f8bf7de`) in a throwaway checkout, with OpenClaw's own Vitest harness: synthetic channel messages, a simulated model and backend, and an isolated temporary home and state database. The owner's Gateway was not touched. The proving file is a test-only spike, `src/auto-reply/reply/channel-queue.qs-spike.test.ts`, run with `OPENCLAW_VITEST_RUNTIME=node node scripts/run-vitest.mjs <file>`. It is not committed anywhere; the PR description quotes its test names and result.
+Run on 2026-12-06 against OpenClaw 2026.12.1 (`6da6f8bf7de`) in a throwaway checkout, with OpenClaw's own Vitest harness: synthetic channel messages, a simulated model and backend, and an isolated temporary home and state database. The owner's Gateway was not touched. The proving file is a test-only spike, `src/auto-reply/reply/channel-queue.qs-spike.test.ts`, run with `OPENCLAW_VITEST_RUNTIME=node node scripts/run-vitest.mjs <file>`. It is not committed anywhere; the PR description quotes its test names and result. The macOS sandbox blocked the SQLite-backed ingress path in the spike, so S4 is answered by reading code, not by a test.
 
 | Spike | Answer | Proof | What it changes for this design |
 |---|---|---|---|
-| S1 | During a run, `/followup <msg>` selects `followup` and sets `disableCollectBatching`. `/steer <msg>` selects `steer` when the run can take an injection, and falls back to `followup` otherwise. Both rewrite the prompt and the transcript row to the bare message. When idle, both start an ordinary turn. Empty arguments return a usage reply. | Tests prefixed `S1`. Native steering itself is code-read (`agent-runner-steer-adoption.ts:363`). | **Two catches.** (1) `commandBody` plus `access.commands.authorized` alone leave the command turn kind `normal`. The active-steer lookup needs authorized `text-slash` command metadata (`command-turn-context.ts:114`, `explicit-steer-routing.ts:40`), so PR 3 must pass it. (2) `/followup` emits its own status notices: "Your followup has started." when idle (`dispatch-from-config.execute.ts:175`) and a queued notice when busy (`dispatch-from-config.finalize.ts:158`). PR 3 must keep these out of the conversation; `input_state` replaces them. |
-| S2 | Aborting one message's own `replyOptions.abortSignal` removes only that waiting message. The active run keeps going, and the other waiting messages keep their FIFO order. With `turnAdoptionLifecycle`, a withdrawal before adoption calls `onAbandoned()` and `onSettled()`. | `S1/S2/S4: /followup waits separately, withdraws one source, and writes survivors in FIFO order`. | Per-message `AbortController`s work as designed. **Too late** (code-read): once a follow-up is claimed, or a steer is taken by the runtime, the abort cannot retract it; `onCancellationRetired()` marks that moment. The host answers `started` or `steered` then. |
-| S3 | There is no public in-process Stop that writes no transcript row. An authorized `/stop` dispatched through the SDK aborts the run and the waiting messages and reports `queuedCancelled`, but it mirrors a `/stop` user row and an ack into the transcript. The no-row paths are internal (`tryFastAbortFromMessage`, `abort.ts:94`) or the Gateway `chat.abort` RPC, which Yorozu does not use (D13). | `S3: Stop via %s cancels the run and backlog; only command delivery mirrors /stop`. | PR 3 builds Stop from handles the plugin already owns: abort every waiting message's controller, then the run owner's own `abortSignal`. It does not send `/stop`. If aborting the owner's signal turns out not to stop the run cleanly, PR 3 falls back to `/stop` and history hides that row; the PR records which one shipped. |
-| S4 | On the plain channel path a waiting follow-up stays in OpenClaw's mailbox. The transcript has no user row for it. The row is written when its own turn is admitted, before the agent runs (`reply-input-admission.ts:115`). | Same test as S2. | History needs no hiding of pending rows; the tray stays the single place. The conflict with `restart-interrupted-turns.md` (Risks) stays open: whether OpenClaw's mailbox survives a Gateway restart decides how the sweep judges a `waiting` record. PR 2 and PR 3 test the sweep with both outcomes. |
-| S5 | `deferredToActiveRun: "steer"` already means the injection was confirmed: active steering waits for the backend with `waitForTranscriptCommit: true` before dispatch returns. It cannot prove the model acted on the message. The richer receipts (`acceptance`, `outcome`, `ChatInputReceipts`) are internal or Gateway-only. Plugin-visible extras: `onFollowupQueueDisposition` (queue-cap values), the `turnAdoptionLifecycle` callbacks, and the `active_run_injected` diagnostic reason. | `S1/S5: /steer falls back to followup when the active backend changes`; the rest code-read. | The host sends `steered` when dispatch returns `"steer"`, and `waiting` with `reason: steering-unavailable` when a steer request returns `"followup"`. The exact fallback reason is not plugin-visible, so the app shows one caption for all of them. |
+| S1 | During a run, `/followup <msg>` selects `followup` and sets `disableCollectBatching`. `/steer <msg>` selects `steer` when the run can take an injection, and falls back to `followup` otherwise. Both rewrite the prompt and the transcript row to the bare message. When idle, both start an ordinary turn. Empty arguments return a usage reply. | Tests prefixed `S1`. Native steering itself is code-read (`agent-runner-steer-adoption.ts:363`). | **Three catches.** (a) Empty arguments answer with usage, so an attachment-only message cannot take the command route. It is dispatched with no command (Host mapping). (b) `commandBody` plus `access.commands.authorized` alone leave the command turn kind `normal`. The active-steer lookup needs authorized `text-slash` command metadata (`command-turn-context.ts:114`, `explicit-steer-routing.ts:40`), so PR 3 must pass it. (c) `/followup` emits its own status notices: "Your followup has started." when idle (`dispatch-from-config.execute.ts:175`) and a queued notice when busy (`dispatch-from-config.finalize.ts:158`). PR 3 must keep these out of the conversation; `input_state` replaces them. |
+| S2 | Aborting one message's own `replyOptions.abortSignal` removes only that waiting message. The active run keeps going, and the other waiting messages keep their FIFO order. With `turnAdoptionLifecycle`, a withdrawal before adoption calls `onAbandoned()` and `onSettled()`. | `S1/S2/S4: /followup waits separately, withdraws one source, and writes survivors in FIFO order`. | Per-message `AbortController`s work as designed. **Too late** (code-read): once a follow-up is claimed, or a steer is taken by the runtime, the abort cannot retract it; `onCancellationRetired()` marks that moment. The host answers `started` or `steered` then. So the host sends `cancelled` only after `onAbandoned()` and `onSettled()`, never on the request alone, and PR 3 tests a cancel between claim and start. |
+| S3 | There is no public in-process Stop that writes no transcript row. An authorized `/stop` dispatched through the SDK aborts the run and the waiting messages and reports `queuedCancelled`, but it mirrors a `/stop` user row and an ack into the transcript. The no-row paths are internal (`tryFastAbortFromMessage`, `abort.ts:94`) or the Gateway `chat.abort` RPC, which Yorozu does not use (D13). | `S3: Stop via %s cancels the run and backlog; only command delivery mirrors /stop`. | The spike did not run a Stop built from the plugin's own handles (abort every waiting message's controller, then the run owner's own `abortSignal`). That Stop is the plan and is unproven. PR 3 must prove it on the plugin path with no `/stop` row and no ack. The fallback is `/stop`, which leaves both a user row and an ack; history must hide both, or the fallback needs the owner's OK (Host mapping). |
+| S4 | On the plain channel path a waiting follow-up stays in OpenClaw's mailbox. The transcript has no user row for it. The row is written when its own turn is admitted, before the agent runs. | Code-read (`reply-input-admission.ts:115`, `followup-turn-execution.ts:369`). No test: the sandbox blocked the ingress path. | History needs no hiding of pending rows; the tray stays the single place. The transcript cannot prove custody of a waiting message after a restart. The sweep therefore treats the mailbox as lost and requeues once at most (Restart). PR 3 first tests that a waiting message does not run by itself after a restart. |
+| S5 | `deferredToActiveRun: "steer"` already means the injection was confirmed: active steering waits for the backend with `waitForTranscriptCommit: true` before dispatch returns. It cannot prove the model acted on the message. The richer receipts (`acceptance`, `outcome`, `ChatInputReceipts`) are internal or Gateway-only. Plugin-visible extras: `onFollowupQueueDisposition` (queue-cap values), the `turnAdoptionLifecycle` callbacks, and the `active_run_injected` diagnostic reason. | `S1/S5: /steer falls back to followup when the active backend changes`; the rest code-read. | The host sends `steered` when dispatch returns `"steer"`. That confirms the injection, not that the model acted on it, and the caption claims no more. The host sends `waiting` with `reason: steering-unavailable` only when a message that asked for `steer` returns `"followup"`. The exact fallback reason is not plugin-visible, so the app shows one caption for all of them. |
 
 ## Compatibility
 
@@ -257,7 +304,7 @@ All three combinations are tested, and the two mixed ones each get one on-screen
 
 - Protocol version 3. No relay change. No edits under `apps/relay` or to the key-exchange files.
 - Browser peers are unchanged: they do not list the capability and may send only three-field messages (`hub.ts:327`).
-- A rollback of the host is safe: an older plugin ignores `mode` and the new ledger fields.
+- A rollback of the host is safe: an older plugin ignores `mode` and the optional ledger field `input`, and `RunRecord.state` means what it meant before.
 
 ## Decisions
 
@@ -283,7 +330,7 @@ Settled by Yorozu (the agent) in the spec, except the last row.
 
 ## PR sequence
 
-Release triggers, checked in the workflows: `release-host.yml` runs on `plugins/openclaw-yorozu/**`. `release-mac.yml` runs on `apps/**` (except web, relay, mcp and windows), `packages/**`, `plugins/**` and `scripts/**`. `release-ios.yml` runs on `apps/ios/**`, `packages/**` and the upload and version scripts. `windows-installer.yml` runs on `apps/windows/**`, and a push to `main` attaches a beta to the current beta release. A change only under `docs/designs` starts none of them.
+Release triggers, checked in the workflows: `release-host.yml` runs on `plugins/openclaw-yorozu/**`. `release-mac.yml` runs on `apps/**` (except web, relay, mcp and windows), `packages/**`, `plugins/**` and `scripts/**`. `release-ios.yml` runs on `apps/ios/**`, `packages/**` and the upload and version scripts. `windows-installer.yml` runs on `apps/windows/**`. On a push to `main` it attaches the installer to the beta release with the matching version, and skips the attach when that release does not exist yet or is a draft (`apps/windows/ci/attach-beta.sh:134-148`). A change only under `docs/designs` starts none of them.
 
 Prerequisite: the YOR-19 host fix (`history.ts:250`) merges first, or this work is stacked on it. No rebase, amend or force-push.
 
@@ -291,12 +338,12 @@ Prerequisite: the YOR-19 host fix (`history.ts:250`) merges first, or this work 
 |---|---|---|---|
 | 1 | This document and the spike results. | `docs/designs/**` | Nothing |
 | 2 | Host lifecycle fix with no wire change, for causes 4 and 5. A deferred message no longer ends typing, activity or ledger state of the running turn. `runningTurns` per message. Helps old apps at once. Tests first. | `plugins/**` | Host release, Mac release |
-| 3 | Host input modes: `input-modes-1`, `message.mode`, `input_state`, `input_cancel`, replay, ledger persistence, mapping, abort handles, the cap. Takes effect only after a Gateway plugin reload, which needs the owner's go. | `plugins/**`, `docs/ios-relay-contract.md`, `docs/formal/run-ledger/**` | Host release, Mac release. The contract edit also needs the help content regenerated, which starts the website deploy. |
+| 3 | Host input modes: `input-modes-1`, `message.mode`, `input_state`, `input_cancel`, `input_snapshot`, `input_ack`, the optional ledger field, mapping, abort handles, the Stop proof, the restart test, the cap. Takes effect only after a Gateway plugin reload, which needs the owner's go. | `plugins/**`, `docs/ios-relay-contract.md`, `docs/formal/run-ledger/**` | Host release, Mac release. The contract edit needs the help content regenerated; the website deploy starts only if that regeneration changes `apps/mcp/src/**` or `apps/web/**` (`deploy-web.yml` paths). |
 | 4 | Swift wire and model: YorozuWire types, the app model's state machine, outbox, capability gate, settings key. No visible change; the PR says it is an invisible release. | `packages/**`, `apps/ios/**` | iOS release, Mac release |
 | 5 | iOS and Mac UI: composer chip and menu, Stop, tray, steer caption, Settings row, Mac keyboard. Verified in the app as used on iPhone, the iPhone Duo layout and Mac. | `apps/ios/**`, `packages/**` | iOS release, Mac release |
-| 6 | Windows core and UI, after the Tauri parity PRs. | `apps/windows/**` | Windows installer, attached to the current beta |
+| 6 | Windows core and UI, after the Tauri parity PRs. | `apps/windows/**` | Windows installer. Attached to the matching versioned beta release if it exists and is not a draft; otherwise the attach is skipped. |
 
-- Merges and releases are not part of the brief. Coder reports each green PR and the owner's go decides. The one exception: the owner already allowed merging reviewed, green Tauri PRs, which covers PR 6 only.
+- Merges and releases are not part of the brief. Coder reports each green PR and the owner's go decides, for every PR here. PR 6 is not covered by the owner's blanket go for the Tauri rewrite PRs: it adds a feature and attaches a Windows beta, so it needs its own go.
 - Every PR and every review starts in a fresh session. The author of a PR is never its reviewer.
 
 ## Acceptance checks
@@ -306,8 +353,17 @@ Plugin (`cd plugins/openclaw-yorozu && node --test 'test/*.test.ts'`):
 - Table test over mode (steer, queue, absent) × state (idle, active) × OpenClaw outcome (own turn, deferred steer, deferred follow-up, steer fallback with each reason). It checks the exact `input_state` events, `delivered`, `run_started`, typing, activity and ledger writes.
 - A deferred message never sends `typing: false` or activity `gone`, `done` or `settled`, and never settles the ledger, while its conversation has a live run.
 - Stale `runningTurns`: after a queued follow-up's run ends, the entry is gone, `/login` is not "busy", and a later message-tool reply is keyed to its own turn.
-- Cancel one waiting message: only it is withdrawn, the order of the others holds, the active run continues. Stop: the run is aborted and the waiting messages are `cancelled`. Cancel too late: the answer is `started` or `steered`.
-- Restart sweep: a waiting message is neither run again nor reported "interrupted by a host restart" while OpenClaw holds it. Replay on session open restores the tray.
+- `steering-unavailable` appears only for mode `steer` with a deferred follow-up. Mode `queue` and no mode give `waiting` with no reason.
+- Attachment-only message mid-run, with mode `steer`, `queue` and none: no command is used, the media reaches the agent, the transcript row is bare, no usage reply appears, and the `input_state` matches what OpenClaw did.
+- Cancel one waiting message: only it is withdrawn, the order of the others holds, the active run continues. `cancelled` is sent after `onAbandoned()` and `onSettled()`, and not before.
+- Cancel races: a cancel before the enqueue, and a cancel between claim and start. When `onCancellationRetired()` fires, the answer is `started` or `steered` and no `cancelled` is ever sent for that message.
+- Cancel for an id the host has not seen: answered `cancelled`; the message arriving afterwards is not run.
+- Stop on the plugin path: the run stops, the waiting messages are `cancelled`, the transcript has no `/stop` user row and no acknowledgement row, and no acknowledgement is delivered. If the fallback ships instead: `historyPage` hides both rows and the acknowledgement is not delivered.
+- Cancel too late: the answer is `started` or `steered`.
+- Restart, against a throwaway OpenClaw: a waiting follow-up does not run by itself after a restart.
+- Restart sweep, one test per row of the Restart table: requeued once with its mode; transcript `found` gives Interrupted and no second run; already requeued gives Interrupted; cancel pending with transcript `missing` gives `cancelled` and no run; cancel pending with transcript `found` gives Interrupted. No message logs `run started` twice.
+- Ledger: a record without `input` loads and sweeps as today. A record with `input` is swept by an older plugin build by `state` alone.
+- Replay, two devices. Device A queues two messages with an attachment and goes offline. Device B connects: its snapshot carries both with text and attachment refs, and B can Edit one. B cancels the other. A reconnects: its snapshot lists the cancelled one in `ended` until A sends `input_ack`, and not after. When nothing waits, the snapshot is sent with empty lists and both trays are empty.
 - Capability gating: a device without `input-modes-1` receives no `input_state`.
 - The eleventh waiting message is refused with `dropped` and reason `queue-full`.
 - History: a queued turn's final reply, and a message-tool send during it, come back for `after` set to the cursor before them.
@@ -315,7 +371,7 @@ Plugin (`cd plugins/openclaw-yorozu && node --test 'test/*.test.ts'`):
 
 Swift (the app's unit tests, Swift Testing as in the repo):
 
-- State machine: sending, waiting, started, cancelled, dropped. Tray order. The 10-message cap. A resend from the outbox on reconnect does not duplicate. Cancel of an unsent message is a local discard. With an old host the picker and tray are hidden and no `mode` or `input_cancel` is sent. Unknown `input_state` values are ignored.
+- State machine: sending, waiting, started, cancelled, dropped. Tray order. The 10-message cap. A resend from the outbox on reconnect does not duplicate. Cancel of a `.queued` message is a local discard with nothing sent. Cancel of a `.sending` or `.sent` message sends `input_cancel`, shows "Cancelled" only on the host's `cancelled`, shows "Already started" on `started`, and is sent again after a reconnect. A snapshot removes tray rows it does not list, applies `ended` and answers with `input_ack`. An attachment-only message carries no `mode` and has no Queue override. With an old host the picker and tray are hidden and no `mode` or `input_cancel` is sent. Unknown `input_state` values are ignored.
 - The Settings default is Steer, and a per-send override resets after one message.
 
 App as used (iPhone 17 simulator, the iPhone Duo layout and the Mac target on screen; a recording and frame strips as for #815), against a scripted host with a long run:
@@ -342,13 +398,17 @@ Compatibility: old app with new host, and new app with old host, each verified b
 |---|---|
 | The `/followup` and `/steer` command route puts the command text in the transcript, or behaves differently when idle | S1 decides before any code merges. If it fails and no typed override exists, PR 3 stops and the question goes back to Yorozu (the agent). |
 | Aborting one waiting message's signal also aborts the active run | S2. If so, single cancel is not offered and only Stop ships. |
-| "Steered" means accepted, not injected, so the caption can claim more than happened | S5. Without an injection signal, the caption wording stays at "Steered into the current task" only if `deferredToActiveRun: "steer"` is reliable; otherwise it is softened. |
-| [restart-interrupted-turns.md](restart-interrupted-turns.md) treats OpenClaw's follow-up queue as process memory and requeues a handed, never-started message after a restart. This spec reads OpenClaw 2026.12.1 as holding queued turns durably (`docs/concepts/queue.md:58-64`). If both act, a waiting message runs twice. | S4 and the restart-sweep test settle which is true on the pinned version. The sweep then does exactly one of: leave it to OpenClaw, or requeue once. The formal model is updated in the same PR and no invariant is weakened. |
-| A host restart loses the per-message abort handles | After a restart a waiting message can still be withdrawn only if OpenClaw's stop path reaches it; otherwise cancel answers with the truth (`started`, or `dropped` with reason `restart`). Covered by the sweep test. |
+| "Steered" confirms the injection, not that the model acted on the message (S5) | The caption says "Steered into the current task" and no more. The host has no signal for the model's reaction and sends none. |
+| Stop built from the plugin's own abort handles is unproven, and may not stop the run or may leave rows | PR 3 proves it on the plugin path before anything ships. The fallback `/stop` writes a user row and an acknowledgement; both must be hidden, or the owner decides. |
+| A cancel races with adoption, and the app shows "Cancelled" for a message that runs | The host sends `cancelled` only after OpenClaw confirms the withdrawal. The app shows it only on that event. Tests cover a cancel between claim and start. |
+| An attachment-only message cannot choose a mode | It goes without a command and follows OpenClaw's configured default. The app turns the override off for it and shows what the host reports. |
+| [restart-interrupted-turns.md](restart-interrupted-turns.md) treats OpenClaw's follow-up queue as process memory and requeues a handed, never-started message once. OpenClaw's own docs describe queued turns as durable (`docs/concepts/queue.md:58-64`). S4 shows the transcript cannot tell which is true for a waiting message. If both act, it runs twice. | The sweep treats the mailbox as lost and requeues once at most (Restart). PR 3 first tests that a waiting message does not run by itself after a restart; if it does, PR 3 stops and the design comes back. The formal model is updated in the same PR and no invariant is weakened. |
+| A host restart loses the per-message abort handles | A cancel request is recorded in the ledger (`input.cancel`). After a restart a message with a recorded cancel is not requeued and is answered `cancelled`, or gets the Interrupted row if OpenClaw had already admitted it. Covered by the sweep tests. |
+| The session-open snapshot is too large for one frame | PR 3 measures the largest case and, if needed, splits it per conversation (Replay). |
 | The app's cap of 10 and the host's count disagree across several devices | The host is the authority and refuses with `dropped` and `queue-full`. The app shows the row as not sent, with "Send again". |
-| `input_state` is lost in a connection flap | Replay on session open and after history (D12). |
+| `input_state` is lost in a connection flap, or a device is offline when a message is cancelled | A complete `input_snapshot` on session open and after history (D12). Ended inputs stay listed until the sending device acknowledges them. |
 | The lifecycle fix (PR 2) changes when typing and the Live Activity end for old apps | Tests first, against today's event order for a single non-deferred message, which must not change. |
-| The relay contract edit in PR 3 starts a website deploy | Named in the PR sequence. The help content is regenerated in that PR. |
+| The relay contract edit in PR 3 can start a website deploy | Named in the PR sequence. The help content is regenerated in that PR; the deploy starts only if `apps/mcp/src/**` or `apps/web/**` changes. |
 | A long-press on Send is hard to discover | The chip shows the mode at all times while a run is active, and the Settings row names both modes. |
 | Hermes-routed conversations cannot cancel a held message | The tray shows waiting. Cancel there is offered only if the serial queue can drop the entry; otherwise the row has no Cancel. Decided in PR 3. |
 
