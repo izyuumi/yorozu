@@ -639,7 +639,7 @@ impl Driver {
                             (self.notify)(Notification::Chat(json!({"ev":"crons","view":view})));
                         }
                     }
-                    Envelope::Reply(r) if !self.chat.tombstones.blocks(&r.conv_id) => {
+                    Envelope::Reply(r) if !self.chat.blocks(&r.conv_id) => {
                         use sha2::{Digest, Sha256};
                         (self.notify)(Notification::Chat(
                             json!({"ev":"reply","convId":r.conv_id,"messageId":r.message_id,"length":r.text.encode_utf16().count(),"sha256":format!("{:x}",Sha256::digest(r.text.as_bytes()))}),
@@ -661,7 +661,7 @@ impl Driver {
         if let outbox::Event::Send(ChatMessage { conv_id, .. })
         | outbox::Event::Retry { conv_id, .. } = &event
         {
-            if self.chat.tombstones.blocks(conv_id) {
+            if self.chat.blocks(conv_id) {
                 return;
             }
         }
@@ -710,30 +710,42 @@ impl Driver {
                         json!({"ev":"refused","reason":"too_long"}),
                     ));
                 }
-                outbox::Effect::Send(message) => {
-                    if self.conn.state != State::Open
-                        || self.chat.tombstones.blocks(&message.conv_id)
-                    {
-                        continue;
-                    }
-                    let frame = serde_json::to_vec(&Envelope::Message(message.clone()))
-                        .ok()
-                        .and_then(|bytes| self.session.as_mut().and_then(|s| s.seal(&bytes)));
-                    if let Some(frame) = frame {
-                        if let Some(value) = self.frame_value(&frame) {
-                            let encoded = value.to_string();
-                            if outbox::relay_fits(&encoded) {
-                                if let Some(sig) = value.get("sig").and_then(Value::as_str) {
-                                    self.outbox.step(outbox::Event::Frame {
-                                        message_id: message.message_id,
-                                        sig: sig.into(),
-                                    });
-                                }
-                                self.send(value);
-                            } else {
-                                self.outbox_event(outbox::Event::RefusedFrame(message.message_id));
-                            }
+                outbox::Effect::Send(_) => self.flush(),
+            }
+        }
+    }
+    fn flush(&mut self) {
+        if self.conn.state != State::Open {
+            return;
+        }
+        let ready: Vec<_> = self
+            .outbox
+            .rows
+            .iter()
+            .filter(|r| {
+                r.mark == outbox::Mark::Queued
+                    && r.sig.is_none()
+                    && self.chat.send_gate(&r.message.conv_id) == reads::Gate::Send
+            })
+            .map(|r| r.message.clone())
+            .collect();
+        for message in ready {
+            let frame = serde_json::to_vec(&Envelope::Message(message.clone()))
+                .ok()
+                .and_then(|bytes| self.session.as_mut().and_then(|s| s.seal(&bytes)));
+            if let Some(frame) = frame {
+                if let Some(value) = self.frame_value(&frame) {
+                    let encoded = value.to_string();
+                    if outbox::relay_fits(&encoded) {
+                        if let Some(sig) = value.get("sig").and_then(Value::as_str) {
+                            self.outbox.step(outbox::Event::Frame {
+                                message_id: message.message_id,
+                                sig: sig.into(),
+                            });
                         }
+                        self.send(value);
+                    } else {
+                        self.outbox_event(outbox::Event::RefusedFrame(message.message_id));
                     }
                 }
             }
@@ -758,8 +770,9 @@ impl Driver {
         let effects = self.chat.step(event, &self.outbox, self.platform.now_ms());
         self.outbox
             .rows
-            .retain(|r| !self.chat.tombstones.blocks(&r.message.conv_id));
+            .retain(|r| !self.chat.blocks(&r.message.conv_id));
         self.read_event(reads::Event::Refresh);
+        self.flush();
         for effect in effects {
             match effect {
                 sync::Effect::Send(e) => self.send_envelope(&e),

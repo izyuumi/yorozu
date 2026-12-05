@@ -181,7 +181,7 @@ fn late_reply_history_list_and_update_never_recreate_a_deleted_chat() {
     h.live(Envelope::ConvUpdate(conv("c")), 14);
     assert!(!shows(&h.m, "c"));
     assert!(h.m.open.is_none());
-    assert_eq!(h.m.tombstones.state("c"), Some(State::Deleted));
+    assert_eq!(h.m.deletion("c"), Some(State::Deleted));
     assert_eq!(h.m.gate("c"), Gate::Drop);
 }
 #[test]
@@ -234,10 +234,7 @@ fn pending_delete_survives_timeouts_disconnect_errors_and_capped_omission() {
     assert_eq!(sends(&second), ["list"]);
     assert_eq!(ids(&h.m), ["a"]);
     h.step(Event::SessionLost, 60_003);
-    assert_eq!(
-        h.m.tombstones.state("x"),
-        Some(State::Pending { failed: false })
-    );
+    assert_eq!(h.m.deletion("x"), Some(State::Pending { failed: false }));
     assert_eq!(sends(&h.step(Event::SessionOpened, 60_004)), ["list"]);
     h.live(error(None), 60_005);
     assert_eq!(ids(&h.m), ["a"]);
@@ -248,13 +245,10 @@ fn pending_delete_survives_timeouts_disconnect_errors_and_capped_omission() {
     assert_eq!(sends(&h.step(Event::Tick, 120_002)), ["list"]);
     h.live(list(&["a", "x"]), 120_003);
     assert_eq!(ids(&h.m), ["a"]);
-    assert_eq!(
-        h.m.tombstones.state("x"),
-        Some(State::Pending { failed: false })
-    );
+    assert_eq!(h.m.deletion("x"), Some(State::Pending { failed: false }));
     h.live(Envelope::ConvUpdate(conv("x")), 120_004);
     assert_eq!(ids(&h.m), ["a", "x"]);
-    assert_eq!(h.m.tombstones.state("x"), None);
+    assert_eq!(h.m.deletion("x"), None);
     assert!(!h.m.due(u64::MAX - 1));
 }
 #[test]
@@ -273,17 +267,14 @@ fn short_or_partial_lists_never_settle_a_pending_delete() {
     );
     assert_eq!(ids(&h.m), ["a"]);
     for id in ["x", "y"] {
-        assert!(matches!(
-            h.m.tombstones.state(id),
-            Some(State::Pending { .. })
-        ));
+        assert!(matches!(h.m.deletion(id), Some(State::Pending { .. })));
     }
-    assert_eq!(h.m.tombstones.state("a"), None);
+    assert_eq!(h.m.deletion("a"), None);
     assert!(h.m.due(60_002));
     h.live(Envelope::ConvUpdate(conv("x")), 60_003);
     h.live(deleted("y"), 60_004);
     assert_eq!(ids(&h.m), ["a", "x"]);
-    assert_eq!(h.m.tombstones.state("y"), Some(State::Deleted));
+    assert_eq!(h.m.deletion("y"), Some(State::Deleted));
     assert!(!h.m.due(u64::MAX - 1));
 }
 #[test]
@@ -297,10 +288,7 @@ fn failed_delete_comes_back_only_when_a_list_shows_it() {
     assert_eq!(sends(&h.live(error(Some("x")), 30_004)), ["list"]);
     h.live(capped(&["a", "y"]), 30_005);
     assert!(!shows(&h.m, "x") && !shows(&h.m, "y"));
-    assert_eq!(
-        h.m.tombstones.state("x"),
-        Some(State::Pending { failed: true })
-    );
+    assert_eq!(h.m.deletion("x"), Some(State::Pending { failed: true }));
     assert_eq!(sends(&h.live(error(Some("y")), 30_006)), ["list"]);
     h.live(list(&["a", "x", "y"]), 30_007);
     assert_eq!(ids(&h.m), ["a", "x", "y"]);
@@ -308,19 +296,16 @@ fn failed_delete_comes_back_only_when_a_list_shows_it() {
     assert_eq!(sends(&h.live(error(Some("x")), 30_009)), ["list"]);
     h.live(list(&["a", "y"]), 30_010);
     assert_eq!(ids(&h.m), ["a", "y"]);
-    assert_eq!(
-        h.m.tombstones.state("x"),
-        Some(State::Pending { failed: true })
-    );
+    assert_eq!(h.m.deletion("x"), Some(State::Pending { failed: true }));
     h.live(deleted("x"), 30_011);
-    assert_eq!(h.m.tombstones.state("x"), Some(State::Deleted));
+    assert_eq!(h.m.deletion("x"), Some(State::Deleted));
 }
 #[test]
 fn archived_update_settles_a_pending_delete_and_keeps_the_chat_hidden() {
     let mut h = Host::online(&["a", "x"]);
     h.step(Event::Delete("x".into()), 2);
     h.live(archived("x"), 3);
-    assert_eq!(h.m.tombstones.state("x"), None);
+    assert_eq!(h.m.deletion("x"), None);
     assert_eq!(ids(&h.m), ["a"]);
     assert!(!h.m.due(u64::MAX - 1));
     assert!(notices(&h.step(Event::Tick, 30_002)).is_empty());
@@ -335,15 +320,9 @@ fn errors_are_matched_to_their_request() {
     h.step(Event::Delete("x".into()), 3);
     h.step(Event::Open(Some("b".into())), 4);
     assert_eq!(sends(&h.live(error(Some("x")), 5)), ["history b"]);
-    assert_eq!(
-        h.m.tombstones.state("x"),
-        Some(State::Pending { failed: false })
-    );
+    assert_eq!(h.m.deletion("x"), Some(State::Pending { failed: false }));
     assert!(sends(&h.live(error(Some("x")), 6)).is_empty());
-    assert_eq!(
-        h.m.tombstones.state("x"),
-        Some(State::Pending { failed: true })
-    );
+    assert_eq!(h.m.deletion("x"), Some(State::Pending { failed: true }));
     assert_eq!(h.open(), Some("b"));
     h.live(page("b"), 7);
     assert_eq!(h.m.open.as_ref().unwrap().items.len(), 1);
@@ -358,10 +337,7 @@ fn a_late_error_after_a_history_timeout_stays_ambiguous() {
     h.step(Event::Tick, 30_002);
     h.step(Event::Delete("x".into()), 30_003);
     assert!(sends(&h.live(error(Some("x")), 30_004)).is_empty());
-    assert_eq!(
-        h.m.tombstones.state("x"),
-        Some(State::Pending { failed: false })
-    );
+    assert_eq!(h.m.deletion("x"), Some(State::Pending { failed: false }));
     assert_eq!(sends(&h.step(Event::Tick, 60_003)), ["list"]);
     h.live(list(&["x", "a"]), 60_004);
     assert_eq!(ids(&h.m), ["a"]);
@@ -408,7 +384,7 @@ fn offline_deletion_of_a_listed_chat_keeps_live_open_pending_and_capped_rows() {
     h.live(capped(&["gone", "kept"]), 5);
     for id in ["capped", "gone", "kept", "live"] {
         assert!(shows(&h.m, id));
-        assert_eq!(h.m.tombstones.state(id), None);
+        assert_eq!(h.m.deletion(id), None);
     }
     assert_eq!(h.m.gate("capped"), Gate::Wait);
     assert_eq!(h.m.gate("live"), Gate::Wait);
@@ -420,9 +396,9 @@ fn offline_deletion_of_a_listed_chat_keeps_live_open_pending_and_capped_rows() {
     assert!(h.m.open.is_none());
     assert_eq!(ids(&h.m), ["kept", "live"]);
     for id in ["gone", "capped"] {
-        assert_eq!(h.m.tombstones.state(id), Some(State::Deleted));
+        assert_eq!(h.m.deletion(id), Some(State::Deleted));
     }
-    assert_eq!(h.m.tombstones.state("live"), None);
+    assert_eq!(h.m.deletion("live"), None);
     assert_eq!(h.m.gate("live"), Gate::Wait);
     h.step(Event::SessionLost, 10);
     h.step(Event::SessionOpened, 11);
@@ -432,4 +408,86 @@ fn offline_deletion_of_a_listed_chat_keeps_live_open_pending_and_capped_rows() {
     h.step(Event::SessionOpened, 14);
     h.live(list(&["kept", "live"]), 15);
     assert_eq!(h.m.gate("live"), Gate::Send);
+}
+#[test]
+fn repeated_expired_history_requests_each_absorb_one_scoped_error() {
+    let mut h = Host::online(&["x", "a"]);
+    assert_eq!(
+        sends(&h.step(Event::Open(Some("x".into())), 2)),
+        ["history x"]
+    );
+    h.step(Event::Tick, 30_002);
+    h.step(Event::Open(None), 30_003);
+    assert_eq!(
+        sends(&h.step(Event::Open(Some("x".into())), 30_004)),
+        ["history x"]
+    );
+    h.step(Event::Tick, 60_004);
+    h.step(Event::Delete("x".into()), 60_005);
+    assert!(sends(&h.live(error(Some("x")), 60_006)).is_empty());
+    assert!(sends(&h.live(error(Some("x")), 60_007)).is_empty());
+    assert_eq!(h.m.deletion("x"), Some(State::Pending { failed: false }));
+    assert_eq!(sends(&h.step(Event::Tick, 90_005)), ["list"]);
+    h.live(list(&["x", "a"]), 90_006);
+    assert_eq!(ids(&h.m), ["a"]);
+    assert_eq!(sends(&h.live(error(Some("x")), 90_007)), ["list"]);
+    assert_eq!(h.m.deletion("x"), Some(State::Pending { failed: true }));
+}
+#[test]
+fn an_unscoped_error_during_history_keeps_the_later_scoped_error_ambiguous() {
+    let mut h = Host::online(&["x", "a"]);
+    h.step(Event::Open(Some("x".into())), 2);
+    h.live(error(None), 3);
+    h.step(Event::Delete("x".into()), 4);
+    assert!(sends(&h.live(error(Some("x")), 5)).is_empty());
+    assert_eq!(h.m.deletion("x"), Some(State::Pending { failed: false }));
+}
+#[test]
+fn a_late_reply_never_admits_a_held_cursor_but_a_fresh_update_does() {
+    let mut h = Host::online(&["x", "a"]);
+    assert_eq!(h.m.gate("x"), Gate::Send);
+    h.step(Event::SessionLost, 2);
+    h.step(Event::SessionOpened, 3);
+    h.live(capped(&["a"]), 4);
+    assert_eq!(h.m.gate("x"), Gate::Wait);
+    h.live(reply("x"), 5);
+    assert_eq!(h.m.gate("x"), Gate::Wait);
+    assert_eq!(h.m.send_gate("x"), Gate::Wait);
+    h.live(Envelope::ConvUpdate(conv("x")), 6);
+    assert_eq!(h.m.gate("x"), Gate::Send);
+    assert_eq!(h.m.send_gate("x"), Gate::Send);
+}
+#[test]
+fn a_chat_known_only_from_a_live_update_survives_a_short_catalog() {
+    let mut h = Host::online(&["a"]);
+    h.live(Envelope::ConvUpdate(conv("u")), 2);
+    assert_eq!(h.m.gate("u"), Gate::Send);
+    h.step(Event::SessionLost, 3);
+    h.step(Event::SessionOpened, 4);
+    h.live(list(&["a"]), 5);
+    assert_eq!(ids(&h.m), ["a", "u"]);
+    assert_eq!(h.m.deletion("u"), None);
+    assert_eq!(h.m.gate("u"), Gate::Wait);
+    h.live(Envelope::ConvUpdate(conv("u")), 6);
+    assert_eq!(h.m.gate("u"), Gate::Send);
+    h.step(Event::SessionLost, 7);
+    h.step(Event::SessionOpened, 8);
+    h.live(list(&["a", "u"]), 9);
+    h.step(Event::SessionLost, 10);
+    h.step(Event::SessionOpened, 11);
+    h.live(list(&["a"]), 12);
+    assert_eq!(ids(&h.m), ["a"]);
+    assert_eq!(h.m.deletion("u"), Some(State::Deleted));
+}
+#[test]
+fn sends_to_known_chats_wait_for_the_catalog_and_new_chats_go_at_once() {
+    let mut h = Host::online(&["x"]);
+    h.step(Event::SessionLost, 2);
+    assert_eq!(h.m.send_gate("x"), Gate::Wait);
+    assert_eq!(h.m.send_gate("new"), Gate::Send);
+    h.step(Event::SessionOpened, 3);
+    h.live(list(&["x"]), 4);
+    assert_eq!(h.m.send_gate("x"), Gate::Send);
+    h.live(deleted("x"), 5);
+    assert_eq!(h.m.send_gate("x"), Gate::Drop);
 }
