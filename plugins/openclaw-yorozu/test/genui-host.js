@@ -26,6 +26,9 @@ export const host = {
   skillCommands: undefined,
   pluginMatch: undefined,
   claimThrows: false,
+  record: undefined,
+  sessionChanges: undefined,
+  listing: undefined,
   runStart: undefined,
   skillCalls: [],
   skillPrepare: undefined,
@@ -91,7 +94,11 @@ export const patchSessionEntry = async ({ sessionKey, update }) => {
   if (patch) host.sessions.set(sessionKey, { ...entry, ...patch });
 };
 export const getSessionEntryAsync = async (params) => getSessionEntry(params);
-export const listSessionEntriesAsync = async (params) => listSessionEntries(params);
+export const listSessionEntriesAsync = async (params) => {
+  const rows = listSessionEntries(params);
+  if (host.listing) await host.listing();
+  return rows;
+};
 export const loadTranscriptEvents = async (params) => loadTranscriptEventsSync(params);
 export const readTranscriptStatsAsync = async ({ sessionId }) => ({ maxSeq: (host.transcripts.get(sessionId) ?? []).length });
 export const prepareSessionEntryPatch = ({ prepare, ...params }) => patchSessionEntry({ ...params, update: prepare });
@@ -103,6 +110,10 @@ export const getAgentScopedMediaLocalRoots = () => [];
 export const createTypingCallbacks = () => ({});
 export const runChannelInboundEvent = async ({ adapter }) => {
   const turn = adapter.resolveTurn();
+  if (host.record) {
+    await host.record(turn);
+    await turn.dispatchReplyFromConfig({});
+  }
   host.calls?.push({ kind: "dispatch", messageId: turn.ctxPayload.messageId });
   const options = turn.replyOptions ?? {};
   const prepared = () => options.onPreparedAgentRunStart?.({ runId: "run", transcriptStart: null });
@@ -187,7 +198,13 @@ export const loadMessageTimes = async () => {};
 export const loadReactions = async () => {};
 export const reactionActions = {};
 export const userReaction = () => {};
-export const yorozuRuntime = { getRuntime: () => ({ state: { openKeyedStore }, channel: { reply: {} } }) };
+const gateway = {
+  subscribeSessionChanges: (listener) => {
+    host.sessionChanges = listener;
+    return () => {};
+  },
+};
+export const yorozuRuntime = { getRuntime: () => ({ state: { openKeyedStore }, channel: { reply: { dispatchReplyFromConfig: async () => {} } }, gateway }) };
 export const broadcast = (events) => host.sent.push(...events);
 export const activityTurn = () => {};
 export const requestAuthHealthCheck = () => {};
@@ -206,4 +223,5 @@ export const attachmentsOf = () => [];
 export const reactionsOf = (messageId) => host.reactions.get(messageId);
 export const forgetCursor = async () => {};
 export const listCursors = async () => [];
+export const cursorOf = async () => undefined;
 export const mergeCursor = async (cursor) => cursor;

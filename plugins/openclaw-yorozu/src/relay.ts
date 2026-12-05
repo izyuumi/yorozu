@@ -28,7 +28,7 @@ import {
 import { Hub, type HubOptions, type Link, type Request } from "./hub.js";
 import { inOrderAcks, keyedQueue } from "./keyed-queue.js";
 import type { HostKeys } from "./keys.js";
-import { admit, gone, liveCursors, takeCursor } from "./deleted.js";
+import { admit, fencedNow, gone, guarded, replayCursors, takeCursor } from "./deleted.js";
 import { ActivityStore } from "./activitystore.js";
 import { ActivityWatch } from "./activitywatch.js";
 import type { OwnerTurnChange } from "./liveactivity.js";
@@ -59,7 +59,7 @@ export type RelayHostOptions = {
   onMessage: HubOptions["onMessage"];
   liveTurn?: (convId: string) => Readonly<{ steps: number; startedAt: number }> | undefined;
   onReaction: (reaction: Reaction) => void;
-  onRequest?: (event: Event) => Promise<Event | Event[] | undefined>;
+  onRequest?: (event: Event, reply: (events: Event[]) => void) => Promise<Event | Event[] | undefined>;
   mediaMaxBytes: number;
   agent?: string;
   hostVersion?: string;
@@ -100,8 +100,13 @@ let host: {
   authHealth?: ReturnType<typeof watchAuthHealth>;
 } | null = null;
 
+const audible = (event: Event): boolean => {
+  const convId = (event.data as { convId?: unknown } | undefined)?.convId;
+  return typeof convId !== "string" || !fencedNow(convId) || (event.kind === "conv_update" && event.data.deleted === true);
+};
+
 export function broadcast(events: Event[]): number {
-  return host?.broadcast(events) ?? 0;
+  return host?.broadcast(events.filter(audible)) ?? 0;
 }
 
 export function activityTurn(convId: string, change: OwnerTurnChange): void {
@@ -117,7 +122,7 @@ export function modelCallEnded(event: Parameters<ReturnType<typeof watchAuthHeal
 }
 
 export async function notifyReply(convId: string, messageId: string, text: string): Promise<void> {
-  await host?.notify?.(convId, messageId, text);
+  if (!fencedNow(convId)) await host?.notify?.(convId, messageId, text);
 }
 
 export async function beginPairing(browser = false): Promise<Pairing> {
@@ -235,14 +240,14 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
   async function dispatch({ deviceKey, event, reply, refuse }: Request): Promise<boolean> {
     switch (event.kind) {
       case "reaction":
-        opts.onReaction(event.data);
+        if ((await guarded(event.data.convId, () => opts.onReaction(event.data))) === "deleted") reply([gone(event.data.convId)]);
         return true;
       case "read_cursor": {
-        const taken = await takeCursor(event.data, (merged) => {
+        const state = await takeCursor(event.data, (merged) => {
           hub.broadcast([{ kind: "read_cursor", data: merged }]);
           if (!merged.unread) syncHere(merged.convId, deviceKey);
         });
-        if (!taken) reply([gone(event.data.convId)]);
+        if (state === "deleted") reply([gone(event.data.convId)]);
         return true;
       }
       case "upload":
@@ -292,7 +297,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
       case "conv_list":
       case "history":
       case "conv_patch": {
-        const answer = await opts.onRequest?.(event);
+        const answer = await opts.onRequest?.(event, reply);
         if (answer) reply(Array.isArray(answer) ? answer : [answer]);
         else if (event.kind !== "conv_patch") refuse({ code: "unsupported", message: `this host does not answer "${event.kind}"` });
         return true;
@@ -363,8 +368,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
         const device = await getDevice(deviceKey);
         if (device && device.name !== name) await putDevice({ ...device, name });
       });
-      const cursors = await liveCursors();
-      if (cursors.length) reply(cursors.map((data) => ({ kind: "read_cursor", data })));
+      await replayCursors((data) => reply([{ kind: "read_cursor", data }]));
     },
     admit,
     claim: opts.claim,

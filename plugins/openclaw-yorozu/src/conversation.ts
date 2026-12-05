@@ -26,7 +26,7 @@ import { isTemporary, park } from "./retry.js";
 import { currentLedger } from "./runs.js";
 import { yorozuRuntime } from "./runtime.js";
 import { maybeTitle, retireIfDeleted } from "./sessions.js";
-import { isDeleted } from "./deleted.js";
+import { fencedNow } from "./deleted.js";
 import { isSignInStop, loginHeading, redactLoginCompletion, rewriteLoginHeading, SIGN_IN_BUSY, signIns, type SignInAnswer, type SignInClaim, type SignInRecord } from "./signin.js";
 import { PEER } from "./target.js";
 
@@ -142,6 +142,15 @@ function removeTurn(message: Message, owner: LiveTurn): void {
   if (!runs?.size) liveTurns.delete(message.convId);
 }
 
+export function dropTurn(message: Message): void {
+  const { convId, messageId } = message;
+  const runs = liveTurns.get(convId);
+  runs?.delete(messageId);
+  if (runs && !runs.size) liveTurns.delete(convId);
+  currentLedger()?.turnEnded(messageId, convId, { parked: false, queued: false });
+  activityTurn(convId, { kind: "gone" });
+}
+
 export function liveTurn(convId: string): Readonly<LiveTurn> | undefined {
   const runs = liveTurns.get(convId);
   const newest = runs && [...runs.values()].at(-1);
@@ -149,7 +158,7 @@ export function liveTurn(convId: string): Readonly<LiveTurn> | undefined {
 }
 
 export async function handleMessage(
-  ctx: ConversationContext, message: Message, attempt = 0, answer: (events: Event[]) => void = broadcast,
+  ctx: ConversationContext, message: Message, attempt = 0, answer: (events: Event[]) => void = broadcast, handed: () => void = () => {},
 ): Promise<void> {
   const login = isSignIn(message.text);
   const ledger = login ? undefined : currentLedger();
@@ -158,13 +167,13 @@ export async function handleMessage(
   let queued = false;
   let terminalEmitted = false;
   const { convId, messageId } = message;
-  const send = (...events: Event[]) => void broadcast(events);
+  const send = (...events: Event[]) => void (fencedNow(convId) || broadcast(events));
   const signInState = login || isSignInStop(message.text) ? signInsByChannel.get(ctx) ?? signIns(signInStore, ctx.log) : undefined;
   if (signInState) signInsByChannel.set(ctx, signInState);
   let signInClaim: SignInClaim | undefined;
   let signInDispatched = false;
   const answerLogin = (data: SignInAnswer) =>
-    answer([{ kind: "reply", data: { convId, messageId: randomUUID(), ts: Date.now(), ...data } }]);
+    void (fencedNow(convId) || answer([{ kind: "reply", data: { convId, messageId: randomUUID(), ts: Date.now(), ...data } }]));
   const errorMessage = (error: unknown) => login ? "Sign-in failed." : String(error);
   try {
     const { cfg, accountId, log } = ctx;
@@ -268,7 +277,9 @@ export async function handleMessage(
     let ownStart = false;
     let afterReturn = false;
     let headingSent: string | undefined;
+    const dispatch = yorozuRuntime.getRuntime().channel.reply.dispatchReplyFromConfig;
     const onRunStart = () => {
+      handed();
       if (!ownStart) {
         ownStart = true;
         ledger?.runStarted(messageId, attempt, afterReturn);
@@ -298,13 +309,16 @@ export async function handleMessage(
             accountId: route.accountId,
             route: { agentId: route.agentId, dmScope: "per-channel-peer", sessionKey },
             ctxPayload,
-            dispatchReplyFromConfig: yorozuRuntime.getRuntime().channel.reply.dispatchReplyFromConfig,
+            dispatchReplyFromConfig: (...args: Parameters<typeof dispatch>) => {
+              handed();
+              return dispatch(...args);
+            },
             record: { onRecordError: (error) => log?.warn(`yorozu: session record failed: ${errorMessage(error)}`) },
             dispatcherOptions: { typingCallbacks },
             delivery: {
               deliver: async (payload, info) => {
                 const urls = mediaUrls(payload.mediaUrl, ...(payload.mediaUrls ?? []));
-                if (info.kind === "tool" || (await isDeleted(convId))) return;
+                if (info.kind === "tool" || fencedNow(convId)) return;
                 const heading = login ? loginHeading(payload, headingSent) : undefined;
                 if (heading && headingSent === heading) return;
                 if (heading) headingSent = heading;
@@ -325,13 +339,14 @@ export async function handleMessage(
                 const carrier = replies.at(-1);
                 const signIn = codeForReply?.();
                 if (signIn && carrier?.kind === "reply") carrier.data.signIn = signIn;
+                if (fencedNow(convId)) return;
                 send(...replies);
                 if (card.presentation && carrier?.kind === "reply") {
                   const { presentation } = card;
                   const sessionId = ids?.sessionId ?? (await liveSessionId(route.agentId, sessionKey));
                   const key = ids ? cardKey(ids.sessionId, ids.eventId) : sessionId && turnCardKey(sessionId, messageId, carrier.data.messageId);
                   if (!key) log?.warn(NOT_KEPT);
-                  else {
+                  else if (!fencedNow(convId)) {
                     void storeCard(convId, key, ids ? { presentation } : {
                       presentation, reply: replyChunks(replies), ...(failures.length && { mirrorText: card.text }),
                     }).catch(
@@ -376,12 +391,13 @@ export async function handleMessage(
         activityTurn(convId, { kind: firstReply ? "done" : (ended ?? "gone") });
         terminalEmitted = true;
       }
-      if (firstReply && !login) {
+      if (firstReply && !login && !fencedNow(convId)) {
         await notifyReply(convId, firstReply.messageId, firstReply.text).catch((error: unknown) =>
           log?.warn(`yorozu: notify failed: ${String(error)}`),
         );
       }
     }
+    handed();
     const retired = await retireIfDeleted(route.agentId, convId, log);
     if (!login && !retired) void maybeTitle(cfg, route.agentId, convId, log);
   } catch (error) {
@@ -391,6 +407,7 @@ export async function handleMessage(
     ended = "failed";
     send(runFailed(login ? detail : error, detail.slice(0, 500), convId, messageId));
   } finally {
+    handed();
     if (signInDispatched) ctx.checkAuthHealth?.();
     if (signInClaim) await signInState?.clear(convId, signInClaim);
     ledger?.turnEnded(messageId, convId, { parked: ended === "retrying", queued });
@@ -414,7 +431,7 @@ export function externalTurn(_ctx: ConversationContext, message: Message, attemp
   const ledger = currentLedger();
   const owner = registerTurn(message);
   const { convId, messageId } = message;
-  const send = (...events: Event[]) => void broadcast(events);
+  const send = (...events: Event[]) => void (fencedNow(convId) || broadcast(events));
   const calls = new Set<string>();
   let ended = false;
   let started = false;
@@ -520,6 +537,7 @@ async function deliveryKey(
 export async function sendConversationText(params: Delivery & { threadId?: string | number | null; text: string; replyTo?: ReplyTo }): Promise<string> {
   const convId = deliveryConv(params.threadId);
   const messageId = randomUUID();
+  if (fencedNow(convId)) return messageId;
   const reply: Event = { kind: "reply", data: { convId, messageId, text: params.text, ts: Date.now(), ...quoted(messageId, params.replyTo) } };
   broadcast([reply]);
   try {
@@ -576,6 +594,7 @@ export async function sendConversationMedia(params: {
   const { attachments, failures } = await stageOutbound(urls, params.maxBytes, params.access);
   const text = [params.text ?? "", ...failures].filter((line) => line.trim()).join("\n\n");
   const messageId = randomUUID();
+  if (fencedNow(convId)) return messageId;
   const reply: Event = {
     kind: "reply",
     data: { convId, messageId, text, ts: Date.now(), ...(attachments.length ? { attachments } : {}), ...quoted(messageId, params.replyTo) },
@@ -626,6 +645,7 @@ export async function sendConversationPayload(params: {
   }
   const { attachments, failures } = await stageOutbound(params.mediaUrls, params.maxBytes, params.access);
   const text = [card.text, ...failures].filter((line) => line.trim()).join("\n\n");
+  if (fencedNow(convId)) return "";
   const replies = replyEvents(params.cfg, convId, text, params.accountId, undefined, attachments, replyTo, card.presentation);
   broadcast(replies);
   const turn = runningTurns.get(convId);

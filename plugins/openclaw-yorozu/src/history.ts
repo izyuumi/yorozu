@@ -18,7 +18,7 @@ import {
   type HistoryTool,
   type ToolStatus,
 } from "./envelope.js";
-import { deletedIds, gone, isDeleted } from "./deleted.js";
+import { deletedNow, deletesLoaded, exclusive, gone, settle } from "./deleted.js";
 import { cardKeys, storedCard } from "./presentations.js";
 import { reactionsOf } from "./reactions.js";
 import { replyOf } from "./replies.js";
@@ -54,13 +54,27 @@ export async function answerRequest(
   agent: string,
   request: Event,
   log?: ChannelGatewayContext["log"],
+  reply?: (events: Event[]) => void,
 ): Promise<Event | Event[] | undefined> {
+  const out = (...events: Event[]): Event | Event[] => {
+    if (!reply) return events.length === 1 ? events[0]! : events;
+    reply(events);
+    return [];
+  };
   try {
-    if (request.kind === "conv_list") return { kind: "conv_list", data: await listConversations(agent) };
-    if (request.kind === "history" && (await isDeleted(request.data.convId))) {
-      return [{ kind: "history", data: emptyPage(request.data) }, gone(request.data.convId)];
+    if (request.kind === "conv_list") {
+      const { conversations } = await listConversations(agent);
+      return out({ kind: "conv_list", data: { conversations: conversations.filter(({ convId }) => !deletedNow(convId)) } });
     }
-    if (request.kind === "history") return { kind: "history", data: await historyPage(cfg, agent, request.data, log) };
+    if (request.kind === "history") {
+      const { convId } = request.data;
+      return await exclusive(convId, async () => {
+        const state = await settle(convId);
+        if (state === "deleted") return out({ kind: "history", data: emptyPage(request.data) }, gone(convId));
+        if (state === "pending") return out({ kind: "error", data: { code: "internal", message: "the conversation is being deleted; try again", convId } });
+        return out({ kind: "history", data: await historyPage(cfg, agent, request.data, log) });
+      });
+    }
   } catch (error) {
     log?.warn(`yorozu: ${request.kind} failed: ${String(error)}`);
     const convId = request.kind === "history" ? request.data.convId : undefined;
@@ -72,10 +86,10 @@ export async function answerRequest(
 export async function listConversations(agent: string): Promise<ConvList> {
   const start = prefix(agent);
   const conversations: ConvSummary[] = [];
-  const deleted = await deletedIds();
+  await deletesLoaded();
   for (const { sessionKey, entry } of await sessionEntries(agent)) {
     const convId = sessionKey.startsWith(start) ? sessionKey.slice(start.length) : "";
-    if (!isId(convId) || !entry.sessionId || deleted.has(convId)) continue;
+    if (!isId(convId) || !entry.sessionId || deletedNow(convId)) continue;
     const title = titleOf(entry);
     const rev = await revOf(agent, sessionKey, entry.sessionId);
     const sessionId = entry.sessionId;

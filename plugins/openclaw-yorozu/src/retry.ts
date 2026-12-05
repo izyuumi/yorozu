@@ -1,4 +1,4 @@
-import { isDeleted } from "./deleted.js";
+import { exclusive, settle } from "./deleted.js";
 import type { Message } from "./envelope.js";
 import { isSignIn } from "./ledger.js";
 import { yorozuRuntime } from "./runtime.js";
@@ -31,7 +31,11 @@ export async function requeue(message: Message): Promise<void> {
   await store().register(message.messageId, { message, attempt: 1, due: Date.now() });
 }
 
-export function runParked(signal: AbortSignal, run: (message: Message, attempt: number) => void): void {
+export function runParked(
+  signal: AbortSignal,
+  run: (message: Message, attempt: number) => Promise<void> | void,
+  discard: (message: Message) => void = () => {},
+): void {
   let busy = false;
   const tick = async () => {
     if (busy || signal.aborted) return;
@@ -41,14 +45,15 @@ export function runParked(signal: AbortSignal, run: (message: Message, attempt: 
       for (const { value } of await store().entries()) {
         if (signal.aborted) break;
         if (value.due > now) continue;
-        const deleted = await isDeleted(value.message.convId);
-        if ((await store().delete(value.message.messageId)) === false) continue;
-        if (deleted || isSignIn(value.message.text)) continue;
-        if (signal.aborted) {
-          await store().register(value.message.messageId, value);
-          break;
-        }
-        run(value.message, value.attempt);
+        const { message } = value;
+        await exclusive(message.convId, async () => {
+          const state = await settle(message.convId);
+          if (state === "pending" || (await store().delete(message.messageId)) === false) return;
+          if (state === "deleted") return discard(message);
+          if (isSignIn(message.text)) return;
+          if (signal.aborted) return store().register(message.messageId, value);
+          await run(message, value.attempt);
+        });
       }
     } finally {
       busy = false;
