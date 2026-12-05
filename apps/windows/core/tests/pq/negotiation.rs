@@ -27,10 +27,10 @@ fn join(driver: &mut Driver) -> (Value, Frame) {
     let generation = driver.conn.socket_generation;
     driver.conn_event(EventKind::SocketOpen, Some(generation));
     driver.relay(json!({"type":"nonce","nonce":"abc"}), generation);
-    let join = rx.try_recv().unwrap();
+    let join = rx.try_recv().unwrap().0;
     assert_eq!(join["type"], "join");
     driver.relay(json!({"type":"joined","ownerOnline":true}), generation);
-    let init = rx.try_recv().unwrap();
+    let init = rx.try_recv().unwrap().0;
     (
         join,
         Frame::decode(init["payload"].as_str().unwrap()).unwrap(),

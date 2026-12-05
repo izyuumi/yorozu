@@ -30,6 +30,7 @@ pub enum Envelope {
     History(History),
     ConvUpdate(crate::model::Conversation),
     ReadCursor(ReadCursor),
+    Reaction(crate::reactions::Reaction),
     #[serde(other)]
     Unknown,
 }
@@ -44,7 +45,10 @@ impl PeerInfo {
             } else {
                 name.chars().take(64).collect()
             }),
-            capabilities: vec!["unversioned-wire".into()],
+            capabilities: vec![
+                "unversioned-wire".into(),
+                crate::reactions::CAPABILITY.into(),
+            ],
         }
     }
     pub fn compatible(&self) -> bool {
@@ -74,10 +78,14 @@ impl Envelope {
                 | "history"
                 | "conv_update"
                 | "read_cursor"
+                | "reaction"
         ) {
             return Some(Self::Unknown);
         }
         let data = object.get("data")?.as_object()?;
+        if kind == "reaction" {
+            return crate::reactions::Reaction::decode(object.get("data")?).map(Self::Reaction);
+        }
         if kind == "peer_info" {
             for key in ["protocolMin", "protocolMax"] {
                 let n = data.get(key)?.as_i64()?;
@@ -163,7 +171,7 @@ mod tests {
         let value = serde_json::to_value(&peer).unwrap();
         assert_eq!(
             value,
-            json!({"kind":"peer_info","data":{"protocolMin":3,"protocolMax":3,"app":crate::VERSION,"name":"語".repeat(64),"capabilities":["unversioned-wire"]}})
+            json!({"kind":"peer_info","data":{"protocolMin":3,"protocolMax":3,"app":crate::VERSION,"name":"語".repeat(64),"capabilities":["unversioned-wire","reactions"]}})
         );
         assert_eq!(
             Envelope::decode(&serde_json::to_vec(&value).unwrap()),
