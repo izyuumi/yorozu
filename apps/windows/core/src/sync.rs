@@ -1,14 +1,18 @@
 use crate::{
     events::{ConvList, Envelope, History, Message},
     model::{Conversation, Item},
-    outbox,
+    outbox, tombstone,
 };
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 pub const REMOVED: &str = "This conversation was archived or deleted on another device.";
+pub const UNCONFIRMED: &str =
+    "The host has not confirmed the delete yet. The conversation stays hidden until it does.";
 #[derive(Default)]
 pub struct Machine {
     pub list: Vec<Conversation>,
     pub open: Option<Open>,
+    pub tombstones: tombstone::Set,
+    listed: HashSet<String>,
     online: bool,
     queue: VecDeque<Request>,
     flight: Option<Flight>,
@@ -42,6 +46,7 @@ pub enum Event {
     Older(String),
     Outgoing(Message),
     Retried(String),
+    Delete(String),
     Live(Envelope),
     Tick,
 }
@@ -50,6 +55,7 @@ pub enum Effect {
     Send(Envelope),
     Notice(&'static str),
     Listed,
+    Synced,
     Page {
         conv_id: String,
         items: usize,
@@ -100,6 +106,7 @@ impl Machine {
                 }
             }
             Event::Open(id) => {
+                let id = id.filter(|id| !self.tombstones.blocks(id));
                 if self.open.as_ref().map(|o| &o.conv_id) == id.as_ref() {
                     return effects;
                 }
@@ -162,7 +169,9 @@ impl Machine {
                 }
             }
             Event::Outgoing(message) => {
-                if !self.list.iter().any(|c| c.conv_id == message.conv_id) {
+                if !self.tombstones.blocks(&message.conv_id)
+                    && !self.list.iter().any(|c| c.conv_id == message.conv_id)
+                {
                     self.upsert(Conversation {
                         conv_id: message.conv_id.clone(),
                         updated_at: now as i64,
@@ -181,9 +190,22 @@ impl Machine {
                     o.items.retain(|i| i.kind != "user" || i.id != id);
                 }
             }
+            Event::Delete(id) => {
+                self.tombstones.begin(&id, now);
+                if self.open.as_ref().is_some_and(|o| o.conv_id == id) {
+                    self.open = None;
+                }
+            }
             Event::Tick => {
                 if self.flight.as_ref().is_some_and(|f| now >= f.deadline) {
                     self.flight = None;
+                }
+                let expired = self.tombstones.expire(now);
+                if !expired.is_empty() {
+                    self.enqueue(Request::List);
+                }
+                if expired.iter().any(|(_, first)| *first) {
+                    effects.push(Effect::Notice(UNCONFIRMED));
                 }
                 if let Some(o) = &mut self.open {
                     if o.typing_until.is_some_and(|t| now >= t) {
@@ -194,7 +216,7 @@ impl Machine {
             Event::Live(event) => {
                 match event {
                     Envelope::ConvList(ConvList {
-                        conversations: Some(rows),
+                        conversations: Some(mut rows),
                         raw,
                     }) if matches!(
                         self.flight.as_ref().map(|f| &f.request),
@@ -202,6 +224,26 @@ impl Machine {
                     ) =>
                     {
                         let capped = raw.max(rows.len()) >= 2000;
+                        if !capped {
+                            let gone: Vec<String> = self
+                                .tombstones
+                                .pending()
+                                .into_iter()
+                                .chain(
+                                    self.listed
+                                        .iter()
+                                        .filter(|id| !outbox.pending(id, None))
+                                        .cloned(),
+                                )
+                                .filter(|id| !rows.iter().any(|r| r.conv_id == *id))
+                                .collect();
+                            for id in gone {
+                                self.tombstones.confirm(&id);
+                                self.listed.remove(&id);
+                            }
+                        }
+                        self.tombstones.hide(&mut rows);
+                        self.listed.extend(rows.iter().map(|r| r.conv_id.clone()));
                         self.list.retain(|c| {
                             !rows.iter().any(|r| r.conv_id == c.conv_id)
                                 && (capped
@@ -213,6 +255,7 @@ impl Machine {
                         }
                         self.flight = None;
                         effects.push(Effect::Listed);
+                        effects.push(Effect::Synced);
                     }
                     Envelope::History(History {
                         conv_id,
@@ -243,7 +286,14 @@ impl Machine {
                             self.flight=None;
                         }
                     }
-                    Envelope::Error(_) => self.flight = None,
+                    Envelope::Error(e) => {
+                        self.flight = None;
+                        if e.code == "internal"
+                            && e.conv_id.as_ref().is_some_and(|c| self.tombstones.fail(c))
+                        {
+                            self.enqueue(Request::List);
+                        }
+                    }
                     Envelope::MessageError(e) if e.code == "run_failed" => {
                         if let Some(o) = self
                             .open
@@ -258,7 +308,13 @@ impl Machine {
                         }
                     }
                     Envelope::ConvUpdate(mut c) => {
-                        if c.archived || c.deleted {
+                        if c.deleted {
+                            self.tombstones.confirm(&c.conv_id);
+                            self.listed.remove(&c.conv_id);
+                        } else if !c.archived {
+                            self.tombstones.host_has(&c.conv_id);
+                        }
+                        if c.archived || self.tombstones.blocks(&c.conv_id) {
                             self.list.retain(|old| old.conv_id != c.conv_id);
                             if self.open.as_ref().is_some_and(|o| o.conv_id == c.conv_id) {
                                 self.open = None;
@@ -274,6 +330,7 @@ impl Machine {
                         }
                         effects.push(Effect::Listed);
                     }
+                    Envelope::Reply(r) if self.tombstones.blocks(&r.conv_id) => {}
                     Envelope::Reply(r) => {
                         if let Some(c) = self.list.iter_mut().find(|c| c.conv_id == r.conv_id) {
                             c.updated_at = c.updated_at.max(r.ts);
@@ -336,6 +393,18 @@ impl Machine {
                 }
             }
         }
+        self.list.retain(|c| !self.tombstones.blocks(&c.conv_id));
+        self.queue.retain(
+            |r| !matches!(r, Request::History { conv_id, .. } if self.tombstones.blocks(conv_id)),
+        );
+        if self
+            .open
+            .as_ref()
+            .is_some_and(|o| self.tombstones.blocks(&o.conv_id))
+        {
+            self.open = None;
+            effects.push(Effect::Notice(REMOVED));
+        }
         if let Some(o) = &mut self.open {
             o.items
                 .sort_by_key(|i| (i.seq.is_none(), i.seq.unwrap_or(0), i.arrival));
@@ -367,6 +436,7 @@ impl Machine {
     }
     pub fn due(&self, now: u64) -> bool {
         self.flight.as_ref().is_some_and(|f| now >= f.deadline)
+            || self.tombstones.due(now)
             || self
                 .open
                 .as_ref()

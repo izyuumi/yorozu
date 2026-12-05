@@ -639,7 +639,7 @@ impl Driver {
                             (self.notify)(Notification::Chat(json!({"ev":"crons","view":view})));
                         }
                     }
-                    Envelope::Reply(r) => {
+                    Envelope::Reply(r) if !self.chat.tombstones.blocks(&r.conv_id) => {
                         use sha2::{Digest, Sha256};
                         (self.notify)(Notification::Chat(
                             json!({"ev":"reply","convId":r.conv_id,"messageId":r.message_id,"length":r.text.encode_utf16().count(),"sha256":format!("{:x}",Sha256::digest(r.text.as_bytes()))}),
@@ -741,7 +741,7 @@ impl Driver {
         })
     }
     fn read_event(&mut self, event: reads::Event) {
-        for cursor in self.reads.step(event) {
+        for cursor in self.reads.step(event, &self.chat.tombstones) {
             self.send_envelope(&Envelope::ReadCursor(cursor));
         }
     }
@@ -750,6 +750,7 @@ impl Driver {
             match effect {
                 sync::Effect::Send(e) => self.send_envelope(&e),
                 sync::Effect::Notice(text) => self.notice(text),
+                sync::Effect::Synced => self.read_event(reads::Event::Synced),
                 sync::Effect::Listed => (self.notify)(Notification::Chat(
                     json!({"ev":"list","convIds":self.chat.list.iter().map(|c|&c.conv_id).collect::<Vec<_>>()}),
                 )),
@@ -1103,3 +1104,7 @@ mod device_code_tests {
 #[cfg(all(test, feature = "insecure-plaintext-store"))]
 #[path = "../tests/pq/negotiation.rs"]
 mod pq_tests;
+
+#[cfg(test)]
+#[path = "../tests/driver/tombstones.rs"]
+mod tombstone_tests;

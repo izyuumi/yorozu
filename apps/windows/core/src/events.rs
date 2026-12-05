@@ -12,6 +12,8 @@ pub struct PeerInfo {
 pub struct ErrorInfo {
     pub code: String,
     pub message: String,
+    #[serde(rename = "convId", default, skip_serializing_if = "Option::is_none")]
+    pub conv_id: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
@@ -194,7 +196,7 @@ mod tests {
             Envelope::decode(br#"{"kind":"future","data":{"anything":true}}"#),
             Some(Envelope::Unknown)
         );
-        assert_eq!(Envelope::decode(br#"{"kind":"error","data":{"code":"update_required","message":"update","extra":1}}"#),Some(Envelope::Error(ErrorInfo {code:"update_required".into(),message:"update".into()})));
+        assert_eq!(Envelope::decode(br#"{"kind":"error","data":{"code":"update_required","message":"update","extra":1}}"#),Some(Envelope::Error(ErrorInfo {code:"update_required".into(),message:"update".into(),conv_id:None})));
         assert_eq!(
             PeerInfo::client("").name.as_deref(),
             Some(crate::platform::DEFAULT_NAME)
