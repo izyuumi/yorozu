@@ -47,7 +47,19 @@ fn permissions_are_exact() {
     ];
     assert_eq!(capability["permissions"], json!(want));
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
-    assert_eq!(fs::read_dir(dir).unwrap().count(), 1, "one capability file");
+    assert_eq!(
+        fs::read_dir(dir).unwrap().count(),
+        1,
+        "one capability file, so the settings window gets no commands and no snapshot"
+    );
+}
+
+#[test]
+fn settings_window_keeps_the_app_menu_for_its_shortcuts() {
+    let settings = read("src/settings.rs");
+    assert!(!settings.contains("remove_menu"));
+    assert!(!settings.contains(".menu("));
+    assert!(read("src/lib.rs").contains(".menu(menu::build)"));
 }
 
 #[test]

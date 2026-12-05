@@ -24,6 +24,7 @@ pub mod outbox;
 pub mod outgoing;
 pub mod reads;
 pub mod sync;
+pub mod unread;
 
 pub mod crons;
 

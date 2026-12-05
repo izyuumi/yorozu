@@ -20,6 +20,8 @@ pub struct Snapshot {
     pub crons: Option<crate::crons::CronsView>,
     pub version: String,
     pub build: String,
+    #[serde(skip)]
+    pub unread: u32,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -102,6 +104,7 @@ impl Snapshot {
             crons: None,
             version: version.to_owned(),
             build: build.to_owned(),
+            unread: 0,
         }
     }
 }
