@@ -172,7 +172,6 @@ jobs:
           list() { releases=$(api --paginate "repos/$REPO/releases?per_page=100" | jq -s 'add // []'); }
           digest() { jq -r --arg name "$2" '.assets[] | select(.name == $name) | .digest // "none"' <<<"$1"; }
           built() { echo "sha256:$(sha256sum "$1" | cut -d ' ' -f 1)"; }
-          # The commit a tag names, read from the tag ref itself: a branch of the same name cannot answer.
           tag_commit() {
             local object
             object=$(api "repos/$REPO/git/ref/tags/$1" --jq '.object | "\(.type) \(.sha)"') || return 1
@@ -181,7 +180,6 @@ jobs:
             done
             echo "${object#* }"
           }
-          # Reads release $1 by its ID. 0: still published as tag $2, which names commit $3. 1: could not be read. 2: moved.
           same() {
             release=$(api "repos/$REPO/releases/$1") || return 1
             now=$(tag_commit "$2") || return 1
@@ -192,7 +190,6 @@ jobs:
             local id release='' now='' name have want asset status=0 upload=() replace=false
             (cd "$kind" && sha256sum --check --strict "$file.sha256")
             id=$(jq -r --arg tag "$tag" 'first(.[] | select(.tag_name == $tag and .draft == false) | .id) // empty' <<<"$releases")
-            # From here on every read and write names release $id, never whichever release the tag has now.
             if [ -n "$id" ]; then same "$id" "$tag" "$commit" || status=$?; fi
             if [ "$status" -eq 1 ]; then return 1; fi
             if [ -z "$id" ] || [ "$status" -eq 2 ]; then
