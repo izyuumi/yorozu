@@ -244,10 +244,12 @@ Every box's plaintext is one UTF-8 JSON object `{"kind": <string>, "data": <obje
 
 | `kind` | Direction | `data` |
 |---|---|---|
-| `peer_info` | both, first box | `protocolMin`, `protocolMax` (both 3), `app`, `name`?, `capabilities` (strings), `mediaMaxBytes`?, `agent`?, `hostVersion`? |
-| `message` | client → plugin | `convId`, `messageId` (client-made), `text` (may be empty with attachments), `attachments`?, `replyTo`? |
+| `peer_info` | both, first box | `protocolMin`, `protocolMax` (both 3), `app`, `name`?, `capabilities` (strings), `mediaMaxBytes`?, `agent`?, `hostVersion`?, `inputModes`? (plugin only, [Input modes](#input-modes-mode-input_state-and-input_stop)) |
+| `message` | client → plugin | `convId`, `messageId` (client-made), `text` (may be empty with attachments), `attachments`?, `replyTo`?, `mode`? (`steer` or `queue`, only from a client listing `input-modes-1`) |
 | `delivered` | plugin → clients | `convId`, `messageId` |
 | `run_started` | plugin → clients | `convId`, `messageId` |
+| `input_state` | plugin → clients listing `input-modes-1` | `convId`, `messageId`, `mode`, `state` (`steered`, `queued`, `accepted`, `started` or `dropped`), `reason`? (`queue-full`), `backend`? (`hermes`) |
+| `input_stop` | request `convId`; answer to that client | `convId`, `ok` |
 | `typing` | plugin → clients | `convId`, `active` |
 | `reply` | plugin → clients | `convId`, `messageId` (plugin-made), `text`, `ts`, `attachments`?, `replyTo`?, `presentation`?, `signIn`? (only to a client listing `auth-login`, [Sign-in turns](#sign-in-turns-login)) |
 | `reaction` | both | `convId`, `messageId`, `emoji`, `remove`? (`true`), `by`? (`user` or `agent`; plugin → clients only) |
@@ -285,7 +287,7 @@ Each side sends its own as its first box and acts on nothing else until it has t
 |---|---|---|
 | `app` | the app version | the plugin version (`0.1.0`) |
 | `name` | device model | the host's hostname |
-| `capabilities` | `attachments`, `devices`, `replies`, `reactions`, `resume`, `direct`, `unversioned-wire`, `presentation`, `auth-health`, `auth-login` | `attachments`, `devices`, `invite`, `replies`, `reactions`, `resume`, `unversioned-wire`, `presentation`, `liveActivityPush` while its relay's `registered` said `liveActivity: true`, `direct` while its direct listener is listening, `push-proxy` while its relay's `registered` said `pushProxy: true`, `auth-health` when the official auth loader imported at channel start and `hostVersion` is at least 2026.11.10, and `auth-login` when it lists `auth-health` and `commands.ownerAllowFrom` names the owner sender at channel start, plus `pq-kex-1` and `pq-push-1` always ([Push](#push)) |
+| `capabilities` | `attachments`, `devices`, `replies`, `reactions`, `resume`, `direct`, `unversioned-wire`, `presentation`, `auth-health`, `auth-login` | `attachments`, `devices`, `invite`, `replies`, `reactions`, `resume`, `unversioned-wire`, `presentation`, `liveActivityPush` while its relay's `registered` said `liveActivity: true`, `direct` while its direct listener is listening, `push-proxy` while its relay's `registered` said `pushProxy: true`, `auth-health` when the official auth loader imported at channel start and `hostVersion` is at least 2026.11.10, and `auth-login` when it lists `auth-health` and `commands.ownerAllowFrom` names the owner sender at channel start, plus `pq-kex-1` and `pq-push-1` always ([Push](#push)), and `input-modes-1` always ([Input modes](#input-modes-mode-input_state-and-input_stop)) |
 | `mediaMaxBytes`, `agent`, `hostVersion` | — | attachment limit; `channels.yorozu.agent`; OpenClaw version |
 
 `direct` and `push-proxy` were introduced by [#532](https://github.com/izyuumi/yorozu/issues/532) (`Direct.capability`, `DIRECT`; `PushProxy.capability`, `PUSH_PROXY`; [Direct path](#direct-path)). The client lists `direct`, which asks the plugin for [`direct_hints`](#direct-path), and not `push-proxy`; it trusts a direct listener for its probe, not for the plugin's capability. `protocolMin` and `protocolMax` stay 3; new behavior is gated on a capability, never on a version.
@@ -328,6 +330,31 @@ Terms: a **sign-in turn** is a turn whose inbound text, trimmed, matches `/^\/lo
 - **One heading**: inside a sign-in turn, for every client, the first heading goes out as text with the URL and without its presentation, and the second heading message is not sent. Outside sign-in turns nothing changes (golden test on `presentation` bytes).
 - **No push, no retry**: a sign-in turn and the plugin's own answers send no `notify` or sealed preview. A sign-in turn is never parked for retry, and its run-ledger record is written `settled` once it is dispatched or answered, so neither a restart sweep nor an outbox resend dispatches it again.
 - **Privacy**: the code and URL exist only in the live `reply`, the plugin's memory (up to 15 minutes) and each device's store; the plugin never logs them; the transcript, so `history`, keeps OpenClaw's "[login URL redacted]" and "[login code redacted]". The client keeps the Host sign-in conversation out of the in-app notice, Mac notifications, Spotlight and the widget.
+
+#### Input modes: `mode`, `input_state` and `input_stop`
+
+Capability `input-modes-1` (`INPUT_MODES`). A message sent while the agent is working either **steers** the current run or is **queued** for a turn of its own after it. OpenClaw holds every waiting message; the plugin keeps no list of its own, and a waiting message cannot be taken back.
+
+- **`peer_info.inputModes`** (plugin only): the modes each backend takes, `{openclaw: ["steer", "queue"]}`, with `hermes: ["steer"]` added while the Hermes test backend is on. A client offers Queue only where the conversation's backend lists `queue`. It learns that a conversation runs on Hermes from `backend` on an `input_state`.
+- **`message.mode`**, `steer` or `queue`. The plugin reads it only from a session whose client listed `input-modes-1`. From any other session, and for any other value, it removes the field before the message is recorded or dispatched; that message takes the path it took before this capability and gets no `input_state`.
+- **Mapping** (OpenClaw conversations): `steer` is dispatched as OpenClaw's `/steer <text>` and `queue` as `/followup <text>`, for that message only. The agent and the transcript get the text without the command. A message with no text (attachments only), or one whose text starts with `/` or `!` (a command such as `/login` or `/stop`), is dispatched unchanged and follows OpenClaw's configured queue mode.
+- **`input_state`**: one per message that carried a `mode`, to every session listing the capability, sent after OpenClaw's dispatch call has returned and read from its result.
+
+  | `state` | Meaning |
+  |---|---|
+  | `steered` | OpenClaw confirmed the message went into the running turn. It does not say the model acted on it. |
+  | `queued` | It waits in OpenClaw's queue behind the running turn. `run_started` follows when its own run starts. A `steer` that OpenClaw could not inject ends here too. |
+  | `started` | Its own run started. For a run that starts at once the event arrives when that run ends; `run_started` is the live signal. |
+  | `accepted` | OpenClaw took the message and nothing more is known: an unconfirmed steer, a command, or a result the plugin does not know. Never read as `started`. |
+  | `dropped` | Not run. `reason` is `queue-full`: OpenClaw's queue refused it. No `run_started` is sent for it. |
+
+  A client ignores a `state` it does not know. A dispatch that fails sends [`error`](#error-codes) `run_failed` as before and no `input_state`. OpenClaw's own texts for these cases ("Your message is queued…", "Your followup has started.", the queue-full notices) are not sent as a `reply`. A message with a `mode` gets `run_started` when its own run starts or a reply of its run is delivered, not when typing starts.
+- **`input_stop`**: `{convId}` asks to stop the conversation's current run; the plugin answers that client `{convId, ok}`. Only the current run is interrupted. Waiting messages stay and run afterwards.
+  - OpenClaw conversation: the plugin aborts the signal the running message was dispatched with. `ok: false` means no run was live there, or the running message carried no `mode` and so has no signal. A stopped run sends no `run_failed`.
+  - Hermes conversation: the plugin asks Hermes to stop the conversation's unsettled runs. `ok: false` means there was none, or Hermes refused or did not answer; nothing changed, and Stop can be sent again.
+- **Hermes** conversations ignore `mode`: every message runs in turn. A message that carried one is answered `input_state {state: "started", backend: "hermes"}` when its run starts.
+- **Restart**: unchanged. A message is recorded in the run ledger, with its `mode`, before it is handed to OpenClaw, and the restart sweep treats it as before.
+- **Known limits**: with OpenClaw's `messages.queue.drop: "old"`, a `queued` message that a later one pushes out is not reported. With the default `summarize`, OpenClaw can fold overflowing queued messages into one turn.
 
 #### Replies: `replyTo`
 
