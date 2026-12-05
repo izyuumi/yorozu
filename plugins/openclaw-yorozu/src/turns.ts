@@ -11,7 +11,6 @@ export function registerTurn(message: Message, route?: Route): Turn {
   if (!runs) turns.set(message.convId, runs = new Map());
   const run = runs.get(message.messageId) ?? { steps: 0, startedAt: Date.now() };
   if (route) {
-    // Delivery follows actual start order, which can differ from admission order.
     runs.delete(message.messageId);
     run.route = route;
   }
@@ -44,7 +43,6 @@ type Outcome = "completed" | "failed";
 
 export function dispatchTurn(message: Message, ledger: Ledger | undefined, attempt: number, end: (kind: TurnEnd) => void) {
   const { convId, messageId } = message;
-  // A message arriving during a run gets its own Live Activity entry only when its run starts.
   let live = runOwner(convId) ? undefined : registerTurn(message);
   let returned = false;
   let followup = false;
