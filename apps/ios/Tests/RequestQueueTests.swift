@@ -186,4 +186,16 @@ import YorozuWire
         #expect(queue.inFlight == nil)
         #expect(queue.pending == [.convList(ConvList())])
     }
+
+    @Test func catchingUpCoversNewestHistoryRequestsOnly() {
+        var queue = RequestQueue()
+        queue.enqueue(.historyRequest(HistoryRequest(convId: "a", after: 3)))
+        queue.enqueue(.historyRequest(HistoryRequest(convId: "b", before: 9)))
+        queue.enqueue(.convList(ConvList()))
+        #expect(queue.catchingUp == ["a"])
+        _ = queue.take()
+        #expect(queue.catchingUp == ["a"])
+        queue.finish(answering: .history(History(convId: "a", before: nil, after: 3, items: [], more: false, rev: 3)))
+        #expect(queue.catchingUp.isEmpty)
+    }
 }

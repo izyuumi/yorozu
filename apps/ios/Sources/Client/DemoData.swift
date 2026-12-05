@@ -14,6 +14,18 @@ enum DemoData {
             let count = Int(arguments[flag + 1]) else { return nil }
         return min(max(count, 1), 2_000)
     }()
+    static let lateTail: Int? = {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let flag = arguments.firstIndex(of: "--late-tail"), flag + 1 < arguments.count else { return nil }
+        return Int(arguments[flag + 1]).map { max($0, 1) }
+    }()
+    static let seedsDraft = ProcessInfo.processInfo.arguments.contains("--seed-draft")
+    static let seededDraft = "First line of a longer draft\nSecond line\nThird line\nFourth line"
+    static let openDelayMilliseconds: Int = {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let flag = arguments.firstIndex(of: "--open-delay-ms"), flag + 1 < arguments.count else { return 0 }
+        return Int(arguments[flag + 1]) ?? 0
+    }()
     #endif
 
     private static let content: Content = {

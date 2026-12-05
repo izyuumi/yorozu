@@ -18,6 +18,7 @@ final class AppModel {
     var outage: RelayConnection.State? { outageMemory.outage }
     private(set) var stalled: Set<String> = []
     private(set) var loadingOlder: Set<String> = []
+    private(set) var catchingUp: Set<String> = []
     var pairingEntry = PairingEntry()
     var pendingPairing: QrPayload? {
         get { pairingEntry.pendingPairing }
@@ -65,7 +66,10 @@ final class AppModel {
     @ObservationIgnored private let pendingShares: () -> [(share: ShareInbox.Share, folder: URL)]
     @ObservationIgnored private let authorizeNotifications: NotificationAuthorizer
     @ObservationIgnored private var queue = RequestQueue() {
-        didSet { if loadingOlder != queue.loadingOlder { loadingOlder = queue.loadingOlder } }
+        didSet {
+            if loadingOlder != queue.loadingOlder { loadingOlder = queue.loadingOlder }
+            if catchingUp != queue.catchingUp { catchingUp = queue.catchingUp }
+        }
     }
     @ObservationIgnored private var inFlightTimer: Task<Void, Never>?
     @ObservationIgnored private var unplacedReads: [String: ReadCursor] = [:]

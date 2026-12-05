@@ -5,6 +5,14 @@ struct RequestQueue: Equatable {
     private(set) var inFlight: WireEvent?
     private(set) var loadingOlder: Set<String> = []
 
+    var catchingUp: Set<String> {
+        var ids = Set<String>()
+        for case .historyRequest(let request) in pending + [inFlight].compactMap({ $0 }) where request.before == nil {
+            ids.insert(request.convId)
+        }
+        return ids
+    }
+
     mutating func enqueue(_ request: WireEvent, first: Bool = false) {
         guard request != inFlight else { return }
         pending.removeAll { $0 == request }

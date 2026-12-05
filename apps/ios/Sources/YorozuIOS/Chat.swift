@@ -7,9 +7,9 @@ struct ChatView: View {
 
     let model: AppModel
     let convId: String
-    var focus = Focus.only
+    let focus: Focus
 
-    @State private var draft = ""
+    @State private var draft: String
     @State private var files: [ChatAttachment] = []
     @State private var automation: CronJob?
     @State private var replyingTo: ChatItem?
@@ -17,15 +17,26 @@ struct ChatView: View {
     @State private var dropFailure: String?
     @State private var position = ScrollPosition(edge: .bottom)
     @State private var atBottom = true
+    @State private var following = true
     @State private var opening = false
     @State private var restoringAnchor = false
     @State private var phase: ScrollPhase = .idle
     @State private var edge: ChatScrollEdge?
     @State private var settling: Task<Void, Never>?
+    @State private var openSnaps = 0
     @State private var reveal = TimesReveal()
     @ScaledMetric(relativeTo: .caption2) private var timesWidth: CGFloat = 64
     @Environment(\.textZoom) private var zoom
     @Environment(\.scenePhase) private var scenePhase
+
+    init(model: AppModel, convId: String, focus: Focus = .only) {
+        self.model = model
+        self.convId = convId
+        self.focus = focus
+        _draft = State(initialValue: model.drafts.text(for: convId))
+    }
+
+    private var catchingUp: Bool { model.state == .ready && model.catchingUp.contains(convId) }
 
     var body: some View {
         let conversation = model.conversations[convId]
@@ -73,26 +84,38 @@ struct ChatView: View {
                 edge: ChatScrollEdge(offset: geometry.contentOffset.y,
                     maxOffset: geometry.contentSize.height - geometry.containerSize.height - geometry.contentInsets.top,
                     minOffset: -geometry.contentInsets.top),
-                atBottom: geometry.contentSize.height - geometry.visibleRect.maxY <= LayoutMetrics.section * 2)
-        } action: { _, new in
+                atBottom: geometry.contentSize.height - geometry.visibleRect.maxY <= LayoutMetrics.section * 2,
+                contentHeight: geometry.contentSize.height)
+        } action: { old, new in
             edge = new.edge
             atBottom = new.atBottom
+            if new.atBottom || new.contentHeight == old.contentHeight { following = new.atBottom }
             scheduleSettle()
         }
         .onScrollPhaseChange { _, new in
             phase = new
             if new == .interacting {
+                following = false
                 opening = false
                 restoringAnchor = false
             }
             scheduleSettle()
         }
         .defaultScrollAnchor(.bottom, for: .initialOffset)
+        .opacity(opening ? 0 : 1)
+        .allowsHitTesting(!opening)
+        .onChange(of: catchingUp) { if opening { scheduleSettle() } }
+        .task(id: opening) {
+            guard opening else { return }
+            openSnaps = 0
+            guard (try? await Task.sleep(for: ChatScrollEdge.openingLimit)) != nil else { return }
+            opening = false
+        }
         .onChange(of: items.last?.id) { old, _ in
             if old == nil, restoreReadingAnchor(in: items) { return }
             guard !restoringAnchor else { return }
             if old == nil { opening = true }
-            if old == nil || atBottom { scrollToEnd() }
+            if old == nil || following { scrollToEnd() }
         }
         .task(id: model.state == .ready) { model.open(convId) }
         .task(id: highlighted) {
@@ -105,13 +128,16 @@ struct ChatView: View {
             model.requestedMessage = nil
             if items.contains(where: { $0.id == request.messageId }) { show(request.messageId) }
         }
-        .onChange(of: typing) { if atBottom && !restoringAnchor { scrollToEnd() } }
+        .onChange(of: typing) { if following && !restoringAnchor { scrollToEnd() } }
         .onAppear {
             model.markRead(convId, explicit: true)
             model.setOnScreen(convId, true)
             if focus != .unfocused { model.setVisible(convId) }
             if draft.isEmpty { draft = model.drafts.text(for: convId) }
-            if !items.isEmpty { _ = restoreReadingAnchor(in: items) }
+            if !items.isEmpty, !restoreReadingAnchor(in: items) {
+                opening = true
+                scheduleSettle()
+            }
         }
         .modifier(DraftPersistence(model: model, convId: convId, draft: draft))
         .onDisappear {
@@ -130,13 +156,13 @@ struct ChatView: View {
         .onChange(of: scenePhase) { readIfActive() }
         .overlay(alignment: .bottom) {
             ZStack {
-                if !atBottom {
+                if !atBottom && !opening {
                     JumpToLatestButton { withAnimation { scrollToEnd() } }
                         .padding(.bottom, LayoutMetrics.inner)
                         .transition(.opacity)
                 }
             }
-            .animation(.easeOut(duration: 0.15), value: atBottom)
+            .animation(.easeOut(duration: 0.15), value: atBottom && !opening)
         }
         .overlay {
             if items.isEmpty && !typing {
@@ -270,6 +296,7 @@ extension ChatView {
     }
 
     private func show(_ id: String) {
+        following = false
         withAnimation { position.scrollTo(id: id, anchor: .center) }
         highlighted = id
     }
@@ -277,6 +304,7 @@ extension ChatView {
     static let endId = "chat.end"
 
     private func scrollToEnd() {
+        following = true
         restoringAnchor = false
         model.chatReadingAnchors[convId] = nil
         position.scrollTo(id: Self.endId, anchor: .bottom)
@@ -285,6 +313,7 @@ extension ChatView {
     private func restoreReadingAnchor(in items: [ChatItem]) -> Bool {
         guard let anchor = model.chatReadingAnchors[convId], items.contains(where: { $0.id == anchor }) else { return false }
         opening = false
+        following = false
         restoringAnchor = true
         position.scrollTo(id: anchor, anchor: .top)
         return true
@@ -296,17 +325,28 @@ extension ChatView {
             restoringAnchor = false
             return
         }
-        if edge.needsSettle(following: atBottom || opening) {
+        if opening {
+            switch edge.openStep(snaps: openSnaps, catchingUp: catchingUp) {
+            case .snap:
+                openSnaps += 1
+                scrollToEnd()
+                scheduleSettle()
+            case .wait:
+                break
+            case .reveal:
+                openSnaps = 0
+                opening = false
+            }
+        } else if edge.needsSettle(following: following) {
             scrollToEnd()
-        } else if opening {
-            opening = false
         }
     }
 
     private func scheduleSettle() {
         settling?.cancel()
+        let quiet = ChatScrollEdge.quietPeriod(opening: opening)
         settling = Task {
-            try? await Task.sleep(for: .milliseconds(150))
+            try? await Task.sleep(for: quiet)
             if !Task.isCancelled { settle() }
         }
     }
@@ -315,6 +355,7 @@ extension ChatView {
 private struct ChatScrollGeometry: Equatable {
     var edge: ChatScrollEdge
     var atBottom: Bool
+    var contentHeight: CGFloat
 }
 
 struct Quote {

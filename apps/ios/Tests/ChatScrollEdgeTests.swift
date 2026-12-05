@@ -35,4 +35,41 @@ import Testing
         #expect(edge(4998.5).needsSettle(following: true))
         #expect(!edge(4998.5).needsSettle(following: false))
     }
+
+    @Test func openingAlwaysLandsOnTheEndOnce() {
+        #expect(edge(5000).openStep(snaps: 0, catchingUp: false) == .snap)
+        #expect(edge(4000).openStep(snaps: 0, catchingUp: false) == .snap)
+        #expect(edge(5000).openStep(snaps: 0, catchingUp: true) == .snap)
+    }
+
+    @Test func openingRevealsOnceTheLastSnapRests() {
+        #expect(edge(5000).openStep(snaps: 1, catchingUp: false) == .reveal)
+        #expect(edge(5000 - ChatScrollEdge.restingGap).openStep(snaps: 1, catchingUp: false) == .reveal)
+        #expect(edge(5001).openStep(snaps: 1, catchingUp: false) == .reveal)
+    }
+
+    @Test(arguments: [1, 2, 3, 8])
+    func openingKeepsSnappingWhilePastTheEndOrWellShortOfIt(snaps: Int) {
+        #expect(edge(5040).openStep(snaps: snaps, catchingUp: false) == .snap)
+        #expect(edge(5001.5).openStep(snaps: snaps, catchingUp: false) == .snap)
+        #expect(edge(4000).openStep(snaps: snaps, catchingUp: false) == .snap)
+        #expect(edge(4980).openStep(snaps: snaps, catchingUp: true) == .snap)
+        #expect(edge(4990).openStep(snaps: snaps, catchingUp: false) == .reveal)
+    }
+
+    @Test func openingWaitsForTheHistoryCatchUpBeforeRevealing() {
+        #expect(edge(5000).openStep(snaps: 1, catchingUp: true) == .wait)
+        #expect(edge(4990).openStep(snaps: 2, catchingUp: true) == .wait)
+    }
+
+    @Test func openingWithShortContentRevealsUnlessCatchingUp() {
+        let short = ChatScrollEdge(offset: -100, maxOffset: -500, minOffset: -100)
+        #expect(short.openStep(snaps: 0, catchingUp: false) == .reveal)
+        #expect(short.openStep(snaps: 0, catchingUp: true) == .wait)
+    }
+
+    @Test func openingSettlesSoonerThanARestingList() {
+        #expect(ChatScrollEdge.quietPeriod(opening: true) < ChatScrollEdge.quietPeriod(opening: false))
+        #expect(ChatScrollEdge.openingLimit > ChatScrollEdge.quietPeriod(opening: true) * 4)
+    }
 }
