@@ -111,6 +111,7 @@ fn newest_replaces_except_pending_and_late_seqless_then_older_pages_merge() {
             message_id: "late".into(),
             text: "late".into(),
             ts: 2,
+            presentation: None,
         }),
         &o,
         2,
@@ -161,6 +162,146 @@ fn newest_replaces_except_pending_and_late_seqless_then_older_pages_merge() {
             .map(|i| i.id.as_str())
             .collect::<Vec<_>>(),
         vec!["p"]
+    );
+}
+#[test]
+fn history_row_without_card_keeps_the_live_card() {
+    let mut m = Machine::default();
+    let o = outbox::Machine::default();
+    m.step(Event::Open(Some("c".into())), &o, 0);
+    m.step(Event::SessionOpened, &o, 0);
+    live(&mut m, list(&["c"]), &o, 1);
+    let card = yorozu_core::presentation::Presentation::from_value(
+        &serde_json::json!({"blocks":[{"type":"text","text":"card"}]}),
+    );
+    live(
+        &mut m,
+        Envelope::Reply(Reply {
+            conv_id: "c".into(),
+            message_id: "r".into(),
+            text: "text".into(),
+            ts: 1,
+            presentation: card.clone(),
+        }),
+        &o,
+        2,
+    );
+    live(
+        &mut m,
+        page(
+            "c",
+            None,
+            vec![item("r", Some(5)), item("x", Some(6))],
+            false,
+        ),
+        &o,
+        3,
+    );
+    let items = &m.open.as_ref().unwrap().items;
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].seq, Some(5));
+    assert_eq!(items[0].presentation, card);
+    assert_eq!(items[1].presentation, None);
+}
+#[test]
+fn history_rows_with_other_ids_take_live_cards_by_trimmed_text_in_order() {
+    let mut m = Machine::default();
+    let o = outbox::Machine::default();
+    m.step(Event::Open(Some("c".into())), &o, 0);
+    m.step(Event::SessionOpened, &o, 0);
+    live(&mut m, list(&["c"]), &o, 1);
+    let card = |t: &str| {
+        yorozu_core::presentation::Presentation::from_value(
+            &serde_json::json!({"blocks":[{"type":"text","text":t}]}),
+        )
+    };
+    for (id, text, c) in [
+        ("cron1", " text\n", "one"),
+        ("cron2", "text", "two"),
+        ("r", "text", "exact"),
+    ] {
+        live(
+            &mut m,
+            Envelope::Reply(Reply {
+                conv_id: "c".into(),
+                message_id: id.into(),
+                text: text.into(),
+                ts: 1,
+                presentation: card(c),
+            }),
+            &o,
+            2,
+        );
+    }
+    live(
+        &mut m,
+        page(
+            "c",
+            None,
+            vec![item("r", Some(4)), item("a", Some(5)), item("b", Some(6))],
+            false,
+        ),
+        &o,
+        3,
+    );
+    let items = &m.open.as_ref().unwrap().items;
+    assert_eq!(
+        items
+            .iter()
+            .map(|i| (i.id.as_str(), i.presentation.clone()))
+            .collect::<Vec<_>>(),
+        vec![("r", card("exact")), ("a", card("one")), ("b", card("two"))]
+    );
+}
+#[test]
+fn older_pages_match_live_replies_by_id_only() {
+    let mut m = Machine::default();
+    let o = outbox::Machine::default();
+    m.step(Event::Open(Some("c".into())), &o, 0);
+    m.step(Event::SessionOpened, &o, 0);
+    live(&mut m, list(&["c"]), &o, 1);
+    live(
+        &mut m,
+        page("c", None, vec![item("new", Some(10))], true),
+        &o,
+        2,
+    );
+    let card = yorozu_core::presentation::Presentation::from_value(
+        &serde_json::json!({"blocks":[{"type":"text","text":"card"}]}),
+    );
+    for (id, text, c) in [("recent", "Done", card.clone()), ("plain", "Hi", None)] {
+        live(
+            &mut m,
+            Envelope::Reply(Reply {
+                conv_id: "c".into(),
+                message_id: id.into(),
+                text: text.into(),
+                ts: 3,
+                presentation: c,
+            }),
+            &o,
+            3,
+        );
+    }
+    m.step(Event::Older("c".into()), &o, 4);
+    let mut done = item("old-done", Some(1));
+    done.text = "Done".into();
+    let mut hi = item("old-hi", Some(2));
+    hi.text = "Hi".into();
+    live(&mut m, page("c", Some(10), vec![done, hi], false), &o, 5);
+    let items = &m.open.as_ref().unwrap().items;
+    assert_eq!(
+        items
+            .iter()
+            .map(|i| (i.id.as_str(), i.presentation.clone()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("old-done", None),
+            ("old-hi", None),
+            ("new", None),
+            ("recent", card),
+            ("plain", None),
+        ]
     );
 }
 #[test]
