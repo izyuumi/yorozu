@@ -330,6 +330,7 @@ export async function handleMessage(
               onPreparedAgentRunStart: onRunStart,
               onAgentRunStart: onRunStart,
               onAgentRunTerminalOutcome: turn.terminal,
+              onQueuedFollowupSettled: turn.queuedFollowupSettled,
               onToolStart: ({ toolCallId, name, phase }) => {
                 if (!phase || phase === "start") tool(toolCallId, name, "running");
               },
@@ -357,6 +358,7 @@ export async function handleMessage(
     ended = "failed";
     send(runFailed(login ? detail : error, detail.slice(0, 500), convId, messageId));
   } finally {
+    if (deferred && !runningTurn(convId)) setTyping(false);
     turn.dispatchReturned(deferred, firstReply ? "done" : ended);
     if (firstReply && !login) {
       await notifyReply(convId, firstReply.messageId, firstReply.text).catch((error: unknown) =>

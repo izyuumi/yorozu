@@ -47,7 +47,7 @@ export function dispatchTurn(message: Message, ledger: Ledger | undefined, attem
   let returned = false;
   let followup = false;
   let finished = false;
-  let outcome: Outcome | undefined;
+  let followupEnd: "done" | "failed" | "gone" | undefined;
   const settle = () => ledger?.turnEnded(messageId, convId, { parked: false, queued: false });
 
   function finish(kind: TurnEnd) {
@@ -67,7 +67,7 @@ export function dispatchTurn(message: Message, ledger: Ledger | undefined, attem
   }
 
   function finishFollowup() {
-    if (returned && followup && outcome) finish(outcome === "completed" ? "done" : "failed");
+    if (followup && live?.route && followupEnd) finish(followupEnd);
   }
 
   return {
@@ -83,15 +83,23 @@ export function dispatchTurn(message: Message, ledger: Ledger | undefined, attem
       ledger?.runStarted(messageId, attempt, returned);
     },
     terminal(result: Outcome) {
-      outcome = result;
+      if (followupEnd !== "failed") followupEnd = result === "completed" ? "done" : "failed";
+      finishFollowup();
+    },
+    queuedFollowupSettled() {
+      if (!live?.route) return;
+      followupEnd ??= "gone";
       finishFollowup();
     },
     dispatchReturned(deferred: "steer" | "followup" | undefined, kind: TurnEnd) {
       returned = true;
       followup = deferred === "followup";
-      if (live && !live.route && (followup || deferred === "steer")) {
-        removeTurn(message, live);
-        live = undefined;
+      if (followup || deferred === "steer") {
+        const entry = live ?? turns.get(convId)?.get(messageId);
+        if (entry && !entry.route) {
+          removeTurn(message, entry);
+          live = undefined;
+        }
       }
       if (followup) {
         finishFollowup();

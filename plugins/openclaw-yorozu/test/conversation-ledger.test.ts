@@ -25,6 +25,7 @@ registerHooks({ resolve(specifier, context, next) {
   return next(specifier, context);
 } });
 const { handleMessage, liveTurn, sendConversationText } = await import("../src/conversation.ts");
+const { runningTurn } = await import("../src/turns.ts");
 
 const message = (): Message => ({ convId: randomUUID(), messageId: randomUUID(), text: "hi" });
 const boot = `${process.pid}:${Math.round(performance.timeOrigin)}`;
@@ -265,10 +266,51 @@ test("a failed started write is logged and the turn still settles", async () => 
 
 type DispatchTurn = {
   dispatcherOptions: { typingCallbacks: { onReplyStart(): Promise<void>; onIdle(): void } };
-  replyOptions: { onAgentRunTerminalOutcome?(outcome: "completed" | "failed"): void };
+  replyOptions: {
+    onAgentRunTerminalOutcome?(outcome: "completed" | "failed"): void;
+    onQueuedFollowupSettled?(): Promise<void> | void;
+  };
 };
 
 for (const mode of ["steer", "followup"] as const) {
+  test(`a parked retry deferred as ${mode} leaves no live turn after the owner ends`, async () => {
+    const h = await open();
+    const input = message();
+    host.run = () => { throw new Error("503 overloaded"); };
+    assert.equal(await h.run(input), "parked");
+    assert.ok(liveTurn(input.convId));
+
+    const owner = { ...message(), convId: input.convId };
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    host.run = () => { entered.resolve(); return release.promise; };
+    const done = h.run(owner);
+    await entered.promise;
+    try {
+      host.queued = true;
+      host.run = () => ({ deferredToActiveRun: mode });
+      assert.equal(await h.rerun(input), "handed");
+      assert.equal(runningTurn(input.convId)?.messageId, owner.messageId);
+    } finally {
+      release.resolve();
+      await done;
+    }
+    assert.equal(liveTurn(input.convId), undefined);
+    assert.equal(await h.state(input), mode === "steer" ? "settled" : "handed");
+  });
+
+  test(`a ${mode} deferred to an unknown owner clears its typing at return`, async () => {
+    const h = await open();
+    host.queued = true;
+    host.run = async (_deliver, _start, _ctx, turn: DispatchTurn) => {
+      await turn.dispatcherOptions.typingCallbacks.onReplyStart();
+      return { deferredToActiveRun: mode };
+    };
+    await h.run(message());
+    assert.deepEqual(host.sent.filter(e => e.kind === "typing").map(e => e.data.active), [true, false]);
+    assert.ok(!host.calls.some(c => c.kind === "activity"));
+  });
+
   test(`deferred ${mode} preserves the owner's typing, activity and ledger until its run ends`, async () => {
     const h = await open();
     const owner = message();
@@ -384,4 +426,49 @@ test("a follow-up that starts during dispatch ends after both return and termina
     assert.equal(await h.state(input), "settled");
     assert.equal(liveTurn(input.convId), undefined);
   }
+});
+
+test("a cancelled follow-up settles once and admits /login without a terminal outcome", async () => {
+  const h = await open();
+  const input = message();
+  let start!: () => void;
+  let queued!: DispatchTurn;
+  host.queued = true;
+  host.run = (_deliver, callback, _ctx, turn: DispatchTurn) => {
+    start = callback;
+    queued = turn;
+    return { deferredToActiveRun: "followup" };
+  };
+  assert.equal(await h.run(input), "handed");
+  start();
+  await queued.dispatcherOptions.typingCallbacks.onReplyStart();
+  assert.equal(await h.state(input), "started");
+  assert.equal(runningTurn(input.convId)?.messageId, input.messageId);
+
+  await queued.replyOptions.onQueuedFollowupSettled?.();
+  await queued.replyOptions.onQueuedFollowupSettled?.();
+  assert.equal(runningTurn(input.convId), undefined);
+  assert.equal(liveTurn(input.convId), undefined);
+  assert.deepEqual(host.sent.filter(e => e.kind === "typing").map(e => e.data.active), [true, false]);
+  assert.deepEqual(host.calls.filter(c => c.kind === "activity").map(c => c.change.kind), ["gone"]);
+  assert.equal(await h.state(input), "settled");
+  assert.equal(runCalls().filter(call => call === "settled").length, 1);
+
+  const login = { ...message(), convId: input.convId, text: "/login" };
+  host.queued = false;
+  host.run = undefined;
+  await h.run(login);
+  assert.ok(host.calls.some(c => c.kind === "dispatch" && c.messageId === login.messageId));
+});
+
+test("a failed follow-up outcome takes precedence until dispatch returns", async () => {
+  const h = await open();
+  host.run = (_deliver, _start, _ctx, { replyOptions }: DispatchTurn) => {
+    replyOptions.onAgentRunTerminalOutcome?.("completed");
+    replyOptions.onAgentRunTerminalOutcome?.("failed");
+    replyOptions.onAgentRunTerminalOutcome?.("completed");
+    return { deferredToActiveRun: "followup" };
+  };
+  assert.equal(await h.run(message()), "settled");
+  assert.deepEqual(host.calls.filter(c => c.kind === "activity").map(c => c.change.kind), ["failed"]);
 });
