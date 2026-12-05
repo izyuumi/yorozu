@@ -58,6 +58,7 @@ export type HubOptions = {
   directHints?: () => DirectHints | undefined;
   authHealth?: () => AuthHealth | undefined;
   onPeer?: (request: Request) => Promise<void>;
+  admit?: (convId: string, accept: () => Promise<void>) => Promise<boolean>;
   claim?: (message: Message, deviceKey: string) => Claim | Promise<Claim>;
   report?: (deviceKey: string) => Promise<Event[]>;
   reported?: (messageIds: string[]) => void;
@@ -327,23 +328,11 @@ export class Hub {
       if (entry.browser && (Object.keys(event.data).length !== 3 || !event.data.text.trim() || event.data.text.length > 60_000)) {
         return refuse({ code: "unsupported", message: "browser messages accept only text", convId: event.data.convId, messageId: event.data.messageId });
       }
-      const { convId, messageId } = event.data;
-      const claimed = this.opts.claim?.(event.data, deviceKey);
-      const claim = claimed instanceof Promise ? await claimed : claimed;
-      this.broadcast([{ kind: "delivered", data: { convId, messageId } }]);
-      if (claim) {
-        if (claim === "unavailable") return refuse({ code: "run_failed", message: "Sign-in could not be recorded. Try again.", convId, messageId });
-        if (claim === "fresh") this.opts.onMessage(event.data, reply);
-        return;
-      }
-      const now = Date.now();
-      if (this.taken.has(messageId)) return;
-      for (const [id, at] of this.taken) {
-        if (at > now - TAKEN_MS && this.taken.size < TAKEN_MAX) break;
-        this.taken.delete(id);
-      }
-      this.taken.set(messageId, now);
-      return this.opts.onMessage(event.data, reply);
+      const message = event.data;
+      const accept = () => this.accept(message, deviceKey, reply, refuse);
+      if (!this.opts.admit) return accept();
+      if (!(await this.opts.admit(message.convId, accept))) reply([{ kind: "conv_update", data: { convId: message.convId, deleted: true } }]);
+      return;
     }
     if (event.kind === "foreground") {
       if (this.served.get(deviceKey) !== entry) return;
@@ -356,6 +345,26 @@ export class Hub {
       return refuse({ code: "unsupported", message: "a preview key needs a pq1 session" });
     }
     if (!(await this.opts.dispatch(request))) refuse({ code: "unsupported", message: `a device cannot send "${event.kind}"` });
+  }
+
+  private async accept(message: Message, deviceKey: string, reply: Request["reply"], refuse: Request["refuse"]): Promise<void> {
+    const { convId, messageId } = message;
+    const claimed = this.opts.claim?.(message, deviceKey);
+    const claim = claimed instanceof Promise ? await claimed : claimed;
+    this.broadcast([{ kind: "delivered", data: { convId, messageId } }]);
+    if (claim) {
+      if (claim === "unavailable") return refuse({ code: "run_failed", message: "Sign-in could not be recorded. Try again.", convId, messageId });
+      if (claim === "fresh") this.opts.onMessage(message, reply);
+      return;
+    }
+    const now = Date.now();
+    if (this.taken.has(messageId)) return;
+    for (const [id, at] of this.taken) {
+      if (at > now - TAKEN_MS && this.taken.size < TAKEN_MAX) break;
+      this.taken.delete(id);
+    }
+    this.taken.set(messageId, now);
+    this.opts.onMessage(message, reply);
   }
 
   broadcast(events: Event[]): number {

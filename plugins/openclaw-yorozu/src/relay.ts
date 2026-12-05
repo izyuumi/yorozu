@@ -28,6 +28,7 @@ import {
 import { Hub, type HubOptions, type Link, type Request } from "./hub.js";
 import { inOrderAcks, keyedQueue } from "./keyed-queue.js";
 import type { HostKeys } from "./keys.js";
+import { admit, gone, liveCursors, takeCursor } from "./deleted.js";
 import { ActivityStore } from "./activitystore.js";
 import { ActivityWatch } from "./activitywatch.js";
 import type { OwnerTurnChange } from "./liveactivity.js";
@@ -35,7 +36,6 @@ import { LocalPairingFile, localPairingPath } from "./localpair.js";
 import { Announcer, mintCode, pairer, pairingQuery, PendingPairings } from "./pairing.js";
 import { RelaySession } from "./relay-session.js";
 import { devicePreviewKey, firstLine, previewPlaintext, pushTitle, sealPreview, threadRef } from "./push.js";
-import { listCursors, mergeCursor } from "./reads.js";
 import { b64u, decodeFrame, fingerprint, signFrame } from "./wire.js";
 
 const PING = JSON.stringify({ type: "ping" });
@@ -59,7 +59,7 @@ export type RelayHostOptions = {
   onMessage: HubOptions["onMessage"];
   liveTurn?: (convId: string) => Readonly<{ steps: number; startedAt: number }> | undefined;
   onReaction: (reaction: Reaction) => void;
-  onRequest?: (event: Event) => Promise<Event | undefined>;
+  onRequest?: (event: Event) => Promise<Event | Event[] | undefined>;
   mediaMaxBytes: number;
   agent?: string;
   hostVersion?: string;
@@ -238,9 +238,11 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
         opts.onReaction(event.data);
         return true;
       case "read_cursor": {
-        const merged = await mergeCursor(event.data);
-        hub.broadcast([{ kind: "read_cursor", data: merged }]);
-        if (!merged.unread) syncHere(merged.convId, deviceKey);
+        const taken = await takeCursor(event.data, (merged) => {
+          hub.broadcast([{ kind: "read_cursor", data: merged }]);
+          if (!merged.unread) syncHere(merged.convId, deviceKey);
+        });
+        if (!taken) reply([gone(event.data.convId)]);
         return true;
       }
       case "upload":
@@ -291,7 +293,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
       case "history":
       case "conv_patch": {
         const answer = await opts.onRequest?.(event);
-        if (answer) reply([answer]);
+        if (answer) reply(Array.isArray(answer) ? answer : [answer]);
         else if (event.kind !== "conv_patch") refuse({ code: "unsupported", message: `this host does not answer "${event.kind}"` });
         return true;
       }
@@ -361,9 +363,10 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
         const device = await getDevice(deviceKey);
         if (device && device.name !== name) await putDevice({ ...device, name });
       });
-      const cursors = await listCursors();
+      const cursors = await liveCursors();
       if (cursors.length) reply(cursors.map((data) => ({ kind: "read_cursor", data })));
     },
+    admit,
     claim: opts.claim,
     report: opts.report,
     reported: opts.reported,

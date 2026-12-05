@@ -2,6 +2,7 @@ import type { ChannelGatewayContext } from "openclaw/plugin-sdk/channel-contract
 import type { OpenClawConfig } from "openclaw/plugin-sdk/channel-core";
 import { generateConversationLabel } from "openclaw/plugin-sdk/reply-runtime";
 import { deleteSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
+import { exclusive, gone, isDeleted, rememberDeleted } from "./deleted.js";
 import { isId, type ConvPatch, type ConvUpdate, type Event } from "./envelope.js";
 import { forgetCards } from "./presentations.js";
 import { forgetCursor } from "./reads.js";
@@ -42,7 +43,11 @@ const sent = new Map<string, string>();
 const SENT_MAX = 4000;
 
 export async function announce(agent: string, convId: string): Promise<void> {
-  const update = stateOf(convId, await sessionEntry({ agentId: agent, sessionKey: prefix(agent) + convId }));
+  publish(convId, await sessionEntry({ agentId: agent, sessionKey: prefix(agent) + convId }));
+}
+
+function publish(convId: string, entry: Entry | undefined): void {
+  const update = stateOf(convId, entry);
   const key = JSON.stringify(update);
   if (sent.get(convId) === key) return;
   sent.delete(convId);
@@ -72,7 +77,7 @@ export function watchSessions(agent: string, signal: AbortSignal, log?: ChannelG
       if (agentId !== agent || !sessionKey.startsWith(start)) return;
       const convId = sessionKey.slice(start.length);
       if (!isId(convId)) return;
-      void announce(agent, convId).catch((error: unknown) => log?.warn(`yorozu: session change not sent: ${String(error)}`));
+      void observe(agent, convId).catch((error: unknown) => log?.warn(`yorozu: session change not sent: ${String(error)}`));
     });
   } catch (error) {
     log?.warn(`yorozu: session changes unavailable: ${String(error)}`);
@@ -83,41 +88,77 @@ export function watchSessions(agent: string, signal: AbortSignal, log?: ChannelG
   }, { once: true });
 }
 
-export async function applyPatch(agent: string, patch: ConvPatch, log?: ChannelGatewayContext["log"]): Promise<Event | undefined> {
-  const { convId } = patch;
+async function observe(agent: string, convId: string): Promise<void> {
+  const entry = await sessionEntry({ agentId: agent, sessionKey: prefix(agent) + convId });
+  const was = sent.get(convId);
+  if (!entry && was !== undefined && was !== JSON.stringify(stateOf(convId, undefined))) await rememberDeleted(convId);
+  publish(convId, entry);
+}
+
+async function purge(agent: string, convId: string): Promise<boolean> {
   const sessionKey = prefix(agent) + convId;
+  const entry = await sessionEntry({ agentId: agent, sessionKey });
+  if (entry && entry.archivedAt === undefined) await archive(agent, sessionKey, true);
+  await forgetCards(convId);
+  if (entry) await deleteSessionEntry({ agentId: agent, sessionKey, archiveTranscript: true });
+  await forgetCursor(convId);
+  return !!entry;
+}
+
+export async function retireIfDeleted(agent: string, convId: string, log?: ChannelGatewayContext["log"]): Promise<boolean> {
   try {
-    const entry = await sessionEntry({ agentId: agent, sessionKey });
-    if (!entry) {
-      if (patch.deleted) await forgetCards(convId);
-      sent.delete(convId);
-      await announce(agent, convId);
-      return undefined;
-    }
-    if (patch.deleted) {
-      if (entry.archivedAt === undefined) await archive(agent, sessionKey, true);
-      await forgetCards(convId);
-      await deleteSessionEntry({ agentId: agent, sessionKey, archiveTranscript: true });
-      await forgetCursor(convId);
-    } else {
-      if (patch.title !== undefined) {
-        const label = clip(patch.title.trim());
-        await patchEntry({ agentId: agent, sessionKey, change: () => ({ label: label || undefined }) });
+    return await exclusive(convId, async () => {
+      if (!(await isDeleted(convId))) return false;
+      if (await purge(agent, convId)) {
+        sent.delete(convId);
+        publish(convId, undefined);
       }
-      if (patch.archived !== undefined) await archive(agent, sessionKey, patch.archived);
-      if (patch.pinned !== undefined) {
-        if (patch.pinned && (await sessionEntry({ agentId: agent, sessionKey }))?.archivedAt !== undefined) {
-          return { kind: "error", data: { code: "bad_request", message: "cannot pin an archived conversation", convId } };
-        }
-        await pin(agent, sessionKey, patch.pinned);
-      }
-    }
-    await announce(agent, convId);
-    return undefined;
+      return true;
+    });
+  } catch (error) {
+    log?.warn(`yorozu: deleted conversation not retired: ${String(error)}`);
+    return false;
+  }
+}
+
+export async function applyPatch(agent: string, patch: ConvPatch, log?: ChannelGatewayContext["log"]): Promise<Event | undefined> {
+  try {
+    return await exclusive(patch.convId, () => patchNow(agent, patch));
   } catch (error) {
     log?.warn(`yorozu: conv_patch failed: ${String(error)}`);
-    return { kind: "error", data: { code: "internal", message: String(error).slice(0, 500), convId } };
+    return { kind: "error", data: { code: "internal", message: String(error).slice(0, 500), convId: patch.convId } };
   }
+}
+
+async function patchNow(agent: string, patch: ConvPatch): Promise<Event | undefined> {
+  const { convId } = patch;
+  const sessionKey = prefix(agent) + convId;
+  if (patch.deleted) {
+    await rememberDeleted(convId);
+    await purge(agent, convId);
+    sent.delete(convId);
+    publish(convId, undefined);
+    return undefined;
+  }
+  if (await isDeleted(convId)) return gone(convId);
+  if (!(await sessionEntry({ agentId: agent, sessionKey }))) {
+    sent.delete(convId);
+    await announce(agent, convId);
+    return undefined;
+  }
+  if (patch.title !== undefined) {
+    const label = clip(patch.title.trim());
+    await patchEntry({ agentId: agent, sessionKey, change: () => ({ label: label || undefined }) });
+  }
+  if (patch.archived !== undefined) await archive(agent, sessionKey, patch.archived);
+  if (patch.pinned !== undefined) {
+    if (patch.pinned && (await sessionEntry({ agentId: agent, sessionKey }))?.archivedAt !== undefined) {
+      return { kind: "error", data: { code: "bad_request", message: "cannot pin an archived conversation", convId } };
+    }
+    await pin(agent, sessionKey, patch.pinned);
+  }
+  await announce(agent, convId);
+  return undefined;
 }
 
 async function archive(agent: string, sessionKey: string, archived: boolean): Promise<void> {

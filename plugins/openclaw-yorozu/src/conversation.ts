@@ -25,7 +25,8 @@ import { runFailed } from "./failures.js";
 import { isTemporary, park } from "./retry.js";
 import { currentLedger } from "./runs.js";
 import { yorozuRuntime } from "./runtime.js";
-import { maybeTitle } from "./sessions.js";
+import { maybeTitle, retireIfDeleted } from "./sessions.js";
+import { isDeleted } from "./deleted.js";
 import { isSignInStop, loginHeading, redactLoginCompletion, rewriteLoginHeading, SIGN_IN_BUSY, signIns, type SignInAnswer, type SignInClaim, type SignInRecord } from "./signin.js";
 import { PEER } from "./target.js";
 
@@ -303,7 +304,7 @@ export async function handleMessage(
             delivery: {
               deliver: async (payload, info) => {
                 const urls = mediaUrls(payload.mediaUrl, ...(payload.mediaUrls ?? []));
-                if (info.kind === "tool") return;
+                if (info.kind === "tool" || (await isDeleted(convId))) return;
                 const heading = login ? loginHeading(payload, headingSent) : undefined;
                 if (heading && headingSent === heading) return;
                 if (heading) headingSent = heading;
@@ -381,7 +382,8 @@ export async function handleMessage(
         );
       }
     }
-    if (!login) void maybeTitle(cfg, route.agentId, convId, log);
+    const retired = await retireIfDeleted(route.agentId, convId, log);
+    if (!login && !retired) void maybeTitle(cfg, route.agentId, convId, log);
   } catch (error) {
     const detail = errorMessage(error);
     ctx.log?.warn(`yorozu: run failed before start: ${detail}`);

@@ -1,3 +1,4 @@
+import { isDeleted } from "./deleted.js";
 import type { Message } from "./envelope.js";
 import { isSignIn } from "./ledger.js";
 import { yorozuRuntime } from "./runtime.js";
@@ -40,8 +41,9 @@ export function runParked(signal: AbortSignal, run: (message: Message, attempt: 
       for (const { value } of await store().entries()) {
         if (signal.aborted) break;
         if (value.due > now) continue;
+        const deleted = await isDeleted(value.message.convId);
         if ((await store().delete(value.message.messageId)) === false) continue;
-        if (isSignIn(value.message.text)) continue;
+        if (deleted || isSignIn(value.message.text)) continue;
         if (signal.aborted) {
           await store().register(value.message.messageId, value);
           break;

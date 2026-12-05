@@ -34,6 +34,7 @@ import type { PresentationSdk } from "./presentation.js";
 import { isId } from "./envelope.js";
 import { answerRequest } from "./history.js";
 import { listCronJobs } from "./cron.js";
+import { keepReopenable } from "./deleted.js";
 import { DIRECT_PORT } from "./direct.js";
 import { hermesClients, routedRerun, routeMessage, type HermesDeps } from "./hermes-turn.js";
 import { loadHostKeys } from "./keys.js";
@@ -112,6 +113,7 @@ async function startAccount(ctx: ChannelGatewayContext<YorozuAccount>): Promise<
   setThreadBase(agent, route.sessionKey);
   const keys = await loadHostKeys();
   const signInConvId = hostSignInConversationId(b64u(keys.static.publicKey));
+  keepReopenable(signInConvId);
   const { sessionKey: signInSessionKey } = resolveThreadSessionKeys({ baseSessionKey: route.sessionKey, threadId: signInConvId });
   await loadAttachmentIndex().catch((error: unknown) => ctx.log?.warn?.(`yorozu: attachment index failed: ${String(error)}`));
   await loadMessageTimes().catch((error: unknown) => ctx.log?.warn?.(`yorozu: message times failed: ${String(error)}`));

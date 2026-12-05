@@ -18,6 +18,7 @@ import {
   type HistoryTool,
   type ToolStatus,
 } from "./envelope.js";
+import { deletedIds, gone, isDeleted } from "./deleted.js";
 import { cardKeys, storedCard } from "./presentations.js";
 import { reactionsOf } from "./reactions.js";
 import { replyOf } from "./replies.js";
@@ -53,9 +54,12 @@ export async function answerRequest(
   agent: string,
   request: Event,
   log?: ChannelGatewayContext["log"],
-): Promise<Event | undefined> {
+): Promise<Event | Event[] | undefined> {
   try {
     if (request.kind === "conv_list") return { kind: "conv_list", data: await listConversations(agent) };
+    if (request.kind === "history" && (await isDeleted(request.data.convId))) {
+      return [{ kind: "history", data: emptyPage(request.data) }, gone(request.data.convId)];
+    }
     if (request.kind === "history") return { kind: "history", data: await historyPage(cfg, agent, request.data, log) };
   } catch (error) {
     log?.warn(`yorozu: ${request.kind} failed: ${String(error)}`);
@@ -68,9 +72,10 @@ export async function answerRequest(
 export async function listConversations(agent: string): Promise<ConvList> {
   const start = prefix(agent);
   const conversations: ConvSummary[] = [];
+  const deleted = await deletedIds();
   for (const { sessionKey, entry } of await sessionEntries(agent)) {
     const convId = sessionKey.startsWith(start) ? sessionKey.slice(start.length) : "";
-    if (!isId(convId) || !entry.sessionId) continue;
+    if (!isId(convId) || !entry.sessionId || deleted.has(convId)) continue;
     const title = titleOf(entry);
     const rev = await revOf(agent, sessionKey, entry.sessionId);
     const sessionId = entry.sessionId;
@@ -87,6 +92,9 @@ export async function listConversations(agent: string): Promise<ConvList> {
   return { conversations: conversations.slice(0, LIST_MAX) };
 }
 
+const emptyPage = ({ convId, before, after }: HistoryRequest): History =>
+  ({ convId, items: [], more: false, rev: 0, ...(before !== undefined ? { before } : {}), ...(after !== undefined ? { after } : {}) });
+
 export async function historyPage(
   cfg: OpenClawConfig,
   agent: string,
@@ -94,7 +102,7 @@ export async function historyPage(
   log?: ChannelGatewayContext["log"],
 ): Promise<History> {
   const { convId, before, after } = request;
-  const empty: History = { convId, items: [], more: false, rev: 0, ...(before !== undefined ? { before } : {}), ...(after !== undefined ? { after } : {}) };
+  const empty = emptyPage(request);
   const built = await itemsOf(cfg, agent, convId);
   if (!built) return empty;
   const { rev } = built;

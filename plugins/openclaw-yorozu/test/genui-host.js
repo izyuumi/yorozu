@@ -205,3 +205,5 @@ export const attachmentAt = () => undefined;
 export const attachmentsOf = () => [];
 export const reactionsOf = (messageId) => host.reactions.get(messageId);
 export const forgetCursor = async () => {};
+export const listCursors = async () => [];
+export const mergeCursor = async (cursor) => cursor;
