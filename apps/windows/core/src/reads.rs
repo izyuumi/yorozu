@@ -14,6 +14,9 @@ pub enum Event {
     Focus(bool),
 }
 impl Machine {
+    pub fn pending(&self) -> &[ReadCursor] {
+        &self.pending
+    }
     pub fn reset(&mut self) {
         *self = Self {
             focused: self.focused,
