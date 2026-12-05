@@ -107,6 +107,20 @@ async fn main() {
                     },
                     _ => continue,
                 },
+                Some("host") => {
+                    println!("{}", json!({"ev":"host","host":reader.snapshot().host}));
+                    continue;
+                }
+                Some("dismiss") => Command::DismissSignIn(
+                    value
+                        .get("ids")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect(),
+                ),
                 Some("forget") => Command::Forget,
                 Some("drop") => Command::Drop,
                 Some("quit") => Command::Quit,

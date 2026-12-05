@@ -4,6 +4,7 @@ use crate::{
     events::{Envelope, PeerInfo},
     events::{Message as ChatMessage, ReadCursor},
     frame::{b64, Frame},
+    host,
     model::valid_id,
     outbox,
     pairing::{self, Effect as PairEffect, Event as PairEvent},
@@ -56,6 +57,7 @@ pub enum Command {
         message_id: String,
     },
     Focus(bool),
+    DismissSignIn(Vec<String>),
 }
 #[derive(Clone, Debug)]
 pub enum Notification {
@@ -143,6 +145,7 @@ pub struct Driver {
     chat: sync::Machine,
     outbox: outbox::Machine,
     reads: reads::Machine,
+    host: host::Machine,
     drop_on_accepted: Option<String>,
 }
 impl Driver {
@@ -159,6 +162,7 @@ impl Driver {
             snapshot: Arc::new(RwLock::new(Snapshot::initial(crate::VERSION, build))),
         };
         let store = FileStore::new(platform.data_dir(), protector);
+        let host = host::Machine::load(&platform.data_dir());
         let driver = Self {
             platform,
             store,
@@ -179,6 +183,7 @@ impl Driver {
             chat: sync::Machine::default(),
             outbox: outbox::Machine::default(),
             reads: reads::Machine::default(),
+            host,
             drop_on_accepted: None,
         };
         (handle, driver)
@@ -276,6 +281,17 @@ impl Driver {
                         });
                     }
                     Command::Focus(focused) => self.read_event(reads::Event::Focus(focused)),
+                    Command::DismissSignIn(shown) => {
+                        let now = self.platform.now_ms();
+                        let saved = match self.record.as_ref().and_then(host::instance) {
+                            Some(pairing) => self.host.dismiss(now, &shown, &pairing),
+                            None => Ok(()),
+                        };
+                        if saved.is_err() {
+                            self.notice(host::SAVE_FAILED);
+                        }
+                        self.publish();
+                    }
                     Command::Quit => unreachable!(),
                 },
                 Input::DeviceCode(generation, result) => {
@@ -388,6 +404,9 @@ impl Driver {
                     self.chat = sync::Machine::default();
                     self.outbox = outbox::Machine::default();
                     self.reads.reset();
+                    if self.host.forget().is_err() {
+                        self.notice(host::SAVE_FAILED);
+                    }
                     self.drop_on_accepted = None;
                 }
                 PairEffect::Notice(text) => self.notice(text),
@@ -467,6 +486,7 @@ impl Driver {
         if before == State::Open && self.conn.state != State::Open {
             self.outbox_event(outbox::Event::SessionLost);
             self.read_event(reads::Event::SessionLost);
+            self.host.session_lost();
             self.sync_event(sync::Event::SessionLost);
         }
         for effect in effects {
@@ -785,6 +805,7 @@ impl Driver {
         Ok(Payload::Response)
     }
     fn relay(&mut self, value: Value, generation: u64) {
+        let mut host_event = None;
         let kind = match value.get("type").and_then(Value::as_str) {
             Some("nonce") => value
                 .get("nonce")
@@ -833,7 +854,11 @@ impl Driver {
                         .session
                         .as_mut()
                         .and_then(|s| s.open(frame))
-                        .and_then(|bytes| Envelope::decode(&bytes))
+                        .and_then(|bytes| {
+                            let envelope = Envelope::decode(&bytes)?;
+                            host_event = host::event(&envelope, &bytes);
+                            Some(envelope)
+                        })
                         .map(Payload::Box)
                         .unwrap_or(Payload::Ignored),
                     _ => Payload::Ignored,
@@ -851,6 +876,9 @@ impl Driver {
         };
         if let Some(kind) = kind {
             self.conn_event(kind, Some(generation));
+        }
+        if let Some(event) = host_event {
+            self.host.step(event, self.conn.state == State::Open);
         }
     }
     fn send_frame(&self, frame: &Frame) {
@@ -996,6 +1024,18 @@ impl Driver {
         snapshot.last_close = crate::status::last_close(&self.conn);
         snapshot.update_required =
             self.conn.state == State::Idle(Some(connection::Terminal::UpdateRequired));
+        snapshot.host = self
+            .record
+            .as_ref()
+            .filter(|_| self.pairing == pairing::State::Paired)
+            .map(|record| {
+                host::HostView::new(
+                    &self.host,
+                    record,
+                    self.conn.state == State::Open,
+                    self.platform.now_ms(),
+                )
+            });
         drop(snapshot);
         (self.notify)(Notification::Changed("pairing"));
         (self.notify)(Notification::Changed("status"));
