@@ -284,6 +284,10 @@ export function createLedger({ runs, now, bootId, log, inTranscript, turnStatus,
     if (!marked) {
       records.set(messageId, record);
       log.warn(`yorozu: not requeued after restart ${messageId} marker not written`);
+      let owed = true;
+      await write(messageId, convId, "interrupted", undefined, {}, () => { owed = false; });
+      if (owed) log.info(`yorozu: turn interrupted ${messageId} requeue marker not written`);
+      else records.set(messageId, record);
       return;
     }
     await requeue(record.body);
