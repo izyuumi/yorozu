@@ -90,7 +90,6 @@ export async function loadInputStates(): Promise<void> {
 
 type ReportExtra = Pick<InputState, "reason" | "backend">;
 
-/** Reports one message's outcome. Persist, then broadcast: a state the store did not take is logged and never sent. */
 export function reportInput(message: Message, state: InputState["state"], extra: ReportExtra = {}, log?: { warn(line: string): void }): Promise<void> {
   const { messageId } = message;
   if (!message.mode) return Promise.resolve();
