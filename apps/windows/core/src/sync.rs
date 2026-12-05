@@ -233,10 +233,27 @@ impl Machine {
                                     m
                                 }).collect();
                                 let mut by_text = vec![false; o.items.len()];
-                                for (p, m) in items.iter().zip(matched.iter_mut()) {
-                                    if m.is_none() && newest && p.kind == "agent" {
-                                        *m = o.items.iter().enumerate().position(|(k, i)| !used[k] && i.seq.is_none() && i.kind == "agent" && i.arrival <= flight.arrival && i.ts == p.ts && i.text.trim() == p.text.trim());
-                                        if let Some(k) = *m { used[k] = true; by_text[k] = true; }
+                                let mut seen = vec![false; items.len()];
+                                for n in 0..items.len() {
+                                    let p = &items[n];
+                                    if !newest || seen[n] || matched[n].is_some() || p.kind != "agent" { continue; }
+                                    let rows: Vec<usize> = (n..items.len()).filter(|&j| !seen[j] && matched[j].is_none() && items[j].kind == "agent" && items[j].ts == p.ts && items[j].text.trim() == p.text.trim()).collect();
+                                    for &j in &rows { seen[j] = true; }
+                                    let mut lives: Vec<usize> = (0..o.items.len()).filter(|&k| { let i = &o.items[k]; !used[k] && i.seq.is_none() && i.kind == "agent" && i.arrival <= flight.arrival && i.ts == p.ts && i.text.trim() == p.text.trim() }).collect();
+                                    let mut open = vec![];
+                                    for j in rows {
+                                        match &items[j].presentation {
+                                            None => open.push(j),
+                                            Some(own) => if let Some(x) = lives.iter().position(|&k| o.items[k].presentation.as_ref() == Some(own)) {
+                                                let k = lives.remove(x);
+                                                matched[j] = Some(k); used[k] = true; by_text[k] = true;
+                                            },
+                                        }
+                                    }
+                                    if open.len() == lives.len() {
+                                        for (j, k) in open.into_iter().zip(lives) {
+                                            matched[j] = Some(k); used[k] = true; by_text[k] = true;
+                                        }
                                     }
                                 }
                                 let mut cards: Vec<_> = matched.iter().map(|m| m.and_then(|k| o.items[k].presentation.take())).collect();
@@ -252,7 +269,9 @@ impl Machine {
                                 for (item, card) in items.iter().zip(cards.iter_mut()) {
                                     o.items.retain(|i|!i.same_key(item));
                                     let mut item = item.clone();
-                                    if item.presentation.is_none() {
+                                    if item.kind != "agent" {
+                                        item.presentation = None;
+                                    } else if item.presentation.is_none() {
                                         item.presentation = card.take();
                                     }
                                     o.items.push(item);

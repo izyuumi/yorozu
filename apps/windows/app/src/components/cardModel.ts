@@ -46,9 +46,17 @@ export function formatValue(value: number) {
     : { maximumSignificantDigits: 15 });
 }
 
-export function labelStride(labels: string[], width: number, charWidth = 6.5, gap = 8) {
-  const widest = labels.reduce((m, l) => Math.max(m, l.length), 0) * charWidth + gap;
-  return Math.max(1, Math.ceil((labels.length * widest) / Math.max(1, width)));
+export type Measure = (text: string) => number;
+export const estimate: Measure = text => [...text].length * 6.5;
+const widest = (labels: string[], measure: Measure) => labels.reduce((m, l) => Math.max(m, measure(l)), 0);
+
+export function labelStride(labels: string[], width: number, measure: Measure = estimate, gap = 8) {
+  const slot = widest(labels, measure) + gap;
+  return Math.max(1, Math.ceil((labels.length * slot) / Math.max(1, width)));
+}
+
+export function yInset(labels: string[], measure: Measure = estimate, gap = 6) {
+  return Math.ceil(widest(labels, measure)) + gap + 4;
 }
 
 export function fractions(values: number[]) {
@@ -89,13 +97,18 @@ export type MdBlock =
   | { kind: "code"; language?: string; code: string }
   | { kind: "rule" };
 
-const fence = /^ {0,3}(`{3,}|~{3,})\s*([^\s`]*)/;
+const fencePattern = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const openFence = (line: string) => {
+  const m = fencePattern.exec(line);
+  if (!m || (m[1][0] === "`" && m[2].includes("`"))) return null;
+  return { open: m[1], language: m[2].trim().split(/\s+/)[0] || undefined };
+};
 const heading = /^ {0,3}(#{1,6})(?:\s+(.*?))?(?:\s+#+)?\s*$/;
 const rule = /^ {0,3}([-*_])(?:\s*\1){2,}\s*$/;
 const quote = /^ {0,3}> ?/;
 const item = /^( {0,3})([-*+]|\d{1,9}[.)])(\s+|$)(.*)$/;
-const starts = (line: string) => fence.test(line) || heading.test(line) || rule.test(line) || quote.test(line) || item.test(line);
-const inlinePattern = /`([^`]+)`|\*\*(.+?)\*\*|__(.+?)__|~~(.+?)~~|\*([^*\s](?:.*?[^*\s])?)\*|\b_([^_\s](?:.*?[^_\s])?)_\b|!?\[([^\]]*)\]\(([^)\s]*)(?:\s+"[^"]*")?\)|<(https?:[^>\s]+)>/g;
+const starts = (line: string) => !!openFence(line) || heading.test(line) || rule.test(line) || quote.test(line) || item.test(line);
+const inlinePattern = /(?<!`)(`+)([^`]|[^`][\s\S]*?[^`])\1(?!`)|\*\*(.+?)\*\*|__(.+?)__|~~(.+?)~~|\*([^*\s](?:.*?[^*\s])?)\*|\b_([^_\s](?:.*?[^_\s])?)_\b|!?\[([^\]]*)\]\(([^)\s]*)(?:\s+"[^"]*")?\)|<(https?:[^>\s]+)>/g;
 
 export function safeHref(destination: string) {
   try {
@@ -111,8 +124,9 @@ export function inline(text: string): Inline[] {
   let last = 0;
   for (const m of text.matchAll(inlinePattern)) {
     if (m.index > last) out.push({ kind: "text", text: text.slice(last, m.index) });
-    const [, code, strong1, strong2, del, em1, em2, label, destination, url] = m;
+    const [, , span, strong1, strong2, del, em1, em2, label, destination, url] = m;
     const href = safeHref(destination ?? url ?? "");
+    const code = span !== undefined && /^ [\s\S]*\S[\s\S]* $/.test(span) ? span.slice(1, -1) : span;
     if (code !== undefined) out.push({ kind: "code", text: code });
     else if ((strong1 ?? strong2) !== undefined) out.push({ kind: "strong", text: (strong1 ?? strong2)! });
     else if (del !== undefined) out.push({ kind: "del", text: del });
@@ -145,15 +159,16 @@ export function markdown(source: string, depth = 0): MdBlock[] {
     const line = lines[i];
     let m: RegExpExecArray | null;
     if (!line.trim()) { i++; continue; }
-    if ((m = fence.exec(line))) {
-      const open = m[1], body: string[] = [];
+    const f = openFence(line);
+    if (f) {
+      const open = f.open, body: string[] = [];
       const closes = (l: string) => {
         const c = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(l);
         return !!c && c[1][0] === open[0] && c[1].length >= open.length;
       };
       for (i++; i < lines.length && !closes(lines[i]); i++) body.push(lines[i]);
       i++;
-      out.push({ kind: "code", language: m[2] || undefined, code: body.join("\n") });
+      out.push({ kind: "code", language: f.language, code: body.join("\n") });
     } else if ((m = heading.exec(line))) {
       out.push({ kind: "heading", level: m[1].length, text: inline(m[2] ?? "") });
       i++;

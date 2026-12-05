@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { axis, chartTable, fractions, labelStride, markdown, maxDepth, position, tickLabel, type MdBlock } from "./cardModel.ts";
+import { axis, chartTable, estimate, fractions, labelStride, markdown, maxDepth, position, tickLabel, yInset, type Measure, type MdBlock } from "./cardModel.ts";
 
 test("tiny all-negative data stays inside the axis domain with a visible extent", () => {
   for (const values of [[-1e-315], [-5e-324, -1e-320], [-0.0002, -0.0001], [-1e-300, -3e-300]]) {
@@ -120,6 +120,34 @@ test("dense category labels thin out to fit the plot width", () => {
   assert.equal(labelStride([], 0), 1);
   const line = { chartType: "line", categories: days, series: [{ name: "n", values: days.map((_, i) => i) }] };
   assert.equal(chartTable(line).rows.length, 30);
+});
+
+test("wide labels thin out by their measured width", () => {
+  const kanji = Array.from({ length: 6 }, (_, i) => "東京都渋谷区".slice(0, 5) + String(i));
+  const wide: Measure = text => [...text].length * 11;
+  const stride = labelStride(kanji, 300, wide);
+  assert.ok(Math.ceil(kanji.length / stride) * (wide(kanji[0]) + 8) <= 300);
+});
+
+test("the y-axis inset fits every tick label", () => {
+  const scale = axis([1e14, 3e13]);
+  const labels = scale.ticks.map(t => tickLabel(t, scale));
+  assert.equal(new Set(labels).size, labels.length);
+  const inset = yInset(labels);
+  for (const label of labels) assert.ok(inset >= estimate(label) + 6, label);
+  assert.ok(yInset(labels) > 38);
+});
+
+test("inline code spans keep their backticks paired and fences need a clean info string", () => {
+  assert.deepEqual(markdown("```npm install```\n\nMore text."), [
+    { kind: "paragraph", text: [{ kind: "code", text: "npm install" }] },
+    { kind: "paragraph", text: [{ kind: "text", text: "More text." }] },
+  ]);
+  assert.deepEqual(markdown("Run `` a`b `` now")[0], { kind: "paragraph", text: [
+    { kind: "text", text: "Run " }, { kind: "code", text: "a`b" }, { kind: "text", text: " now" },
+  ] });
+  assert.deepEqual(markdown("``a`")[0], { kind: "paragraph", text: [{ kind: "text", text: "``a`" }] });
+  assert.deepEqual(markdown("~~~ sh `x`\necho\n~~~")[0], { kind: "code", language: "sh", code: "echo" });
 });
 
 test("a fenced block closes only on a bare fence of the same kind and length", () => {

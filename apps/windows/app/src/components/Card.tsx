@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import "./card.css";
-import { axis, chartTable, fractions, labelStride, markdown, position, tickLabel, type Inline, type MdBlock } from "./cardModel";
+import { axis, chartTable, estimate, fractions, labelStride, markdown, position, tickLabel, yInset, type Inline, type Measure, type MdBlock } from "./cardModel";
 
 type Cell = number | string;
 type Table = { caption?: string; headers: string[]; rows: Cell[][]; rowHeaderColumnIndex?: number };
@@ -153,16 +153,26 @@ function Pie({ chart, width }: { chart: Chart; width: number }) {
   })}</g>;
 }
 
+let canvas: CanvasRenderingContext2D | null | undefined;
+function axisMeasure(): Measure {
+  canvas ??= document.createElement("canvas").getContext("2d");
+  const context = canvas;
+  if (!context) return estimate;
+  context.font = `11px ${getComputedStyle(document.body).fontFamily}`;
+  return text => context.measureText(text).width;
+}
+
 function Plot({ chart, width }: { chart: Chart; width: number }) {
   const categories = chart.categories ?? [], series = chart.series ?? [];
   const values = series.flatMap(s => s.values);
   const scale = axis(values);
-  const left = 44 + (chart.yLabel ? 16 : 0), right = 8, top = 8, bottom = 22 + (chart.xLabel ? 16 : 0);
+  const measure = axisMeasure();
+  const left = yInset(scale.ticks.map(t => tickLabel(t, scale)), measure) + (chart.yLabel ? 16 : 0), right = 8, top = 8, bottom = 22 + (chart.xLabel ? 16 : 0);
   const plotWidth = Math.max(1, width - left - right), plotHeight = chartHeight - top - bottom;
   const y = (v: number) => top + plotHeight * (1 - position(v, scale));
   const tickY = (t: number) => top + plotHeight * (1 - (t - scale.low) / (scale.high - scale.low));
   const band = plotWidth / Math.max(1, categories.length);
-  const stride = labelStride(categories, plotWidth);
+  const stride = labelStride(categories, plotWidth, measure);
   const x = (i: number) => left + band * (i + 0.5);
   const line = (s: { values: number[] }) => s.values.map((v, i) => `${i ? "L" : "M"}${x(i)},${y(v)}`).join("");
   const zero = y(0);

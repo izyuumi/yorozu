@@ -639,3 +639,82 @@ fn history_request_wire_shape_and_retried_item_removal() {
     let ids: Vec<_> = open.items.iter().map(|i| i.id.as_str()).collect();
     assert_eq!(ids, ["kept"]);
 }
+fn text_card(t: &str) -> Option<yorozu_core::presentation::Presentation> {
+    yorozu_core::presentation::Presentation::from_value(
+        &serde_json::json!({"blocks":[{"type":"text","text":t}]}),
+    )
+}
+fn done(id: &str, seq: i64, card: Option<&str>) -> Item {
+    let mut i = item(id, Some(seq));
+    i.text = "Done".into();
+    i.ts = 9;
+    i.presentation = card.and_then(text_card);
+    i
+}
+type Cards = Vec<(String, Option<yorozu_core::presentation::Presentation>)>;
+fn cards_after(rows: Vec<Item>) -> Cards {
+    let mut m = Machine::default();
+    let o = outbox::Machine::default();
+    m.step(Event::Open(Some("c".into())), &o, 0);
+    live(
+        &mut m,
+        Envelope::Reply(Reply {
+            conv_id: "c".into(),
+            message_id: "live".into(),
+            text: "Done".into(),
+            ts: 9,
+            presentation: text_card("live"),
+        }),
+        &o,
+        1,
+    );
+    m.step(Event::SessionOpened, &o, 2);
+    live(&mut m, list(&["c"]), &o, 2);
+    live(&mut m, page("c", None, rows, false), &o, 3);
+    m.open
+        .unwrap()
+        .items
+        .into_iter()
+        .map(|i| (i.id, i.presentation))
+        .collect()
+}
+#[test]
+fn competing_history_rows_take_a_live_card_only_when_unambiguous() {
+    assert_eq!(
+        cards_after(vec![done("a", 1, None), done("b", 2, None)]),
+        vec![("a".into(), None), ("b".into(), None)]
+    );
+    assert_eq!(
+        cards_after(vec![done("a", 1, Some("own")), done("b", 2, None)]),
+        vec![
+            ("a".into(), text_card("own")),
+            ("b".into(), text_card("live"))
+        ]
+    );
+    assert_eq!(
+        cards_after(vec![done("a", 1, None), done("b", 2, Some("live"))]),
+        vec![("a".into(), None), ("b".into(), text_card("live"))]
+    );
+    assert_eq!(
+        cards_after(vec![done("a", 1, None), done("live", 2, None)]),
+        vec![("a".into(), None), ("live".into(), text_card("live"))]
+    );
+}
+#[test]
+fn user_history_rows_drop_presentations_and_keep_their_text() {
+    let mut m = Machine::default();
+    let o = outbox::Machine::default();
+    m.step(Event::Open(Some("c".into())), &o, 0);
+    m.step(Event::SessionOpened, &o, 0);
+    live(&mut m, list(&["c"]), &o, 1);
+    let user: Item = serde_json::from_value(serde_json::json!({
+        "kind": "user", "id": "u", "seq": 1, "ts": 1, "text": "Hi",
+        "presentation": {"blocks": [{"type": "text", "text": "Hi"}]}
+    }))
+    .unwrap();
+    assert!(user.presentation.as_ref().unwrap().is_fallback("Hi"));
+    live(&mut m, page("c", None, vec![user], false), &o, 2);
+    let items = &m.open.as_ref().unwrap().items;
+    assert_eq!(items[0].presentation, None);
+    assert_eq!(items[0].view(), ("Hi".to_string(), None));
+}
