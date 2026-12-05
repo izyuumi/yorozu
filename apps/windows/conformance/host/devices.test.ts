@@ -18,6 +18,7 @@ test("devices: list, add by invite, push, revoke another, revoke this device", {
   host.held.add("pair_invite");
   from = a.events.length; a.send({ cmd: "invite" });
   await a.wait(e => e.ev === "devices" && e.invitePending, from);
+  await host.parkedRequest();
   from = a.events.length; a.send({ cmd: "drop" });
   const lost = await a.wait(e => e.ev === "devices" && e.invite?.error, from);
   assert.equal(lost.invitePending, false); assert.equal(lost.invite.hasLink, false);

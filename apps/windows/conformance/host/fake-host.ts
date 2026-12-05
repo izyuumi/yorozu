@@ -122,6 +122,7 @@ export async function fakeHost() {
       hub.broadcast([{kind:"conv_update",data}]);
     },
     held, invites,
+    async parkedRequest() { const deadline = Date.now() + 8000; while (!parked.length) { assert.ok(Date.now() < deadline, "no request was parked"); await new Promise(r => setTimeout(r, 10)); } },
     async release() { held.clear(); for (const run of parked.splice(0)) await run(); },
     async link() { return "yorozu://pair?" + await inviteQuery(); },
     async close() { const closed = mac.closed; mac.ws.close(); await closed; },

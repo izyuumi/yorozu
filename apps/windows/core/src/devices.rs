@@ -26,6 +26,10 @@ pub struct DeviceList {
     pub devices: Option<Vec<DeviceInfo>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(skip)]
+    pub unreadable: Vec<String>,
+    #[serde(skip)]
+    pub incomplete: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,12 +63,19 @@ pub struct PairInvite {
 fn devices<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<DeviceInfo>>, D::Error> {
     let values = Vec::<serde_json::Value>::deserialize(d)?;
     Ok(Some(
-        values
-            .into_iter()
-            .filter_map(|v| serde_json::from_value::<DeviceInfo>(v).ok())
-            .filter(|d| valid_id(&d.id) && counter(d.paired_at))
-            .collect(),
+        values.into_iter().filter_map(|v| row(v).ok()).collect(),
     ))
+}
+
+fn row(value: serde_json::Value) -> Result<DeviceInfo, Option<String>> {
+    let id = value
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    serde_json::from_value::<DeviceInfo>(value)
+        .ok()
+        .filter(|d| valid_id(&d.id) && counter(d.paired_at))
+        .ok_or(id)
 }
 
 fn valid_id(id: &str) -> bool {
@@ -84,7 +95,19 @@ pub fn answer(envelope: &Envelope) -> bool {
 
 pub(crate) fn decode(kind: &str, data: serde_json::Value) -> Option<Envelope> {
     match kind {
-        "device_list" => serde_json::from_value(data).ok().map(Envelope::DeviceList),
+        "device_list" => {
+            let rejected: Vec<Option<String>> = data
+                .get("devices")
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|v| row(v.clone()).err())
+                .collect();
+            let mut list: DeviceList = serde_json::from_value(data).ok()?;
+            list.incomplete = rejected.iter().any(Option::is_none);
+            list.unreadable = rejected.into_iter().flatten().collect();
+            Some(Envelope::DeviceList(list))
+        }
         "device_patch" => serde_json::from_value::<DevicePatch>(data)
             .ok()
             .filter(|p| !p.id.is_empty())
@@ -114,6 +137,7 @@ pub struct Invite {
 
 pub const LOST_INVITE: &str = "Lost the connection to the host before it made a code.";
 pub const SILENT_INVITE: &str = "The host didn’t answer with a code.";
+pub const INCOMPLETE_INVITE: &str = "The host sent an incomplete code.";
 pub const INVITE_WAIT: u64 = 20;
 pub const REVOKE_WAIT: u64 = 10;
 
@@ -188,6 +212,7 @@ pub struct Machine {
     pub invite: Option<Invite>,
     pub invite_wait: Option<u64>,
     pub invite_outstanding: u32,
+    pub invite_held: Option<String>,
     pub invite_asked: u64,
     pub revoke: Option<Revoke>,
     pub removing: Vec<String>,
@@ -218,8 +243,25 @@ impl Machine {
                     return effects;
                 }
                 self.answered = self.answered.wrapping_add(1);
-                if let Some(devices) = list.devices {
-                    let listed = |id: &String| devices.iter().any(|d| &d.id == id);
+                if let Some(mut devices) = list.devices {
+                    let tracked: Vec<String> = self
+                        .removing
+                        .iter()
+                        .chain(&self.unconfirmed)
+                        .cloned()
+                        .collect();
+                    let held = |id: &String| {
+                        list.unreadable.contains(id) || (list.incomplete && tracked.contains(id))
+                    };
+                    let kept: Vec<DeviceInfo> = self
+                        .devices
+                        .iter()
+                        .flatten()
+                        .filter(|d| held(&d.id) && !devices.iter().any(|n| n.id == d.id))
+                        .cloned()
+                        .collect();
+                    devices.extend(kept);
+                    let listed = |id: &String| devices.iter().any(|d| &d.id == id) || held(id);
                     self.removing.retain(listed);
                     self.unconfirmed.retain(listed);
                     self.devices = Some(devices);
@@ -229,27 +271,41 @@ impl Machine {
                 effects.push(Effect::Changed);
             }
             Event::Answer(Envelope::PairInvite(answer)) => {
-                if answer.target.is_some() || (answer.link.is_none() && answer.error.is_none()) {
+                if answer.target.is_some()
+                    || (answer.link.is_none()
+                        && answer.web_link.is_none()
+                        && answer.error.is_none())
+                {
                     return effects;
                 }
                 self.invite_outstanding = self.invite_outstanding.saturating_sub(1);
                 let waiting = self.invite_wait.is_some();
-                let accept = if answer.link.is_some() {
-                    waiting || self.invite.as_ref().is_some_and(|i| i.error.is_some())
+                let displayable = answer.web_link.as_ref().is_some_and(|w| !w.is_empty())
+                    && answer.expires_at.is_some();
+                if displayable {
+                    if !(waiting || self.invite.as_ref().is_some_and(|i| i.error.is_some())) {
+                        return effects;
+                    }
+                    self.invite = Some(Invite {
+                        link: answer.link,
+                        web_link: answer.web_link,
+                        fingerprint: answer.fingerprint,
+                        expires_at: answer.expires_at,
+                        error: None,
+                    });
                 } else {
-                    waiting && self.invite_outstanding == 0
-                };
-                if !accept {
-                    return effects;
+                    if !waiting {
+                        return effects;
+                    }
+                    let error = answer.error.unwrap_or_else(|| INCOMPLETE_INVITE.into());
+                    if self.invite_outstanding > 0 {
+                        self.invite_held = Some(error);
+                        return effects;
+                    }
+                    self.invite = Some(failed_invite(&error));
                 }
                 self.invite_wait = None;
-                self.invite = Some(Invite {
-                    link: answer.link,
-                    web_link: answer.web_link,
-                    fingerprint: answer.fingerprint,
-                    expires_at: answer.expires_at,
-                    error: answer.error,
-                });
+                self.invite_held = None;
                 effects.push(Effect::Changed);
             }
             Event::Answer(_) => {}
@@ -279,11 +335,6 @@ impl Machine {
                     self.removing.push(id.clone());
                 }
                 if open {
-                    let before = self.unconfirmed.len();
-                    self.unconfirmed.retain(|u| u != &id);
-                    if self.unconfirmed.len() != before {
-                        effects.push(Effect::Changed);
-                    }
                     effects.push(Effect::Send(Envelope::DevicePatch(DevicePatch {
                         id,
                         push: None,
@@ -307,6 +358,7 @@ impl Machine {
                     self.invite = Some(failed_invite(LOST_INVITE));
                 } else if self.invite_wait.is_none() {
                     self.invite = None;
+                    self.invite_held = None;
                     self.invite_wait = Some(generation);
                     self.invite_outstanding = self.invite_outstanding.saturating_add(1);
                     effects.push(Effect::Send(Envelope::PairInvite(PairInvite::default())));
@@ -317,7 +369,8 @@ impl Machine {
                 if self.invite_wait == Some(generation) {
                     self.invite_wait = None;
                     self.invite_outstanding = 0;
-                    self.invite = Some(failed_invite(SILENT_INVITE));
+                    let error = self.invite_held.take();
+                    self.invite = Some(failed_invite(error.as_deref().unwrap_or(SILENT_INVITE)));
                     effects.push(Effect::Changed);
                 }
             }
@@ -364,6 +417,7 @@ impl Machine {
                     effects.push(Effect::Changed);
                 }
                 if self.invite_wait.take().is_some() {
+                    self.invite_held = None;
                     self.invite = Some(failed_invite(LOST_INVITE));
                     effects.push(Effect::Changed);
                 }
