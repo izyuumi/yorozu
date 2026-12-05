@@ -57,7 +57,7 @@ pub enum Command {
         message_id: String,
     },
     Focus(bool),
-    DismissSignIn,
+    DismissSignIn(Vec<String>),
 }
 #[derive(Clone, Debug)]
 pub enum Notification {
@@ -281,8 +281,13 @@ impl Driver {
                         });
                     }
                     Command::Focus(focused) => self.read_event(reads::Event::Focus(focused)),
-                    Command::DismissSignIn => {
-                        if self.host.dismiss(self.platform.now_ms()).is_err() {
+                    Command::DismissSignIn(shown) => {
+                        let now = self.platform.now_ms();
+                        let saved = match self.record.as_ref().and_then(host::instance) {
+                            Some(pairing) => self.host.dismiss(now, &shown, &pairing),
+                            None => Ok(()),
+                        };
+                        if saved.is_err() {
                             self.notice(host::SAVE_FAILED);
                         }
                         self.publish();
@@ -800,6 +805,7 @@ impl Driver {
         Ok(Payload::Response)
     }
     fn relay(&mut self, value: Value, generation: u64) {
+        let mut host_event = None;
         let kind = match value.get("type").and_then(Value::as_str) {
             Some("nonce") => value
                 .get("nonce")
@@ -850,9 +856,7 @@ impl Driver {
                         .and_then(|s| s.open(frame))
                         .and_then(|bytes| {
                             let envelope = Envelope::decode(&bytes)?;
-                            if let Some(event) = host::event(&envelope, &bytes) {
-                                self.host.step(event);
-                            }
+                            host_event = host::event(&envelope, &bytes);
                             Some(envelope)
                         })
                         .map(Payload::Box)
@@ -872,6 +876,9 @@ impl Driver {
         };
         if let Some(kind) = kind {
             self.conn_event(kind, Some(generation));
+        }
+        if let Some(event) = host_event {
+            self.host.step(event, self.conn.state == State::Open);
         }
     }
     fn send_frame(&self, frame: &Frame) {

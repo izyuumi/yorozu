@@ -11,6 +11,7 @@ pub const MAX_PROVIDERS: usize = 8;
 pub const EXPIRED: &str = "expired";
 pub const DISMISS_FOR_MS: u64 = 24 * 60 * 60 * 1000;
 pub const DISMISS_FILE: &str = "sign-in-dismiss.json";
+pub const DISMISS_TMP: &str = "sign-in-dismiss.json.tmp";
 pub const SAVE_FAILED: &str = "Couldn't save the sign-in warning's dismissal on this PC.";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,9 +104,19 @@ pub fn decode(bytes: &[u8]) -> Option<Event> {
     event(&Envelope::decode(bytes)?, bytes)
 }
 
+pub fn instance(record: &crate::store::Pairing) -> Option<String> {
+    let (ed, ..) = record.keys()?;
+    Some(crate::frame::b64(
+        ed25519_dalek::SigningKey::from_bytes(&ed)
+            .verifying_key()
+            .as_bytes(),
+    ))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Dismiss {
+    pub pairing: String,
     pub set: Vec<Provider>,
     pub until: u64,
 }
@@ -133,16 +144,16 @@ impl Machine {
             .as_ref()
             .is_some_and(|i| i.capabilities.iter().any(|c| c == AUTH_HEALTH))
     }
-    pub fn step(&mut self, event: Event) {
+    pub fn step(&mut self, event: Event, open: bool) {
         match event {
             Event::Peer(info) => {
                 self.info = Some(info);
-                if !self.capable() {
+                if !open || !self.capable() {
                     self.providers = None;
                 }
             }
             Event::AuthHealth(providers) => {
-                if self.capable() {
+                if open && self.capable() {
                     self.providers = Some(providers);
                 }
             }
@@ -154,29 +165,39 @@ impl Machine {
     pub fn sign_in(&self, open: bool) -> Option<Vec<Provider>> {
         (open && self.capable()).then(|| self.providers.clone().unwrap_or_default())
     }
-    pub fn hidden_until(&self, now: u64) -> Option<u64> {
+    pub fn hidden_until(&self, now: u64, pairing: Option<&str>) -> Option<u64> {
         let providers = self.providers.as_ref().filter(|p| !p.is_empty())?;
         self.dismissed
             .as_ref()
-            .filter(|d| &d.set == providers && d.until > now)
+            .filter(|d| Some(d.pairing.as_str()) == pairing && &d.set == providers && d.until > now)
             .map(|d| d.until)
     }
-    pub fn dismiss(&mut self, now: u64) -> io::Result<()> {
-        let Some(set) = self.providers.clone().filter(|p| !p.is_empty()) else {
+    pub fn dismiss(&mut self, now: u64, shown: &[String], pairing: &str) -> io::Result<()> {
+        let Some(set) = self
+            .providers
+            .clone()
+            .filter(|p| !p.is_empty() && p.iter().map(|p| &p.id).eq(shown.iter()))
+        else {
             return Ok(());
         };
         let dismiss = Dismiss {
+            pairing: pairing.into(),
             set,
             until: now + DISMISS_FOR_MS,
         };
-        let bytes = serde_json::to_vec(&dismiss)?;
-        self.dismissed = Some(dismiss);
-        match &self.dir {
-            Some(dir) => {
-                fs::create_dir_all(dir).and_then(|_| fs::write(dir.join(DISMISS_FILE), bytes))
+        if let Some(dir) = &self.dir {
+            let bytes = serde_json::to_vec(&dismiss)?;
+            fs::create_dir_all(dir)?;
+            let tmp = dir.join(DISMISS_TMP);
+            let result = crate::store::write_synced(&tmp, &bytes)
+                .and_then(|()| crate::store::atomic_replace(&tmp, &dir.join(DISMISS_FILE)));
+            if result.is_err() {
+                let _ = fs::remove_file(&tmp);
             }
-            None => Ok(()),
+            result?;
         }
+        self.dismissed = Some(dismiss);
+        Ok(())
     }
     pub fn forget(&mut self) -> io::Result<()> {
         let dir = self.dir.take();
@@ -184,10 +205,15 @@ impl Machine {
             dir: dir.clone(),
             ..Self::default()
         };
-        match dir.map(|d| fs::remove_file(d.join(DISMISS_FILE))) {
-            Some(Err(e)) if e.kind() != io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
+        let mut result = Ok(());
+        for name in [DISMISS_FILE, DISMISS_TMP] {
+            if let Some(Err(e)) = dir.as_ref().map(|d| fs::remove_file(d.join(name))) {
+                if e.kind() != io::ErrorKind::NotFound && result.is_ok() {
+                    result = Err(e);
+                }
+            }
         }
+        result
     }
 }
 
@@ -241,7 +267,9 @@ impl HostView {
                 .collect::<Vec<_>>()
                 .join(" "),
             paired_at: record.paired_at,
-            sign_in_hidden_until: sign_in.as_ref().and(machine.hidden_until(now)),
+            sign_in_hidden_until: sign_in
+                .as_ref()
+                .and(machine.hidden_until(now, instance(record).as_deref())),
             sign_in,
         }
     }

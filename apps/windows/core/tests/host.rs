@@ -1,8 +1,8 @@
 use yorozu_core::{
     frame::b64,
     host::{
-        decode, Event, HostInfo, HostView, Machine, Provider, AUTH_HEALTH, DISMISS_FILE,
-        DISMISS_FOR_MS,
+        decode, instance, Event, HostInfo, HostView, Machine, Provider, AUTH_HEALTH, DISMISS_FILE,
+        DISMISS_FOR_MS, DISMISS_TMP,
     },
     link::Link,
     store::Pairing,
@@ -29,7 +29,11 @@ fn health(ids: &[&str]) -> Event {
     Event::AuthHealth(ids.iter().map(|id| Provider::plain(id)).collect())
 }
 
-fn record() -> Pairing {
+fn ids(ids: &[&str]) -> Vec<String> {
+    ids.iter().map(|id| (*id).to_owned()).collect()
+}
+
+fn record_with(ed: u8) -> Pairing {
     Pairing::new(
         &Link::parse(&format!(
             "yorozu://pair?relay=wss://relay.test&room={}&key={}&token=AQ&secret=Ag",
@@ -37,13 +41,27 @@ fn record() -> Pairing {
             b64([2; 32])
         ))
         .unwrap(),
-        [3; 32],
+        [ed; 32],
         [4; 32],
     )
 }
 
+fn record() -> Pairing {
+    record_with(3)
+}
+
+const A: &str = "pairing-a";
+const B: &str = "pairing-b";
+
 fn dir() -> std::path::PathBuf {
     std::env::temp_dir().join(format!("yorozu-host-{}", uuid::Uuid::new_v4()))
+}
+
+fn shown(dir: &std::path::Path, ids: &[&str]) -> Machine {
+    let mut host = Machine::load(dir);
+    host.step(peer(r#""auth-health""#), true);
+    host.step(health(ids), true);
+    host
 }
 
 #[test]
@@ -148,109 +166,202 @@ fn unsolicited_auth_login_extras_leave_the_plain_warning_and_command() {
 #[test]
 fn sign_in_is_gated_on_the_host_capability() {
     let mut old = Machine::default();
-    old.step(peer(r#""devices""#));
-    old.step(health(&["openai"]));
+    old.step(peer(r#""devices""#), true);
+    old.step(health(&["openai"]), true);
     assert_eq!(old.sign_in(true), None);
 
     let mut host = Machine::default();
-    host.step(peer(r#""auth-health""#));
+    host.step(peer(r#""auth-health""#), true);
     assert_eq!(host.sign_in(true), Some(vec![]));
     assert_eq!(host.sign_in(false), None);
-    host.step(health(&["openai"]));
+    host.step(health(&["openai"]), true);
     assert_eq!(host.sign_in(true), Some(vec![Provider::plain("openai")]));
 }
 
 #[test]
 fn repeated_peer_info_keeps_received_health() {
     let mut host = Machine::default();
-    host.step(peer(r#""auth-health""#));
-    host.step(health(&["openai"]));
-    host.step(peer(r#""devices","auth-health""#));
+    host.step(peer(r#""auth-health""#), true);
+    host.step(health(&["openai"]), true);
+    host.step(peer(r#""devices","auth-health""#), true);
     assert_eq!(host.sign_in(true), Some(vec![Provider::plain("openai")]));
 }
 
 #[test]
 fn session_loss_clears_health() {
     let mut host = Machine::default();
-    host.step(peer(r#""auth-health""#));
-    host.step(health(&["openai"]));
+    host.step(peer(r#""auth-health""#), true);
+    host.step(health(&["openai"]), true);
     host.session_lost();
     assert_eq!(host.sign_in(true), Some(vec![]));
-    host.step(peer(r#""auth-health""#));
+    host.step(peer(r#""auth-health""#), true);
     assert_eq!(host.sign_in(true), Some(vec![]));
+}
+
+#[test]
+fn a_report_before_the_session_opens_is_dropped_across_a_handshake_retry() {
+    let mut host = Machine::default();
+    host.step(peer(r#""auth-health""#), true);
+    host.session_lost();
+    host.step(health(&["openai"]), false);
+    host.step(peer(r#""auth-health""#), true);
+    assert_eq!(host.sign_in(true), Some(vec![]));
+    host.session_lost();
+    host.step(health(&["anthropic"]), false);
+    host.step(peer(r#""auth-health","pq-kex-1""#), false);
+    host.step(health(&["anthropic"]), false);
+    host.step(peer(r#""auth-health""#), true);
+    assert_eq!(host.sign_in(true), Some(vec![]));
+    host.step(health(&["openai"]), true);
+    assert_eq!(host.sign_in(true), Some(vec![Provider::plain("openai")]));
 }
 
 #[test]
 fn capability_withdrawal_clears_health() {
     let mut host = Machine::default();
-    host.step(peer(r#""auth-health""#));
-    host.step(health(&["openai"]));
-    host.step(peer(r#""devices""#));
+    host.step(peer(r#""auth-health""#), true);
+    host.step(health(&["openai"]), true);
+    host.step(peer(r#""devices""#), true);
     assert_eq!(host.sign_in(true), None);
-    host.step(peer(r#""auth-health""#));
+    host.step(peer(r#""auth-health""#), true);
     assert_eq!(host.sign_in(true), Some(vec![]));
 }
 
 #[test]
 fn dismissal_survives_a_relaunch_until_it_expires() {
     let dir = dir();
-    let mut host = Machine::load(&dir);
-    host.step(peer(r#""auth-health""#));
-    host.step(health(&["openai"]));
-    assert_eq!(host.hidden_until(1000), None);
-    host.dismiss(1000).unwrap();
+    let mut host = shown(&dir, &["openai"]);
+    assert_eq!(host.hidden_until(1000, Some(A)), None);
+    host.dismiss(1000, &ids(&["openai"]), A).unwrap();
     let until = 1000 + DISMISS_FOR_MS;
-    assert_eq!(host.hidden_until(1000), Some(until));
+    assert_eq!(host.hidden_until(1000, Some(A)), Some(until));
+    assert!(!dir.join(DISMISS_TMP).exists());
 
-    let mut relaunched = Machine::load(&dir);
-    relaunched.step(peer(r#""auth-health""#));
-    relaunched.step(health(&["openai"]));
-    assert_eq!(relaunched.hidden_until(until - 1), Some(until));
-    assert_eq!(relaunched.hidden_until(until), None);
+    let relaunched = shown(&dir, &["openai"]);
+    assert_eq!(relaunched.hidden_until(until - 1, Some(A)), Some(until));
+    assert_eq!(relaunched.hidden_until(until, Some(A)), None);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn a_changed_provider_set_shows_again() {
     let dir = dir();
-    let mut host = Machine::load(&dir);
-    host.step(peer(r#""auth-health""#));
-    host.step(health(&["openai"]));
-    host.dismiss(1000).unwrap();
-    host.step(health(&["anthropic", "openai"]));
-    assert_eq!(host.hidden_until(1000), None);
-    host.step(health(&[]));
-    assert_eq!(host.hidden_until(1000), None);
-    host.step(health(&["openai"]));
-    assert_eq!(host.hidden_until(1000), Some(1000 + DISMISS_FOR_MS));
+    let mut host = shown(&dir, &["openai"]);
+    host.dismiss(1000, &ids(&["openai"]), A).unwrap();
+    host.step(health(&["anthropic", "openai"]), true);
+    assert_eq!(host.hidden_until(1000, Some(A)), None);
+    host.step(health(&[]), true);
+    assert_eq!(host.hidden_until(1000, Some(A)), None);
+    host.step(health(&["openai"]), true);
+    assert_eq!(
+        host.hidden_until(1000, Some(A)),
+        Some(1000 + DISMISS_FOR_MS)
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn dismissing_a_stale_set_leaves_the_current_warning_visible() {
+    let dir = dir();
+    let mut host = shown(&dir, &["openai"]);
+    host.step(health(&["anthropic"]), true);
+    host.dismiss(1000, &ids(&["openai"]), A).unwrap();
+    assert_eq!(host.hidden_until(1000, Some(A)), None);
+    assert!(!dir.join(DISMISS_FILE).exists());
+    host.dismiss(1000, &ids(&[]), A).unwrap();
+    host.dismiss(1000, &ids(&["anthropic", "openai"]), A)
+        .unwrap();
+    assert_eq!(host.hidden_until(1000, Some(A)), None);
+    host.dismiss(1000, &ids(&["anthropic"]), A).unwrap();
+    assert_eq!(
+        host.hidden_until(1000, Some(A)),
+        Some(1000 + DISMISS_FOR_MS)
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_failed_save_keeps_the_prior_dismissal_and_the_warning_actionable() {
+    let dir = dir();
+    let mut host = shown(&dir, &["openai"]);
+    host.dismiss(1000, &ids(&["openai"]), A).unwrap();
+    let before = std::fs::read(dir.join(DISMISS_FILE)).unwrap();
+    std::fs::create_dir(dir.join(DISMISS_TMP)).unwrap();
+    std::fs::write(dir.join(DISMISS_TMP).join("x"), b"x").unwrap();
+    host.step(health(&["anthropic"]), true);
+    assert!(host.dismiss(2000, &ids(&["anthropic"]), A).is_err());
+    assert_eq!(host.hidden_until(2000, Some(A)), None);
+    assert_eq!(std::fs::read(dir.join(DISMISS_FILE)).unwrap(), before);
+    host.step(health(&["openai"]), true);
+    assert_eq!(
+        host.hidden_until(2000, Some(A)),
+        Some(1000 + DISMISS_FOR_MS)
+    );
+
+    std::fs::remove_dir_all(dir.join(DISMISS_TMP)).unwrap();
+    host.step(health(&["anthropic"]), true);
+    host.dismiss(2000, &ids(&["anthropic"]), A).unwrap();
+    assert_eq!(
+        host.hidden_until(2000, Some(A)),
+        Some(2000 + DISMISS_FOR_MS)
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn unpairing_forgets_the_dismissal() {
     let dir = dir();
-    let mut host = Machine::load(&dir);
-    host.step(peer(r#""auth-health""#));
-    host.step(health(&["openai"]));
-    host.dismiss(1000).unwrap();
+    let mut host = shown(&dir, &["openai"]);
+    host.dismiss(1000, &ids(&["openai"]), A).unwrap();
     assert!(dir.join(DISMISS_FILE).exists());
     host.forget().unwrap();
     assert!(!dir.join(DISMISS_FILE).exists());
     assert!(host.info.is_none());
     host.forget().unwrap();
 
-    let mut relaunched = Machine::load(&dir);
-    relaunched.step(peer(r#""auth-health""#));
-    relaunched.step(health(&["openai"]));
-    assert_eq!(relaunched.hidden_until(1000), None);
+    let relaunched = shown(&dir, &["openai"]);
+    assert_eq!(relaunched.hidden_until(1000, Some(A)), None);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_stale_dismissal_does_not_hide_a_new_pairings_warning() {
+    let dir = dir();
+    let mut host = shown(&dir, &["openai"]);
+    host.dismiss(1000, &ids(&["openai"]), A).unwrap();
+
+    let relaunched = shown(&dir, &["openai"]);
+    assert_eq!(relaunched.hidden_until(1000, Some(B)), None);
+    assert_eq!(relaunched.hidden_until(1000, None), None);
+    assert_eq!(
+        relaunched.hidden_until(1000, Some(A)),
+        Some(1000 + DISMISS_FOR_MS)
+    );
+
+    let old = record_with(3);
+    let new = record_with(5);
+    assert_ne!(instance(&old), instance(&new));
+    assert_eq!(instance(&old), instance(&record()));
+    let mut bound = shown(&dir, &["openai"]);
+    bound
+        .dismiss(1000, &ids(&["openai"]), &instance(&old).unwrap())
+        .unwrap();
+    let after = shown(&dir, &["openai"]);
+    assert!(HostView::new(&after, &old, true, 1000)
+        .sign_in_hidden_until
+        .is_some());
+    assert_eq!(
+        HostView::new(&after, &new, true, 1000).sign_in_hidden_until,
+        None
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn host_view_shows_the_hosts_details_and_connection() {
     let mut host = Machine::default();
-    host.step(decode(br#"{"kind":"peer_info","data":{"protocolMin":3,"protocolMax":3,"app":"1.2.3","name":"studio","capabilities":["devices","auth-health"],"agent":"main","hostVersion":"2026.11.10"}}"#).unwrap());
-    host.step(health(&["openai"]));
+    host.step(decode(br#"{"kind":"peer_info","data":{"protocolMin":3,"protocolMax":3,"app":"1.2.3","name":"studio","capabilities":["devices","auth-health"],"agent":"main","hostVersion":"2026.11.10"}}"#).unwrap(), true);
+    host.step(health(&["openai"]), true);
     let open = HostView::new(&host, &record(), true, 0);
     assert!(open.connected);
     assert_eq!(open.name.as_deref(), Some("studio"));
