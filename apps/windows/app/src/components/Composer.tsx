@@ -2,7 +2,8 @@ import { useState, useSyncExternalStore } from "react";
 import { command } from "../api";
 import { strings } from "../strings";
 import type { ConversationMemory } from "../screens/Conversation";
-import { AutomationChip, automationMessage } from "../screens/Crons";
+import { AutomationChip } from "../screens/Crons";
+import { outgoing, submitDraft } from "../screens/automation";
 import { ComposerFields } from "./shared/ClientUI";
 
 export function Composer({ convId, memory, act }: { convId: string; memory: ConversationMemory; act: (task: Promise<void>) => void }) {
@@ -18,21 +19,21 @@ export function Composer({ convId, memory, act }: { convId: string; memory: Conv
   const [automation, setAutomation] = useState(memory.automation);
   const attach = (job: typeof automation) => { memory.automation = job; setAutomation(job); };
   const [sending, setSending] = useState(false);
-  const tooLong = text.length > 60_000;
-  const empty = !text.trim() && !automation;
+  const { tooLong, empty } = outgoing(text, automation);
   return <>
     {automation && <AutomationChip job={automation} remove={() => attach(undefined)} />}
     <ComposerFields rows={1} label={strings.message} sendLabel={strings.send} value={text}
       disabled={tooLong || empty || sending} limit={tooLong ? strings.tooLong : undefined}
       onChange={e => update(e.target.value)} onSubmit={e => {
         e.preventDefault();
-        if (empty || tooLong || sending) return;
+        if (sending) return;
+        const task = submitDraft(memory, message => command("send_message", { convId, text: message }), sent => {
+          if (memory.draft === sent.draft) update("");
+          if (memory.automation === sent.automation) attach(undefined);
+        });
+        if (!task) return;
         setSending(true);
-        const job = automation;
-        act(command("send_message", { convId, text: automationMessage(text, job) }).then(() => {
-          if (memory.draft === text) update("");
-          if (memory.automation === job) attach(undefined);
-        }).finally(() => setSending(false)));
+        act(task.finally(() => setSending(false)));
       }} />
   </>;
 }

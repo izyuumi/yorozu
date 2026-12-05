@@ -43,7 +43,7 @@ pub enum Command {
     Retry,
     Drop,
     Quit,
-    NewConversation,
+    NewConversation(Option<String>),
     OpenConversation(Option<String>),
     LoadOlder(String),
     SendMessage {
@@ -236,10 +236,12 @@ impl Driver {
                         }
                     }
                     Command::Drop => self.conn_event(EventKind::Error, None),
-                    Command::NewConversation => {
-                        let id = uuid::Uuid::new_v4().to_string();
-                        self.sync_event(sync::Event::New(id.clone()));
-                        (self.notify)(Notification::Chat(json!({"ev":"conv","convId":id})));
+                    Command::NewConversation(id) => {
+                        let id = id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+                        if valid_id(&id) {
+                            self.sync_event(sync::Event::New(id.clone()));
+                            (self.notify)(Notification::Chat(json!({"ev":"conv","convId":id})));
+                        }
                     }
                     Command::OpenConversation(id) => {
                         if id.as_deref().is_none_or(valid_id) {

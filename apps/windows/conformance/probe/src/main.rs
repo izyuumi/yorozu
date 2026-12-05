@@ -84,7 +84,7 @@ async fn main() {
                         continue;
                     }
                 }
-                Some("new") => Command::NewConversation,
+                Some("new") => Command::NewConversation(None),
                 Some("open") => Command::OpenConversation(
                     value
                         .get("convId")

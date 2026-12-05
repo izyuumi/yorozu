@@ -62,13 +62,6 @@ function CronRow({ job }: { job: CronJob }) {
   </span>;
 }
 
-export function automationMessage(text: string, job?: CronJob): string {
-  if (!job) return text;
-  const reference = `Cron job "${job.name}" (id ${job.id})`;
-  const typed = text.trim();
-  return typed ? `${reference}: ${typed}` : reference;
-}
-
 export function AutomationChip({ job, remove }: { job: CronJob; remove: () => void }) {
   return <div className="cron-chip">
     <CronIcon name="clock" />
