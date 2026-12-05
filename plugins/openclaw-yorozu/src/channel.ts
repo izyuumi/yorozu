@@ -36,6 +36,7 @@ import { answerRequest } from "./history.js";
 import { listCronJobs } from "./cron.js";
 import { DIRECT_PORT } from "./direct.js";
 import { hermesClients, routedRerun, routeMessage, type HermesDeps } from "./hermes-turn.js";
+import { admit, agentEvent, cancel, snapshot, stateOf } from "./inputs.js";
 import { loadHostKeys } from "./keys.js";
 import { isSignIn } from "./ledger.js";
 import { notifyReply, requestAuthHealthCheck, runRelayHost } from "./relay.js";
@@ -131,12 +132,15 @@ async function startAccount(ctx: ChannelGatewayContext<YorozuAccount>): Promise<
   const deps: HermesDeps | undefined = hermes && hermesKeyStore && state
     ? { client: hermesClients.create(hermes), apiKey: hermes.key, state, keys: hermesKeyStore, turn, park, log: ctx.log }
     : undefined;
+  const external = (convId: string) => ({ external: deps?.state.routedToHermes(convId) === true });
   runParked(abortSignal, (message, attempt) =>
-    void (hermesKeyStore
-      ? routedRerun({ keys: hermesKeyStore, turn, deps, log: ctx.log }, message, attempt)
-      : handleMessage(turn, message, attempt)));
+    admit(message, (dispatch) => hermesKeyStore
+      ? routedRerun({ keys: hermesKeyStore, turn, deps, log: ctx.log }, message, attempt, dispatch)
+      : handleMessage(turn, message, attempt, undefined, dispatch), external(message.convId)));
   void announceGatewayState(turn, agent).catch((error: unknown) => ctx.log?.warn?.(`yorozu: gateway notice failed: ${String(error)}`));
   const runtime = yorozuRuntime.getRuntime();
+  const unwatch = runtime.events?.onAgentEvent?.(agentEvent);
+  if (unwatch) abortSignal.addEventListener("abort", unwatch, { once: true });
   const authHealth = await prepareAuthHealth({
     hostVersion: runtime.version,
     importSdk: async () => ({
@@ -164,12 +168,16 @@ async function startAccount(ctx: ChannelGatewayContext<YorozuAccount>): Promise<
       claim,
       report,
       reported,
+      inputs: { cancel, snapshot, state: stateOf },
       onMessage: (message, reply) => {
-        const native = () => handleMessage(turn, message, 0, reply);
-        if (!deps || isSignIn(message.text)) return void native();
-        if (!isSignInStop(message.text)) return void routeMessage(deps, message);
-        if (message.convId === signInConvId) return void native();
-        void signInIsRunning(turn, message.convId).then((running) => running ? native() : routeMessage(deps, message));
+        if (isSignIn(message.text)) return void handleMessage(turn, message, 0, reply);
+        admit(message, (dispatch) => {
+          const native = () => handleMessage(turn, message, 0, reply, dispatch);
+          if (!deps) return native();
+          if (!isSignInStop(message.text)) return routeMessage(deps, message, dispatch);
+          if (message.convId === signInConvId) return native();
+          return signInIsRunning(turn, message.convId).then((running) => running ? native() : routeMessage(deps, message, dispatch));
+        }, external(message.convId));
       },
       liveTurn,
       onReaction: (reaction) => {

@@ -20,9 +20,17 @@
    the error); that case is the same residual family as a slow store
    plus restart before the write lands. See COVERAGE.md.
 
-   Requeue (copy into the retry store, then persist requeued) is not
-   atomic. The persisted flag makes it idempotent: a second restart
-   sees requeued and owes Interrupted instead of running again.
+   Requeue is marker first (ledger.ts mark): the requeued flag is
+   written and its write awaited, and only a marker that landed lets
+   the copy into the retry store and the message back to admission
+   (MarkerLanded). A marker that did not land means no copy and no run:
+   memory is put back to the disk record and the record is closed as
+   owed Interrupted (MarkerFailed, CloseLanded). If that write fails
+   too, memory is what the disk has again (CloseFailed) and a later
+   claim or boot may requeue once, again only after its marker landed.
+   The start-up sweep and an earlier-boot duplicate claim share this.
+   A second restart sees requeued and owes Interrupted instead of
+   running again.
 
    The official F2 gate is OfficialF2. NotLostAfterDelivered is the
    original-strength property and is too strong in the gap after a
@@ -47,7 +55,7 @@ VARIABLES
   mem,         \* records.get(m)
   disk,        \* the runs keyed store row for m
   queue,       \* pending FIFO writes for m (persist chain)
-  turn,        \* host turn for m: "idle" | "handing" | "prepared" | "running" | "done"
+  turn,        \* host turn for m: "idle" | "marking" | "closing" | "handing" | "prepared" | "running" | "done"
   runs,        \* how many times the agent run for m started
   session,     \* "up" | "down"
   copies,      \* message copies in flight client -> host
@@ -129,7 +137,7 @@ HostClaims ==
             /\ Write("accepted", FALSE) /\ runs' = runs + 1
             /\ UNCHANGED <<turn, transcript, afterReturn>>
        [] CanRequeue /\ turn = "idle" ->
-            /\ Write("accepted", TRUE) /\ turn' = "handing"
+            /\ Write("accepted", TRUE) /\ turn' = "marking"
             /\ UNCHANGED <<runs, transcript, afterReturn>>
        [] CanRequeue ->
             /\ Write("accepted", TRUE) /\ runs' = runs + 1
@@ -153,7 +161,7 @@ StartUpSweep ==
   /\ CASE ~Earlier ->
             UNCHANGED <<mem, queue, turn, runs, transcript, afterReturn>>
        [] CanRequeue ->
-            /\ Write("accepted", TRUE) /\ turn' = "handing"
+            /\ Write("accepted", TRUE) /\ turn' = "marking"
             /\ UNCHANGED <<runs, transcript, afterReturn>>
        [] CanSettleStarted ->
             /\ Write("settled", mem.rq)
@@ -164,6 +172,42 @@ StartUpSweep ==
        [] OTHER ->
             UNCHANGED <<mem, queue, turn, runs, transcript, afterReturn>>
   /\ UNCHANGED <<boot, disk, session, copies, sends, ackInFlight, acked>>
+
+\* ledger.ts mark: the requeued marker write finished and is on disk. Only
+\* now is the retry copy registered and the message handed to admission.
+MarkerLanded ==
+  /\ turn = "marking" /\ queue = <<>>
+  /\ disk = mem
+  /\ turn' = "handing"
+  /\ UNCHANGED <<boot, mem, disk, queue, runs, session, copies, sends,
+                 ackInFlight, acked, transcript, afterReturn, swept>>
+
+\* The marker write finished with an error: no copy and no run. Memory goes
+\* back to the disk record, and the record is closed as owed Interrupted.
+MarkerFailed ==
+  /\ turn = "marking" /\ queue = <<>>
+  /\ disk # mem
+  /\ Write("interrupted", disk.rq)
+  /\ turn' = "closing"
+  /\ UNCHANGED <<boot, disk, runs, session, copies, sends, ackInFlight,
+                 acked, transcript, afterReturn, swept>>
+
+\* The closing write landed: Interrupted is owed and nothing is requeued.
+CloseLanded ==
+  /\ turn = "closing" /\ queue = <<>>
+  /\ disk = mem
+  /\ turn' = "idle"
+  /\ UNCHANGED <<boot, mem, disk, queue, runs, session, copies, sends,
+                 ackInFlight, acked, transcript, afterReturn, swept>>
+
+\* The closing write failed too: memory is what the disk has again.
+CloseFailed ==
+  /\ turn = "closing" /\ queue = <<>>
+  /\ disk # mem
+  /\ mem' = disk
+  /\ turn' = "idle"
+  /\ UNCHANGED <<boot, disk, queue, runs, session, copies, sends,
+                 ackInFlight, acked, transcript, afterReturn, swept>>
 
 StartHanding ==
   /\ turn = "handing" /\ mem.st = "accepted"
@@ -274,6 +318,7 @@ Done ==
 
 Next ==
   \/ ClientSends \/ HostClaims \/ StartUpSweep \/ StartHanding
+  \/ MarkerLanded \/ MarkerFailed \/ CloseLanded \/ CloseFailed
   \/ PrepareRun \/ AgentRunStart \/ OfferDelivered \/ DispatchReturned \/ TurnEnds
   \/ WriteLands \/ WriteFails \/ ClientGetsDelivered
   \/ SessionDrops \/ SessionOpens \/ GatewayRestarts \/ Done
@@ -307,7 +352,7 @@ NoSilentSettle == ~(mem.st = "settled" /\ runs = 0 /\ transcript = "missing")
 
 TypeOK ==
   /\ boot \in 1..MaxBoots /\ runs \in 0..MaxSends
-  /\ turn \in {"idle", "handing", "prepared", "running", "done"}
+  /\ turn \in {"idle", "marking", "closing", "handing", "prepared", "running", "done"}
   /\ mem.st \in States \cup {None} /\ disk.st \in States \cup {None}
   /\ transcript \in Transcripts
   /\ mem.rq \in BOOLEAN /\ disk.rq \in BOOLEAN

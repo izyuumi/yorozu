@@ -17,18 +17,19 @@ Paths starting with `src/` are in `plugins/openclaw-yorozu/`.
 
 | Model step | Code |
 |---|---|
-| `HostClaims`, `OfferDelivered` | `src/ledger.ts` `claim` checks the transcript for a missing record or earlier-boot accepted record. `decide` settles a found no-record claim as a duplicate and can owe Interrupted for an earlier accepted record. An ordinary fresh claim waits for its accepted write or the 2 s deadline. A new `/login` waits without a deadline for its `settled` write and returns `fresh` or `unavailable`. The message branch of `src/hub.ts` awaits the claim and broadcasts `delivered`. |
+| `HostClaims`, `OfferDelivered` | `src/ledger.ts` `claim` checks the transcript for a missing record or earlier-boot accepted record. `decide` settles a found no-record claim as a duplicate and can owe Interrupted for an earlier accepted record, also for one that is already marked `requeued`. An ordinary fresh claim waits for its accepted write or the 2 s deadline. A new `/login` waits without a deadline for its `settled` write and returns `fresh` or `unavailable`. The message branch of `src/hub.ts` awaits the claim and broadcasts `delivered`. |
 | `Write`, `WriteLands`, `WriteFails` | `src/ledger.ts` `write` updates the in-memory record before `persist` queues the store write in per-message order. A rejected write is logged and fulfills the wait. |
 | `SignInDispatch`, `SignInUnavailable` | `src/ledger.ts` `persist` calls the failure callback on a rejected write. After broadcasting `delivered`, `src/hub.ts` dispatches `fresh` or refuses `unavailable` with `run_failed`. `src/conversation.ts` `handleMessage` skips ledger writes and temporary-error parking for sign-in. |
 | `StartHanding`, `PrepareRun`, `AgentRunStart` | `src/conversation.ts` awaits `ledger.handing` before dispatch. `src/ledger.ts` bounds the handed write at 2 s. OpenClaw appends the user message before the run. Its prepared/start callbacks share an `onRunStart` guard that calls `ledger.runStarted` once per dispatch and advances a handed record to started. |
 | `DispatchReturned`, `TurnEnds` | `src/conversation.ts` tracks whether the callback came after dispatch returned and whether an unstarted follow-up was queued. `src/ledger.ts` persists `afterReturn` with the started record when applicable. `turnEnded` parks or settles a finished turn and leaves a queued follow-up without a terminal write. |
 | `GatewayRestarts`, `StartUpSweep` | `src/runs.ts` `openLedger` supplies the process boot ID, loads the keyed store, and awaits the sweep once per process. `src/ledger.ts` `load` restores stored records. `sweep` can requeue a recent accepted or handed message with a body, a missing transcript, and no requeue marker. A found transcript, a persisted requeue marker, or an earlier start can leave Interrupted owed. The sweep settles started follow-ups. |
+| `MarkerLanded`, `MarkerFailed`, `CloseLanded`, `CloseFailed` | `src/ledger.ts` `mark` writes `requeued` and awaits the write. The sweep registers the retry copy, and `decide` returns `fresh` for an earlier-boot accepted duplicate, only after that write landed. On a failed marker write `mark` puts memory back to the stored record and writes it as owed Interrupted; if that write fails too, memory is the stored record again and the claim is a duplicate. |
 | Owed Interrupted | `src/ledger.ts` `report` checks whether the turn is still open. `src/hub.ts` offers the report to the originating device on capable sessions and calls `reported` after handing it off. TLC models the debt as recovery. |
 | `ClientSends`, `SessionDrops` | `AppModel.pumpOutbox(resend:)` retries messages awaiting delivery on a new session. The relay contract allows copies of the same message ID. [Relay contract](../../../docs/ios-relay-contract.md) |
 
 The model bounds one message to three sends and two or three boots. It abstracts the retry store, transcript lookup timeouts, retention, device eligibility, report delivery, parked retries, and the external backend path. For sign-in it abstracts conversation-level coalescing, early `delivered` from a duplicate claim, and legacy sign-in records in the claim and sweep paths. See [coverage and residuals](COVERAGE.md).
 
-Last confirmed in sync at `e740e692`.
+Last confirmed in sync at `4064900`.
 
 ## Run
 

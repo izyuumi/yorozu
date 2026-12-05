@@ -57,7 +57,7 @@ const relay = moduleUrl(`
   export const notifyReply = async (...args) => { pushes.push(args); };
 `);
 const runs = moduleUrl(`export const currentLedger = () => globalThis.yorozuTestLedger;`);
-const turnParents = new Set([src("conversation.ts"), src("hermes-turn.ts")]);
+const turnParents = new Set([src("conversation.ts"), src("hermes-turn.ts"), src("inputs.ts")]);
 registerHooks({ resolve(specifier, context, next) {
   if (specifier === src("retry.ts")) return { url: specifier, shortCircuit: true };
   if (context.parentURL === src("hermes-turn.ts") && specifier === "./retry.js") return { url: src("retry.ts"), shortCircuit: true };
@@ -72,6 +72,7 @@ const { createHermesState, hermesKeys } = await import("../src/backends.ts");
 const { externalTurn } = await import("../src/conversation.ts");
 const { createHermesClient } = await import("../src/hermes-client.ts");
 const { hermesClients, INSTRUCTIONS, requestBody, routedRerun, routeMessage } = await import("../src/hermes-turn.ts");
+const { admit, cancel } = await import("../src/inputs.ts");
 const { createLedger } = await import("../src/ledger.ts");
 const { park, runParked } = await import(src("retry.ts")) as typeof import("../src/retry.ts");
 const { activity, pushes } = await import(relay) as { activity: { convId: string; kind: string }[]; pushes: unknown[] };
@@ -368,6 +369,86 @@ test("24. startAccount warns once per /backend claimant and once when the claim 
   await until(() => claimed(failing).length === 1, "the skipped check");
   for (let i = 0; i < 20; i++) await setImmediate();
   assert.deepEqual(claimed(failing), ["warn: yorozu: /backend claim check skipped: CLAIM_DOWN"]);
+});
+
+test("D10: a Hermes-routed conversation ignores the mode, shows its serial queue as waiting and never sends a cancelled message", async (t) => {
+  const { convId } = conversation();
+  const first = message(convId, "one", { mode: "steer" });
+  const second = message(convId, "two", { mode: "queue" });
+  const third = message(convId, "three", { mode: "steer" });
+  const gate = Promise.withResolvers<void>();
+  const h = await setup(t, [
+    ...completedTurn(`${first.messageId}:0`, "run-mode-1"),
+    ...completedTurn(`${second.messageId}:0`, "run-mode-2"),
+  ], { client: (client) => ({
+    createRun: async (args) => {
+      if (args.key === `${first.messageId}:0`) await gate.promise;
+      return client.createRun(args);
+    },
+    status: client.status.bind(client), events: client.events.bind(client), deny: client.deny.bind(client),
+    resolveUnknown: client.resolveUnknown.bind(client), stop: client.stop.bind(client),
+  }) });
+  const session = await h.optIn(convId);
+  const states = (m: Message) => (host.sent as Sent[])
+    .filter((event) => event.kind === "input_state" && event.data.messageId === m.messageId)
+    .map(({ data }) => data.reason ? `${data.state}:${data.reason}` : data.state);
+  const route = async (m: Message) => {
+    await h.ledger.claim(m, "device");
+    admit(m, (dispatch) => routeMessage(h.deps, m, dispatch), { external: true });
+    for (let i = 0; i < 20; i++) await setImmediate();
+  };
+  for (const m of [first, second, third]) await route(m);
+  assert.deepEqual([states(first), states(second), states(third)], [[], ["waiting"], ["waiting:steering-unavailable"]],
+    "the messages behind the serial queue's head are shown as waiting");
+  assert.deepEqual(dispatched(), [], "nothing goes to OpenClaw");
+
+  const answers: unknown[] = [];
+  await cancel({ convId, messageId: third.messageId }, (events) => answers.push(...events));
+  gate.resolve();
+  await until(() => endLines(h.lines).length === 2, "both Hermes turns");
+  await h.ledger.idle();
+  assert.deepEqual([states(first), states(second).at(-1), states(third).at(-1)], [["started"], "started", "cancelled"]);
+  assert.deepEqual([await bodyOf(h.server, 1), await bodyOf(h.server, 4)], [
+    { input: "one", session_id: session, instructions: INSTRUCTIONS }, { input: "two", session_id: session, instructions: INSTRUCTIONS },
+  ], "Hermes gets the bare text, one run per message, in order, and no mode");
+  assert.deepEqual([await h.entry(first), await h.entry(second), await h.entry(third)], ["settled", "settled", "settled"]);
+  assert.deepEqual((await runRows().lookup(third.messageId))?.input, { mode: "steer", disposition: "cancelled" });
+  assert.deepEqual(dispatched(), []);
+});
+
+test("R10: Stop reaches a live Hermes stream through the run's own handle and stops the backend run", async (t) => {
+  const { convId } = conversation();
+  const m = message(convId, "long task");
+  const runId = "run-stop";
+  const stops: string[] = [];
+  const live = Promise.withResolvers<void>();
+  const hungUp = Promise.withResolvers<void>();
+  t.after(() => hungUp.resolve());
+  const h = await setup(t, [post(`${m.messageId}:0`, created(runId))], { client: (client) => ({
+    createRun: client.createRun.bind(client),
+    status: async () => ({ status: "cancelled", pendingControls: [] }) as unknown as RunStatus,
+    events: (_runId, signal) => ({ [Symbol.asyncIterator]: () => ({
+      next: () => new Promise<IteratorResult<RunEvent>>((resolve) => {
+        live.resolve();
+        const end = () => resolve({ done: true, value: undefined });
+        signal?.addEventListener("abort", end, { once: true });
+        void hungUp.promise.then(end);
+      }),
+      return: async () => ({ done: true as const, value: undefined }),
+    }) }),
+    deny: client.deny.bind(client), resolveUnknown: client.resolveUnknown.bind(client),
+    stop: async (id) => { stops.push(id); },
+  }) });
+  await h.optIn(convId);
+  await h.ledger.claim(m, "device");
+  admit(m, (dispatch) => routeMessage(h.deps, m, dispatch), { external: true });
+  await live.promise;
+  for (let i = 0; i < 20; i++) await setImmediate();
+  await cancel({ convId }, () => {});
+  await until(() => endLines(h.lines).length === 1, "the Hermes turn to end after Stop", 500);
+  assert.deepEqual([stops, endLines(h.lines)], [[runId], [endLine(m, runId, "cancelled")]], "Stop reached the backend run and ended the turn");
+  assert.deepEqual(errors(), [], "a stop the owner asked for is not reported as a failure");
+  assert.equal(await h.entry(m), "settled");
 });
 
 test("4. a plain turn streams, replies once, mirrors once and logs one completed turn-end line with tokens", async (t) => {

@@ -4,6 +4,7 @@ import {
   type DirectHints,
   encodeEvent,
   FAILURE_REASONS,
+  INPUT_MODES,
   negotiate,
   parseEvent,
   PRESENTATION,
@@ -61,10 +62,15 @@ export type HubOptions = {
   claim?: (message: Message, deviceKey: string) => Claim | Promise<Claim>;
   report?: (deviceKey: string) => Promise<Event[]>;
   reported?: (messageIds: string[]) => void;
+  inputSnapshot?: () => Event | undefined;
+  inputState?: (messageId: string) => Event | undefined;
   onMessage: (message: Message, reply: Request["reply"]) => void;
   dispatch: (request: Request) => Promise<boolean>;
   log?: Log;
 };
+
+const takesInput = (event: Event, peer: PeerInfo): boolean =>
+  (event.kind !== "input_state" && event.kind !== "input_snapshot") || peer.capabilities.includes(INPUT_MODES);
 
 const withoutReason = (event: Event): Event => {
   if (event.kind !== "error" || (!("reason" in event.data) && !("provider" in event.data))) return event;
@@ -279,7 +285,8 @@ export class Hub {
     const reply = (events: Event[]): boolean => {
       const now = this.served.get(deviceKey);
       if (now?.phase !== "live") return false;
-      const allowed = now.browser ? events.flatMap(browserOutput) : events.map((answer) => downgrade(answer, now.peer));
+      const allowed = now.browser ? events.flatMap(browserOutput)
+        : events.filter((answer) => takesInput(answer, now.peer)).map((answer) => downgrade(answer, now.peer));
       if (allowed.length) now.link.send(allowed.map((answer) => seal(now.session, answer)));
       for (const answer of allowed) {
         if (answer.kind === "auth_health") now.authHealthKey = JSON.stringify(answer.data);
@@ -318,7 +325,13 @@ export class Hub {
           log?.warn(`yorozu: session report send failed: ${String(error)}`);
         }
       }
+      const snapshot = !entry.browser && event.data.capabilities.includes(INPUT_MODES) ? this.opts.inputSnapshot?.() : undefined;
+      if (snapshot) reply([snapshot]);
       return log?.info(`yorozu: peer_info received (protocol ${PROTOCOL_VERSION})`);
+    }
+    const inputs = !entry.browser && entry.peer.capabilities.includes(INPUT_MODES);
+    if ((event.kind === "input_cancel" || event.kind === "input_query") && !inputs) {
+      return refuse({ code: "unsupported", message: `"${event.kind}" needs the ${INPUT_MODES} capability` });
     }
     if (entry.browser && !["message", "history", "conv_list", "foreground", "peer_info"].includes(event.kind)) {
       return refuse({ code: "unsupported", message: "browser devices can only chat" });
@@ -328,12 +341,16 @@ export class Hub {
         return refuse({ code: "unsupported", message: "browser messages accept only text", convId: event.data.convId, messageId: event.data.messageId });
       }
       const { convId, messageId } = event.data;
-      const claimed = this.opts.claim?.(event.data, deviceKey);
+      const { mode: _mode, ...plain } = event.data;
+      const message = inputs ? event.data : plain;
+      const claimed = this.opts.claim?.(message, deviceKey);
       const claim = claimed instanceof Promise ? await claimed : claimed;
       this.broadcast([{ kind: "delivered", data: { convId, messageId } }]);
       if (claim) {
         if (claim === "unavailable") return refuse({ code: "run_failed", message: "Sign-in could not be recorded. Try again.", convId, messageId });
-        if (claim === "fresh") this.opts.onMessage(event.data, reply);
+        if (claim === "fresh") this.opts.onMessage(message, reply);
+        const recorded = claim === "duplicate" && inputs ? this.opts.inputState?.(messageId) : undefined;
+        if (recorded) reply([recorded]);
         return;
       }
       const now = Date.now();
@@ -343,7 +360,7 @@ export class Hub {
         this.taken.delete(id);
       }
       this.taken.set(messageId, now);
-      return this.opts.onMessage(event.data, reply);
+      return this.opts.onMessage(message, reply);
     }
     if (event.kind === "foreground") {
       if (this.served.get(deviceKey) !== entry) return;
@@ -363,7 +380,7 @@ export class Hub {
     const takes = (event: Event, peer: PeerInfo, browser?: true) =>
       event.kind === "direct_hints" ? !browser && !!this.opts.directHints?.() && peer.capabilities.includes(DIRECT) :
         event.kind === "auth_health" ? !browser && peer.capabilities.includes(AUTH_HEALTH) :
-        event.kind !== "reaction" || peer.capabilities.includes(REACTIONS);
+        takesInput(event, peer) && (event.kind !== "reaction" || peer.capabilities.includes(REACTIONS));
     const out = new Map<Link, string[]>();
     for (const event of events) {
       for (const entry of live) {
