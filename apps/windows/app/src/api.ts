@@ -8,6 +8,8 @@ export type PairingView =
 export type Mark = { state: "queued" | "sent" | "delivered" | "read" } | { state: "failed"; reason: string };
 export type Item = { id: string; kind: "user" | "agent" | "tools" | "reset"; text: string; tools: {callId:string;name:string;status:string}[]; mark: Mark | null; runFailed: boolean };
 export type OpenConv = { convId: string; title: string; items: Item[]; olderMore: boolean; typing: boolean };
+export type SearchHit = { convId: string; messageId: string | null; ts: number; snippet: string };
+export type SearchResults = { query: string; terms: string[]; truncated: boolean; groups: { convId: string; title: string; archived: boolean; hits: SearchHit[] }[] };
 export type Snapshot = {
   pairing: PairingView;
   deviceCode?: ReceiverCode | null;
@@ -15,14 +17,16 @@ export type Snapshot = {
   lastClose?: string;
   updateRequired?: boolean;
   notice: { seq: number; text: string } | null;
-  list: { convId: string; title: string }[];
+  list: { convId: string; title: string; archived?: boolean; named?: boolean }[];
   open: OpenConv | null;
+  canPatch?: boolean;
+  search?: SearchResults;
   version: string;
   build: string;
 };
 export const fetchSnapshot = () => invoke<Snapshot>("snapshot");
-export type Command = "submit_link" | "confirm_pairing" | "cancel_pairing" | "forget_pairing" | "pair_again" | "retry_connection" | "open_conversation" | "new_conversation" | "load_older" | "send_message" | "retry_message" | "start_device_code" | "stop_device_code";
-export const command = (name: Command, args?: { link?: string; convId?: string | null; text?: string; messageId?: string }) => invoke<void>(name, args);
+export type Command = "submit_link" | "confirm_pairing" | "cancel_pairing" | "forget_pairing" | "pair_again" | "retry_connection" | "open_conversation" | "new_conversation" | "load_older" | "send_message" | "retry_message" | "start_device_code" | "stop_device_code" | "patch_conversation" | "search_conversations";
+export const command = (name: Command, args?: { link?: string; convId?: string | null; text?: string; messageId?: string; title?: string; archived?: boolean; deleted?: boolean; query?: string }) => invoke<void>(name, args);
 export function onChanged(callback: () => void): () => void {
   let active = true;
   const unlisten = listen("changed", callback).then(stop => { if (active) callback(); return stop; });

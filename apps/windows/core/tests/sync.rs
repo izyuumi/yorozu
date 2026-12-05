@@ -164,7 +164,7 @@ fn newest_replaces_except_pending_and_late_seqless_then_older_pages_merge() {
     );
 }
 #[test]
-fn conv_update_full_state_unarchives_and_closes_with_notice() {
+fn conv_update_full_state_archives_in_place_and_delete_closes_with_notice() {
     let mut m = Machine::default();
     let o = outbox::Machine::default();
     let mut c = conv("c");
@@ -175,16 +175,20 @@ fn conv_update_full_state_unarchives_and_closes_with_notice() {
     m.step(Event::Open(Some("c".into())), &o, 2);
     let mut c = conv("c");
     c.archived = true;
-    assert!(live(&mut m, Envelope::ConvUpdate(c), &o, 3)
+    assert!(!live(&mut m, Envelope::ConvUpdate(c), &o, 3)
+        .iter()
+        .any(|e| matches!(e, Effect::Notice(_))));
+    assert!(m.open.is_some());
+    assert!(m.list[0].archived);
+    live(&mut m, Envelope::ConvUpdate(conv("c")), &o, 4);
+    assert_eq!(m.list.len(), 1);
+    assert!(!m.list[0].archived);
+    let mut deleted = conv("c");
+    deleted.deleted = true;
+    assert!(live(&mut m, Envelope::ConvUpdate(deleted), &o, 5)
         .iter()
         .any(|e| matches!(e, Effect::Notice(_))));
     assert!(m.open.is_none());
-    assert!(m.list.is_empty());
-    live(&mut m, Envelope::ConvUpdate(conv("c")), &o, 4);
-    assert_eq!(m.list.len(), 1);
-    let mut deleted = conv("c");
-    deleted.deleted = true;
-    live(&mut m, Envelope::ConvUpdate(deleted), &o, 5);
     assert!(m.list.is_empty());
 }
 #[test]

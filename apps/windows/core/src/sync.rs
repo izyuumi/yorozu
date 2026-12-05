@@ -2,13 +2,15 @@ use crate::{
     events::{ConvList, Envelope, History, Message},
     model::{Conversation, Item},
     outbox,
+    patch::ConvPatch,
 };
-use std::collections::VecDeque;
-pub const REMOVED: &str = "This conversation was archived or deleted on another device.";
+use std::collections::{HashMap, VecDeque};
+pub const REMOVED: &str = "This conversation was deleted on another device.";
 #[derive(Default)]
 pub struct Machine {
     pub list: Vec<Conversation>,
     pub open: Option<Open>,
+    pub seen: HashMap<String, Vec<Item>>,
     online: bool,
     queue: VecDeque<Request>,
     flight: Option<Flight>,
@@ -42,6 +44,7 @@ pub enum Event {
     Older(String),
     Outgoing(Message),
     Retried(String),
+    Patch(ConvPatch),
     Live(Envelope),
     Tick,
 }
@@ -63,16 +66,11 @@ impl Machine {
         conv.title
             .clone()
             .or_else(|| {
-                self.open
-                    .as_ref()
-                    .filter(|o| o.conv_id == conv.conv_id)
-                    .and_then(|o| {
-                        o.items
-                            .iter()
-                            .find(|i| i.kind == "user")
-                            .and_then(|i| i.text.lines().next())
-                            .map(str::to_owned)
-                    })
+                self.items(&conv.conv_id)
+                    .iter()
+                    .find(|i| i.kind == "user")
+                    .and_then(|i| i.text.lines().next())
+                    .map(str::to_owned)
             })
             .unwrap_or_else(|| "New conversation".into())
     }
@@ -103,6 +101,7 @@ impl Machine {
                 if self.open.as_ref().map(|o| &o.conv_id) == id.as_ref() {
                     return effects;
                 }
+                self.close();
                 self.open = id.map(|conv_id| Open {
                     conv_id,
                     items: vec![],
@@ -181,6 +180,36 @@ impl Machine {
                     o.items.retain(|i| i.kind != "user" || i.id != id);
                 }
             }
+            Event::Patch(mut patch) => 'patch: {
+                patch.title = patch.title.map(|t| t.trim().to_owned());
+                let Some(i) = self.list.iter().position(|c| c.conv_id == patch.conv_id) else {
+                    break 'patch;
+                };
+                let open = self.open.as_ref().is_some_and(|o| o.conv_id == patch.conv_id);
+                if !self.online || (patch.deleted == Some(true) && !self.list[i].archived) {
+                    break 'patch;
+                }
+                if patch.deleted == Some(true) {
+                    self.list.remove(i);
+                    self.seen.remove(&patch.conv_id);
+                    if open {
+                        self.open = None;
+                    }
+                } else {
+                    let c = &mut self.list[i];
+                    if let Some(title) = patch.title.as_ref().filter(|t| !t.is_empty()) {
+                        c.title = Some(title.clone());
+                    }
+                    if let Some(archived) = patch.archived {
+                        c.archived = archived;
+                        if archived && open {
+                            self.close();
+                        }
+                    }
+                }
+                effects.push(Effect::Send(Envelope::ConvPatch(patch)));
+                effects.push(Effect::Listed);
+            }
             Event::Tick => {
                 if self.flight.as_ref().is_some_and(|f| now >= f.deadline) {
                     self.flight = None;
@@ -258,8 +287,9 @@ impl Machine {
                         }
                     }
                     Envelope::ConvUpdate(mut c) => {
-                        if c.archived || c.deleted {
+                        if c.deleted {
                             self.list.retain(|old| old.conv_id != c.conv_id);
+                            self.seen.remove(&c.conv_id);
                             if self.open.as_ref().is_some_and(|o| o.conv_id == c.conv_id) {
                                 self.open = None;
                                 effects.push(Effect::Notice(REMOVED));
@@ -380,9 +410,24 @@ impl Machine {
             self.queue.push_back(request);
         }
     }
+    pub fn items(&self, conv_id: &str) -> &[Item] {
+        match &self.open {
+            Some(o) if o.conv_id == conv_id => &o.items,
+            _ => self
+                .seen
+                .get(conv_id)
+                .map(Vec::as_slice)
+                .unwrap_or_default(),
+        }
+    }
+    fn close(&mut self) {
+        if let Some(o) = self.open.take() {
+            self.seen.insert(o.conv_id, o.items);
+        }
+    }
     fn upsert(&mut self, conv: Conversation) {
         self.list.retain(|c| c.conv_id != conv.conv_id);
-        if !conv.archived && !conv.deleted {
+        if !conv.deleted {
             self.list.push(conv);
         }
     }

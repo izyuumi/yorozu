@@ -56,6 +56,8 @@ pub enum Command {
         message_id: String,
     },
     Focus(bool),
+    PatchConversation(crate::patch::ConvPatch),
+    Search(String),
 }
 #[derive(Clone, Debug)]
 pub enum Notification {
@@ -144,6 +146,7 @@ pub struct Driver {
     outbox: outbox::Machine,
     reads: reads::Machine,
     drop_on_accepted: Option<String>,
+    search: String,
 }
 impl Driver {
     pub fn new(
@@ -180,6 +183,7 @@ impl Driver {
             outbox: outbox::Machine::default(),
             reads: reads::Machine::default(),
             drop_on_accepted: None,
+            search: String::new(),
         };
         (handle, driver)
     }
@@ -276,6 +280,12 @@ impl Driver {
                         });
                     }
                     Command::Focus(focused) => self.read_event(reads::Event::Focus(focused)),
+                    Command::PatchConversation(patch) => {
+                        if valid_id(&patch.conv_id) {
+                            self.sync_event(sync::Event::Patch(patch));
+                        }
+                    }
+                    Command::Search(query) => self.search = query.chars().take(200).collect(),
                     Command::Quit => unreachable!(),
                 },
                 Input::DeviceCode(generation, result) => {
@@ -732,7 +742,7 @@ impl Driver {
                 sync::Effect::Send(e) => self.send_envelope(&e),
                 sync::Effect::Notice(text) => self.notice(text),
                 sync::Effect::Listed => (self.notify)(Notification::Chat(
-                    json!({"ev":"list","convIds":self.chat.list.iter().map(|c|&c.conv_id).collect::<Vec<_>>()}),
+                    json!({"ev":"list","convIds":self.chat.list.iter().map(|c|&c.conv_id).collect::<Vec<_>>(),"archived":self.chat.list.iter().filter(|c|c.archived).map(|c|&c.conv_id).collect::<Vec<_>>()}),
                 )),
                 sync::Effect::Page {
                     conv_id,
@@ -935,8 +945,12 @@ impl Driver {
             .map(|c| crate::ConvSummary {
                 conv_id: c.conv_id.clone(),
                 title: self.chat.title(c),
+                archived: c.archived,
+                named: c.title.is_some(),
             })
             .collect();
+        snapshot.can_patch = self.conn.state == State::Open && self.session.is_some();
+        snapshot.search = crate::search::run(&self.chat, &self.search);
         snapshot.open = self.chat.open.as_ref().map(|o| crate::OpenConv {
             conv_id: o.conv_id.clone(),
             title: self

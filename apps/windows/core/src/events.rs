@@ -30,6 +30,7 @@ pub enum Envelope {
     History(History),
     ConvUpdate(crate::model::Conversation),
     ReadCursor(ReadCursor),
+    ConvPatch(crate::patch::ConvPatch),
     #[serde(other)]
     Unknown,
 }
@@ -74,6 +75,7 @@ impl Envelope {
                 | "history"
                 | "conv_update"
                 | "read_cursor"
+                | "conv_patch"
         ) {
             return Some(Self::Unknown);
         }
@@ -147,6 +149,7 @@ impl Envelope {
                 "history" => serde_json::from_value(d).ok().map(Self::History),
                 "conv_update" => serde_json::from_value(d).ok().map(Self::ConvUpdate),
                 "read_cursor" => serde_json::from_value(d).ok().map(Self::ReadCursor),
+                "conv_patch" => serde_json::from_value(d).ok().map(Self::ConvPatch),
                 _ => None,
             }
         }

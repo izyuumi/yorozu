@@ -19,7 +19,9 @@ pub mod wire;
 
 pub mod model;
 pub mod outbox;
+pub mod patch;
 pub mod reads;
+pub mod search;
 pub mod sync;
 
 #[cfg(test)]

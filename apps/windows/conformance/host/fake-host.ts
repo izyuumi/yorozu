@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
-import type { Message, Event, HistoryItem, ConvUpdate } from "../../../../plugins/openclaw-yorozu/src/envelope.ts";
+import type { Message, Event, HistoryItem, ConvUpdate, ConvPatch } from "../../../../plugins/openclaw-yorozu/src/envelope.ts";
 import { randomUUID } from "node:crypto";
 import type { Link } from "../../../../plugins/openclaw-yorozu/src/hub.ts";
 registerHooks({
@@ -30,7 +30,8 @@ export async function fakeHost() {
   const pending = new PendingPairings();
   const devices = new Map<string, string>();
   const messages: Message[] = [];
-  const store = new Map<string,{title?:string;updatedAt:number;items:HistoryItem[]}>();
+  const store = new Map<string,{title?:string;archived?:true;updatedAt:number;items:HistoryItem[]}>();
+  const patches: ConvPatch[] = [];
   const cursors = new Map<string, Extract<Event,{kind:"read_cursor"}>["data"]>();
   let mac: Awaited<ReturnType<typeof connectMac>>;
   let link: Link;
@@ -49,7 +50,7 @@ export async function fakeHost() {
       hub.broadcast([{kind:"run_started",data:message},{kind:"reply",data:reply}]);
     },
     dispatch: async ({ event, reply }) => {
-      if (event.kind === "conv_list") { reply([{ kind: "conv_list", data: { conversations: [...store].map(([convId,row])=>({convId,updatedAt:row.updatedAt,rev:row.items.length,...(row.title ? {title:row.title}:{})})).sort((a,b)=>b.updatedAt-a.updatedAt).slice(0,2000) } }]); return true; }
+      if (event.kind === "conv_list") { reply([{ kind: "conv_list", data: { conversations: [...store].map(([convId,row])=>({convId,updatedAt:row.updatedAt,rev:row.items.length,...(row.title ? {title:row.title}:{}),...(row.archived ? {archived:true as const}:{})})).sort((a,b)=>b.updatedAt-a.updatedAt).slice(0,2000) } }]); return true; }
       if (event.kind === "history") {
         const {convId,before}=event.data;
         const all=(store.get(convId)?.items ?? []).filter(i=>before===undefined || i.seq<before);
@@ -59,6 +60,13 @@ export async function fakeHost() {
       if (event.kind === "read_cursor") {
         const old=cursors.get(event.data.convId);const data={...event.data,ts:Math.max(old?.ts ?? 0,event.data.ts)};
         cursors.set(data.convId,data);reply([{kind:"read_cursor",data}]);return true;
+      }
+      if (event.kind === "conv_patch") {
+        const patch=event.data;patches.push(patch);const row=store.get(patch.convId);
+        if (!row || patch.deleted) {store.delete(patch.convId);hub.broadcast([{kind:"conv_update",data:{convId:patch.convId,deleted:true}}]);return true;}
+        if (patch.title!==undefined) row.title=patch.title.trim().slice(0,60) || undefined;
+        if (patch.archived!==undefined) row.archived=patch.archived || undefined;
+        hub.broadcast([{kind:"conv_update",data:{convId:patch.convId,...(row.title ? {title:row.title}:{}),...(row.archived ? {archived:true as const}:{})}}]);return true;
       }
       return false;
     },
@@ -90,7 +98,7 @@ export async function fakeHost() {
   }
   await reconnect();
   return {
-    relay, hub, devices, messages, reconnect,
+    relay, hub, devices, messages, patches, store, reconnect,
     broadcast(events: Event[]) {return hub.broadcast(events);},
     seed(convId: string, items: HistoryItem[]) {store.set(convId,{items,updatedAt:items.at(-1)?.ts ?? 0});},
     update(data: ConvUpdate) {
