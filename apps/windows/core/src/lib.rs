@@ -10,6 +10,7 @@ pub mod driver;
 pub mod events;
 pub mod flow;
 pub mod frame;
+pub mod host;
 pub mod link;
 pub mod pairing;
 pub mod platform;

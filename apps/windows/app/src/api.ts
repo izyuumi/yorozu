@@ -19,7 +19,10 @@ export type Snapshot = {
   open: OpenConv | null;
   version: string;
   build: string;
+  host?: HostView;
 };
+export type SignInProvider = { id: string; status: "expired"; label?: string; login?: { kind: "chat"; command: string }; hostHint?: string; hostStep?: "old-profile-first" };
+export type HostView = { name?: string; agent?: string; hostVersion?: string; app?: string; relay: string; fingerprint: string; pairedAt?: number; signIn?: SignInProvider[] };
 export const fetchSnapshot = () => invoke<Snapshot>("snapshot");
 export type Command = "submit_link" | "confirm_pairing" | "cancel_pairing" | "forget_pairing" | "pair_again" | "retry_connection" | "open_conversation" | "new_conversation" | "load_older" | "send_message" | "retry_message" | "start_device_code" | "stop_device_code";
 export const command = (name: Command, args?: { link?: string; convId?: string | null; text?: string; messageId?: string }) => invoke<void>(name, args);

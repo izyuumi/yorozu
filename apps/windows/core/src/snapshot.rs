@@ -16,6 +16,8 @@ pub struct Snapshot {
     pub open: Option<OpenConv>,
     pub version: String,
     pub build: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<crate::host::HostView>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -89,6 +91,7 @@ impl Snapshot {
             open: None,
             version: version.to_owned(),
             build: build.to_owned(),
+            host: None,
         }
     }
 }

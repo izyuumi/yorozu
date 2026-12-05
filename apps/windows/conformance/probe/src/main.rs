@@ -107,6 +107,10 @@ async fn main() {
                     },
                     _ => continue,
                 },
+                Some("host") => {
+                    println!("{}", json!({"ev":"host","host":reader.snapshot().host}));
+                    continue;
+                }
                 Some("forget") => Command::Forget,
                 Some("drop") => Command::Drop,
                 Some("quit") => Command::Quit,

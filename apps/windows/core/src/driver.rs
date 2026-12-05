@@ -4,6 +4,7 @@ use crate::{
     events::{Envelope, PeerInfo},
     events::{Message as ChatMessage, ReadCursor},
     frame::{b64, Frame},
+    host,
     model::valid_id,
     outbox,
     pairing::{self, Effect as PairEffect, Event as PairEvent},
@@ -143,6 +144,7 @@ pub struct Driver {
     chat: sync::Machine,
     outbox: outbox::Machine,
     reads: reads::Machine,
+    host: host::Machine,
     drop_on_accepted: Option<String>,
 }
 impl Driver {
@@ -179,6 +181,7 @@ impl Driver {
             chat: sync::Machine::default(),
             outbox: outbox::Machine::default(),
             reads: reads::Machine::default(),
+            host: host::Machine::default(),
             drop_on_accepted: None,
         };
         (handle, driver)
@@ -388,6 +391,7 @@ impl Driver {
                     self.chat = sync::Machine::default();
                     self.outbox = outbox::Machine::default();
                     self.reads.reset();
+                    self.host = host::Machine::default();
                     self.drop_on_accepted = None;
                 }
                 PairEffect::Notice(text) => self.notice(text),
@@ -467,6 +471,7 @@ impl Driver {
         if before == State::Open && self.conn.state != State::Open {
             self.outbox_event(outbox::Event::SessionLost);
             self.read_event(reads::Event::SessionLost);
+            self.host.session_lost();
             self.sync_event(sync::Event::SessionLost);
         }
         for effect in effects {
@@ -833,7 +838,12 @@ impl Driver {
                         .session
                         .as_mut()
                         .and_then(|s| s.open(frame))
-                        .and_then(|bytes| Envelope::decode(&bytes))
+                        .and_then(|bytes| {
+                            if let Some(event) = host::decode(&bytes) {
+                                self.host.step(event);
+                            }
+                            Envelope::decode(&bytes)
+                        })
                         .map(Payload::Box)
                         .unwrap_or(Payload::Ignored),
                     _ => Payload::Ignored,
@@ -996,6 +1006,11 @@ impl Driver {
         snapshot.last_close = crate::status::last_close(&self.conn);
         snapshot.update_required =
             self.conn.state == State::Idle(Some(connection::Terminal::UpdateRequired));
+        snapshot.host = self
+            .record
+            .as_ref()
+            .filter(|_| self.pairing == pairing::State::Paired)
+            .map(|record| host::HostView::new(&self.host, record, self.conn.state == State::Open));
         drop(snapshot);
         (self.notify)(Notification::Changed("pairing"));
         (self.notify)(Notification::Changed("status"));
