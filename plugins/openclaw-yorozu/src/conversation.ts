@@ -36,6 +36,7 @@ const CHANNEL_ID = "yorozu";
 export { DEFAULT_CHUNK_LIMIT };
 const TYPING_KEEPALIVE_MS = 8_000;
 const TYPING_MAX_MS = 30 * 60 * 1000;
+const FOLLOWUP_STARTED = "Your followup has started.";
 
 export function resolveOwnerRoute(cfg: OpenClawConfig, agentId: string, accountId?: string | null) {
   return resolveAgentRoute({
@@ -157,7 +158,10 @@ export async function handleMessage(
   const errorMessage = (error: unknown) => login ? "Sign-in failed." : String(error);
   try {
     const { cfg, accountId, log } = ctx;
-    const { text } = message;
+    const { text, mode } = message;
+    const wrapped = mode && text.trim() && !/^\s*[/!]/.test(text) ? `/${mode === "queue" ? "followup" : "steer"} ${text}` : undefined;
+    const stop = mode && new AbortController();
+    let dropped = false;
     if (signInState) {
       if (login) {
         const result = await signInState.begin(convId, () => !!runningTurn(convId));
@@ -200,7 +204,7 @@ export async function handleMessage(
       start: async () => {
         wantsTyping = true;
         if (!turn.canType()) return;
-        runStarted();
+        if (!mode || turn.started) runStarted();
         setTyping(true);
       },
       stop: async () => {
@@ -240,7 +244,8 @@ export async function handleMessage(
         dispatchSessionKey: sessionKey,
       },
       reply: { to: PEER, originatingTo: PEER, messageThreadId: convId },
-      message: { body: text, bodyForAgent: text, rawBody: text, commandBody: text },
+      message: { body: text, bodyForAgent: text, rawBody: text, commandBody: wrapped ?? text },
+      ...(wrapped && { command: { kind: "text-slash" as const, body: wrapped } }),
       media,
       supplemental: {
         groupSystemPrompt: CARD_GUIDANCE,
@@ -251,7 +256,7 @@ export async function handleMessage(
 
     let headingSent: string | undefined;
     const onRunStart = () => {
-      turn.start({ messageId, agentId: route.agentId, sessionKey });
+      turn.start({ messageId, agentId: route.agentId, sessionKey, ...(stop && { abort: () => stop.abort() }) });
       if (turn.started) {
         runStarted();
         if (wantsTyping && turn.canType()) setTyping(true);
@@ -286,6 +291,8 @@ export async function handleMessage(
               deliver: async (payload, info) => {
                 const urls = mediaUrls(payload.mediaUrl, ...(payload.mediaUrls ?? []));
                 if (info.kind === "tool") return;
+                if (mode && !turn.started && (dropped || (wrapped && payload.isStatusNotice))) return;
+                if (wrapped && payload.isStatusNotice && payload.text === FOLLOWUP_STARTED) return;
                 const heading = login ? loginHeading(payload, headingSent) : undefined;
                 if (heading && headingSent === heading) return;
                 if (heading) headingSent = heading;
@@ -331,6 +338,7 @@ export async function handleMessage(
               onAgentRunStart: onRunStart,
               onAgentRunTerminalOutcome: turn.terminal,
               onQueuedFollowupSettled: turn.queuedFollowupSettled,
+              ...(stop && { abortSignal: stop.signal, onFollowupQueueDisposition: () => { dropped = true; } }),
               onToolStart: ({ toolCallId, name, phase }) => {
                 if (!phase || phase === "start") tool(toolCallId, name, "running");
               },
@@ -344,12 +352,18 @@ export async function handleMessage(
       deferred = result?.dispatched ? result.dispatchResult?.deferredToActiveRun : undefined;
       ledger?.dispatchReturned(messageId, deferred, turn.started);
       ended = "gone";
+      if (mode) {
+        const full = dropped && !turn.started;
+        const state = full ? "dropped" : deferred === "steer" ? "steered" : turn.started ? "started" : deferred === "followup" ? "queued" : "accepted";
+        send({ kind: "input_state", data: { convId, messageId, mode, state, ...(full && { reason: "queue-full" as const }) } });
+      }
     } catch (error) {
-      const retrying = !login && !firstReply && !toolRan && isTemporary(error) && (await park(message, attempt).catch(() => false));
+      const stopped = stop?.signal.aborted === true;
+      const retrying = !stopped && !login && !firstReply && !toolRan && isTemporary(error) && (await park(message, attempt).catch(() => false));
       const detail = errorMessage(error);
-      log?.warn(`yorozu: run failed${retrying ? ` (retry ${attempt + 1} queued)` : ""}: ${detail}`);
-      if (!retrying) send(runFailed(login ? detail : error, detail.slice(0, 500), convId, messageId));
-      ended = retrying ? "retrying" : "failed";
+      log?.warn(`yorozu: run ${stopped ? "stopped" : "failed"}${retrying ? ` (retry ${attempt + 1} queued)` : ""}: ${detail}`);
+      if (!retrying && !stopped) send(runFailed(login ? detail : error, detail.slice(0, 500), convId, messageId));
+      ended = retrying ? "retrying" : stopped ? "gone" : "failed";
     }
     if (!login) void maybeTitle(cfg, route.agentId, convId, log);
   } catch (error) {
@@ -413,6 +427,7 @@ export function externalTurn(_ctx: ConversationContext, message: Message, attemp
       if (ended || started) return;
       started = true;
       send({ kind: "run_started", data: { convId, messageId } });
+      if (message.mode) send({ kind: "input_state", data: { convId, messageId, mode: message.mode, state: "started", backend: "hermes" } });
       typing = true;
       send({ kind: "typing", data: { convId, active: true } });
       keepalive = setInterval(() => send({ kind: "typing", data: { convId, active: true } }), TYPING_KEEPALIVE_MS);

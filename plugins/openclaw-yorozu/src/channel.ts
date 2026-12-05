@@ -31,11 +31,11 @@ import {
   signInIsRunning,
 } from "./conversation.js";
 import type { PresentationSdk } from "./presentation.js";
-import { isId } from "./envelope.js";
+import { inputModes, isId } from "./envelope.js";
 import { answerRequest } from "./history.js";
 import { listCronJobs } from "./cron.js";
 import { DIRECT_PORT } from "./direct.js";
-import { hermesClients, routedRerun, routeMessage, type HermesDeps } from "./hermes-turn.js";
+import { hermesClients, routedRerun, routeMessage, stopHermes, type HermesDeps } from "./hermes-turn.js";
 import { loadHostKeys } from "./keys.js";
 import { isSignIn } from "./ledger.js";
 import { notifyReply, requestAuthHealthCheck, runRelayHost } from "./relay.js";
@@ -48,6 +48,7 @@ import { yorozuRuntime } from "./runtime.js";
 import { applyPatch, setThreadBase, watchSessions } from "./sessions.js";
 import { hostSignInConversationId, isSignInStop } from "./signin.js";
 import { currentConversation, looksLikeOwner, PEER } from "./target.js";
+import { stopTurn } from "./turns.js";
 import { announceGatewayState } from "./updates.js";
 import { b64u } from "./wire.js";
 
@@ -172,6 +173,8 @@ async function startAccount(ctx: ChannelGatewayContext<YorozuAccount>): Promise<
         void signInIsRunning(turn, message.convId).then((running) => running ? native() : routeMessage(deps, message));
       },
       liveTurn,
+      inputModes: inputModes(!!deps),
+      onStop: (convId) => deps?.state.routedToHermes(convId) ? stopHermes(deps, convId) : stopTurn(convId),
       onReaction: (reaction) => {
         const { sessionKey } = resolveThreadSessionKeys({ baseSessionKey: route.sessionKey, threadId: reaction.convId });
         userReaction(reaction, { agentId: route.agentId, sessionKey });

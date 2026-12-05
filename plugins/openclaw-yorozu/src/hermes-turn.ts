@@ -253,6 +253,17 @@ async function endEarlierRuns(deps: HermesDeps, convId: string, messageId?: stri
   }
 }
 
+export async function stopHermes(deps: Pick<HermesDeps, "client" | "state" | "log">, convId: string): Promise<boolean> {
+  const ids = deps.state.unsettled(convId);
+  try {
+    for (const id of ids) await deps.client.stop(id);
+  } catch (error) {
+    deps.log?.warn(`yorozu: hermes stop failed ${convId}: ${tagOf(error)}`);
+    return false;
+  }
+  return ids.length > 0;
+}
+
 export function requestBody(message: Message, session: string): string {
   const parts: string[] = [];
   if (message.replyTo) {

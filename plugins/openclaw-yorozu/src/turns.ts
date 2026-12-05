@@ -2,7 +2,7 @@ import type { Message } from "./envelope.js";
 import type { Ledger } from "./ledger.js";
 
 type LiveTurn = { steps: number; startedAt: number };
-type Route = { messageId: string; agentId: string; sessionKey: string };
+type Route = { messageId: string; agentId: string; sessionKey: string; abort?: () => void };
 type Turn = LiveTurn & { route?: Route; steered?: (() => void)[] };
 const turns = new Map<string, Map<string, Turn>>();
 
@@ -31,6 +31,12 @@ function runOwner(convId: string): Turn | undefined {
 }
 
 export const runningTurn = (convId: string): Route | undefined => runOwner(convId)?.route;
+
+export function stopTurn(convId: string): boolean {
+  const abort = runningTurn(convId)?.abort;
+  abort?.();
+  return !!abort;
+}
 
 export function liveTurn(convId: string): Readonly<LiveTurn> | undefined {
   const runs = turns.get(convId);

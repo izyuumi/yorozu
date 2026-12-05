@@ -14,6 +14,7 @@ export type PeerInfo = {
   mediaMaxBytes?: number;
   agent?: string;
   hostVersion?: string;
+  inputModes?: Record<string, InputMode[]>;
 };
 export const ATTACHMENTS = "attachments";
 export const DEVICES = "devices";
@@ -32,18 +33,32 @@ export const FAILURE_REASONS = "failure-reasons";
 export const SESSION_REPORT = "session-report";
 export const PQ_KEX = "pq-kex-1";
 export const PQ_PUSH = "pq-push-1";
+export const INPUT_MODES = "input-modes-1";
 
 export const PEER_INFO: PeerInfo = {
   protocolMin: PROTOCOL_VERSION,
   protocolMax: PROTOCOL_VERSION,
   app: "0.1.0",
-  capabilities: [ATTACHMENTS, DEVICES, INVITE, REPLIES, REACTIONS, RESUME, UNVERSIONED_WIRE, PRESENTATION, FAILURE_REASONS, SESSION_REPORT, PQ_KEX, PQ_PUSH],
+  capabilities: [ATTACHMENTS, DEVICES, INVITE, REPLIES, REACTIONS, RESUME, UNVERSIONED_WIRE, PRESENTATION, FAILURE_REASONS, SESSION_REPORT, PQ_KEX, PQ_PUSH, INPUT_MODES],
 };
 
 export const CHUNK_BYTES = 160 * 1024;
 export type Attachment = { id: string; name: string; mime: string; size: number };
 export type ReplyTo = { messageId: string; text?: string };
-export type Message = { convId: string; messageId: string; text: string; attachments?: Attachment[]; replyTo?: ReplyTo };
+export type InputMode = "steer" | "queue";
+export const isInputMode = (value: unknown): value is InputMode => value === "steer" || value === "queue";
+export const inputModes = (hermes: boolean): Record<string, InputMode[]> =>
+  ({ openclaw: ["steer", "queue"], ...(hermes && { hermes: ["steer"] }) });
+export type Message = { convId: string; messageId: string; text: string; attachments?: Attachment[]; replyTo?: ReplyTo; mode?: InputMode };
+export type InputState = {
+  convId: string;
+  messageId: string;
+  mode: InputMode;
+  state: "steered" | "queued" | "accepted" | "started" | "dropped";
+  reason?: "queue-full";
+  backend?: "hermes";
+};
+export type InputStop = { convId: string; ok?: boolean };
 export type Reaction = { convId: string; messageId: string; emoji: string; remove?: boolean; by?: "user" | "agent" };
 export type Reactions = { user?: string; agent?: string };
 export type MessageRef = { convId: string; messageId: string };
@@ -109,6 +124,8 @@ export type Event =
   | { kind: "message"; data: Message }
   | { kind: "delivered"; data: MessageRef }
   | { kind: "run_started"; data: MessageRef }
+  | { kind: "input_state"; data: InputState }
+  | { kind: "input_stop"; data: InputStop }
   | { kind: "typing"; data: Typing }
   | { kind: "reply"; data: Reply }
   | { kind: "reaction"; data: Reaction }
@@ -183,6 +200,8 @@ const valid: Record<Event["kind"], (d: Fields) => boolean> = {
   message: (d) => ref(d) && str(d.text) && attachments(d.attachments) && replyTo(d.replyTo),
   delivered: ref,
   run_started: ref,
+  input_state: (d) => ref(d) && isInputMode(d.mode) && str(d.state) && optStr(d.reason) && optStr(d.backend),
+  input_stop: (d) => isId(d.convId) && optBool(d.ok),
   typing: (d) => isId(d.convId) && typeof d.active === "boolean",
   reply: (d) => ref(d) && str(d.text) && int(d.ts) && attachments(d.attachments) && replyTo(d.replyTo),
   reaction: (d) =>
