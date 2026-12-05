@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { command, fetchSnapshot, onChanged, type Snapshot } from "./api";
 import { Pairing } from "./screens/Pairing";
 import { Status } from "./screens/Status";
+import { Host, SignInBanner } from "./screens/Host";
 import { Removed } from "./screens/Removed";
 import { List } from "./screens/List";
 import { Conversation, type ConversationMemory } from "./screens/Conversation";
@@ -51,6 +52,7 @@ export function App() {
   }
   return <div className="app">
     <main>
+      <SignInBanner snapshot={snapshot} act={act} />
       {snapshot.notice && snapshot.notice.seq > dismissed && <div className="app-notice"><p role="status">{snapshot.notice.text}</p><button aria-label="Dismiss status" onClick={() => setDismissed(snapshot.notice!.seq)}>×</button></div>}
       {error && <div className="app-notice"><p role="alert">{error}</p><button aria-label="Dismiss error" onClick={() => setError(null)}>×</button></div>}
       {snapshot.pairing.state === "removed" ? <Removed reason={snapshot.pairing.reason} act={act} /> : snapshot.pairing.state === "paired" ? <>
@@ -74,6 +76,7 @@ export function App() {
         </dialog>
         <dialog ref={settings} className="settings-dialog" aria-labelledby="windows-settings">
           <header><h2 id="windows-settings">Settings</h2><form method="dialog"><button aria-label="Close" className="icon-button">×</button></form></header>
+          {snapshot.host && <Host host={snapshot.host} status={snapshot.status} />}
           <h3>Connection</h3>
           <Status key={settingsSession} snapshot={snapshot} act={act} />
           <p className="note">{strings.appName} {snapshot.version} ({snapshot.build})</p>
