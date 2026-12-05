@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.18.0
+
+### Features
+
+- keep unsent composer text on the device per conversation (#814)
+- encrypt push previews with a key sent over a pq1 session (#810)
+- **wire:** Swift clients use the hybrid post-quantum handshake (#809)
+- **sync:** Windows and browser clients use the hybrid post-quantum handshake (#808)
+- **plugin:** answer the hybrid X25519 + ML-KEM-768 handshake (#807)
+
+### Fixes
+
+- **ios:** open a chat with no gap above the composer and no late jump (#815)
+- **relay:** flush pending vitest console rpc before teardown (#813)
+- **ci:** attest the Mac beta before attaching the Windows installer (#806)
+- **relay:** close test websockets before vitest teardown (#800)
+
 ## 0.17.0
 
 ### Features
