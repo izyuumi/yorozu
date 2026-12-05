@@ -13,17 +13,18 @@ How to put Yorozu on an OpenClaw Gateway, pair a device and chat, plus what buil
 
 ## 1. Install the plugin
 
-Download `openclaw-yorozu-<version>.tgz` and `openclaw-yorozu-<version>.tgz.sha256` from a [GitHub Release](https://github.com/izyuumi/yorozu/releases) into one folder on the Gateway's computer. Then, in that folder:
+Download `openclaw-yorozu-<version>.tgz` and `openclaw-yorozu-<version>.tgz.sha256` from a [GitHub Release](https://github.com/izyuumi/yorozu/releases) into one folder on the Gateway's computer. Then, in that folder, with `VERSION` set to the version in the file name (here 0.18.0):
 
 ```sh
-shasum -a 256 -c openclaw-yorozu-<version>.tgz.sha256
-openclaw plugins install ./openclaw-yorozu-<version>.tgz --accept-capabilities
-openclaw gateway restart
+VERSION=0.18.0
+shasum -a 256 -c "openclaw-yorozu-$VERSION.tgz.sha256" &&
+  openclaw plugins install "./openclaw-yorozu-$VERSION.tgz" --accept-capabilities &&
+  openclaw gateway restart
 openclaw channels status
 ```
 
 - The newest release on that page carries the newest plugin. A beta is named `v<version>-beta`, a stable release `v<version>`, and the files have the same names on both.
-- `shasum` must answer `openclaw-yorozu-<version>.tgz: OK` (on Linux, `sha256sum -c` does the same). Install only then.
+- The install runs only when `shasum` answers `openclaw-yorozu-<version>.tgz: OK` (on Linux, `sha256sum -c` does the same).
 - A GitHub Release is not a ClawHub source, so OpenClaw shows the source and asks before it installs. In a script, where it cannot ask, add `--force`. `--accept-capabilities` gives the capability consent that the install otherwise stops to ask for.
 - To update, download a newer release and install it the same way with `--force`, which replaces the installed version, then restart the Gateway.
 - No `channels.yorozu` entry is needed, because every key has a default ([Config](#2-config)).
@@ -46,17 +47,27 @@ openclaw gateway restart
 
 Paired devices stay paired. The host keys (`<stateDir>/credentials/yorozu/host-keys.json`) and the device allowlist (OpenClaw's state store, under the plugin id `yorozu`) are in OpenClaw's state directory, not in the plugin's directory ([Data on each side](architecture.md#data-on-each-side)), and the package has the same plugin id.
 
+Run these one at a time, in the folder that holds the two downloaded files:
+
 ```sh
-openclaw config get channels.yorozu
+VERSION=0.18.0
+shasum -a 256 -c "openclaw-yorozu-$VERSION.tgz.sha256"
+openclaw config get channels.yorozu --json > yorozu-channel.json
+openclaw config get plugins --json > yorozu-plugins.json
 openclaw plugins uninstall yorozu
-openclaw plugins install ./openclaw-yorozu-<version>.tgz --accept-capabilities
+openclaw plugins install "./openclaw-yorozu-$VERSION.tgz" --accept-capabilities --no-enable
+openclaw config set channels.yorozu "$(cat yorozu-channel.json)" --strict-json
+openclaw plugins enable yorozu
 openclaw gateway restart
 openclaw yorozu devices
 ```
 
-- Uninstall first: a linked path outranks an installed package, so the Gateway would keep loading the checkout.
-- `uninstall` lists what it removes before it asks: the link, and the `channels.yorozu` config if there is one. The first command prints that config; set those keys again after the install. Host keys and devices are not on the list.
-- `openclaw yorozu devices` then shows the same devices as before.
+- Go on only when `shasum` answers `OK`.
+- The two `config get` lines save what `uninstall` removes: the `channels.yorozu` config, and under `plugins` the plugin's own entry (`entries.yorozu`) and its `allow` and `deny` entries. If the first one answers that `channels.yorozu` does not exist, there was no channel config: skip the `config set channels.yorozu` line.
+- Uninstall first: a linked path outranks an installed package, so the Gateway would keep loading the checkout. `uninstall` lists what it removes before it asks. Host keys and devices are not on the list.
+- `--no-enable` (OpenClaw 2026.12.1: "Preserve existing plugin enablement, allowlists, and denylists") keeps the install from turning the plugin on, so it cannot start with default settings before a custom `relayUrl` or `strictPq` is back. Check with `openclaw plugins list` that `yorozu` is installed and not enabled before the next line.
+- `config set channels.yorozu` puts the saved channel config back, and `plugins enable` turns the plugin on. Then compare `openclaw config get plugins --json` with `yorozu-plugins.json`: if `yorozu` was in `plugins.allow` or `plugins.deny`, or `entries.yorozu` had more than `enabled`, and it is not there now, set it again the same way, for example `openclaw config set plugins.allow '[<existing entries>, "yorozu"]' --strict-json`. Do not set the whole saved `plugins` value: it also holds the link's load path and install record.
+- `openclaw yorozu devices` then shows the same devices as before. The two `.json` files can go.
 
 The `openclaw yorozu` commands reach the running plugin through Gateway methods, so the Gateway must be running with the channel connected. They accept the usual Gateway client options (`--url`, `--port`, `--token`, `--password`, `--timeout`).
 

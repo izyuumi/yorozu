@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,9 +14,15 @@ const MTIME = Date.UTC(1985, 9, 26, 8, 15) / 1000;
 const { values } = parseArgs({ options: { out: { type: "string" }, version: { type: "string" } } });
 const source = JSON.parse(readFileSync(join(plugin, "package.json"), "utf8"));
 const version = values.version ?? source.version;
-if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`version must be <major>.<minor>.<patch>, got ${JSON.stringify(version)}`);
+if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version)) {
+  throw new Error(`version must be <major>.<minor>.<patch> without leading zeros, got ${JSON.stringify(version)}`);
+}
 const out = resolve(values.out ?? join(repo, "artifacts/openclaw-yorozu"));
 const stage = join(out, "package");
+const marker = join(out, ".openclaw-yorozu-build");
+if (existsSync(stage) && !existsSync(marker)) {
+  throw new Error(`${stage} exists and this script did not make it (no ${marker}). Remove it, or pass another --out.`);
+}
 
 function walk(dir) {
   return readdirSync(join(plugin, dir), { withFileTypes: true })
@@ -36,7 +42,7 @@ for (const path of ["index.ts", "setup-entry.ts", ...walk("src")]) {
   else add(`dist/${path.slice(0, -3)}.js`, stripTypeScriptTypes(content.toString("utf8"), { mode: "strip" }));
 }
 
-const specifiers = /^(?:import\s*|(?:import|export)\s[^"'`;=]*?\bfrom\s*)["']([^"']+)["']|\bimport\(\s*["']([^"']+)["']\s*\)/gm;
+const specifiers = /^[ \t]*(?:import\s*|(?:import|export)\s[^"'`;=]*?\bfrom\s*)["']([^"']+)["']|\bimport\(\s*["']([^"']+)["']\s*\)/gm;
 const unresolved = [];
 for (const [path, content] of files) {
   if (!path.endsWith(".js")) continue;
@@ -61,7 +67,10 @@ add("package.json", JSON.stringify({
   openclaw: { ...source.openclaw, extensions, setupEntry: built(source.openclaw.setupEntry) },
 }, null, 2) + "\n");
 add("openclaw.plugin.json", readFileSync(join(plugin, "openclaw.plugin.json")));
-add("README.md", readFileSync(join(plugin, "README.md"), "utf8").replaceAll("](../../", `](${REPO_URL}/blob/main/`));
+add("README.md", readFileSync(join(plugin, "README.md"), "utf8").replace(
+  /\]\((?!#|https?:)([^)]+)\)/g,
+  (_, link) => `](${REPO_URL}/blob/main/${posix.join(source.repository.directory, link)})`,
+));
 add("LICENSE", readFileSync(join(repo, "LICENSE")));
 for (const entry of [...extensions, built(source.openclaw.setupEntry)]) {
   if (!files.has(entry.slice(2))) throw new Error(`entry ${entry} was not built`);
@@ -85,8 +94,9 @@ function header(name, size) {
   return block;
 }
 
-rmSync(stage, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
+writeFileSync(marker, "scripts/build-package.mjs made package/ in this folder and replaces it on each build.\n");
+rmSync(stage, { recursive: true, force: true });
 const blocks = [];
 for (const path of [...files.keys()].sort()) {
   const content = files.get(path);
@@ -98,9 +108,6 @@ const archive = gzipSync(Buffer.concat([...blocks, Buffer.alloc(1024)]), { level
 
 const name = `${source.name}-${version}.tgz`;
 const sha256 = createHash("sha256").update(archive).digest("hex");
-for (const stale of readdirSync(out)) {
-  if (stale.startsWith(`${source.name}-`) && /\.tgz(\.sha256)?$/.test(stale)) rmSync(join(out, stale));
-}
 writeFileSync(join(out, name), archive);
 writeFileSync(join(out, `${name}.sha256`), `${sha256}  ${name}\n`);
 console.log(JSON.stringify({ version, tarball: join(out, name), sha256, stage }, null, 2));

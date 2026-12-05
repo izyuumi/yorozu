@@ -152,19 +152,20 @@ Public users install a release package, not this folder ([setup](../../docs/setu
 
 ```sh
 node plugins/openclaw-yorozu/scripts/build-package.mjs        # into artifacts/openclaw-yorozu/
-node plugins/openclaw-yorozu/scripts/build-package.mjs --out <dir> --version <x.y.z>
+node plugins/openclaw-yorozu/scripts/build-package.mjs --out /tmp/openclaw-yorozu --version 0.18.0
 ```
 
-- It writes `openclaw-yorozu-<version>.tgz`, `openclaw-yorozu-<version>.tgz.sha256` (`<hex>  <file name>`, the form `shasum -a 256 -c` reads) and `package/`, the same tree unpacked. `--version` defaults to `version` in `package.json`; the release workflow passes the version of the release it attaches to.
+- It writes `openclaw-yorozu-<version>.tgz`, `openclaw-yorozu-<version>.tgz.sha256` (`<hex>  <file name>`, the form `shasum -a 256 -c` reads) and `package/`, the same tree unpacked. `--version` is `<major>.<minor>.<patch>` without leading zeros and defaults to `version` in `package.json`; the release workflow passes the version of each release it attaches to.
+- In the output folder it replaces only those two files and the `package/` it made before, which it knows by the `.openclaw-yorozu-build` file it leaves beside it. Files of other versions stay. A `package/` without that file is someone else's: the build stops and touches nothing.
 - Each `.ts` file under `index.ts`, `setup-entry.ts` and `src/` becomes a `.js` file at the same path under `dist/`, with its types removed by Node's own `module.stripTypeScriptTypes` (still marked experimental in Node 26). Imports already name `.js` files, so no specifier changes, and nothing is bundled: `openclaw/plugin-sdk/…` stays an import that OpenClaw resolves. The vendored `.js` files and their licenses are copied; `.d.ts` files are left out.
-- The package's `package.json` is this folder's without `scripts`, with `openclaw.extensions` and `openclaw.setupEntry` pointing at `./dist/index.js` and `./dist/setup-entry.js`. `openclaw.plugin.json`, this README (links made absolute) and the repository's `LICENSE` sit beside it. In the archive everything is under `package/`, the layout of `npm pack`, which OpenClaw's archive install unpacks.
+- The package's `package.json` is this folder's without `scripts`, with `openclaw.extensions` and `openclaw.setupEntry` pointing at `./dist/index.js` and `./dist/setup-entry.js`. `openclaw.plugin.json`, this README (every link to another file made a full GitHub address) and the repository's `LICENSE` sit beside it. In the archive everything is under `package/`, the layout of `npm pack`, which OpenClaw's archive install unpacks.
 - The build fails when a relative import has no file in the package, or when a file imports a package other than `node:…` or `openclaw/plugin-sdk/…`.
 - Output never goes into this folder. A linked checkout loads `index.ts`, and OpenClaw would prefer a `dist/index.js` beside it.
 - The same Node build gives the same bytes for the same input. The files carry a fixed date.
 
-`test/package.test.ts` builds into a temporary folder, unpacks the archive with `tar`, and checks the manifest, the entries, the checksum, that the whole package loads with only `openclaw/…` stubbed, and that the host keys path and the device store are the same from the package as from `src/`.
+`test/package.test.ts` builds into a temporary folder, unpacks the archive with `tar`, and checks the manifest, the entries, the checksum, that the whole package loads with only `openclaw/…` stubbed, that the host keys path and the device store are the same from the package as from `src/`, and that a build leaves an unrelated `package/` and the files of other versions alone.
 
-`release-host.yml` attaches both files to the newest beta release, or the newest stable one when there is no beta ([release.md](../../docs/release.md#ci)). The asset names and the manual ClawHub step are in [the design note](../../docs/designs/plugin-public-package.md).
+`release-host.yml` attaches both files to the newest beta release, and to the newest stable one when it has no package ([release.md](../../docs/release.md#ci)). The asset names and the manual ClawHub step are in [the design note](../../docs/designs/plugin-public-package.md).
 
 ## Typecheck
 

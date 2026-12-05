@@ -21,8 +21,8 @@ Every release that has the package carries exactly these two files. Other work d
 | `openclaw-yorozu-<version>.tgz.sha256` | One line, `<64 hex digits>  openclaw-yorozu-<version>.tgz` and a newline: the form `shasum -a 256 -c` and `sha256sum -c` read. |
 
 - `<version>` is the version of the release the files are attached to: `0.18.0` on both `v0.18.0-beta` and `v0.18.0`. It is also `version` in the package's `package.json`.
-- The tag is the release the workflow resolved: the newest `v<version>-beta` prerelease, or the newest stable `v<version>` when there is no beta.
-- A beta's files change with each plugin build, under the same names. The `.sha256` file is uploaded with its archive and names the bytes beside it.
+- The releases are the ones the workflow resolved: the newest `v<version>-beta` prerelease and the newest stable `v<version>`.
+- A beta's files change with each plugin build, under the same names. A stable release's files never change once it has them. The `.sha256` file is uploaded with its archive and names the bytes beside it.
 - The OpenClaw plugin id stays `yorozu` and the package name stays `openclaw-yorozu`.
 
 ## Package
@@ -49,26 +49,28 @@ package/
 
 `release-host.yml` has two jobs.
 
-- **`release`** (`contents: read`): the plugin tests, the old source-archive workflow artifact, then the target release, the package build and a workflow artifact holding the two files. It builds `main` as checked out by the run.
-- **`attach`** (`contents: write`, the only job with it): downloads that artifact, checks the checksum and runs `gh release upload <tag> … --clobber`. It checks out nothing and runs no repository code.
+- **`release`** (`contents: read`): the plugin tests, the old source-archive workflow artifact, then one package build per target version and a workflow artifact holding the files. It builds `main` as checked out by the run.
+- **`attach`** (`contents: write`, the only job with it): downloads that artifact, checks the checksums, finds the targets again and uploads with `gh release upload`. It checks out nothing and runs no repository code.
 
-Triggers: a push to `main` that touches the plugin, every finished Release Mac run on `main`, and manual dispatch.
+Triggers: a push to `main` that touches the plugin, every finished Release Mac run on `main`, every finished Promote run for the release PR, and manual dispatch.
 
-- **Why the second trigger:** `scripts/release_mac.sh --publish` deletes the beta release and creates it again, which drops every file attached before. The run that follows Release Mac puts the package back. It runs for failed Release Mac runs too, because a run can fail after it has already recreated the release (attestation, the Windows installer); only cancelled runs are skipped.
-- **Finding the release:** the newest prerelease named `v<x.y.z>-beta`, else the newest stable `v<x.y.z>`, asked up to 10 times, 30 seconds apart. With none after 5 minutes the job warns, still builds and keeps the workflow artifact, and passes. The workflow never creates a release.
-- **Losing the race:** if the release disappears between the two jobs, the upload is tried 6 times over 100 seconds. If the tag is then gone, the job warns and passes, because the run after Release Mac attaches to the new release. If the tag exists and still refuses the files, the job fails.
-- **Order:** runs share one concurrency group, so they attach one at a time in the order they started, and an older build cannot land after a newer one. A run that is still waiting gives way to a newer one, which builds a later `main`.
-- **Stable releases:** `release_mac.sh --promote` copies every file of the beta to the stable release, so the package arrives there with the DMG. A host-only push while no beta exists attaches to the newest stable release and replaces its package with a newer build of the same version.
+- **Targets:** the newest prerelease named `v<x.y.z>-beta` and the newest stable `v<x.y.z>`, each with a package named for its own version. The beta's two files are replaced (`--clobber`). A stable release gets them only when it has none: one that has both is left alone, and one that has the archive without its checksum file gets the checksum only when the archive's digest on GitHub is this build's, else the job fails. With no release at all the job warns and passes. The workflow never creates a release.
+- **Why the Release Mac trigger:** `scripts/release_mac.sh --publish` deletes the beta release and creates it again, which drops every file attached before. The run that follows Release Mac puts the package back. It runs whatever the result, cancelled included, because a run can stop after it has already recreated the release.
+- **Why the Promote trigger:** `release_mac.sh --promote` copies every file of the beta to the stable release and deletes the beta. When it runs before a package reached the beta, the stable release has none; the run that follows Promote finds the stable release without a package and attaches one built from `main`, under that release's version.
+- **Only the tip of `main` attaches:** before it uploads, `attach` compares the run's commit with `main`. If they differ (a re-run of an old run, or `main` moved on while the tests ran), it warns, attaches nothing and passes; the package stays a workflow artifact. A later push that does not start this workflow leaves the release one plugin build behind until the next run or a manual one.
+- **GitHub API failures fail the job:** the release list and the `main` lookup are `gh api` calls, tried 5 times, 15 seconds apart. A list that succeeds and is empty means no release; a call that keeps failing fails the job.
+- **Proof:** after each upload the job lists the releases again and passes only when the archive's digest on GitHub is this build's and the checksum file is beside it. The upload is tried 6 times, 20 seconds apart. If the tag is gone from a successful list, Release Mac or Promote deleted it mid-run; the job warns and goes on, because the run that follows either one attaches to the release that replaced it. If the tag exists without both files, the job fails. A target whose version appeared after the build has no file in the artifact, and the job fails.
+- **Order:** runs share one concurrency group, so they attach one at a time in the order they started. A run that is still waiting gives way to a newer one, which builds a later `main`. A run that the job condition skips (Promote runs for every closed pull request) gets a group of its own, so it cancels nothing.
 - **Pull requests:** the `plugin` job of `checks.yml` runs the package test and one build, and uploads nothing.
 
 Nothing here publishes to npm or ClawHub.
 
 ## ClawHub (manual)
 
-Not done by any workflow. When the owner wants the plugin listed, an operator signed in to ClawHub (`clawhub login`, an account that may publish `openclaw-yorozu`) runs, from a clean checkout of the released commit:
+Not done by any workflow. When the owner wants the plugin listed, an operator signed in to ClawHub (`clawhub login`, an account that may publish `openclaw-yorozu`) runs, from a clean checkout of the released commit, with the release's version in place of 0.18.0:
 
 ```sh
-node plugins/openclaw-yorozu/scripts/build-package.mjs --version <version>
+node plugins/openclaw-yorozu/scripts/build-package.mjs --version 0.18.0
 clawhub package publish artifacts/openclaw-yorozu/package --dry-run
 clawhub package publish artifacts/openclaw-yorozu/package
 ```
@@ -82,13 +84,14 @@ State is not in the plugin folder, so pairing survives the switch ([setup](../se
 - Host keys: `path.join(resolveOAuthDir(), "yorozu", "host-keys.json")` (`src/keys.ts`).
 - Device allowlist and the other keyed stores: `runtime.state.openKeyedStore` under plugin id `yorozu` (`src/devices.ts`, `src/runtime.ts`).
 - Upload spool, Live Activity records, the local pairing file: under `resolveStateDir()` (`src/attachments.ts`, `src/relay.ts`).
-- No file in the package reads its own location (`import.meta`, `__dirname`); `test/package.test.ts` checks that, and that the keys path and the device store are the same from the package as from `src/`.
+- None of these paths comes from where the plugin's files are. `test/package.test.ts` checks that the keys path and the device store are the same from the package as from `src/`.
 
-A linked path outranks an installed package, so the link has to go first (`openclaw plugins uninstall yorozu`). In OpenClaw 2026.12.1 uninstall removes the plugin's settings, install record, allow and deny entries, load path and `channels.yorozu` config; it does not touch the credentials folder or the state store. No storage schema changes.
+A linked path outranks an installed package, so the link has to go first (`openclaw plugins uninstall yorozu`). In OpenClaw 2026.12.1 uninstall removes the plugin's settings, install record, allow and deny entries, load path and `channels.yorozu` config; it does not touch the credentials folder or the state store. The setup steps therefore save `channels.yorozu` and `plugins` first, install with `--no-enable` so the package cannot start on default settings, put the saved settings back and only then enable the plugin. No storage schema changes.
 
 ## Not verified
 
 - `openclaw plugins validate`, `openclaw plugins pack` and a real install of the archive in an isolated profile: not run where this was built.
-- The switch from a link, end to end, with a paired device.
+- The switch from a link, end to end, with a paired device: `config get --json`, what `--no-enable` leaves on an install that follows an uninstall, and `config set channels.yorozu` before the plugin is enabled.
+- `release-host.yml` on GitHub: the Promote trigger, the tip check and the stable-release rules ran nowhere before merge.
 - `clawhub package publish`: the command is from OpenClaw's docs and was not run.
 - `cron-store-runtime` is on OpenClaw's private list ([openclaw-channel.md](../openclaw-channel.md)); whether an installed package may import it decides whether the Automations tab lists jobs or answers `error`.

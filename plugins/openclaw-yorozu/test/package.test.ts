@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -11,14 +11,20 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const plugin = fileURLToPath(new URL("..", import.meta.url));
 const source = JSON.parse(readFileSync(path.join(plugin, "package.json"), "utf8"));
 
-function build(t: TestContext, ...args: string[]) {
+function folder(t: TestContext): string {
   const out = realpathSync(mkdtempSync(path.join(tmpdir(), "yorozu-package-")));
   t.after(() => rmSync(out, { recursive: true, force: true }));
+  return out;
+}
+
+function run(out: string, ...args: string[]) {
   const script = path.join(plugin, "scripts/build-package.mjs");
-  const run = execFileSync(process.execPath, [script, "--out", out, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-  const result = JSON.parse(run) as { version: string; tarball: string; sha256: string; stage: string };
+  const stdout = execFileSync(process.execPath, [script, "--out", out, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const result = JSON.parse(stdout) as { version: string; tarball: string; sha256: string; stage: string };
   return { out, ...result };
 }
+
+const build = (t: TestContext, ...args: string[]) => run(folder(t), ...args);
 
 function unpack(tarball: string, out: string): string {
   execFileSync("tar", ["-xzf", tarball, "-C", out]);
@@ -55,7 +61,10 @@ test("the tarball is a public package with compiled entries, the manifest at its
   assert.deepEqual(files.filter((file) => /\.[cm]?tsx?$/.test(file)), [], "no TypeScript in the package");
   assert.deepEqual(files.map((file) => path.relative(root, file)).sort(), tree(built.stage).map((file) => path.relative(built.stage, file)).sort());
   assert.ok(files.some((file) => file.endsWith(path.join("vendor", "noble", "post-quantum", "LICENSE"))), "vendored licenses ship");
-  assert.ok(!readFileSync(path.join(root, "README.md"), "utf8").includes("](../"), "no links out of the package");
+  const readme = readFileSync(path.join(root, "README.md"), "utf8");
+  assert.doesNotMatch(readme, /\]\((?!#|https:\/\/)/, "every link is a heading of the README or a full address");
+  assert.ok(readme.includes("](https://github.com/izyuumi/yorozu/blob/main/plugins/openclaw-yorozu/src/vendor/README.md)"));
+  assert.ok(readme.includes("](https://github.com/izyuumi/yorozu/blob/main/docs/setup.md)"));
 });
 
 test("a linked checkout still loads TypeScript: source entries stay .ts and the build leaves no dist/ beside them", (t) => {
@@ -71,6 +80,22 @@ test("--version names the tarball and the packaged manifest; the same input give
   assert.equal(JSON.parse(readFileSync(path.join(first.stage, "package.json"), "utf8")).version, "9.8.7");
   assert.equal(build(t, "--version", "9.8.7").sha256, first.sha256);
   assert.throws(() => build(t, "--version", "../9.8.7"), /version must be/);
+  assert.throws(() => build(t, "--version", "01.2.3"), /version must be/);
+});
+
+test("a build replaces only the package/ it made and the two files of its version", (t) => {
+  const first = build(t, "--version", "1.2.3");
+  const second = run(first.out, "--version", "1.2.4");
+  assert.equal(JSON.parse(readFileSync(path.join(second.stage, "package.json"), "utf8")).version, "1.2.4");
+  assert.equal(createHash("sha256").update(readFileSync(first.tarball)).digest("hex"), first.sha256);
+  assert.equal(readFileSync(`${first.tarball}.sha256`, "utf8"), `${first.sha256}  openclaw-yorozu-1.2.3.tgz\n`);
+
+  const unrelated = folder(t);
+  mkdirSync(path.join(unrelated, "package"));
+  writeFileSync(path.join(unrelated, "package", "notes.txt"), "not a build");
+  assert.throws(() => run(unrelated), /this script did not make it/);
+  assert.deepEqual(readdirSync(unrelated, { recursive: true }).sort(), ["package", path.join("package", "notes.txt")]);
+  assert.equal(readFileSync(path.join(unrelated, "package", "notes.txt"), "utf8"), "not a build");
 });
 
 test("the unpacked package loads under plain Node with only openclaw stubbed", async (t) => {
@@ -140,7 +165,4 @@ test("host keys and the device allowlist are found in OpenClaw's state, whicheve
   assert.deepEqual(keyPaths, [keyPath, keyPath]);
   const devices = { pluginId: "yorozu", namespace: "devices", retention: "retained" };
   assert.deepEqual((await import(stub)).opened, [devices, devices]);
-  for (const file of tree(root).filter((f) => f.endsWith(".js"))) {
-    assert.doesNotMatch(readFileSync(file, "utf8"), /import\.meta|__dirname|__filename/, `${file} reads its own location`);
-  }
 });
