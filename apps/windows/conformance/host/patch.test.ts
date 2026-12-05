@@ -37,12 +37,11 @@ test("conv_patch rename and search round trip through the plugin hub", async t =
 
   const from = p.events.length; p.send({cmd:"new"});
   const fresh = (await p.wait(e => e.ev === "conv", from)).convId;
-  p.send({cmd:"rename", convId:fresh, title:"Never sent"});
+  p.send({cmd:"rename", convId:fresh, title:"Fresh"});
   p.send({cmd:"rename", convId, title:""});
-  await until(() => host.patches.length === 2, "clearing never reached the host");
-  assert.deepEqual(host.patches[1], {convId, title:""});
+  await until(() => host.patches.length === 3, "clearing never reached the host");
+  assert.deepEqual(host.patches.slice(1), [{convId:fresh, title:"Fresh"}, {convId, title:""}]);
   await snapshot(s => s.list.some((c: any) => c.convId === convId && c.name === undefined && c.title === "Pack the blue tent"));
-  assert.ok(host.patches.every(patch => patch.convId === convId));
 
   p.send({cmd:"search", query:"\"BLUE tent\""});
   const found = await snapshot(s => s.search?.groups.length === 1 && s.search.groups[0].hits.length === 2);

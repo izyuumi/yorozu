@@ -89,19 +89,36 @@ fn titles_are_trimmed_and_clipped_like_the_host() {
     assert_eq!(clip_title(" \n\t "), "");
 }
 
+fn failed(id: &str) -> Event {
+    Event::Live(
+        Envelope::decode(
+            format!(
+                r#"{{"kind":"error","data":{{"code":"internal","message":"disk","convId":"{id}"}}}}"#
+            )
+            .as_bytes(),
+        )
+        .unwrap(),
+    )
+}
+fn noticed(effects: &[Effect]) -> bool {
+    effects
+        .iter()
+        .any(|e| matches!(e, Effect::Notice(t) if *t == RENAME_FAILED))
+}
+
 #[test]
-fn rename_sends_one_patch_and_shows_the_title_until_the_host_answers() {
+fn rename_sends_one_patch_and_shows_the_host_title() {
     let (mut m, o) = online(vec![conv(A)]);
     let effects = m.step(rename(A, "\u{feff} Trip plan "), &o, 1);
     assert_eq!(
         sent(&effects),
         vec![patch(json!({"convId":A,"title":"Trip plan"}))]
     );
-    assert!(effects.iter().any(|e| matches!(e, Effect::Listed)));
+    assert_eq!(m.list[0].title, None);
+    m.step(update(A, Some("Trip plan")), &o, 2);
     assert_eq!(m.list[0].title.as_deref(), Some("Trip plan"));
-    assert!(sent(&m.step(rename(A, "Trip plan"), &o, 2)).is_empty());
+    assert!(sent(&m.step(rename(A, "Trip plan"), &o, 3)).is_empty());
 
-    m.step(update(A, Some("Trip plan")), &o, 3);
     let effects = m.step(rename(A, "  "), &o, 4);
     assert_eq!(sent(&effects), vec![patch(json!({"convId":A,"title":""}))]);
     assert_eq!(m.list[0].title.as_deref(), Some("Trip plan"));
@@ -111,55 +128,93 @@ fn rename_sends_one_patch_and_shows_the_title_until_the_host_answers() {
 }
 
 #[test]
-fn rename_needs_a_session_and_a_conversation_the_host_knows() {
+fn a_silent_host_leaves_the_confirmed_title_and_a_retry_is_sent() {
     let (mut m, o) = online(vec![conv(A)]);
-    m.step(Event::New(B.into()), &o, 1);
-    assert!(!m.hosted(B));
-    assert!(sent(&m.step(rename(B, "Local"), &o, 2)).is_empty());
-    assert_eq!(m.list.iter().find(|c| c.conv_id == B).unwrap().title, None);
-    m.step(Event::SessionLost, &o, 3);
-    assert!(sent(&m.step(rename(A, "Offline"), &o, 4)).is_empty());
-    assert_eq!(m.list.iter().find(|c| c.conv_id == A).unwrap().title, None);
+    assert_eq!(sent(&m.step(rename(A, "Trip"), &o, 1)).len(), 1);
+    assert_eq!(m.list[0].title, None);
+    assert!(m.due(5_001));
+    let effects = m.step(Event::Tick, &o, 5_001);
+    assert!(!noticed(&effects));
+    assert_eq!(m.list[0].title, None);
+    assert_eq!(
+        sent(&m.step(rename(A, "Trip"), &o, 5_002)),
+        vec![patch(json!({"convId":A,"title":"Trip"}))]
+    );
 }
 
 #[test]
-fn a_failed_rename_is_reported_and_the_list_is_fetched_again() {
-    let (mut m, o) = online(vec![conv(A), conv(B)]);
+fn clearing_then_restoring_a_title_sends_both_in_order() {
+    let mut trip = conv(A);
+    trip.title = Some("Trip".into());
+    let (mut m, o) = online(vec![trip]);
+    assert_eq!(
+        sent(&m.step(rename(A, ""), &o, 1)),
+        vec![patch(json!({"convId":A,"title":""}))]
+    );
+    assert!(sent(&m.step(rename(A, "Trip"), &o, 2)).is_empty());
+    let effects = m.step(update(A, None), &o, 3);
+    assert_eq!(
+        sent(&effects),
+        vec![patch(json!({"convId":A,"title":"Trip"}))]
+    );
+    m.step(update(A, Some("Trip")), &o, 4);
+    assert_eq!(m.list[0].title.as_deref(), Some("Trip"));
+}
+
+#[test]
+fn rename_needs_only_a_session_and_the_host_decides_the_id() {
+    let (mut m, o) = online(vec![conv(A)]);
+    assert_eq!(
+        sent(&m.step(rename(B, "Fresh"), &o, 1)),
+        vec![patch(json!({"convId":B,"title":"Fresh"}))]
+    );
+    m.step(failed(B), &o, 2);
+    m.step(Event::New(B.into()), &o, 3);
+    assert!(sent(&m.step(rename(B, "Local"), &o, 4)).is_empty());
+    let page = Envelope::History(History {
+        conv_id: B.into(),
+        before: None,
+        items: Some(vec![]),
+        more: false,
+    });
+    assert_eq!(
+        sent(&m.step(Event::Live(page), &o, 5)),
+        vec![patch(json!({"convId":B,"title":"Local"}))]
+    );
+    m.step(Event::SessionLost, &o, 6);
+    assert!(sent(&m.step(rename(A, "Offline"), &o, 7)).is_empty());
+}
+
+#[test]
+fn a_rename_lost_with_the_session_is_reported() {
+    let (mut m, o) = online(vec![conv(A)]);
     m.step(rename(A, "Trip"), &o, 1);
-    m.step(Event::Open(Some(B.into())), &o, 2);
-    let failure = Envelope::decode(
-        format!(
-            r#"{{"kind":"error","data":{{"code":"internal","message":"disk","convId":"{A}"}}}}"#
-        )
-        .as_bytes(),
-    )
-    .unwrap();
-    let effects = m.step(Event::Live(failure), &o, 3);
-    assert!(effects
-        .iter()
-        .any(|e| matches!(e, Effect::Notice(t) if *t == RENAME_FAILED)));
-    assert!(sent(&effects).is_empty());
+    assert!(noticed(&m.step(Event::SessionLost, &o, 2)));
+    assert!(!noticed(&m.step(Event::SessionOpened, &o, 3)));
+}
+
+#[test]
+fn a_failed_rename_keeps_the_history_that_follows_it() {
+    let (mut m, o) = online(vec![conv(A)]);
+    m.step(rename(A, "Trip"), &o, 1);
+    assert!(sent(&m.step(Event::Open(Some(A.into())), &o, 2)).is_empty());
+    let effects = m.step(failed(A), &o, 3);
+    assert!(noticed(&effects));
+    assert_eq!(
+        sent(&effects),
+        vec![json!({"kind":"history","data":{"convId":A}})]
+    );
     let mut item = Item::live("agent", A, "kept", 1);
     item.seq = Some(1);
     let page = Envelope::History(History {
-        conv_id: B.into(),
+        conv_id: A.into(),
         before: None,
         items: Some(vec![item]),
         more: false,
     });
-    let effects = m.step(Event::Live(page), &o, 4);
+    m.step(Event::Live(page), &o, 4);
     assert_eq!(m.open.as_ref().unwrap().items.len(), 1);
-    assert_eq!(sent(&effects), vec![json!({"kind":"conv_list","data":{}})]);
-    let effects = m.step(
-        Event::Live(Envelope::ConvList(ConvList {
-            conversations: Some(vec![conv(A), conv(B)]),
-            raw: 2,
-        })),
-        &o,
-        5,
-    );
-    assert!(effects.iter().any(|e| matches!(e, Effect::Listed)));
-    assert_eq!(m.list.iter().find(|c| c.conv_id == A).unwrap().title, None);
+    assert_eq!(m.list[0].title, None);
 }
 
 #[test]

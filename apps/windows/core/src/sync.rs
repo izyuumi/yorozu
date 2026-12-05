@@ -4,7 +4,7 @@ use crate::{
     outbox,
     patch::{clip_title, ConvPatch},
 };
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 pub const REMOVED: &str = "This conversation was archived or deleted on another device.";
 pub const RENAME_FAILED: &str = "The host couldn’t rename this conversation.";
 #[derive(Default)]
@@ -15,7 +15,6 @@ pub struct Machine {
     erased_seq: u64,
     stash: HashMap<String, Vec<Item>>,
     seen: HashMap<String, Vec<Item>>,
-    hosted: HashSet<String>,
     online: bool,
     queue: VecDeque<Request>,
     flight: Option<Flight>,
@@ -36,7 +35,12 @@ enum Request {
         conv_id: String,
         before: Option<i64>,
     },
+    Rename {
+        conv_id: String,
+        title: String,
+    },
 }
+const RENAME_WINDOW: u64 = 5_000;
 struct Flight {
     request: Request,
     arrival: u64,
@@ -91,9 +95,6 @@ impl Machine {
     pub fn revision(&self) -> u64 {
         self.revision
     }
-    pub fn hosted(&self, conv_id: &str) -> bool {
-        self.hosted.contains(conv_id)
-    }
     pub fn step(&mut self, event: Event, outbox: &outbox::Machine, now: u64) -> Vec<Effect> {
         let mut effects = vec![];
         let quiet = matches!(
@@ -110,6 +111,7 @@ impl Machine {
         match event {
             Event::SessionOpened => {
                 self.online = true;
+                self.drop_renames(&mut effects);
                 self.queue.clear();
                 self.flight = None;
                 self.queue.push_back(Request::List);
@@ -122,6 +124,7 @@ impl Machine {
             }
             Event::SessionLost => {
                 self.online = false;
+                self.drop_renames(&mut effects);
                 self.queue.clear();
                 self.flight = None;
                 if let Some(o) = &mut self.open {
@@ -136,8 +139,8 @@ impl Machine {
                     self.seen.insert(o.conv_id, o.items);
                 }
                 self.open = id.map(|conv_id| Open {
+                    items: self.seen.remove(&conv_id).unwrap_or_default(),
                     conv_id,
-                    items: vec![],
                     older_more: false,
                     typing_until: None,
                     fresh: true,
@@ -156,12 +159,17 @@ impl Machine {
                             now as i64,
                         );
                         item.arrival = self.arrival;
+                        if !o.items.iter().any(|i| i.same_key(&item)) {
+                            o.items.push(item);
+                        }
+                    }
+                    for item in self.stash.remove(&o.conv_id).unwrap_or_default() {
+                        o.items.retain(|i| !i.same_key(&item));
                         o.items.push(item);
                     }
-                    o.items
-                        .extend(self.stash.remove(&o.conv_id).unwrap_or_default());
                 }
-                self.queue.retain(|r| matches!(r, Request::List));
+                self.queue
+                    .retain(|r| matches!(r, Request::List | Request::Rename { .. }));
                 if let Some(o) = &self.open {
                     if self.online {
                         self.queue.push_back(Request::History {
@@ -220,22 +228,17 @@ impl Machine {
             }
             Event::Rename { conv_id, title } => {
                 let title = clip_title(&title);
-                if let Some(c) = self
+                let renaming = |r: &Request| matches!(r, Request::Rename { conv_id: id, .. } if *id == conv_id);
+                let outstanding = self.queue.iter().any(renaming)
+                    || self.flight.as_ref().is_some_and(|f| renaming(&f.request));
+                let same = self
                     .list
-                    .iter_mut()
-                    .filter(|c| self.online && self.hosted.contains(&c.conv_id))
+                    .iter()
                     .find(|c| c.conv_id == conv_id)
-                {
-                    if c.title.as_deref().unwrap_or("") != title {
-                        effects.push(Effect::Send(Envelope::ConvPatch(ConvPatch {
-                            conv_id,
-                            title: Some(title.clone()),
-                        })));
-                        if !title.is_empty() {
-                            c.title = Some(title);
-                        }
-                        effects.push(Effect::Listed);
-                    }
+                    .is_some_and(|c| c.title.as_deref().unwrap_or("") == title);
+                if self.online && (outstanding || !same) {
+                    self.queue.retain(|r| !renaming(r));
+                    self.queue.push_back(Request::Rename { conv_id, title });
                 }
             }
             Event::Tick => {
@@ -269,7 +272,6 @@ impl Machine {
                             if c.deleted {
                                 self.erase(&c.conv_id, &mut effects);
                             } else {
-                                self.hosted.insert(c.conv_id.clone());
                                 self.upsert(c);
                             }
                         }
@@ -288,14 +290,14 @@ impl Machine {
                             let newest = before.is_none();
                             if let Some(o) = self.open.as_mut().filter(|o|o.conv_id==conv_id && !flight.obsolete) {
                                 let opened = newest && std::mem::take(&mut o.fresh);
-                                if !items.is_empty() {
-                                    self.hosted.insert(conv_id.clone());
-                                }
                                 if newest {
                                     self.queue.retain(|r| !matches!(r, Request::History {conv_id:id,before:Some(_)} if *id==conv_id));
+                                    let floor = items.iter().filter_map(|i| i.seq).min().filter(|_| more && opened);
+                                    let joined = floor.filter(|&f| o.items.iter().any(|i| i.seq.is_some_and(|s| s >= f)));
                                     o.items.retain(|i| {
                                         (i.kind=="user" && outbox.pending(&conv_id,Some(&i.id)))
                                         || (i.seq.is_none() && i.arrival>flight.arrival && !items.iter().any(|p|p.same_key(i)))
+                                        || joined.is_some_and(|f| i.seq.is_some_and(|s| s < f))
                                     });
                                 }
                                 for item in &items {
@@ -309,14 +311,17 @@ impl Machine {
                         }
                     }
                     Envelope::Error(e) => {
-                        let history = self.flight.as_ref().is_some_and(|f| {
-                            matches!(&f.request, Request::History { conv_id, .. } if Some(conv_id) == e.conv_id.as_ref())
-                        });
-                        if e.conv_id.is_none() || history {
-                            self.flight = None;
-                        } else {
-                            effects.push(Effect::Notice(RENAME_FAILED));
-                            self.enqueue(Request::List);
+                        let scoped = |id: &String| e.conv_id.as_ref().is_none_or(|c| c == id);
+                        match self.flight.as_ref().map(|f| &f.request) {
+                            Some(Request::Rename { conv_id, .. }) if scoped(conv_id) => {
+                                effects.push(Effect::Notice(RENAME_FAILED));
+                                self.flight = None;
+                            }
+                            Some(Request::History { conv_id, .. }) if scoped(conv_id) => {
+                                self.flight = None;
+                            }
+                            _ if e.conv_id.is_none() => self.flight = None,
+                            _ => {}
                         }
                     }
                     Envelope::MessageError(e) if e.code == "run_failed" => {
@@ -333,13 +338,17 @@ impl Machine {
                         }
                     }
                     Envelope::ConvUpdate(mut c) => {
+                        if self.flight.as_ref().is_some_and(|f| {
+                            matches!(&f.request, Request::Rename { conv_id, .. } if *conv_id == c.conv_id)
+                        }) {
+                            self.flight = None;
+                        }
                         if c.deleted {
                             self.erase(&c.conv_id, &mut effects);
                         } else if c.archived {
                             self.list.retain(|old| old.conv_id != c.conv_id);
                             self.close(&c.conv_id, &mut effects);
                         } else {
-                            self.hosted.insert(c.conv_id.clone());
                             c.updated_at = self
                                 .list
                                 .iter()
@@ -350,7 +359,6 @@ impl Machine {
                         effects.push(Effect::Listed);
                     }
                     Envelope::Reply(r) => {
-                        self.hosted.insert(r.conv_id.clone());
                         let open = self.open.as_ref().is_some_and(|o| o.conv_id == r.conv_id);
                         let listed = self.list.iter().any(|c| c.conv_id == r.conv_id);
                         if !open && (!listed || self.stash.contains_key(&r.conv_id)) {
@@ -440,11 +448,19 @@ impl Machine {
                         items: None,
                         more: false,
                     }),
+                    Request::Rename { conv_id, title } => Envelope::ConvPatch(ConvPatch {
+                        conv_id: conv_id.clone(),
+                        title: Some(title.clone()),
+                    }),
+                };
+                let wait = match request {
+                    Request::Rename { .. } => RENAME_WINDOW,
+                    _ => 30_000,
                 };
                 self.flight = Some(Flight {
                     request,
                     arrival: self.arrival,
-                    deadline: now + 30_000,
+                    deadline: now + wait,
                     obsolete: false,
                 });
                 effects.push(Effect::Send(envelope));
@@ -482,9 +498,9 @@ impl Machine {
         self.close(conv_id, effects);
         self.stash.remove(conv_id);
         self.seen.remove(conv_id);
-        self.hosted.remove(conv_id);
-        self.queue
-            .retain(|r| !matches!(r, Request::History { conv_id: id, .. } if id == conv_id));
+        self.queue.retain(|r| {
+            !matches!(r, Request::History { conv_id: id, .. } | Request::Rename { conv_id: id, .. } if id == conv_id)
+        });
         if let Some(f) = self
             .flight
             .as_mut()
@@ -495,6 +511,13 @@ impl Machine {
         self.erased_seq += 1;
         self.erased.push((self.erased_seq, conv_id.to_owned()));
         effects.push(Effect::Erased(conv_id.to_owned()));
+    }
+    fn drop_renames(&mut self, effects: &mut Vec<Effect>) {
+        let rename = |r: &Request| matches!(r, Request::Rename { .. });
+        if self.queue.iter().any(rename) || self.flight.as_ref().is_some_and(|f| rename(&f.request))
+        {
+            effects.push(Effect::Notice(RENAME_FAILED));
+        }
     }
     fn enqueue(&mut self, request: Request) {
         if self.online

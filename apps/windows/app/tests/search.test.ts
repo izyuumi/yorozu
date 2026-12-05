@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { highlightParts, hitTime, seekStep } from "../src/screens/search.ts";
+import { highlightParts, hitTime, searchTerms, seekStep } from "../src/screens/search.ts";
+
+test("empty quotes have no terms so the sidebar keeps the chat list", () => {
+  for (const query of ["\"\"", "「」", "“”", " \"  \" 「　」 "]) assert.deepEqual(searchTerms(query), [], query);
+  assert.deepEqual(searchTerms("  alpha \"two words\" 「日本 語」 “x” "), ["alpha", "two words", "日本 語", "x"]);
+  assert.deepEqual(searchTerms("「\"」"), ["\""]);
+});
 
 test("highlights split the snippet at UTF-16 offsets and skip bad ranges", () => {
   assert.deepEqual(highlightParts("🙂 CAFÉ x", [[3, 7]]), [{ text: "🙂 ", mark: false }, { text: "CAFÉ", mark: true }, { text: " x", mark: false }]);

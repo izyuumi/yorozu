@@ -111,16 +111,23 @@ fn joins(prev: Option<char>, c: char, ccc: &CanonicalCombiningClassMapBorrowed) 
 
 fn fold(chars: &[char]) -> Folded {
     let nfd = DecomposingNormalizerBorrowed::new_nfd();
+    let nfkd = DecomposingNormalizerBorrowed::new_nfkd();
     let ccc = CanonicalCombiningClassMapBorrowed::new();
     let mut text = String::with_capacity(chars.len());
     let mut starts = Vec::with_capacity(chars.len() + 1);
     let mut bounds = Vec::with_capacity(chars.len() + 1);
     let mut buf = [0u8; 4];
+    let decompose = |c: char, buf: &mut [u8; 4]| {
+        if c == '\u{3000}' || ('\u{FF00}'..='\u{FFEF}').contains(&c) {
+            nfkd.normalize(c.encode_utf8(buf)).into_owned()
+        } else {
+            nfd.normalize(c.encode_utf8(buf)).into_owned()
+        }
+    };
     let continues = |c: char, buf: &mut [u8; 4]| {
         !c.is_ascii()
             && (ccc.get_u8(c) != 0
-                || nfd
-                    .normalize(c.encode_utf8(buf))
+                || decompose(c, buf)
                     .chars()
                     .next()
                     .is_some_and(|d| ccc.get_u8(d) != 0))
@@ -142,10 +149,14 @@ fn fold(chars: &[char]) -> Folded {
         if segment.len() == 1 && segment[0].is_ascii() {
             text.push(segment[0].to_ascii_lowercase());
         } else {
-            let segment: String = segment.iter().collect();
-            for d in nfd.normalize(&segment).chars() {
-                for u in d.to_uppercase() {
-                    text.extend(u.to_lowercase());
+            for &c in segment {
+                for d in decompose(c, &mut buf)
+                    .chars()
+                    .filter(|&d| ccc.get_u8(d) == 0)
+                {
+                    for u in d.to_lowercase().flat_map(char::to_uppercase) {
+                        text.extend(u.to_lowercase());
+                    }
                 }
             }
         }
@@ -389,23 +400,33 @@ fn resolve(pieces: Vec<Piece>) -> String {
     out
 }
 
-fn entity(name: &str) -> Option<char> {
-    match name {
-        "amp" => Some('&'),
-        "lt" => Some('<'),
-        "gt" => Some('>'),
-        "quot" => Some('"'),
-        "apos" => Some('\''),
-        "nbsp" => Some('\u{a0}'),
-        _ => {
-            let n = name.strip_prefix('#')?;
-            let code = match n.strip_prefix(['x', 'X']) {
-                Some(hex) => u32::from_str_radix(hex, 16).ok()?,
-                None => n.parse().ok()?,
-            };
-            char::from_u32(code)
+fn entity(name: &str) -> Option<String> {
+    let Some(n) = name.strip_prefix('#') else {
+        if !name.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return None;
         }
+        let &(a, b) = web_atoms::NAMED_ENTITIES.get(format!("{name};").as_str())?;
+        return [a, b]
+            .into_iter()
+            .filter(|&c| c != 0)
+            .map(char::from_u32)
+            .collect::<Option<String>>()
+            .filter(|s| !s.is_empty());
+    };
+    let (digits, radix, max) = match n.strip_prefix(['x', 'X']) {
+        Some(hex) => (hex, 16, 6),
+        None => (n, 10, 7),
+    };
+    if digits.is_empty() || digits.len() > max || !digits.chars().all(|c| c.is_digit(radix)) {
+        return None;
     }
+    let code = u32::from_str_radix(digits, radix).ok()?;
+    Some(
+        char::from_u32(code)
+            .filter(|&c| c != '\0')
+            .unwrap_or('\u{FFFD}')
+            .into(),
+    )
 }
 
 impl Parser {
@@ -638,7 +659,7 @@ impl Parser {
                         });
                     match decoded {
                         Some((ch, p)) => {
-                            out.push(ch);
+                            out.push_str(&ch);
                             i += p + 2;
                         }
                         None => {

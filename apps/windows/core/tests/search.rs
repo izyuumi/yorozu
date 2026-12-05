@@ -96,14 +96,24 @@ fn case_folds_fully_and_matches_whole_characters() {
     assert_eq!(marked("🙂 CAFÉ résumé", "café"), vec!["CAFÉ"]);
     let (_, marks) = search::snippet("Cafe\u{301}", &["CAFÉ".into()]);
     assert_eq!(marks, vec![[0, 5]]);
-    for (text, term) in [
-        ("がっこう", "かっこう"),
-        ("Café", "cafe"),
-        ("한국어", "하"),
-        ("a\u{315}\u{300}", "a"),
+    assert!(marked("한국어", "하").is_empty());
+    for (text, term, want) in [
+        ("Meet at the STRAẞE", "STRASSE", "STRAẞE"),
+        ("Meet at the café", "cafe", "café"),
+        ("Meet at the cafe", "café", "cafe"),
+        ("Café", "CAFE", "Café"),
+        ("ＡＢＣ", "abc", "ＡＢＣ"),
+        ("abc", "ＡＢＣ", "abc"),
+        ("カタカナで書く", "ｶﾀｶﾅ", "カタカナ"),
+        ("ｶﾞｯｺｳ", "ガッコウ", "ｶﾞｯｺｳ"),
+        ("がっこう", "かっこう", "がっこう"),
+        ("a\u{315}\u{300}", "a", "a\u{315}\u{300}"),
+        ("abc\u{3000}d", "c d", "c\u{3000}d"),
     ] {
-        assert!(marked(text, term).is_empty(), "{term} in {text}");
+        assert_eq!(marked(text, term), vec![want], "{term} in {text}");
     }
+    let (_, marks) = search::snippet("🙂 STRAẞE ＡＢＣ", &["strasse".into(), "abc".into()]);
+    assert_eq!(marks, vec![[3, 9], [10, 13]]);
     let (_, marks) = search::snippet("a\u{315}\u{300}", &["à\u{315}".into()]);
     assert_eq!(marks, vec![[0, 3]]);
     let (_, marks) = search::snippet("\u{1112}\u{1161}\u{11AB}", &["\u{D55C}".into()]);
@@ -126,6 +136,29 @@ fn markdown_is_read_as_visible_text() {
     assert_eq!(search::plain("~~gone~~ and ~x"), "gone and ~x");
     assert_eq!(search::plain("*a _b* c_"), "a _b c_");
     assert_eq!(search::plain("[[a](u)](v)"), "a");
+}
+
+#[test]
+fn named_entities_decode_like_commonmark() {
+    assert_eq!(search::plain("Copyright &copy; 2026"), "Copyright © 2026");
+    assert_eq!(
+        search::plain("&ngE; &CounterClockwiseContourIntegral;"),
+        "≧̸ ∳"
+    );
+    assert_eq!(
+        search::plain("&#0; &#xD800; &#65; &#x1F642;"),
+        "\u{FFFD} \u{FFFD} A 🙂"
+    );
+    assert_eq!(
+        search::plain("&bogus; &copy &#12345678; &#x; &amp;"),
+        "&bogus; &copy &#12345678; &#x; &"
+    );
+    let m = opened(vec![seq(A, 1, "Copyright &copy; the owner")]);
+    let r = search::run(&m, "©").unwrap();
+    assert_eq!(r.groups[0].hits[0].snippet, "Copyright © the owner");
+    assert_eq!(r.groups[0].hits[0].highlights, vec![[10, 11]]);
+    assert_eq!(hits(&m, "copy"), 1);
+    assert_eq!(hits(&m, "&copy;"), 0);
 }
 
 #[test]
@@ -287,4 +320,65 @@ fn equal_timestamps_break_by_conversation_id_and_results_are_capped() {
         ids[..10].iter().map(String::as_str).collect::<Vec<_>>()
     );
     assert!(r.groups.iter().all(|g| g.hits.len() == 20));
+}
+
+fn newest(conv_id: &str, items: Vec<Item>, more: bool) -> Event {
+    Event::Live(Envelope::History(History {
+        conv_id: conv_id.into(),
+        before: None,
+        items: Some(items),
+        more,
+    }))
+}
+fn n(k: i64, text: &str) -> Item {
+    seq(&format!("00000000-0000-4000-8000-{k:012}"), k, text)
+}
+fn seqs(m: &Machine) -> Vec<i64> {
+    m.items(A).iter().filter_map(|i| i.seq).collect()
+}
+
+#[test]
+fn reopening_offline_shows_the_cached_transcript() {
+    let (mut m, o) = online(vec![conv(A), conv(B)]);
+    m.step(Event::Open(Some(A.into())), &o, 1);
+    m.step(page(A, vec![n(1, "kept offline")]), &o, 2);
+    m.step(Event::Open(Some(B.into())), &o, 3);
+    m.step(Event::SessionLost, &o, 4);
+    m.step(Event::Open(Some(A.into())), &o, 5);
+    assert_eq!(m.open.as_ref().unwrap().items.len(), 1);
+    assert_eq!(search::run(&m, "offline").unwrap().groups[0].conv_id, A);
+}
+
+#[test]
+fn a_newest_page_refresh_keeps_older_cached_pages() {
+    let (mut m, o) = online(vec![conv(A), conv(B)]);
+    m.step(Event::Open(Some(A.into())), &o, 1);
+    m.step(newest(A, vec![n(3, "c"), n(4, "d")], true), &o, 2);
+    m.step(Event::Older(A.into()), &o, 3);
+    let older = Event::Live(Envelope::History(History {
+        conv_id: A.into(),
+        before: Some(3),
+        items: Some(vec![n(1, "oldest note"), n(2, "b")]),
+        more: false,
+    }));
+    m.step(older, &o, 4);
+    assert_eq!(seqs(&m), vec![1, 2, 3, 4]);
+    m.step(Event::Open(Some(B.into())), &o, 5);
+    m.step(newest(B, vec![], false), &o, 5);
+    m.step(Event::Open(Some(A.into())), &o, 6);
+    assert_eq!(seqs(&m), vec![1, 2, 3, 4]);
+    m.step(newest(A, vec![n(4, "d"), n(5, "e")], true), &o, 7);
+    assert_eq!(seqs(&m), vec![1, 2, 3, 4, 5]);
+    m.step(Event::Open(Some(B.into())), &o, 8);
+    m.step(newest(B, vec![], false), &o, 8);
+    assert_eq!(hits(&m, "oldest"), 1);
+
+    m.step(Event::Open(Some(A.into())), &o, 9);
+    m.step(newest(A, vec![n(9, "far")], true), &o, 10);
+    assert_eq!(seqs(&m), vec![9]);
+    m.step(Event::Open(Some(B.into())), &o, 11);
+    m.step(newest(B, vec![], false), &o, 11);
+    m.step(Event::Open(Some(A.into())), &o, 12);
+    m.step(newest(A, vec![n(5, "e"), n(9, "far")], false), &o, 13);
+    assert_eq!(seqs(&m), vec![5, 9]);
 }

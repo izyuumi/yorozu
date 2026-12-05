@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { command, type SearchResults, type Snapshot } from "../api";
 import { CronIcon } from "./Crons";
-import { SEARCH_DELAY, SEARCH_MAX, highlightParts, hitTime } from "./search";
+import { SEARCH_DELAY, SEARCH_MAX, highlightParts, hitTime, searchTerms } from "./search";
 import "../components/conversations.css";
 
 type Conv = Snapshot["list"][number];
@@ -67,7 +67,7 @@ export function List({ conversations, activeId, act, automations, canPatch = fal
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => { if (renaming) dialog.current?.showModal(); }, [renaming]);
   const open = (convId: string) => act(command("open_conversation", { convId }));
-  const searching = !!field?.query.trim();
+  const searching = !!field && searchTerms(field.query).length > 0;
   const closeMenu = () => { menu?.from?.focus(); setMenu(null); };
   const showMenu = (c: Conv) => (e: MouseEvent<HTMLElement>) => {
     e.preventDefault();
@@ -89,7 +89,7 @@ export function List({ conversations, activeId, act, automations, canPatch = fal
       <ul>{conversations.map(c => <li key={c.convId}><button aria-current={activeId === c.convId ? "true" : undefined} aria-haspopup="menu"
         title={c.title} onClick={() => open(c.convId)} onContextMenu={showMenu(c)}>{c.title || "Untitled chat"}</button></li>)}</ul>
     </>}
-    {menu && <RenameMenu conv={menu.conv} x={menu.x} y={menu.y} enabled={canPatch && !!menu.conv.hosted} close={closeMenu}
+    {menu && <RenameMenu conv={menu.conv} x={menu.x} y={menu.y} enabled={canPatch} close={closeMenu}
       rename={() => { setTitle(menu.conv.name ?? ""); setRenaming(menu.conv); }} />}
     <dialog ref={dialog} className="settings-dialog conv-dialog" aria-labelledby={`${id}-rename`} aria-describedby={`${id}-rename-note`} onClose={() => setRenaming(null)}>
       <form onSubmit={e => {
