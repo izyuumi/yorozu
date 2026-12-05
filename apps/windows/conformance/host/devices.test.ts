@@ -29,7 +29,7 @@ test("devices: list, add by invite, push, revoke another, revoke this device", {
   assert.equal(invite.fingerprint, "conformance"); assert.ok(invite.expiresAt > Date.now());
   assert.ok(!JSON.stringify(a.events).includes("pair?") && !JSON.stringify(a.events).includes("pair#"));
   const minted = host.invites.at(-1)!;
-  assert.match(minted.webLink, /^https:\/\/yorozu\.yumi\.to\/pair#/);
+  assert.ok(minted.webLink.startsWith("https://yorozu.yumi.to/pair#"));
   const dirB = await mkdtemp(join(tmpdir(), "yorozu-devices-b-")); t.after(() => rm(dirB, { recursive: true, force: true }));
   const b = probe(dirB); t.after(() => b.quit()); b.send({ cmd: "pair", link: minted.webLink });
   await b.wait(e => e.ev === "conn" && e.state === "Open");
@@ -40,11 +40,17 @@ test("devices: list, add by invite, push, revoke another, revoke this device", {
   from = a.events.length; a.send({ cmd: "push", id: other, on: false });
   await a.wait(e => e.ev === "devices" && e.devices?.some((d: any) => d.id === other && d.push === false), from);
 
+  from = a.events.length; a.send({ cmd: "drop" }); a.send({ cmd: "remove", id: other });
+  await a.wait(e => e.ev === "devices" && e.removalError, from);
+  await a.wait(e => e.ev === "conn" && e.state === "Open", from);
+  await a.wait(e => e.ev === "devices" && e.devices?.length === 2, from);
+  assert.ok(host.devices.has(other));
+
   from = a.events.length; a.send({ cmd: "remove", id: me }); a.send({ cmd: "remove", id: other });
   assert.deepEqual(await b.wait(e => e.ev === "close"), { ev: "close", code: 4001, reason: "revoked" });
   await b.wait(e => e.ev === "pairing" && e.state === "Removed");
   const one = await a.wait(e => e.ev === "devices" && e.devices?.length === 1, from);
-  assert.equal(one.devices[0].id, me); assert.ok(!host.devices.has(other));
+  assert.equal(one.devices[0].id, me); assert.equal(one.removalError, null); assert.ok(!host.devices.has(other));
 
   from = a.events.length; a.send({ cmd: "drop" }); a.send({ cmd: "revoke_self" });
   await a.wait(e => e.ev === "devices" && e.revoke === "failed", from);

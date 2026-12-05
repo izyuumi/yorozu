@@ -113,6 +113,8 @@ pub struct Invite {
 }
 
 pub const LOST_INVITE: &str = "Lost the connection to the host before it made a code.";
+pub const LOST_REMOVAL: &str =
+    "Lost the connection before the host confirmed the removal. The device may still have access.";
 
 fn lost_invite() -> Invite {
     Invite {
@@ -144,11 +146,13 @@ pub struct View {
     pub invite_available: bool,
     pub ready: bool,
     pub roster: u64,
+    pub answered: u64,
     pub devices: Option<Vec<DeviceInfo>>,
     pub error: Option<String>,
     pub invite: Option<Invite>,
     pub invite_pending: bool,
     pub revoke: Option<RevokeView>,
+    pub removal_error: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -175,11 +179,14 @@ pub enum Effect {
 pub struct Machine {
     pub capabilities: Vec<String>,
     pub roster: u64,
+    pub answered: u64,
     pub devices: Option<Vec<DeviceInfo>>,
     pub error: Option<String>,
     pub invite: Option<Invite>,
     pub invite_pending: bool,
     pub revoke: Option<Revoke>,
+    pub removing: Option<String>,
+    pub removal_error: Option<String>,
 }
 
 impl Machine {
@@ -205,6 +212,15 @@ impl Machine {
                 if list.devices.is_none() && list.error.is_none() {
                     return effects;
                 }
+                self.answered = self.answered.wrapping_add(1);
+                let gone = |id: &String| match &list.devices {
+                    Some(devices) => !devices.iter().any(|d| &d.id == id),
+                    None => true,
+                };
+                if self.removing.as_ref().is_some_and(gone) {
+                    self.removing = None;
+                    self.removal_error = None;
+                }
                 if let Some(devices) = list.devices {
                     self.devices = Some(devices);
                     self.roster = self.roster.wrapping_add(1);
@@ -213,7 +229,10 @@ impl Machine {
                 effects.push(Effect::Changed);
             }
             Event::Answer(Envelope::PairInvite(answer)) => {
-                if answer.target.is_some() || (answer.link.is_none() && answer.error.is_none()) {
+                if !self.invite_pending
+                    || answer.target.is_some()
+                    || (answer.link.is_none() && answer.error.is_none())
+                {
                     return effects;
                 }
                 self.invite_pending = false;
@@ -246,15 +265,29 @@ impl Machine {
                     .devices
                     .as_ref()
                     .is_some_and(|list| list.iter().any(|d| d.id == id && !d.current));
-                if open && self.available() && other && valid_id(&id) {
+                if !(self.available() && other && valid_id(&id)) {
+                    return effects;
+                }
+                if open {
+                    self.removing = Some(id.clone());
+                    if self.removal_error.take().is_some() {
+                        effects.push(Effect::Changed);
+                    }
                     effects.push(Effect::Send(Envelope::DevicePatch(DevicePatch {
                         id,
                         push: None,
                         removed: Some(true),
                     })));
+                } else {
+                    self.removing = Some(id);
+                    self.removal_error = Some(LOST_REMOVAL.into());
+                    effects.push(Effect::Changed);
                 }
             }
             Event::RequestInvite => {
+                if open && self.invite_pending {
+                    return effects;
+                }
                 if open && self.invite_available() {
                     self.invite = None;
                     self.invite_pending = true;
@@ -295,6 +328,10 @@ impl Machine {
                 }
             }
             Event::Lost => {
+                if self.removing.is_some() && self.removal_error.is_none() {
+                    self.removal_error = Some(LOST_REMOVAL.into());
+                    effects.push(Effect::Changed);
+                }
                 if matches!(self.revoke, Some(Revoke::Pending(_))) {
                     self.revoke = Some(Revoke::Failed);
                     effects.push(Effect::Changed);
@@ -317,6 +354,7 @@ impl Machine {
             invite_available: self.invite_available(),
             ready: open,
             roster: self.roster,
+            answered: self.answered,
             devices: self.devices.clone(),
             error: self.error.clone(),
             invite: self.invite.clone(),
@@ -325,6 +363,7 @@ impl Machine {
                 Revoke::Pending(_) => RevokeView::Pending,
                 Revoke::Failed => RevokeView::Failed,
             }),
+            removal_error: self.removal_error.clone(),
         }
     }
     pub fn redacted(&self) -> serde_json::Value {
@@ -342,6 +381,7 @@ impl Machine {
             })),
             "invitePending": view.invite_pending,
             "revoke": view.revoke,
+            "removalError": view.removal_error,
         })
     }
 }

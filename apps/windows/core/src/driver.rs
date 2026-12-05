@@ -506,6 +506,9 @@ impl Driver {
         if before == State::Open && self.conn.state != State::Open {
             self.devices_event(devices::Event::Lost);
         }
+        if before != State::Open && self.conn.state == State::Open {
+            self.devices_event(devices::Event::Refresh);
+        }
     }
     fn persist_pq(&mut self) -> bool {
         let Some(record) = &mut self.record else {

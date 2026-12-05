@@ -2,7 +2,7 @@ use serde_json::{json, Value};
 use yorozu_core::{
     devices::{
         DeviceList, DevicePatch, Effect, Event, Machine, PairInvite, Revoke, RevokeView,
-        LOST_INVITE,
+        LOST_INVITE, LOST_REMOVAL,
     },
     events::Envelope,
 };
@@ -223,6 +223,84 @@ fn an_invite_interrupted_by_a_disconnect_becomes_a_retryable_error() {
 }
 
 #[test]
+fn reopening_add_a_device_before_the_answer_mints_one_code() {
+    let mut m = capable();
+    let request = Effect::Send(Envelope::PairInvite(PairInvite::default()));
+    assert_eq!(
+        m.step(Event::RequestInvite, true),
+        vec![Effect::Changed, request.clone()]
+    );
+    assert!(m.step(Event::RequestInvite, true).is_empty());
+    assert!(m.step(Event::RequestInvite, true).is_empty());
+    assert!(m.invite_pending);
+    m.step(Event::Answer(decode("pairInvite")), true);
+    assert!(m
+        .step(Event::Answer(decode("pairInviteError")), true)
+        .is_empty());
+    let invite = m.invite.as_ref().unwrap();
+    assert!(invite.web_link.is_some() && invite.error.is_none());
+    assert_eq!(
+        m.step(Event::RequestInvite, true),
+        vec![Effect::Changed, request]
+    );
+}
+
+#[test]
+fn removing_another_device_across_a_disconnect_is_reported_and_retryable() {
+    let mut m = capable();
+    m.step(Event::Answer(decode("deviceList")), true);
+    let other = m.devices.as_ref().unwrap()[0].id.clone();
+    let remove = Effect::Send(Envelope::DevicePatch(DevicePatch {
+        id: other.clone(),
+        push: None,
+        removed: Some(true),
+    }));
+
+    assert_eq!(
+        m.step(Event::Remove(other.clone()), false),
+        vec![Effect::Changed]
+    );
+    assert_eq!(m.view(false).removal_error.as_deref(), Some(LOST_REMOVAL));
+
+    m.step(Event::Answer(decode("deviceList")), true);
+    assert_eq!(m.removal_error.as_deref(), Some(LOST_REMOVAL));
+    assert_eq!(
+        m.step(Event::Remove(other.clone()), true),
+        vec![Effect::Changed, remove.clone()]
+    );
+    assert_eq!(m.removal_error, None);
+    assert_eq!(m.step(Event::Lost, false), vec![Effect::Changed]);
+    assert_eq!(m.removal_error.as_deref(), Some(LOST_REMOVAL));
+    assert!(m.step(Event::Lost, false).is_empty());
+
+    m.step(Event::Answer(decode("deviceList")), true);
+    assert_eq!(
+        m.step(Event::Remove(other.clone()), true),
+        vec![Effect::Changed, remove]
+    );
+    let Envelope::DeviceList(mut list) = decode("deviceList") else {
+        panic!("not a device list")
+    };
+    list.devices.as_mut().unwrap().retain(|d| d.id != other);
+    m.step(Event::Answer(Envelope::DeviceList(list)), true);
+    assert_eq!(m.removing, None);
+    assert!(m.step(Event::Lost, false).is_empty());
+    assert_eq!(m.view(false).removal_error, None);
+}
+
+#[test]
+fn every_list_answer_counts_including_errors() {
+    let mut m = capable();
+    m.step(Event::Answer(decode("deviceListError")), true);
+    m.step(Event::Answer(decode("deviceListRequest")), true);
+    let view = m.view(true);
+    assert_eq!((view.roster, view.answered), (0, 1));
+    m.step(Event::Answer(decode("deviceList")), true);
+    let view = m.view(true);
+    assert_eq!((view.roster, view.answered, view.error), (1, 2, None));
+}
+
+#[test]
 fn roster_counts_fresh_lists_and_probe_events_hide_invite_links() {
     let mut m = capable();
     assert_eq!(m.view(true).roster, 0);
@@ -231,6 +309,7 @@ fn roster_counts_fresh_lists_and_probe_events_hide_invite_links() {
     assert_eq!(m.view(true).roster, 1);
     m.step(Event::Answer(decode("deviceList")), true);
     assert_eq!(m.view(true).roster, 2);
+    m.step(Event::RequestInvite, true);
     m.step(Event::Answer(decode("pairInvite")), true);
     let event = m.redacted();
     let text = event.to_string();
@@ -266,6 +345,7 @@ fn invite_answers_replace_the_pending_code_and_ignore_browser_ones() {
     );
     assert_eq!(view["invite"]["expiresAt"], 1764461400000i64);
     assert_eq!(view["inviteAvailable"], true);
+    m.step(Event::RequestInvite, true);
     m.step(Event::Answer(decode("pairInviteError")), true);
     assert_eq!(
         m.invite.as_ref().unwrap().error.as_deref(),

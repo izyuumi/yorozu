@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { awaitRoster, observe } from "../src/screens/addDevice.ts";
+import { awaitRoster, observe, rosterError } from "../src/screens/addDevice.ts";
 
 const device = (id: string, current = false) => ({ id, pairedAt: 1, push: true, current });
 
 test("a device paired before Add a Device opened is not reported as the new one", () => {
   const stale = [device("me", true)];
   const fresh = [device("me", true), device("earlier")];
-  let b = awaitRoster(3);
+  let b = awaitRoster(3, 0);
   let step = observe(b, 3, stale);
   assert.equal(step.added, null); assert.equal(step.baseline.known, null);
   step = observe(step.baseline, 4, fresh);
@@ -20,6 +20,21 @@ test("a device paired before Add a Device opened is not reported as the new one"
 });
 
 test("no roster means no baseline yet", () => {
-  const step = observe(awaitRoster(0), 1, null);
+  const step = observe(awaitRoster(0, 0), 1, null);
   assert.equal(step.baseline.known, null); assert.equal(step.added, null);
+});
+
+test("a roster error shows in the sheet and a fresh roster recovers from it", () => {
+  const opened = awaitRoster(2, 5);
+  assert.equal(rosterError(opened, 5, "stale error"), null);
+  let step = observe(opened, 2, [device("me", true)]);
+  assert.equal(rosterError(step.baseline, 6, "unknown device"), "unknown device");
+  assert.equal(rosterError(step.baseline, 7, "unknown device"), "unknown device");
+  assert.equal(step.baseline.known, null);
+  step = observe(step.baseline, 3, [device("me", true), device("earlier")]);
+  assert.deepEqual([...step.baseline.known!], ["me", "earlier"]);
+  assert.equal(rosterError(step.baseline, 8, null), null);
+  assert.equal(rosterError(step.baseline, 9, "later error"), null);
+  step = observe(step.baseline, 4, [device("me", true), device("earlier"), device("new")]);
+  assert.equal(step.added?.id, "new");
 });
