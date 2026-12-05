@@ -253,17 +253,6 @@ async function endEarlierRuns(deps: HermesDeps, convId: string, messageId?: stri
   }
 }
 
-export async function stopHermes(deps: Pick<HermesDeps, "client" | "state" | "log">, convId: string): Promise<boolean> {
-  const ids = deps.state.unsettled(convId);
-  try {
-    for (const id of ids) await deps.client.stop(id);
-  } catch (error) {
-    deps.log?.warn(`yorozu: hermes stop failed ${convId}: ${tagOf(error)}`);
-    return false;
-  }
-  return ids.length > 0;
-}
-
 export function requestBody(message: Message, session: string): string {
   const parts: string[] = [];
   if (message.replyTo) {
@@ -502,7 +491,10 @@ function sleep(ms: number): Promise<void> {
 
 async function attach(r: Run): Promise<void> {
   const { client, log } = r.deps;
-  r.t.started();
+  r.t.started(() => client.stop(r.runId).then(() => true, (error: unknown) => {
+    log?.warn(`yorozu: hermes stop failed ${r.runId}: ${tagOf(error)}`);
+    return false;
+  }));
   const abort = new AbortController();
   const cap = timer(CAP_MS, CAP);
   r.cap = cap;

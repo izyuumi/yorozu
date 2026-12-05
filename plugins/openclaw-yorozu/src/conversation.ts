@@ -7,6 +7,7 @@ import {
   runChannelInboundEvent,
   toInboundMediaFactsWithMetadata,
 } from "openclaw/plugin-sdk/channel-inbound";
+import { resolveCommandAuthorizationAsync } from "openclaw/plugin-sdk/command-auth-native";
 import { getAgentScopedMediaLocalRoots } from "openclaw/plugin-sdk/media-local-roots";
 import { createTypingCallbacks } from "openclaw/plugin-sdk/channel-outbound";
 import { chunkMarkdownText, chunkMarkdownTextWithMode, resolveChunkMode, resolveTextChunkLimit } from "openclaw/plugin-sdk/reply-runtime";
@@ -36,7 +37,26 @@ const CHANNEL_ID = "yorozu";
 export { DEFAULT_CHUNK_LIMIT };
 const TYPING_KEEPALIVE_MS = 8_000;
 const TYPING_MAX_MS = 30 * 60 * 1000;
-const FOLLOWUP_STARTED = "Your followup has started.";
+const QUEUE_NOTICE = /^(?:Your message is queued for a new turn after the current turn finishes\.|Your queued message was dropped because the session queue is full\.|This message was not queued because the session queue is full\.|Your followup has started\.$)/;
+const NATIVE_MODE = { steer: "steer", queue: "followup" } as const;
+
+export async function commandsAllowed(cfg: OpenClawConfig, accountId?: string | null): Promise<boolean> {
+  try {
+    const { isAuthorizedSender } = await resolveCommandAuthorizationAsync({
+      ctx: {
+        Provider: CHANNEL_ID, Surface: CHANNEL_ID, AccountId: accountId ?? undefined, ChatType: "direct",
+        From: `${CHANNEL_ID}:${PEER}`, SenderId: PEER, To: PEER, CommandAuthorized: true,
+      },
+      cfg,
+      commandAuthorized: true,
+    });
+    return isAuthorizedSender;
+  } catch {
+    return false;
+  }
+}
+
+const survivesCommand = (text: string) => !!text && text === text.trim() && !/^[/!:]/.test(text) && !text.includes("\\n");
 
 export function resolveOwnerRoute(cfg: OpenClawConfig, agentId: string, accountId?: string | null) {
   return resolveAgentRoute({
@@ -159,9 +179,11 @@ export async function handleMessage(
   try {
     const { cfg, accountId, log } = ctx;
     const { text, mode } = message;
-    const wrapped = mode && text.trim() && !/^\s*[/!]/.test(text) ? `/${mode === "queue" ? "followup" : "steer"} ${text}` : undefined;
-    const stop = mode && new AbortController();
-    let dropped = false;
+    const control = /^\s*[/!]/.test(text);
+    const native = mode && !control ? NATIVE_MODE[mode] : undefined;
+    const wrapped = native && survivesCommand(text) && (await commandsAllowed(cfg, accountId)) ? `/${native} ${text}` : undefined;
+    const stop = new AbortController();
+    let dropped = false as boolean;
     if (signInState) {
       if (login) {
         const result = await signInState.begin(convId, () => !!runningTurn(convId));
@@ -256,7 +278,10 @@ export async function handleMessage(
 
     let headingSent: string | undefined;
     const onRunStart = () => {
-      turn.start({ messageId, agentId: route.agentId, sessionKey, ...(stop && { abort: () => stop.abort() }) });
+      turn.start({ messageId, agentId: route.agentId, sessionKey }, () => {
+        stop.abort();
+        return true;
+      });
       if (turn.started) {
         runStarted();
         if (wantsTyping && turn.canType()) setTyping(true);
@@ -291,8 +316,7 @@ export async function handleMessage(
               deliver: async (payload, info) => {
                 const urls = mediaUrls(payload.mediaUrl, ...(payload.mediaUrls ?? []));
                 if (info.kind === "tool") return;
-                if (mode && !turn.started && (dropped || (wrapped && payload.isStatusNotice))) return;
-                if (wrapped && payload.isStatusNotice && payload.text === FOLLOWUP_STARTED) return;
+                if (mode && QUEUE_NOTICE.test(payload.text ?? "")) return;
                 const heading = login ? loginHeading(payload, headingSent) : undefined;
                 if (heading && headingSent === heading) return;
                 if (heading) headingSent = heading;
@@ -300,7 +324,7 @@ export async function handleMessage(
                 const codeForReply = signInClaim && replyText ? signInState?.remember(convId, signInClaim, replyText) : undefined;
                 const card = payloadCard({ text: replyText, presentation: heading || codeForReply ? undefined : payload.presentation }, ctx.presentationSdk, log);
                 if (!card.text.trim() && !urls.length && !card.presentation) return;
-                runStarted();
+                if (!mode || turn.started) runStarted();
                 const ids = !card.presentation
                   ? payload.text?.trim() || urls.length ? await liveReplyIds(route.agentId, sessionKey, messageId, usedReplies) : undefined
                   : payload.text?.trim() ? await liveReplyIds(route.agentId, sessionKey, messageId, usedReplies, payload.text) : undefined;
@@ -338,7 +362,14 @@ export async function handleMessage(
               onAgentRunStart: onRunStart,
               onAgentRunTerminalOutcome: turn.terminal,
               onQueuedFollowupSettled: turn.queuedFollowupSettled,
-              ...(stop && { abortSignal: stop.signal, onFollowupQueueDisposition: () => { dropped = true; } }),
+              abortSignal: stop.signal,
+              ...(mode && {
+                onFollowupQueueDisposition: () => {
+                  dropped = true;
+                  turn.dropped();
+                },
+              }),
+              ...(native && !wrapped && { queueModeOverride: native }),
               onToolStart: ({ toolCallId, name, phase }) => {
                 if (!phase || phase === "start") tool(toolCallId, name, "running");
               },
@@ -358,7 +389,7 @@ export async function handleMessage(
         send({ kind: "input_state", data: { convId, messageId, mode, state, ...(full && { reason: "queue-full" as const }) } });
       }
     } catch (error) {
-      const stopped = stop?.signal.aborted === true;
+      const stopped = stop.signal.aborted;
       const retrying = !stopped && !login && !firstReply && !toolRan && isTemporary(error) && (await park(message, attempt).catch(() => false));
       const detail = errorMessage(error);
       log?.warn(`yorozu: run ${stopped ? "stopped" : "failed"}${retrying ? ` (retry ${attempt + 1} queued)` : ""}: ${detail}`);
@@ -386,7 +417,7 @@ export async function handleMessage(
 
 export type ExternalTurn = {
   handing(): Promise<void>;
-  started(): void;
+  started(stop?: () => Promise<boolean>): void;
   tool(callId: string, name: string, status: ToolStatus): void;
   fail(text: string): boolean;
   parked(): void;
@@ -414,6 +445,7 @@ export function externalTurn(_ctx: ConversationContext, message: Message, attemp
   };
   const finish = (kind: "done" | "failed") => {
     ended = true;
+    delete owner.stop;
     typingOff();
     removeTurn(message, owner);
     activityTurn(convId, { kind });
@@ -423,9 +455,10 @@ export function externalTurn(_ctx: ConversationContext, message: Message, attemp
     handing: async () => {
       if (ledger) await ledger.handing(messageId, convId);
     },
-    started() {
+    started(stop) {
       if (ended || started) return;
       started = true;
+      if (stop) owner.stop = stop;
       send({ kind: "run_started", data: { convId, messageId } });
       if (message.mode) send({ kind: "input_state", data: { convId, messageId, mode: message.mode, state: "started", backend: "hermes" } });
       typing = true;
@@ -455,6 +488,7 @@ export function externalTurn(_ctx: ConversationContext, message: Message, attemp
     parked() {
       if (ended) return;
       ended = true;
+      delete owner.stop;
       typingOff();
       ledger?.turnEnded(messageId, convId, { parked: true, queued: false });
     },

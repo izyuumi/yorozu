@@ -355,6 +355,9 @@ export class Hub {
       return;
     }
     if (event.kind === "peer_info") return log?.info("yorozu: peer_info repeated; the first one stands");
+    if (event.kind === "input_stop" && !(entry.phase === "live" && entry.peer.capabilities.includes(INPUT_MODES) && Object.keys(event.data).length === 1)) {
+      return refuse({ code: "unsupported", message: "input_stop takes only convId, from a device listing input-modes-1", convId: event.data.convId });
+    }
     if (event.kind === "push_preview_key" && entry.session.kex !== "pq1") {
       return refuse({ code: "unsupported", message: "a preview key needs a pq1 session" });
     }

@@ -2,8 +2,9 @@ import type { Message } from "./envelope.js";
 import type { Ledger } from "./ledger.js";
 
 type LiveTurn = { steps: number; startedAt: number };
-type Route = { messageId: string; agentId: string; sessionKey: string; abort?: () => void };
-type Turn = LiveTurn & { route?: Route; steered?: (() => void)[] };
+type Route = { messageId: string; agentId: string; sessionKey: string };
+type Stop = () => boolean | Promise<boolean>;
+type Turn = LiveTurn & { route?: Route; steered?: (() => void)[]; stop?: Stop };
 const turns = new Map<string, Map<string, Turn>>();
 
 export function registerTurn(message: Message, route?: Route): Turn {
@@ -32,10 +33,9 @@ function runOwner(convId: string): Turn | undefined {
 
 export const runningTurn = (convId: string): Route | undefined => runOwner(convId)?.route;
 
-export function stopTurn(convId: string): boolean {
-  const abort = runningTurn(convId)?.abort;
-  abort?.();
-  return !!abort;
+export async function stopTurn(convId: string): Promise<boolean> {
+  const stop = [...(turns.get(convId)?.values() ?? [])].findLast((run) => run.stop)?.stop;
+  return !!stop && (await stop()) === true;
 }
 
 export function liveTurn(convId: string): Readonly<LiveTurn> | undefined {
@@ -54,6 +54,7 @@ export function dispatchTurn(message: Message, ledger: Ledger | undefined, attem
   let followup = false;
   let finished = false;
   let followupEnd: "done" | "failed" | "gone" | undefined;
+  let evicted = false;
   const settle = () => ledger?.turnEnded(messageId, convId, { parked: false, queued: false });
 
   function finish(kind: TurnEnd) {
@@ -65,6 +66,7 @@ export function dispatchTurn(message: Message, ledger: Ledger | undefined, attem
     if (live) {
       if (!parked) removeTurn(message, live);
       delete live.route;
+      delete live.stop;
       for (const settleInput of live.steered ?? []) settleInput();
       delete live.steered;
     }
@@ -83,10 +85,16 @@ export function dispatchTurn(message: Message, ledger: Ledger | undefined, attem
       return !finished && (!followup || !!live?.route) && (!current || current === live);
     },
     step(count: number) { if (live) live.steps = count; },
-    start(route: Route) {
+    start(route: Route, stop: Stop) {
       if (finished || live?.route) return;
       live = registerTurn(message, route);
+      live.stop = stop;
       ledger?.runStarted(messageId, attempt, returned);
+    },
+    dropped() {
+      if (finished || live?.route) return;
+      evicted = true;
+      if (returned) finish("gone");
     },
     terminal(result: Outcome) {
       if (followupEnd !== "failed") followupEnd = result === "completed" ? "done" : "failed";
@@ -99,7 +107,7 @@ export function dispatchTurn(message: Message, ledger: Ledger | undefined, attem
     },
     dispatchReturned(deferred: "steer" | "followup" | undefined, kind: TurnEnd) {
       returned = true;
-      followup = deferred === "followup";
+      followup = deferred === "followup" && !evicted;
       if (kind !== "retrying") {
         const entry = live ?? turns.get(convId)?.get(messageId);
         if (entry && !entry.route) {

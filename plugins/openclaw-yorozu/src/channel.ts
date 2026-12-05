@@ -19,6 +19,7 @@ import { officialAuthSource, prepareAuthHealth, type OfficialAuthSdk } from "./a
 import { hermesKeys, hermesSection, openHermesState, resolveHermesBackend, warnBackendClaims } from "./backends.js";
 import { channelCard, MESSAGE_TOOL_HINTS, PRESENTATION_CAPABILITIES, renderedPayload } from "./cards.js";
 import {
+  commandsAllowed,
   DEFAULT_CHUNK_LIMIT,
   handleMessage,
   liveTurn,
@@ -35,7 +36,7 @@ import { inputModes, isId } from "./envelope.js";
 import { answerRequest } from "./history.js";
 import { listCronJobs } from "./cron.js";
 import { DIRECT_PORT } from "./direct.js";
-import { hermesClients, routedRerun, routeMessage, stopHermes, type HermesDeps } from "./hermes-turn.js";
+import { hermesClients, routedRerun, routeMessage, type HermesDeps } from "./hermes-turn.js";
 import { loadHostKeys } from "./keys.js";
 import { isSignIn } from "./ledger.js";
 import { notifyReply, requestAuthHealthCheck, runRelayHost } from "./relay.js";
@@ -173,8 +174,8 @@ async function startAccount(ctx: ChannelGatewayContext<YorozuAccount>): Promise<
         void signInIsRunning(turn, message.convId).then((running) => running ? native() : routeMessage(deps, message));
       },
       liveTurn,
-      inputModes: inputModes(!!deps),
-      onStop: (convId) => deps?.state.routedToHermes(convId) ? stopHermes(deps, convId) : stopTurn(convId),
+      ...((await commandsAllowed(ctx.cfg, account.accountId)) && { inputModes: inputModes(!!deps) }),
+      onStop: stopTurn,
       onReaction: (reaction) => {
         const { sessionKey } = resolveThreadSessionKeys({ baseSessionKey: route.sessionKey, threadId: reaction.convId });
         userReaction(reaction, { agentId: route.agentId, sessionKey });
