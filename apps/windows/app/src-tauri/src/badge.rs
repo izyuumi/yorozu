@@ -1,27 +1,29 @@
-use crate::commands::Core;
-use std::sync::atomic::{AtomicU32, Ordering};
-use tauri::{AppHandle, Manager};
+use std::sync::Mutex;
 
-static SHOWN: AtomicU32 = AtomicU32::new(0);
+static SHOWN: Mutex<u32> = Mutex::new(0);
 
 pub fn label(total: u32) -> Option<String> {
     (total > 0).then(|| total.to_string())
 }
 
-pub fn update(app: &AppHandle) {
-    let Some(total) = app
-        .try_state::<Core>()
-        .and_then(|core| core.0.as_ref().map(|handle| handle.snapshot().unread))
-    else {
+pub fn show<E>(total: u32, set: impl FnOnce(Option<String>) -> Result<(), E>) -> Result<(), E> {
+    let mut shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if *shown == total {
+        return Ok(());
+    }
+    set(label(total))?;
+    *shown = total;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+pub fn update(app: &tauri::AppHandle, total: u32) {
+    use tauri::Manager;
+    let Some(window) = app.get_webview_window("main") else {
         return;
     };
-    if SHOWN.swap(total, Ordering::SeqCst) == total {
-        return;
-    }
-    if cfg!(not(windows)) {
-        if let Some(window) = app.get_webview_window("main") {
-            let _ = window.set_badge_label(label(total));
-        }
+    if let Err(error) = show(total, |label| window.set_badge_label(label)) {
+        eprintln!("Yorozu could not update the Dock badge: {error}");
     }
 }
 
@@ -34,5 +36,32 @@ mod tests {
         assert_eq!(label(0), None);
         assert_eq!(label(1).as_deref(), Some("1"));
         assert_eq!(label(42).as_deref(), Some("42"));
+    }
+
+    #[test]
+    fn caches_only_after_the_update_succeeds() {
+        assert_eq!(
+            show(3, |_| Err("dock unavailable")),
+            Err("dock unavailable")
+        );
+        let mut seen = None;
+        assert_eq!(
+            show(3, |label| {
+                seen = label;
+                Ok::<_, ()>(())
+            }),
+            Ok(())
+        );
+        assert_eq!(seen.as_deref(), Some("3"));
+        assert_eq!(show(3, |_| Err("not called")), Ok(()));
+        let mut cleared = Some(String::new());
+        assert_eq!(
+            show(0, |label| {
+                cleared = label;
+                Ok::<_, ()>(())
+            }),
+            Ok(())
+        );
+        assert_eq!(cleared, None);
     }
 }

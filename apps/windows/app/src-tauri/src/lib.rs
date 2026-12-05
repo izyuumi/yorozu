@@ -1,6 +1,8 @@
+#[cfg(any(target_os = "macos", test))]
 mod badge;
 mod commands;
 mod menu;
+mod notice;
 mod quit;
 mod settings;
 mod smoke;
@@ -58,7 +60,7 @@ pub fn run() {
         .setup(move |app| {
             zoom::manage(app.handle());
             if let Some(window) = app.get_webview_window("main") {
-                zoom::apply(&window);
+                zoom::apply(&window)?;
             }
             let core = if smoke.is_none() {
                 let dir = app.path().app_local_data_dir()?;
@@ -75,7 +77,14 @@ pub fn run() {
                     move |event| match event {
                         Notification::Changed(scope) => {
                             let _ = events.emit("changed", serde_json::json!({"scope":scope}));
-                            badge::update(&events);
+                            #[cfg(target_os = "macos")]
+                            if scope == "chat" {
+                                if let Some(core) = events.try_state::<commands::Core>() {
+                                    if let Some(handle) = &core.0 {
+                                        badge::update(&events, handle.unread());
+                                    }
+                                }
+                            }
                         }
                         Notification::Notice { text, .. } => {
                             let _ = events.emit("notice", serde_json::json!({"text":text}));
@@ -98,12 +107,15 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::Focused(focused) = event {
+            if let Some(focused) = settings::chat_focus(window.label(), event) {
                 if let Some(core) = window.try_state::<commands::Core>() {
                     if let Some(handle) = &core.0 {
-                        let _ = handle.command(yorozu_core::driver::Command::Focus(*focused));
+                        let _ = handle.command(yorozu_core::driver::Command::Focus(focused));
                     }
                 }
+            }
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                settings::close(window.app_handle());
             }
         })
         .invoke_handler(tauri::generate_handler![

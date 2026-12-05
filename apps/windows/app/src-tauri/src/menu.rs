@@ -1,22 +1,26 @@
 use tauri::{
-    menu::{AboutMetadata, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu},
+    menu::{
+        AboutMetadata, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu, WINDOW_SUBMENU_ID,
+    },
     AppHandle,
 };
 
 const SETTINGS: &str = "settings";
 const QUIT: &str = "quit";
 const ZOOM_IN: &str = "zoom_in";
+const ZOOM_IN_EQUALS: &str = "zoom_in_equals";
 const ZOOM_OUT: &str = "zoom_out";
 const ACTUAL_SIZE: &str = "actual_size";
 
-fn about() -> AboutMetadata<'static> {
-    let version = yorozu_core::VERSION;
-    let build = env!("YOROZU_BUILD_SHA");
+pub const ZOOM_IN_PLUS: &str = "CmdOrCtrl+Shift+Equal";
+pub const ZOOM_IN_ALIAS: &str = "CmdOrCtrl+Equal";
+
+pub fn about(version: &str, build: &str) -> AboutMetadata<'static> {
     if cfg!(target_os = "macos") {
         AboutMetadata {
             name: Some("Yorozu".into()),
-            short_version: Some(version.into()),
-            version: Some(build.into()),
+            version: Some(version.into()),
+            short_version: Some(build.into()),
             ..Default::default()
         }
     } else {
@@ -30,10 +34,11 @@ fn about() -> AboutMetadata<'static> {
 
 pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let separator = || PredefinedMenuItem::separator(app);
+    let about = about(yorozu_core::VERSION, env!("YOROZU_BUILD_SHA"));
 
     let yorozu = Submenu::new(app, "Yorozu", true)?;
     yorozu.append_items(&[
-        &PredefinedMenuItem::about(app, Some("About Yorozu"), Some(about()))?,
+        &PredefinedMenuItem::about(app, Some("About Yorozu"), Some(about))?,
         &separator()?,
         &MenuItem::with_id(app, SETTINGS, "Settings…", true, Some("CmdOrCtrl+,"))?,
         &separator()?,
@@ -48,8 +53,13 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             &separator()?,
         ])?;
     }
-    let quit = MenuItem::with_id(app, QUIT, "Quit Yorozu", true, Some("CmdOrCtrl+Q"))?;
-    yorozu.append(&quit)?;
+    yorozu.append(&MenuItem::with_id(
+        app,
+        QUIT,
+        "Quit Yorozu",
+        true,
+        Some("CmdOrCtrl+Q"),
+    )?)?;
 
     let edit = Submenu::with_items(
         app,
@@ -71,23 +81,30 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         "View",
         true,
         &[
-            &MenuItem::with_id(app, ZOOM_IN, "Zoom In", true, Some("CmdOrCtrl+="))?,
+            &MenuItem::with_id(app, ZOOM_IN, "Zoom In", true, Some(ZOOM_IN_PLUS))?,
+            &MenuItem::with_id(app, ZOOM_IN_EQUALS, "Zoom In", true, Some(ZOOM_IN_ALIAS))?,
             &MenuItem::with_id(app, ZOOM_OUT, "Zoom Out", true, Some("CmdOrCtrl+-"))?,
             &MenuItem::with_id(app, ACTUAL_SIZE, "Actual Size", true, Some("CmdOrCtrl+0"))?,
         ],
     )?;
 
-    let window = Submenu::with_items(
+    let window = Submenu::with_id_and_items(
         app,
+        WINDOW_SUBMENU_ID,
         "Window",
         true,
         &[
             &PredefinedMenuItem::minimize(app, None)?,
             &PredefinedMenuItem::maximize(app, Some("Zoom"))?,
+            &PredefinedMenuItem::close_window(app, None)?,
         ],
     )?;
-    #[cfg(target_os = "macos")]
-    window.set_as_windows_menu_for_nsapp()?;
+    if cfg!(target_os = "macos") {
+        window.append_items(&[
+            &separator()?,
+            &PredefinedMenuItem::bring_all_to_front(app, None)?,
+        ])?;
+    }
 
     Menu::with_items(app, &[&yorozu, &edit, &view, &window])
 }
@@ -96,9 +113,35 @@ pub fn handle(app: &AppHandle, event: MenuEvent) {
     match event.id().as_ref() {
         SETTINGS => crate::settings::open(app),
         QUIT => app.exit(0),
-        ZOOM_IN => crate::zoom::change(app, Some(1)),
+        ZOOM_IN | ZOOM_IN_EQUALS => crate::zoom::change(app, Some(1)),
         ZOOM_OUT => crate::zoom::change(app, Some(-1)),
         ACTUAL_SIZE => crate::zoom::change(app, None),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use muda::accelerator::{Accelerator, Modifiers};
+
+    #[test]
+    fn zoom_in_takes_the_plus_chord_and_the_equals_alias() {
+        let plus: Accelerator = ZOOM_IN_PLUS.parse().unwrap();
+        let equals: Accelerator = ZOOM_IN_ALIAS.parse().unwrap();
+        assert_eq!(plus.key(), equals.key());
+        assert!(plus.modifiers().contains(Modifiers::SHIFT));
+        assert!(!equals.modifiers().contains(Modifiers::SHIFT));
+    }
+
+    #[test]
+    fn about_shows_version_then_build() {
+        let about = about("1.2.3", "abc1234");
+        if cfg!(target_os = "macos") {
+            assert_eq!(about.version.as_deref(), Some("1.2.3"));
+            assert_eq!(about.short_version.as_deref(), Some("abc1234"));
+        } else {
+            assert_eq!(about.version.as_deref(), Some("1.2.3 (abc1234)"));
+        }
     }
 }

@@ -1,4 +1,4 @@
-use std::{fs, path::PathBuf, sync::Mutex};
+use std::{fs, io, path::PathBuf, sync::Mutex};
 use tauri::{AppHandle, Manager, WebviewWindow};
 
 const FACTORS: [f64; 7] = [0.75, 0.875, 1.0, 1.25, 1.5, 1.75, 2.0];
@@ -14,12 +14,13 @@ pub fn factor(step: i32) -> f64 {
     FACTORS[(clamped(step) - LOWEST) as usize]
 }
 
-fn file(app: &AppHandle) -> Option<PathBuf> {
-    app.path().app_config_dir().ok().map(|dir| dir.join("zoom"))
+fn file(app: &AppHandle) -> tauri::Result<PathBuf> {
+    Ok(app.path().app_config_dir()?.join("zoom"))
 }
 
 pub fn manage(app: &AppHandle) {
     let step = file(app)
+        .ok()
         .and_then(|path| fs::read_to_string(path).ok())
         .and_then(|text| text.trim().parse().ok())
         .map_or(0, clamped);
@@ -31,8 +32,15 @@ fn step(app: &AppHandle) -> i32 {
         .map_or(0, |zoom| *zoom.0.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
-pub fn apply(window: &WebviewWindow) {
-    let _ = window.set_zoom(factor(step(window.app_handle())));
+pub fn apply(window: &WebviewWindow) -> tauri::Result<()> {
+    window.set_zoom(factor(step(window.app_handle())))
+}
+
+pub fn save(path: &std::path::Path, step: i32) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    fs::write(path, step.to_string())
 }
 
 pub fn change(app: &AppHandle, delta: Option<i32>) {
@@ -44,14 +52,21 @@ pub fn change(app: &AppHandle, delta: Option<i32>) {
         *step = delta.map_or(0, |delta| clamped(*step + delta));
         *step
     };
-    if let Some(path) = file(app) {
-        if let Some(dir) = path.parent() {
-            let _ = fs::create_dir_all(dir);
-        }
-        let _ = fs::write(path, step.to_string());
-    }
     for window in app.webview_windows().values() {
-        apply(window);
+        if let Err(error) = apply(window) {
+            crate::notice::show(app, &format!("Yorozu could not change the zoom: {error}"));
+        }
+    }
+    let saved = file(app)
+        .map_err(io::Error::other)
+        .and_then(|path| save(&path, step));
+    if let Err(error) = saved {
+        crate::notice::show(
+            app,
+            &format!(
+                "Yorozu could not save the zoom level, so it resets on the next launch: {error}"
+            ),
+        );
     }
 }
 
@@ -67,5 +82,18 @@ mod tests {
         assert_eq!(clamped(-9), -2);
         assert_eq!(clamped(9), 4);
         assert_eq!(factor(9), 2.0);
+    }
+
+    #[test]
+    fn save_reports_failures() {
+        let dir = std::env::temp_dir().join(format!("yorozu-zoom-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let blocker = dir.join("file");
+        fs::write(&blocker, "").unwrap();
+        assert!(save(&blocker.join("zoom"), 1).is_err());
+        let path = dir.join("nested").join("zoom");
+        save(&path, 2).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "2");
+        fs::remove_dir_all(dir).unwrap();
     }
 }

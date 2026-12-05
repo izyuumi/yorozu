@@ -10,7 +10,7 @@ use crate::{
     platform::Platform,
     reads,
     store::{FileStore, Loaded, Pairing, Protector, Standing},
-    sync,
+    sync, unread,
     wire::{
         self,
         pq::{PqError, PqHandshake},
@@ -91,6 +91,25 @@ impl Handle {
             .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
+    pub fn notice(&self, text: &str) {
+        let mut snapshot = self.snapshot.write().unwrap_or_else(|e| e.into_inner());
+        let seq = snapshot.notice.as_ref().map_or(1, |n| n.seq + 1);
+        snapshot.notice = Some(Notice {
+            seq,
+            text: text.into(),
+        });
+    }
+    pub fn unread(&self) -> u32 {
+        self.snapshot
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .unread
+    }
+    pub async fn unsent(&self) -> Option<usize> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.tx.send(Input::Unsent(tx)).ok()?;
+        rx.await.ok()
+    }
 }
 #[derive(Clone, Copy, Default)]
 pub struct Options {
@@ -101,6 +120,7 @@ enum Input {
     Socket(u64, SocketEvent),
     DeviceCode(u64, device_code::Outcome),
     Timer(Timer, u64),
+    Unsent(tokio::sync::oneshot::Sender<usize>),
 }
 enum SocketEvent {
     Open,
@@ -143,6 +163,7 @@ pub struct Driver {
     chat: sync::Machine,
     outbox: outbox::Machine,
     reads: reads::Machine,
+    unread: unread::Tally,
     drop_on_accepted: Option<String>,
 }
 impl Driver {
@@ -179,6 +200,7 @@ impl Driver {
             chat: sync::Machine::default(),
             outbox: outbox::Machine::default(),
             reads: reads::Machine::default(),
+            unread: unread::Tally::default(),
             drop_on_accepted: None,
         };
         (handle, driver)
@@ -213,6 +235,10 @@ impl Driver {
             };
             match input {
                 Input::Command(Command::Quit) => break,
+                Input::Unsent(reply) => {
+                    let _ = reply.send(self.unsent());
+                    continue;
+                }
                 Input::Command(cmd) => match cmd {
                     Command::SubmitLink(link) => {
                         self.receiver = None;
@@ -388,6 +414,7 @@ impl Driver {
                     self.chat = sync::Machine::default();
                     self.outbox = outbox::Machine::default();
                     self.reads.reset();
+                    self.unread = unread::Tally::default();
                     self.drop_on_accepted = None;
                 }
                 PairEffect::Notice(text) => self.notice(text),
@@ -409,17 +436,7 @@ impl Driver {
         }
     }
     fn notice(&mut self, text: &str) {
-        let mut snapshot = self
-            .handle
-            .snapshot
-            .write()
-            .unwrap_or_else(|e| e.into_inner());
-        let seq = snapshot.notice.as_ref().map_or(1, |n| n.seq + 1);
-        snapshot.notice = Some(Notice {
-            seq,
-            text: text.into(),
-        });
-        drop(snapshot);
+        self.handle.notice(text);
         (self.notify)(Notification::Notice {
             state: self.pairing.name(),
             text: text.into(),
@@ -621,10 +638,19 @@ impl Driver {
                     Envelope::MessageError(e) => self.outbox_event(outbox::Event::Error(e.clone())),
                     Envelope::ReadCursor(c) => self.read_event(reads::Event::Answer(c.clone())),
                     Envelope::Reply(r) => {
+                        self.unread.reply(&r.conv_id, &r.message_id, r.ts);
                         use sha2::{Digest, Sha256};
                         (self.notify)(Notification::Chat(
                             json!({"ev":"reply","convId":r.conv_id,"messageId":r.message_id,"length":r.text.encode_utf16().count(),"sha256":format!("{:x}",Sha256::digest(r.text.as_bytes()))}),
                         ));
+                    }
+                    Envelope::History(h) => {
+                        for item in h.items.iter().flatten().filter(|i| i.kind == "agent") {
+                            self.unread.reply(&h.conv_id, &item.id, item.ts);
+                        }
+                    }
+                    Envelope::ConvUpdate(c) if c.archived || c.deleted => {
+                        self.unread.remove(&c.conv_id)
                     }
                     _ => {}
                 }
@@ -722,8 +748,14 @@ impl Driver {
         })
     }
     fn read_event(&mut self, event: reads::Event) {
+        if let reads::Event::Answer(cursor) = &event {
+            self.unread.read(cursor);
+        }
         for cursor in self.reads.step(event) {
             self.send_envelope(&Envelope::ReadCursor(cursor));
+        }
+        for cursor in self.reads.pending() {
+            self.unread.read(cursor);
         }
     }
     fn sync_event(&mut self, event: sync::Event) {
@@ -922,6 +954,13 @@ impl Driver {
             let _ = tx.send(Input::Socket(generation, SocketEvent::Error));
         }));
     }
+    fn unsent(&self) -> usize {
+        self.outbox
+            .rows
+            .iter()
+            .filter(|r| r.mark == outbox::Mark::Queued)
+            .count()
+    }
     fn publish(&self) {
         let mut snapshot = self
             .handle
@@ -975,12 +1014,7 @@ impl Driver {
             older_more: o.older_more,
             typing: o.typing_until.is_some(),
         });
-        snapshot.unsent = self
-            .outbox
-            .rows
-            .iter()
-            .filter(|r| r.mark == outbox::Mark::Queued)
-            .count();
+        snapshot.unread = self.unread.total();
         snapshot.device_code = self.receiver.as_ref().map(|receiver| receiver.view.clone());
         snapshot.pairing = match &self.pairing {
             pairing::State::Unpaired => PairingView::Unpaired,
@@ -1081,6 +1115,98 @@ mod device_code_tests {
         assert!(snapshot.device_code.is_none());
         assert!(driver.record.is_none());
         assert!(driver.socket.is_none());
+    }
+}
+
+#[cfg(test)]
+mod desktop_tests {
+    use super::*;
+    use crate::{events::Reply, platform::SystemPlatform};
+
+    struct Refuses;
+    impl Protector for Refuses {
+        fn protect(&self, _: &[u8]) -> std::io::Result<Vec<u8>> {
+            Err(std::io::Error::other("no store in this test"))
+        }
+        fn unprotect(&self, _: &[u8]) -> std::io::Result<Vec<u8>> {
+            Err(std::io::Error::other("no store in this test"))
+        }
+    }
+    const A: &str = "aaaaaaaa-0000-4000-8000-000000000001";
+    const B: &str = "bbbbbbbb-0000-4000-8000-000000000002";
+    fn driver() -> (Handle, Driver) {
+        Driver::new(
+            Arc::new(SystemPlatform {
+                dir: std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()),
+            }),
+            Box::new(Refuses),
+            Options::default(),
+            "test",
+            |_| {},
+        )
+    }
+    fn reply(driver: &mut Driver, conv_id: &str, message_id: &str, ts: i64) {
+        driver.execute(Effect::Chat(Envelope::Reply(Reply {
+            conv_id: conv_id.into(),
+            message_id: message_id.into(),
+            text: "hi".into(),
+            ts,
+        })));
+        driver.publish();
+    }
+    fn cursor(driver: &mut Driver, conv_id: &str, message_id: &str, ts: i64, unread: bool) {
+        driver.execute(Effect::Chat(Envelope::ReadCursor(ReadCursor {
+            conv_id: conv_id.into(),
+            message_id: message_id.into(),
+            ts,
+            unread,
+        })));
+        driver.publish();
+    }
+
+    #[tokio::test]
+    async fn unread_total_follows_replies_and_read_cursors_across_conversations() {
+        let (handle, mut driver) = driver();
+        reply(&mut driver, A, "a1", 10);
+        reply(&mut driver, A, "a2", 20);
+        reply(&mut driver, B, "b1", 15);
+        assert_eq!(handle.unread(), 3);
+
+        cursor(&mut driver, A, "a2", 20, false);
+        assert_eq!(handle.unread(), 1);
+
+        driver.read_event(reads::Event::Focus(true));
+        driver.sync_event(sync::Event::Open(Some(B.into())));
+        reply(&mut driver, B, "b2", 30);
+        assert_eq!(handle.unread(), 0);
+
+        driver.read_event(reads::Event::Focus(false));
+        reply(&mut driver, B, "b3", 40);
+        assert_eq!(handle.unread(), 1);
+
+        cursor(&mut driver, A, "a2", 20, true);
+        assert_eq!(handle.unread(), 2);
+        cursor(&mut driver, B, "b3", 40, false);
+        cursor(&mut driver, A, "a2", 20, false);
+        assert_eq!(handle.unread(), 0);
+    }
+
+    #[tokio::test]
+    async fn unsent_sees_a_send_enqueued_just_before() {
+        let (handle, driver) = driver();
+        let task = tokio::spawn(driver.run());
+        assert_eq!(handle.unsent().await, Some(0));
+        handle
+            .command(Command::SendMessage {
+                conv_id: A.into(),
+                text: "hello".into(),
+                drop_on_accepted: false,
+            })
+            .unwrap();
+        assert_eq!(handle.unsent().await, Some(1));
+        handle.command(Command::Quit).unwrap();
+        task.await.unwrap();
+        assert_eq!(handle.unsent().await, None);
     }
 }
 

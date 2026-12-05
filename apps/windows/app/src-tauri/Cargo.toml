@@ -22,3 +22,8 @@ tauri = { version = "=2.12.5", features = [] }
 tauri-plugin-single-instance = "=2.5.5"
 
 serde_json = "=1.0.154"
+tokio = { version = "=1.54.1", features = ["time"] }
+
+[dev-dependencies]
+muda = { version = "=0.20.0", default-features = false }
+tokio = { version = "=1.54.1", features = ["macros", "rt-multi-thread", "test-util"] }

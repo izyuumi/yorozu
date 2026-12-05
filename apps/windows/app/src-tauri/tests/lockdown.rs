@@ -44,15 +44,11 @@ fn permissions_are_exact() {
         "allow-retry-message",
     ];
     assert_eq!(capability["permissions"], json!(want));
-    let settings = json_file("capabilities/settings.json");
-    assert_eq!(settings["windows"], json!(["settings"]));
-    assert!(settings.get("remote").is_none(), "no remote origins");
-    assert_eq!(settings["permissions"], json!(["allow-snapshot"]));
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
     assert_eq!(
         fs::read_dir(dir).unwrap().count(),
-        2,
-        "two capability files"
+        1,
+        "one capability file, so the settings window gets no commands and no snapshot"
     );
 }
 
