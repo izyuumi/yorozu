@@ -1,0 +1,10 @@
+{
+  "identifier": "settings",
+  "description": "The settings window only reads the snapshot.",
+  "windows": [
+    "settings"
+  ],
+  "permissions": [
+    "allow-snapshot"
+  ]
+}

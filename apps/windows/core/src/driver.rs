@@ -975,6 +975,12 @@ impl Driver {
             older_more: o.older_more,
             typing: o.typing_until.is_some(),
         });
+        snapshot.unsent = self
+            .outbox
+            .rows
+            .iter()
+            .filter(|r| r.mark == outbox::Mark::Queued)
+            .count();
         snapshot.device_code = self.receiver.as_ref().map(|receiver| receiver.view.clone());
         snapshot.pairing = match &self.pairing {
             pairing::State::Unpaired => PairingView::Unpaired,

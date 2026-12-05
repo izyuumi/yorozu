@@ -1,0 +1,8 @@
+.settings-window { display: flex; flex-direction: column; min-height: 100%; background: var(--yorozu-panel); }
+.settings-tabs { display: flex; justify-content: center; gap: var(--yorozu-tight, 4px); padding: var(--yorozu-inner, 8px); border-bottom: 1px solid var(--yorozu-border); background: var(--yorozu-page); }
+.settings-tabs button { border-color: transparent; background: transparent; }
+.settings-tabs button[aria-selected="true"] { background: var(--yorozu-muted-fill); }
+.settings-panel { flex: 1; padding: var(--yorozu-section, 24px); }
+.settings-panel p { margin: 0; }
+.settings-about { display: grid; gap: var(--yorozu-inner, 8px); }
+.settings-about h2 { margin: 0; font-size: 1.2rem; }

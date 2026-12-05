@@ -1,0 +1,71 @@
+use std::{fs, path::PathBuf, sync::Mutex};
+use tauri::{AppHandle, Manager, WebviewWindow};
+
+const FACTORS: [f64; 7] = [0.75, 0.875, 1.0, 1.25, 1.5, 1.75, 2.0];
+const LOWEST: i32 = -2;
+
+pub struct Zoom(Mutex<i32>);
+
+pub fn clamped(step: i32) -> i32 {
+    step.clamp(LOWEST, LOWEST + FACTORS.len() as i32 - 1)
+}
+
+pub fn factor(step: i32) -> f64 {
+    FACTORS[(clamped(step) - LOWEST) as usize]
+}
+
+fn file(app: &AppHandle) -> Option<PathBuf> {
+    app.path().app_config_dir().ok().map(|dir| dir.join("zoom"))
+}
+
+pub fn manage(app: &AppHandle) {
+    let step = file(app)
+        .and_then(|path| fs::read_to_string(path).ok())
+        .and_then(|text| text.trim().parse().ok())
+        .map_or(0, clamped);
+    app.manage(Zoom(Mutex::new(step)));
+}
+
+fn step(app: &AppHandle) -> i32 {
+    app.try_state::<Zoom>()
+        .map_or(0, |zoom| *zoom.0.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+pub fn apply(window: &WebviewWindow) {
+    let _ = window.set_zoom(factor(step(window.app_handle())));
+}
+
+pub fn change(app: &AppHandle, delta: Option<i32>) {
+    let Some(zoom) = app.try_state::<Zoom>() else {
+        return;
+    };
+    let step = {
+        let mut step = zoom.0.lock().unwrap_or_else(|e| e.into_inner());
+        *step = delta.map_or(0, |delta| clamped(*step + delta));
+        *step
+    };
+    if let Some(path) = file(app) {
+        if let Some(dir) = path.parent() {
+            let _ = fs::create_dir_all(dir);
+        }
+        let _ = fs::write(path, step.to_string());
+    }
+    for window in app.webview_windows().values() {
+        apply(window);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn steps_match_the_mac_app() {
+        assert_eq!(factor(0), 1.0);
+        assert_eq!(factor(-2), 0.75);
+        assert_eq!(factor(4), 2.0);
+        assert_eq!(clamped(-9), -2);
+        assert_eq!(clamped(9), 4);
+        assert_eq!(factor(9), 2.0);
+    }
+}

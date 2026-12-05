@@ -16,6 +16,10 @@ pub struct Snapshot {
     pub open: Option<OpenConv>,
     pub version: String,
     pub build: String,
+    #[serde(skip)]
+    pub unread: u32,
+    #[serde(skip)]
+    pub unsent: usize,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -89,6 +93,8 @@ impl Snapshot {
             open: None,
             version: version.to_owned(),
             build: build.to_owned(),
+            unread: 0,
+            unsent: 0,
         }
     }
 }

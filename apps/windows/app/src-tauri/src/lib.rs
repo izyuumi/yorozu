@@ -1,8 +1,13 @@
+mod badge;
 mod commands;
+mod menu;
+mod quit;
+mod settings;
 mod smoke;
+mod zoom;
 
 use std::sync::Arc;
-use tauri::{Emitter, Manager};
+use tauri::{Emitter, Manager, RunEvent};
 use yorozu_core::{
     driver::{Driver, Notification, Options},
     platform::SystemPlatform,
@@ -48,7 +53,13 @@ pub fn run() {
 
     builder
         .plugin(nav)
+        .menu(menu::build)
+        .on_menu_event(menu::handle)
         .setup(move |app| {
+            zoom::manage(app.handle());
+            if let Some(window) = app.get_webview_window("main") {
+                zoom::apply(&window);
+            }
             let core = if smoke.is_none() {
                 let dir = app.path().app_local_data_dir()?;
                 #[cfg(windows)]
@@ -64,6 +75,7 @@ pub fn run() {
                     move |event| match event {
                         Notification::Changed(scope) => {
                             let _ = events.emit("changed", serde_json::json!({"scope":scope}));
+                            badge::update(&events);
                         }
                         Notification::Notice { text, .. } => {
                             let _ = events.emit("notice", serde_json::json!({"text":text}));
@@ -110,6 +122,11 @@ pub fn run() {
             commands::send_message,
             commands::retry_message
         ])
-        .run(tauri::generate_context!())
-        .expect("failed to run Yorozu");
+        .build(tauri::generate_context!())
+        .expect("failed to run Yorozu")
+        .run(|app, event| {
+            if let RunEvent::ExitRequested { api, .. } = &event {
+                quit::exit_requested(app, api);
+            }
+        });
 }
