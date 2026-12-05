@@ -62,7 +62,9 @@ const openKeyedStore = ({ namespace, maxEntries, retention }) => {
     delete: async (key, opts) => {
       if (typeof host.delete === "function") await host.delete(namespace, key);
       opts?.assertCurrent?.();
-      return rows.delete(key);
+      const removed = rows.delete(key);
+      if (typeof host.deleted === "function") await host.deleted(namespace, key, removed);
+      return removed;
     },
     entries: async () => {
       if (typeof host.entries === "function") await host.entries(namespace);
@@ -198,6 +200,7 @@ export const notifyReply = async (...args) => { host.notifications.push(args); }
 export const noteFirstMessage = async () => {};
 export const isTemporary = () => false;
 export const park = async () => false;
+export const withdraw = (messageId) => openKeyedStore({ namespace: "retry" }).delete(messageId);
 export const requeue = (message) => openKeyedStore({ namespace: "retry" }).register(message.messageId, { message, attempt: 1, due: Date.now() });
 export const messageTime = async (_convId, _rev, read, fallback) => (await read()) ?? fallback;
 export const revOf = async (_agent, _sessionKey, sessionId) => (host.transcripts.get(sessionId) ?? []).length;
