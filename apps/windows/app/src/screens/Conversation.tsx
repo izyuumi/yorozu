@@ -8,8 +8,9 @@ import { strings } from "../strings";
 type ReadingPosition = { id?: string; offset: number; top: number; follows: boolean };
 export type ConversationMemory = { draft: string; draftListeners?: Set<() => void>; scroll?: ReadingPosition };
 
-export function Conversation({ conversation: c, memory, act, actions, status, navigation }: {
+export function Conversation({ conversation: c, memory, act, actions, status, navigation, target, reached }: {
   conversation: OpenConv; memory: ConversationMemory; act: (task: Promise<void>) => void; actions: ReactNode; status: ReactNode; navigation: ReactNode;
+  target?: { messageId: string; nonce: number }; reached?: () => void;
 }) {
   const scroll = useRef<HTMLDivElement>(null);
   const opened = useRef(false);
@@ -18,6 +19,7 @@ export function Conversation({ conversation: c, memory, act, actions, status, na
   const [showLatest, setShowLatest] = useState(false);
   const anchor = useRef<{ id: string; top: number } | undefined>(undefined);
   const pageTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const seekFrom = useRef<string | undefined>(undefined);
   useEffect(() => () => clearTimeout(pageTimer.current), []);
   const takeAnchor = () => {
     const viewport = scroll.current;
@@ -70,6 +72,20 @@ export function Conversation({ conversation: c, memory, act, actions, status, na
     setShowLatest(distance >= 140);
     storeReadingPosition(node);
   }, [c.items, c.olderMore]);
+  useLayoutEffect(() => {
+    const node = scroll.current;
+    if (!target || !node || !c.items.length) return;
+    const row = Array.from(node.querySelectorAll<HTMLElement>("[data-message-anchor]")).find(el => el.dataset.messageAnchor === target.messageId);
+    const first = `${target.nonce}:${c.items[0].id}`;
+    if (row) {
+      row.scrollIntoView({ block: "center" });
+      reached?.();
+    } else if (!c.olderMore || (!loading && seekFrom.current === first)) reached?.();
+    else if (!loading) {
+      seekFrom.current = first;
+      loadEarlier();
+    }
+  }, [target, c.items, c.olderMore, loading]);
   return <section className="conversation" aria-label={c.title}>
     <ChatHeader title={c.title || "New chat"} status={status} actions={actions} navigation={navigation} />
     <div className="transcript" ref={scroll} tabIndex={0} role="region" aria-label="Message history" onScroll={e => {

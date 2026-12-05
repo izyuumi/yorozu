@@ -1,0 +1,6 @@
+{"data":{"convId":"00000000-0000-4000-8000-00000000000a","title":"Trip"},"kind":"conv_patch"}
+{"data":{"convId":"00000000-0000-4000-8000-00000000000a","title":""},"kind":"conv_patch"}
+{"data":{"archived":true,"convId":"00000000-0000-4000-8000-00000000000a"},"kind":"conv_patch"}
+{"data":{"archived":false,"convId":"00000000-0000-4000-8000-00000000000a"},"kind":"conv_patch"}
+{"data":{"convId":"00000000-0000-4000-8000-00000000000a","deleted":true},"kind":"conv_patch"}
+{"data":{"convId":"00000000-0000-4000-8000-00000000000a","title":"Café 旅行"},"kind":"conv_patch"}

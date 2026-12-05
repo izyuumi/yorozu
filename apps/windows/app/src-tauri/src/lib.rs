@@ -1,4 +1,5 @@
 mod commands;
+mod conversations;
 mod smoke;
 
 use std::sync::Arc;
@@ -108,7 +109,9 @@ pub fn run() {
             commands::new_conversation,
             commands::load_older,
             commands::send_message,
-            commands::retry_message
+            commands::retry_message,
+            conversations::patch_conversation,
+            conversations::search_conversations
         ])
         .run(tauri::generate_context!())
         .expect("failed to run Yorozu");
