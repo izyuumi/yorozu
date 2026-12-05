@@ -15,6 +15,7 @@ import { stageOutbound, uploadedFiles, type MediaAccess } from "./attachments.js
 import { CARD_GUIDANCE, cardFor, cardKey, DROPPED, errorTag, mediaCards, replyChunks, turnCardKey, withCard } from "./cards.js";
 import { isId, type Attachment, type Event, type Message, type ReplyTo, type ToolStatus } from "./envelope.js";
 import { DEFAULT_CHUNK_LIMIT, itemText, liveReplyIds, liveSessionId } from "./history.js";
+import { isQueueNotice, turnEnded, turnStarted, type Dispatch } from "./inputs.js";
 import { isSignIn } from "./ledger.js";
 import type { Presentation, PresentationSdk } from "./presentation.js";
 import { storeCard } from "./presentations.js";
@@ -126,7 +127,7 @@ export async function signInIsRunning(ctx: ConversationContext, convId: string):
 }
 
 export async function handleMessage(
-  ctx: ConversationContext, message: Message, attempt = 0, answer: (events: Event[]) => void = broadcast,
+  ctx: ConversationContext, message: Message, attempt = 0, answer: (events: Event[]) => void = broadcast, dispatch?: Dispatch,
 ): Promise<void> {
   const login = isSignIn(message.text);
   const ledger = login ? undefined : currentLedger();
@@ -144,7 +145,10 @@ export async function handleMessage(
   const turn = dispatchTurn(message, ledger, attempt, (kind) => {
     setTyping(false);
     if (kind !== "retrying") activityTurn(convId, { kind });
-  });
+  }, dispatch?.ended);
+  const words = message.text.trim();
+  const command = dispatch?.mode && words && !/^[/!]/.test(words) ? (dispatch.mode === "steer" ? "steer" : "followup") : undefined;
+  let replied = false;
   let ended: TurnEnd = "settled";
   let deferred: "followup" | "steer" | undefined;
   let firstReply: { messageId: string; text: string } | undefined;
@@ -240,7 +244,8 @@ export async function handleMessage(
         dispatchSessionKey: sessionKey,
       },
       reply: { to: PEER, originatingTo: PEER, messageThreadId: convId },
-      message: { body: text, bodyForAgent: text, rawBody: text, commandBody: text },
+      message: { body: text, bodyForAgent: text, rawBody: text, commandBody: command ? `/${command} ${text}` : text },
+      ...(command && { command: { kind: "text-slash" as const, body: `/${command} ${text}` } }),
       media,
       supplemental: {
         groupSystemPrompt: CARD_GUIDANCE,
@@ -254,11 +259,16 @@ export async function handleMessage(
       turn.start({ messageId, agentId: route.agentId, sessionKey });
       if (turn.started) {
         runStarted();
+        dispatch?.started();
         if (wantsTyping && turn.canType()) setTyping(true);
       }
       return undefined;
     };
     try {
+      if (dispatch && !(await dispatch.begin())) {
+        ended = "gone";
+        return;
+      }
       if (ledger) await ledger.handing(messageId, convId);
       if (signInClaim && signInState) {
         if (!signInState.owns(convId, signInClaim)) return;
@@ -285,7 +295,7 @@ export async function handleMessage(
             delivery: {
               deliver: async (payload, info) => {
                 const urls = mediaUrls(payload.mediaUrl, ...(payload.mediaUrls ?? []));
-                if (info.kind === "tool") return;
+                if (info.kind === "tool" || (dispatch?.mode && isQueueNotice(payload))) return;
                 const heading = login ? loginHeading(payload, headingSent) : undefined;
                 if (heading && headingSent === heading) return;
                 if (heading) headingSent = heading;
@@ -306,6 +316,7 @@ export async function handleMessage(
                 const carrier = replies.at(-1);
                 const signIn = codeForReply?.();
                 if (signIn && carrier?.kind === "reply") carrier.data.signIn = signIn;
+                if (!payload.isError) replied = true;
                 send(...replies);
                 if (card.presentation && carrier?.kind === "reply") {
                   const { presentation } = card;
@@ -327,6 +338,8 @@ export async function handleMessage(
               disableBlockStreaming: true,
               allowToolLifecycleWhenProgressHidden: true,
               suppressDefaultToolProgressMessages: true,
+              ...(dispatch && { abortSignal: dispatch.signal, onFollowupQueueDisposition: dispatch.dropped }),
+              ...(dispatch?.lifecycle && { turnAdoptionLifecycle: dispatch.lifecycle }),
               onPreparedAgentRunStart: onRunStart,
               onAgentRunStart: onRunStart,
               onAgentRunTerminalOutcome: turn.terminal,
@@ -343,13 +356,17 @@ export async function handleMessage(
       });
       deferred = result?.dispatched ? result.dispatchResult?.deferredToActiveRun : undefined;
       ledger?.dispatchReturned(messageId, deferred, turn.started);
+      const refused = result?.dispatched ? result.dispatchResult?.collaborativeSteeringRefused === true : false;
+      dispatch?.returned({ ...(deferred && { deferred }), refused, replied }, !!command);
       ended = "gone";
     } catch (error) {
-      const retrying = !login && !firstReply && !toolRan && isTemporary(error) && (await park(message, attempt).catch(() => false));
+      const stopped = dispatch?.signal.aborted === true;
+      const retrying = !stopped && !login && !firstReply && !toolRan && isTemporary(error) && (await park(message, attempt).catch(() => false));
       const detail = errorMessage(error);
-      log?.warn(`yorozu: run failed${retrying ? ` (retry ${attempt + 1} queued)` : ""}: ${detail}`);
-      if (!retrying) send(runFailed(login ? detail : error, detail.slice(0, 500), convId, messageId));
-      ended = retrying ? "retrying" : "failed";
+      log?.warn(`yorozu: run ${stopped ? "stopped" : "failed"}${retrying ? ` (retry ${attempt + 1} queued)` : ""}: ${detail}`);
+      if (!retrying && !stopped) send(runFailed(login ? detail : error, detail.slice(0, 500), convId, messageId));
+      ended = retrying ? "retrying" : stopped ? "gone" : "failed";
+      dispatch?.returned({ failed: !retrying, parked: retrying }, !!command);
     }
     if (!login) void maybeTitle(cfg, route.agentId, convId, log);
   } catch (error) {
@@ -357,6 +374,7 @@ export async function handleMessage(
     ctx.log?.warn(`yorozu: run failed before start: ${detail}`);
     ended = "failed";
     send(runFailed(login ? detail : error, detail.slice(0, 500), convId, messageId));
+    dispatch?.returned({ failed: true }, false);
   } finally {
     if (deferred && !runningTurn(convId)) setTyping(false);
     turn.dispatchReturned(deferred, firstReply ? "done" : ended);
@@ -404,6 +422,7 @@ export function externalTurn(_ctx: ConversationContext, message: Message, attemp
     removeTurn(message, owner);
     activityTurn(convId, { kind });
     ledger?.turnEnded(messageId, convId, { parked: false, queued: false });
+    turnEnded(message);
   };
   return {
     handing: async () => {
@@ -421,6 +440,7 @@ export function externalTurn(_ctx: ConversationContext, message: Message, attemp
         typingOff();
       }, TYPING_MAX_MS);
       ledger?.runStarted(messageId, attempt, false);
+      turnStarted(message);
     },
     tool(callId, name, status) {
       const n = name.trim();
@@ -442,6 +462,7 @@ export function externalTurn(_ctx: ConversationContext, message: Message, attemp
       ended = true;
       typingOff();
       ledger?.turnEnded(messageId, convId, { parked: true, queued: false });
+      turnEnded(message);
     },
     done() {
       if (ended) return false;

@@ -5,6 +5,7 @@ import type { HermesBackend, HermesState, KeyRecord } from "./backends.js";
 import { errorTag, type Keyed } from "./cards.js";
 import { externalTurn, handleMessage, resolveOwnerRoute, type ConversationContext, type ExternalTurn } from "./conversation.js";
 import type { Message } from "./envelope.js";
+import type { Dispatch } from "./inputs.js";
 import { createHermesClient, HermesError, mapRunUsage, type HermesClient, type RunEvent, type RunStatus } from "./hermes-client.js";
 import { liveSessionId } from "./history.js";
 import { isTemporary } from "./retry.js";
@@ -688,10 +689,10 @@ async function resetRoute(raw: HermesDeps, message: Message): Promise<void> {
   await notice(deps, message, RESET_OFF, { user: false, ledger: false });
 }
 
-async function routed(deps: HermesDeps, message: Message): Promise<void> {
+async function routed(deps: HermesDeps, message: Message, dispatch?: Dispatch): Promise<void> {
   try {
     if (isOptIn(message.text)) return await optIn(deps, message);
-    if (!deps.state.routedToHermes(message.convId)) return await handleMessage(deps.turn, message);
+    if (!deps.state.routedToHermes(message.convId)) return await handleMessage(deps.turn, message, 0, undefined, dispatch);
     if (isReset(message.text)) return await resetRoute(deps, message);
     await hermesTurn(deps, message);
   } catch (error) {
@@ -699,13 +700,13 @@ async function routed(deps: HermesDeps, message: Message): Promise<void> {
   }
 }
 
-export async function routeMessage(deps: HermesDeps, message: Message): Promise<void> {
+export async function routeMessage(deps: HermesDeps, message: Message, dispatch?: Dispatch): Promise<void> {
   try {
     const { convId } = message;
     if (!isOptIn(message.text) && !deps.state.routedToHermes(convId) && !queued.has(convId)) {
-      return await handleMessage(deps.turn, message);
+      return await handleMessage(deps.turn, message, 0, undefined, dispatch);
     }
-    await enqueue(deps.state, convId, () => routed(deps, message));
+    await enqueue(deps.state, convId, () => routed(deps, message, dispatch));
   } catch (error) {
     crashed(deps.turn, deps.log, message, 0, error);
   }
@@ -715,6 +716,7 @@ export async function routedRerun(
   r: { keys: Keyed<KeyRecord>; turn: ConversationContext; deps?: HermesDeps; log?: Log },
   message: Message,
   retryAttempt: number,
+  dispatch?: Dispatch,
 ): Promise<void> {
   const { convId, messageId } = message;
   try {
@@ -726,7 +728,7 @@ export async function routedRerun(
       end(r.log, messageId, externalTurn(r.turn, message, retryAttempt), {}, "store", KEY_NOT_READ);
       return;
     }
-    if (!record) return await handleMessage(r.turn, message, retryAttempt);
+    if (!record) return await handleMessage(r.turn, message, retryAttempt, undefined, dispatch);
     if (record.ended) return;
     const { deps } = r;
     if (!deps) {

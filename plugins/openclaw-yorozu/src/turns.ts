@@ -18,11 +18,17 @@ export function registerTurn(message: Message, route?: Route): Turn {
   return run;
 }
 
+let idle = (_convId: string): void => {};
+export const onIdle = (listener: (convId: string) => void): void => { idle = listener; };
+export const hasTurn = (convId: string): boolean => turns.has(convId);
+
 export function removeTurn(message: Message, owner: Turn): void {
   const runs = turns.get(message.convId);
   if (runs?.get(message.messageId) !== owner) return;
   runs.delete(message.messageId);
-  if (!runs.size) turns.delete(message.convId);
+  if (runs.size) return;
+  turns.delete(message.convId);
+  idle(message.convId);
 }
 
 function runOwner(convId: string): Turn | undefined {
@@ -41,7 +47,7 @@ export function liveTurn(convId: string): Readonly<LiveTurn> | undefined {
 export type TurnEnd = "done" | "gone" | "failed" | "retrying" | "settled";
 type Outcome = "completed" | "failed";
 
-export function dispatchTurn(message: Message, ledger: Ledger | undefined, attempt: number, end: (kind: TurnEnd) => void) {
+export function dispatchTurn(message: Message, ledger: Ledger | undefined, attempt: number, end: (kind: TurnEnd) => void, done?: () => void) {
   const { convId, messageId } = message;
   let live = runOwner(convId) ? undefined : registerTurn(message);
   let returned = false;
@@ -64,6 +70,7 @@ export function dispatchTurn(message: Message, ledger: Ledger | undefined, attem
     }
     if (ownsActivity) end(kind);
     ledger?.turnEnded(messageId, convId, { parked, queued: false });
+    done?.();
   }
 
   function finishFollowup() {
@@ -108,6 +115,7 @@ export function dispatchTurn(message: Message, ledger: Ledger | undefined, attem
         const owner = runOwner(convId);
         if (owner) (owner.steered ??= []).push(settle);
         else settle();
+        done?.();
       } else {
         finish(kind);
       }

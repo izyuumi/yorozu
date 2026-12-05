@@ -22,6 +22,7 @@ import {
   type DeviceList,
   type DevicePatch,
   type Event,
+  type InputCancel,
   type Reaction,
   type PeerInfo,
 } from "./envelope.js";
@@ -57,7 +58,12 @@ export type RelayHostOptions = {
   report?: HubOptions["report"];
   reported?: HubOptions["reported"];
   onMessage: HubOptions["onMessage"];
-  liveTurn?: (convId: string) => Readonly<{ steps: number; startedAt: number }> | undefined;
+  inputs?: {
+    cancel: (data: InputCancel, reply: Request["reply"]) => Promise<void>;
+    snapshot: (convId?: string, messageIds?: string[]) => Event;
+    state: (messageId: string) => Event | undefined;
+  };
+  liveTurn?:(convId: string) => Readonly<{ steps: number; startedAt: number }> | undefined;
   onReaction: (reaction: Reaction) => void;
   onRequest?: (event: Event) => Promise<Event | undefined>;
   mediaMaxBytes: number;
@@ -293,8 +299,15 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
         const answer = await opts.onRequest?.(event);
         if (answer) reply([answer]);
         else if (event.kind !== "conv_patch") refuse({ code: "unsupported", message: `this host does not answer "${event.kind}"` });
+        if (answer && event.kind === "history" && opts.inputs) reply([opts.inputs.snapshot(event.data.convId)]);
         return true;
       }
+      case "input_cancel":
+        void opts.inputs?.cancel(event.data, reply).catch((error: unknown) => log?.warn(`yorozu: input cancel failed: ${String(error)}`));
+        return !!opts.inputs;
+      case "input_query":
+        if (opts.inputs) reply([opts.inputs.snapshot(event.data.convId, event.data.messageIds)]);
+        return !!opts.inputs;
       default:
         return false;
     }
@@ -367,6 +380,8 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
     claim: opts.claim,
     report: opts.report,
     reported: opts.reported,
+    inputSnapshot: () => opts.inputs?.snapshot(),
+    inputState: (messageId) => opts.inputs?.state(messageId),
     onMessage: opts.onMessage,
     dispatch,
   });
