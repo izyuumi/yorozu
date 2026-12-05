@@ -1,0 +1,46 @@
+data: {"type":"RUN_STARTED","threadId":"t-lg-1","runId":"run-2","protocolVersion":"1.0"}
+
+data: {"type":"STEP_STARTED","stepName":"approve"}
+
+data: {"type":"STATE_SNAPSHOT","snapshot":{"messages":[],"tools":[]}}
+
+data: {"type":"STEP_FINISHED","stepName":"approve"}
+
+data: {"type":"STEP_STARTED","stepName":"finish"}
+
+data: {"type":"TEXT_MESSAGE_START","messageId":"msg-2","role":"assistant"}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"msg-2","delta":"Approved."}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"msg-2","delta":" "}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"msg-2","delta":"The"}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"msg-2","delta":" "}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"msg-2","delta":"report"}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"msg-2","delta":" "}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"msg-2","delta":"has"}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"msg-2","delta":" "}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"msg-2","delta":"been"}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"msg-2","delta":" "}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"msg-2","delta":"sent."}
+
+data: {"type":"TEXT_MESSAGE_END","messageId":"msg-2"}
+
+data: {"type":"STATE_SNAPSHOT","snapshot":{"messages":[{"content":"Approved. The report has been sent.","additional_kwargs":{},"response_metadata":{},"type":"ai","name":null,"id":"msg-2","tool_calls":[],"invalid_tool_calls":[],"usage_metadata":null}],"tools":[]}}
+
+data: {"type":"STEP_FINISHED","stepName":"finish"}
+
+data: {"type":"STATE_SNAPSHOT","snapshot":{"messages":[{"content":"Send the weekly report.","additional_kwargs":{},"response_metadata":{},"type":"human","name":null,"id":"u1"},{"content":"I can run that for you. I need your approval before I send it.","additional_kwargs":{},"response_metadata":{},"type":"ai","name":null,"id":"msg-1","tool_calls":[],"invalid_tool_calls":[],"usage_metadata":null},{"content":"Approved. The report has been sent.","additional_kwargs":{},"response_metadata":{},"type":"ai","name":null,"id":"msg-2","tool_calls":[],"invalid_tool_calls":[],"usage_metadata":null}]}}
+
+data: {"type":"MESSAGES_SNAPSHOT","messages":[{"id":"u1","role":"user","content":"Send the weekly report."},{"id":"msg-1","role":"assistant","content":"I can run that for you. I need your approval before I send it."},{"id":"msg-2","role":"assistant","content":"Approved. The report has been sent."}]}
+
+data: {"type":"RUN_FINISHED","threadId":"t-lg-1","runId":"run-2"}
+
