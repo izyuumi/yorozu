@@ -1,7 +1,8 @@
 import type { Keyed } from "./cards.js";
-import type { Event, Message } from "./envelope.js";
+import type { Event, InputDisposition, InputMode, Message } from "./envelope.js";
 
 export type RunState = "accepted" | "handed" | "started" | "parked" | "interrupted" | "settled";
+export type InputRecord = { mode?: InputMode; disposition: InputDisposition; reason?: string; cancel?: true };
 export type RunRecord = {
   convId: string;
   at: number;
@@ -11,6 +12,7 @@ export type RunRecord = {
   deviceKey?: string;
   requeued?: true;
   afterReturn?: true;
+  input?: InputRecord;
 };
 export type Store<T> = Keyed<T> & { entries(): Promise<{ key: string; value: T }[]> };
 type Seen = "found" | "missing" | "unreadable";
@@ -38,6 +40,9 @@ export type Ledger = {
   runStarted(messageId: string, attempt: number, afterReturn: boolean): void;
   dispatchReturned(messageId: string, deferred: unknown, started: boolean): void;
   turnEnded(messageId: string, convId: string, outcome: { parked: boolean; queued: boolean }): void;
+  get(messageId: string): RunRecord | undefined;
+  inputs(): { messageId: string; record: RunRecord }[];
+  setInput(messageId: string, convId: string, input: InputRecord, state?: RunState, extra?: Partial<RunRecord>): Promise<boolean>;
   idle(): Promise<void>;
 };
 
@@ -77,7 +82,9 @@ export function createLedger({ runs, now, bootId, log, inTranscript, turnStatus,
 
   function write(messageId: string, convId: string, state: RunState, at = now(), extra: Partial<RunRecord> = {}, failed?: () => void): Promise<void> {
     const previous = records.get(messageId);
-    const body = KEEPS_BODY.includes(state) && !extra.requeued ? extra.body ?? previous?.body : undefined;
+    const input = extra.input ?? previous?.input;
+    const waits = input?.disposition === "waiting" && !input.cancel;
+    const body = KEEPS_BODY.includes(state) && (!extra.requeued || waits) ? extra.body ?? previous?.body : undefined;
     const deviceKey = extra.deviceKey ?? previous?.deviceKey;
     const value: RunRecord = {
       convId, at: previous?.at ?? at, boot: bootId, state,
@@ -85,6 +92,7 @@ export function createLedger({ runs, now, bootId, log, inTranscript, turnStatus,
       ...(deviceKey && { deviceKey }),
       ...((extra.requeued || previous?.requeued) && { requeued: true as const }),
       ...((extra.afterReturn || previous?.afterReturn) && { afterReturn: true as const }),
+      ...(input && { input }),
     };
     records.set(messageId, value);
     return persist(messageId, () => runs().register(messageId, value), failed);
@@ -227,7 +235,22 @@ export function createLedger({ runs, now, bootId, log, inTranscript, turnStatus,
       trim();
       return settled.then(() => durable ? "fresh" : "unavailable");
     }
-    return fresh(messageId, write(messageId, convId, "accepted", at, deviceKey ? { body: message, deviceKey } : { body: message }));
+    return fresh(messageId, write(messageId, convId, "accepted", at, {
+      body: message, ...(deviceKey && { deviceKey }), ...(message.mode && { input: { mode: message.mode, disposition: "waiting" as const } }),
+    }));
+  }
+
+  async function setInput(messageId: string, convId: string, input: InputRecord, state?: RunState, extra: Partial<RunRecord> = {}): Promise<boolean> {
+    const previous = records.get(messageId);
+    let durable = true;
+    const written = write(messageId, convId, state ?? previous?.state ?? "settled", undefined, { ...extra, input }, () => { durable = false; });
+    const value = records.get(messageId);
+    await written;
+    if (!durable && records.get(messageId) === value) {
+      if (previous) records.set(messageId, previous);
+      else records.delete(messageId);
+    }
+    return durable;
   }
 
   async function sweepOne(messageId: string, record: RunRecord, requeue: (message: Message) => Promise<void>): Promise<void> {
@@ -241,6 +264,11 @@ export function createLedger({ runs, now, bootId, log, inTranscript, turnStatus,
       return write(messageId, convId, "settled");
     };
     if (state !== "accepted" && state !== "handed" && state !== "started") return;
+    if (record.input?.cancel) {
+      log.info(`yorozu: cancel not confirmed before restart ${messageId}`);
+      const { mode } = record.input;
+      return write(messageId, convId, "settled", undefined, { input: { ...(mode && { mode }), disposition: "unknown" } });
+    }
     if (record.body && isSignIn(record.body.text)) return settle("sign-in");
     if (!record.deviceKey) return settle("no device");
     if (state === "started") return record.afterReturn ? settle("follow-up") : owe("started");
@@ -251,9 +279,15 @@ export function createLedger({ runs, now, bootId, log, inTranscript, turnStatus,
     if (seen === "unreadable") return owe("transcript unreadable");
     if (now() - record.at > AWAITING_WINDOW_MS) return owe("too old");
     if (!record.body) return settle("no body");
+    let marked = true;
+    await write(messageId, convId, state, undefined, { requeued: true }, () => { marked = false; });
+    if (!marked) {
+      records.set(messageId, record);
+      log.warn(`yorozu: not requeued after restart ${messageId} marker not written`);
+      return;
+    }
     await requeue(record.body);
     log.info(`yorozu: requeued after restart ${messageId} ${state}`);
-    await write(messageId, convId, state, undefined, { requeued: true });
   }
 
   async function sweep(requeue: (message: Message) => Promise<void>): Promise<void> {
@@ -316,7 +350,12 @@ export function createLedger({ runs, now, bootId, log, inTranscript, turnStatus,
       log.info(`yorozu: run started ${messageId} attempt ${attempt} boot ${bootId}`);
       if (afterReturn) log.info(`yorozu: follow-up started after dispatch ${messageId}`);
       const record = records.get(messageId);
-      if (record?.state === "handed") void write(messageId, record.convId, "started", undefined, afterReturn ? { afterReturn: true } : {});
+      if (record?.state !== "handed") return;
+      const mode = record.input?.mode;
+      void write(messageId, record.convId, "started", undefined, {
+        ...(afterReturn && { afterReturn: true as const }),
+        ...(record.input && { input: { ...(mode && { mode }), disposition: "started" as const } }),
+      });
     },
     dispatchReturned(messageId, deferred, started) {
       const value = deferred === "steer" || deferred === "followup" ? deferred
@@ -326,6 +365,9 @@ export function createLedger({ runs, now, bootId, log, inTranscript, turnStatus,
     turnEnded(messageId, convId, { parked, queued }) {
       if (parked || !queued) void write(messageId, convId, parked ? "parked" : "settled");
     },
+    get: (messageId) => records.get(messageId),
+    inputs: () => [...records].flatMap(([messageId, record]) => record.input ? [{ messageId, record }] : []),
+    setInput,
     async idle() {
       while (pending.size || checks.size) await Promise.allSettled([...pending.values(), ...checks.values()]);
     },
