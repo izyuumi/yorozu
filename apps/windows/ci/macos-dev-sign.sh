@@ -28,10 +28,38 @@ find_identity() {
   done <<<"$out"
 }
 
+lock="${TMPDIR:-/tmp}/yorozu-dev-sign-$(id -u).lock"
+tmp=""
+locked=0
+cleanup() {
+  [[ -z "$tmp" ]] || rm -rf "$tmp"
+  [[ $locked == 0 ]] || rm -rf "$lock"
+}
+trap cleanup EXIT
+
+acquire_lock() {
+  local owner tries=0
+  until mkdir "$lock" 2>/dev/null; do
+    owner="$(cat "$lock/pid" 2>/dev/null || true)"
+    if [[ -n "$owner" ]] && ! kill -0 "$owner" 2>/dev/null; then
+      rm -rf "$lock"
+      continue
+    fi
+    tries=$((tries + 1))
+    ((tries < 600)) || { echo "another run holds $lock; delete it if no signing run is active" >&2; exit 1; }
+    sleep 0.1
+  done
+  locked=1
+  echo $$ >"$lock/pid"
+}
+
 find_identity
 if [[ -z "$fingerprints" ]]; then
+  acquire_lock
+  find_identity
+fi
+if [[ -z "$fingerprints" ]]; then
   tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' EXIT
   cat >"$tmp/cert.cnf" <<EOF
 [req]
 distinguished_name = dn
@@ -52,6 +80,10 @@ EOF
   security import "$tmp/id.p12" -k "$keychain" -P "$pass" -T /usr/bin/codesign
   echo "created code-signing identity \"$name\" in the login keychain"
   find_identity
+fi
+if [[ $locked == 1 ]]; then
+  rm -rf "$lock"
+  locked=0
 fi
 
 case "$fingerprints" in

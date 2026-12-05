@@ -13,6 +13,9 @@ echo "== desktop app"
 cargo clippy -p yorozu-windows --all-targets -- -D warnings
 cargo test -p yorozu-windows
 
+echo "== dev signing helper"
+bash ci/macos-dev-sign.test.sh
+
 echo "== desktop Keychain and update identifiers"
 bash ci/identifier-guard.sh
 

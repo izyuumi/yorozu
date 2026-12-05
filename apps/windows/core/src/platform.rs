@@ -36,7 +36,7 @@ impl Platform for SystemPlatform {
     }
 }
 
-pub const DEFAULT_NAME: &str = if cfg!(target_os = "macos") {
+pub(crate) const DEFAULT_NAME: &str = if cfg!(target_os = "macos") {
     "Mac"
 } else {
     "Windows PC"
