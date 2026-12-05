@@ -66,18 +66,30 @@ struct Conversation: Codable, Identifiable, Equatable {
         return plain.map { String($0.characters) } ?? text
     }
 
-    mutating func merge(_ incoming: [ChatItem], replacing: Bool = true) {
+    mutating func add(_ incoming: [ChatItem]) {
+        for (index, item) in incoming.enumerated() {
+            guard let seq = item.seq, !items.contains(where: { $0.id == item.id }) else { continue }
+            let following = Set(incoming[index...].filter { $0.seq == seq }.map(\.id))
+            let lower = items.lastIndex { ($0.seq ?? .max) < seq }.map { $0 + 1 } ?? 0
+            let at = items[lower...].firstIndex { other in
+                other.seq.map { $0 > seq || ($0 == seq && following.contains(other.id)) } ?? (other.ts > item.ts)
+            } ?? items.endIndex
+            items.insert(item, at: at)
+        }
+    }
+
+    mutating func merge(_ incoming: [ChatItem]) {
         let seqs = incoming.compactMap(\.seq)
-        if replacing, let low = seqs.min(), let high = seqs.max() {
+        if let low = seqs.min(), let high = seqs.max() {
             let ids = Set(incoming.map(\.id))
             items.removeAll { item in item.seq.map { (low...high).contains($0) } == true && !ids.contains(item.id) }
         }
         for var item in incoming {
-            guard let seq = item.seq, replacing || !items.contains(where: { $0.id == item.id }) else { continue }
+            guard let seq = item.seq else { continue }
             let text = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
             func lowerBound() -> Int { items.lastIndex { ($0.seq ?? .max) < seq }.map { $0 + 1 } ?? 0 }
             let from = lowerBound()
-            if replacing, let i = items.firstIndex(where: { $0.id == item.id }) ?? (item.kind == .agent ? items[from...].firstIndex(where: {
+            if let i = items.firstIndex(where: { $0.id == item.id }) ?? (item.kind == .agent ? items[from...].firstIndex(where: {
                 $0.seq == nil && $0.kind == .agent && $0.text.trimmingCharacters(in: .whitespacesAndNewlines) == text
             }) : nil) {
                 let old = items.remove(at: i)

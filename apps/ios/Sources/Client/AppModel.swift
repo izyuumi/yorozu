@@ -73,7 +73,7 @@ final class AppModel {
     }
     @ObservationIgnored private var inFlightTimer: Task<Void, Never>?
     @ObservationIgnored private var healed: Set<String> = []
-    @ObservationIgnored private var healing: Set<String> = []
+    @ObservationIgnored private var forgotten: Set<String> = []
     @ObservationIgnored private var unplacedReads: [String: ReadCursor] = [:]
     @ObservationIgnored private var badge: Int?
     private(set) var hostInfo: PeerInfo?
@@ -125,7 +125,7 @@ final class AppModel {
     @ObservationIgnored var awaitingWindow: Int64 = 10 * 60 * 1000
     @ObservationIgnored var now: () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) }
     @ObservationIgnored var clock: () -> ContinuousClock.Instant = { .now }
-    static let requestTimeout: Duration = .seconds(30)
+    @ObservationIgnored var requestTimeout: Duration = .seconds(30)
 
     typealias Transport = @MainActor (Pairing, PeerInfo) throws -> any ClientTransport
     typealias NotificationAuthorizer = @MainActor () async -> Void
@@ -504,7 +504,6 @@ final class AppModel {
         inFlightTimer?.cancel()
         inFlightTimer = nil
         queue = RequestQueue()
-        healing = []
         unplacedReads = [:]
         transfers.sessionLost()
         finishCronWait()
@@ -811,6 +810,7 @@ final class AppModel {
             if !isDemo { transfers.resumeDownloads() }
             if active { transmit(.foreground(Foreground(convId: foreground, active: true))) }
             startSync()
+            for convId in onScreen { if let conversation = conversations[convId] { heal(conversation) } }
             for conversation in conversations.values where conversation.readPending == true {
                 if let cursor = conversation.read { transmit(.readCursor(cursor)) }
             }
@@ -1070,10 +1070,8 @@ final class AppModel {
                 if conversation.rev != summary.rev { enqueue(catchUp(conversation)) }
             }
         case .history(let page):
-            let heals = page.before == nil && page.after == nil && healing.contains(page.convId)
-                && queue.inFlight == WireEvent.historyRequest(HistoryRequest(convId: page.convId))
             if queue.finish(answering: event) { settle() }
-            if heals { heal(with: page) } else { history(page) }
+            if !forgotten.contains(page.convId) { history(page) }
         case .cronList(let list):
             guard list.jobs != nil || list.error != nil else { return }
             if let jobs = list.jobs, list.error == nil { crons = jobs }
@@ -1102,8 +1100,8 @@ final class AppModel {
 
     func open(_ convId: String) {
         guard WireEvent.isId(convId), let conversation = conversations[convId] else { return }
-        heal(conversation)
         enqueue(catchUp(conversation), first: true)
+        heal(conversation)
     }
 
     func loadOlder(_ convId: String) {
@@ -1118,24 +1116,13 @@ final class AppModel {
     }
 
     private func heal(_ conversation: Conversation) {
-        guard !isDemo, conversation.newestSeq != nil, !healed.contains(conversation.id),
-              healing.insert(conversation.id).inserted else { return }
-        queue.enqueue(.historyRequest(HistoryRequest(convId: conversation.id)), first: true)
-    }
-
-    private func heal(with page: History) {
-        healing.remove(page.convId)
-        healed.insert(page.convId)
-        guard var conversation = conversations[page.convId] else { return }
-        guard let cursor = conversation.newestSeq else { return history(page) }
-        conversation.merge(page.items.filter { $0.seq <= cursor }.map(ChatItem.init), replacing: false)
-        if conversation.createdAt > (conversation.items.first?.ts ?? .max) { conversation.createdAt = conversation.items[0].ts }
-        if conversation != conversations[page.convId] { store(conversation) }
+        guard !isDemo, !healed.contains(conversation.id), let cursor = conversation.newestSeq else { return }
+        enqueue(.historyRequest(HistoryRequest(convId: conversation.id, before: cursor + 1)))
     }
 
     private func startSync() {
         queue.restart()
-        healing = []
+        forgotten = []
         inFlightTimer?.cancel()
         inFlightTimer = nil
         pump()
@@ -1154,8 +1141,10 @@ final class AppModel {
 
     private func pump() {
         guard state == .ready, let connection, let request = queue.take() else { return }
+        if case .historyRequest(let asked) = request { forgotten.remove(asked.convId) }
+        let timeout = requestTimeout
         inFlightTimer = Task { [weak self] in
-            try? await Task.sleep(for: Self.requestTimeout)
+            try? await Task.sleep(for: timeout)
             guard !Task.isCancelled, let self, self.queue.fail(request) else { return }
             self.settle()
         }
@@ -1223,24 +1212,36 @@ final class AppModel {
         }
     }
 
-    private func history(_ page: History) {
+    private func history(_ answer: History) {
+        var page = answer
         guard WireEvent.isId(page.convId) else { return }
+        if page.before != nil, conversations[page.convId]?.oldestSeq == nil { return }
         let now = self.now()
         var conversation = conversations[page.convId] ?? Conversation(id: page.convId, createdAt: now, updatedAt: 0,
             read: unplacedReads.removeValue(forKey: page.convId))
-        conversation.merge(page.items.map(ChatItem.init))
-        let seqs = page.items.map(\.seq)
-        if let low = seqs.min(), page.after == nil { conversation.oldestSeq = min(conversation.oldestSeq ?? low, low) }
-        if let high = seqs.max(), page.before == nil { conversation.newestSeq = max(conversation.newestSeq ?? high, high) }
-        if page.before != nil || page.after == nil {
-            conversation.complete = !page.more
-            queue.loadedOlder(page.convId)
+        let oldest = conversation.oldestSeq ?? .max, newest = conversation.newestSeq ?? .min
+        let refetched = page.items.contains { $0.seq >= oldest && $0.seq <= newest }
+        if refetched {
+            conversation.add(page.items.filter { $0.seq <= newest }.map(ChatItem.init))
+            if page.after == nil { healed.insert(page.convId) }
+            page.items.removeAll { $0.seq <= newest }
         }
-        if page.before == nil {
-            if page.after != nil && page.more {
-                enqueue(.historyRequest(HistoryRequest(convId: page.convId, after: conversation.newestSeq)), first: true)
-            } else if page.rev > 0 || !page.items.isEmpty {
-                conversation.rev = page.rev
+        if !refetched || !page.items.isEmpty {
+            conversation.merge(page.items.filter { $0.seq < oldest }.map(ChatItem.init))
+            conversation.merge(page.items.filter { $0.seq >= oldest }.map(ChatItem.init))
+            let seqs = page.items.map(\.seq)
+            if let low = seqs.min(), page.after == nil { conversation.oldestSeq = min(conversation.oldestSeq ?? low, low) }
+            if let high = seqs.max(), page.before == nil { conversation.newestSeq = max(conversation.newestSeq ?? high, high) }
+            if page.before != nil || page.after == nil {
+                conversation.complete = !page.more
+                queue.loadedOlder(page.convId)
+            }
+            if page.before == nil {
+                if page.after != nil && page.more {
+                    enqueue(.historyRequest(HistoryRequest(convId: page.convId, after: conversation.newestSeq)), first: true)
+                } else if page.rev > 0 || !page.items.isEmpty {
+                    conversation.rev = page.rev
+                }
             }
         }
         if conversation.createdAt > (conversation.items.first?.ts ?? .max) { conversation.createdAt = conversation.items[0].ts }
@@ -1457,9 +1458,9 @@ final class AppModel {
         drafts.remove(convId)
         guard let gone = conversations.removeValue(forKey: convId) else { return }
         deleted = convId
-        let newestPage = WireEvent.historyRequest(HistoryRequest(convId: convId))
-        if healing.contains(convId) { queue.dropPending(newestPage) }
-        if queue.inFlight != newestPage { healing.remove(convId) }
+        healed.remove(convId)
+        forgotten.insert(convId)
+        queue.forget(convId)
         chatReadingAnchors[convId] = nil
         if !isDemo { cache.remove(convId) }
         let waiting = Set(ShareInbox.pending().map { $0.folder.lastPathComponent.lowercased() })

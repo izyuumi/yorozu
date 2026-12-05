@@ -19,8 +19,12 @@ struct RequestQueue: Equatable {
         if first { pending.insert(request, at: 0) } else { pending.append(request) }
     }
 
-    mutating func dropPending(_ request: WireEvent) {
-        pending.removeAll { $0 == request }
+    mutating func forget(_ convId: String) {
+        pending.removeAll {
+            if case .historyRequest(let request) = $0 { return request.convId == convId }
+            return false
+        }
+        loadingOlder.remove(convId)
     }
 
     mutating func loadOlder(_ convId: String, before: Int) {
