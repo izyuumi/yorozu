@@ -226,7 +226,22 @@ impl Machine {
                             let newest = before.is_none();
                             if let Some(o) = self.open.as_mut().filter(|o|o.conv_id==conv_id) {
                                 let opened = newest && std::mem::take(&mut o.fresh);
-                                let cards: Vec<Item> = o.items.iter().filter(|i| i.presentation.is_some()).cloned().collect();
+                                let mut used = vec![false; o.items.len()];
+                                let mut matched: Vec<Option<usize>> = items.iter().map(|p| {
+                                    let m = o.items.iter().position(|i| i.same_key(p));
+                                    if let Some(k) = m { used[k] = true; }
+                                    m
+                                }).collect();
+                                let mut by_text = vec![false; o.items.len()];
+                                for (p, m) in items.iter().zip(matched.iter_mut()) {
+                                    if m.is_none() && p.kind == "agent" {
+                                        *m = o.items.iter().enumerate().position(|(k, i)| !used[k] && i.seq.is_none() && i.kind == "agent" && i.text.trim() == p.text.trim());
+                                        if let Some(k) = *m { used[k] = true; by_text[k] = true; }
+                                    }
+                                }
+                                let mut cards: Vec<_> = matched.iter().map(|m| m.and_then(|k| o.items[k].presentation.take())).collect();
+                                let mut k = 0;
+                                o.items.retain(|_| { k += 1; !by_text[k - 1] });
                                 if newest {
                                     self.queue.retain(|r| !matches!(r, Request::History {conv_id:id,before:Some(_)} if *id==conv_id));
                                     o.items.retain(|i| {
@@ -234,11 +249,11 @@ impl Machine {
                                         || (i.seq.is_none() && i.arrival>flight.arrival && !items.iter().any(|p|p.same_key(i)))
                                     });
                                 }
-                                for item in &items {
+                                for (item, card) in items.iter().zip(cards.iter_mut()) {
                                     o.items.retain(|i|!i.same_key(item));
                                     let mut item = item.clone();
                                     if item.presentation.is_none() {
-                                        item.presentation = cards.iter().find(|c| c.same_key(&item)).and_then(|c| c.presentation.clone());
+                                        item.presentation = card.take();
                                     }
                                     o.items.push(item);
                                 }

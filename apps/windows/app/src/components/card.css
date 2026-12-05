@@ -31,7 +31,11 @@
 .card-table tbody tr > * { border-top: 1px solid var(--yorozu-border); }
 .card-table thead th { background: var(--yorozu-muted-fill); font-weight: 650; }
 .card-table tbody th { font-weight: 650; }
-.card-table .numeric { text-align: end; }
+.card-table .numeric, .card-table .align-right { text-align: end; }
+.card-table .align-center { text-align: center; }
+.md-literal { white-space: pre-wrap; overflow-wrap: anywhere; }
+.md-link { text-decoration: underline; }
+.md-href { color: var(--yorozu-subtle); overflow-wrap: anywhere; user-select: text; }
 .card-chart { width: 100%; min-width: 0; height: 220px; }
 .card-chart svg { display: block; }
 .card-grid { stroke: var(--yorozu-border); stroke-width: 1; }

@@ -274,8 +274,9 @@ impl Presentation {
         }
         let only = text.is_empty() || self.is_fallback(text);
         let card = Self {
+            title: self.title.clone(),
+            tone: self.tone,
             blocks: self.drawn(),
-            ..self.clone()
         };
         Some((card, only))
     }

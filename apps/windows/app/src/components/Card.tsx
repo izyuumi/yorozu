@@ -53,6 +53,7 @@ function Inlines({ parts }: { parts: Inline[] }) {
     : part.kind === "em" ? <em key={i}>{part.text}</em>
     : part.kind === "code" ? <code key={i}>{part.text}</code>
     : part.kind === "del" ? <del key={i}>{part.text}</del>
+    : part.kind === "link" ? <span key={i} className="md-link">{part.text}{part.text !== part.href && <span className="md-href"> ({part.href})</span>}</span>
     : part.text)}</>;
 }
 
@@ -70,6 +71,13 @@ function Markdown({ blocks }: { blocks: MdBlock[] }) {
         <pre tabIndex={0}><code>{block.code}</code></pre>
       </figure>;
       case "rule": return <hr key={i} className="card-divider" />;
+      case "literal": return <p key={i} className="md-literal">{block.text}</p>;
+      case "table": return <div key={i} className="card-table-scroll" tabIndex={0}>
+        <table className="card-table">
+          <thead><tr>{block.header.map((cell, c) => <th key={c} scope="col" className={block.align[c] && `align-${block.align[c]}`}><Inlines parts={cell} /></th>)}</tr></thead>
+          <tbody>{block.rows.map((row, r) => <tr key={r}>{row.map((cell, c) => <td key={c} className={block.align[c] && `align-${block.align[c]}`}><Inlines parts={cell} /></td>)}</tr>)}</tbody>
+        </table>
+      </div>;
     }
   })}</>;
 }

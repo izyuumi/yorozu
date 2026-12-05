@@ -204,6 +204,56 @@ fn history_row_without_card_keeps_the_live_card() {
     assert_eq!(items[1].presentation, None);
 }
 #[test]
+fn history_rows_with_other_ids_take_live_cards_by_trimmed_text_in_order() {
+    let mut m = Machine::default();
+    let o = outbox::Machine::default();
+    m.step(Event::Open(Some("c".into())), &o, 0);
+    m.step(Event::SessionOpened, &o, 0);
+    live(&mut m, list(&["c"]), &o, 1);
+    let card = |t: &str| {
+        yorozu_core::presentation::Presentation::from_value(
+            &serde_json::json!({"blocks":[{"type":"text","text":t}]}),
+        )
+    };
+    for (id, text, c) in [
+        ("cron1", " text\n", "one"),
+        ("cron2", "text", "two"),
+        ("r", "text", "exact"),
+    ] {
+        live(
+            &mut m,
+            Envelope::Reply(Reply {
+                conv_id: "c".into(),
+                message_id: id.into(),
+                text: text.into(),
+                ts: 1,
+                presentation: card(c),
+            }),
+            &o,
+            2,
+        );
+    }
+    live(
+        &mut m,
+        page(
+            "c",
+            None,
+            vec![item("r", Some(4)), item("a", Some(5)), item("b", Some(6))],
+            false,
+        ),
+        &o,
+        3,
+    );
+    let items = &m.open.as_ref().unwrap().items;
+    assert_eq!(
+        items
+            .iter()
+            .map(|i| (i.id.as_str(), i.presentation.clone()))
+            .collect::<Vec<_>>(),
+        vec![("r", card("exact")), ("a", card("one")), ("b", card("two"))]
+    );
+}
+#[test]
 fn conv_update_full_state_unarchives_and_closes_with_notice() {
     let mut m = Machine::default();
     let o = outbox::Machine::default();
