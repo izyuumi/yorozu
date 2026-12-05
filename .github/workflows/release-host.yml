@@ -196,14 +196,20 @@ jobs:
             fetch "$1" || return "$?"
             now=$(tag_commit "$2") || return 1
             if [ "$now" != "$3" ] || [ "$(jq -r 'select(.draft == false) | .tag_name' <<<"$release")" != "$2" ]; then return 2; fi
+            if [ "$(jq -r '.prerelease' <<<"$release")" != "$4" ]; then return 4; fi
           }
           attach() {
             local kind=$1 tag=$2 commit=$4 file=openclaw-yorozu-$3.tgz
-            local id release='' now='' name have want asset status=0 upload=() replace=false
+            local id release='' now='' name have want asset status=0 upload=() replace=false prerelease=false
+            if [ "$kind" = beta ]; then prerelease=true; fi
             (cd "$kind" && sha256sum --check --strict "$file.sha256")
             id=$(jq -r --arg tag "$tag" 'first(.[] | select(.tag_name == $tag and .draft == false) | .id) // empty' <<<"$releases")
-            if [ -n "$id" ]; then same "$id" "$tag" "$commit" || status=$?; fi
+            if [ -n "$id" ]; then same "$id" "$tag" "$commit" "$prerelease" || status=$?; fi
             if [ "$status" -eq 1 ]; then return 1; fi
+            if [ "$status" -eq 4 ]; then
+              note notice "$tag was picked as the $kind release, and GitHub now gives release $id prerelease=$(jq -r '.prerelease' <<<"$release"), where a $kind release has prerelease=$prerelease. The $kind rule no longer applies to it, so nothing was attached, deleted or replaced there. The next run picks its targets from the releases as they are then."
+              return 0
+            fi
             if [ -z "$id" ] || [ "$status" -ne 0 ]; then
               note notice "$tag was deleted or moved from $commit after this run built its package, so nothing was attached to it. Release Mac and Promote do that, and the run that follows either one attaches the package of the release that replaced it."
               return 0
@@ -235,9 +241,13 @@ jobs:
               api --method POST -H 'Content-Type: application/octet-stream' --input "$kind/$name" \
                 "https://uploads.github.com/repos/$REPO/releases/$id/assets?name=$name" >/dev/null
             done
-            same "$id" "$tag" "$commit" || status=$?
+            same "$id" "$tag" "$commit" "$prerelease" || status=$?
             if [ "$status" -eq 2 ]; then
               note error "Release $id was $tag at $commit when this run uploaded to it. Now it is $(jq -r '.tag_name' <<<"$release"), and $tag names $now. It may hold the package of $commit: run the workflow again, which replaces a beta's files, and repair a stable release by hand."
+              return 1
+            fi
+            if [ "$status" -eq 4 ]; then
+              note error "Release $id ($tag) was the $kind release when this run began to change its files under the $kind rule (replace=$replace, uploaded: ${upload[*]}). GitHub now gives it prerelease=$(jq -r '.prerelease' <<<"$release"), where a $kind release has prerelease=$prerelease. Repair it by hand: decide whether $tag is a prerelease and set it so, then check that $file and $file.sha256 on it are the build of $commit ($(built "$kind/$file")) and replace them if they are not. Then run the workflow again."
               return 1
             fi
             if [ "$status" -ne 0 ]; then

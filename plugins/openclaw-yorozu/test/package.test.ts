@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -102,6 +102,62 @@ test("a build replaces only the package/ it made and the two files of its versio
   assert.throws(() => run(unrelated), /this script did not make it/);
   assert.deepEqual(readdirSync(unrelated, { recursive: true }).sort(), ["package", path.join("package", "notes.txt")]);
   assert.equal(readFileSync(path.join(unrelated, "package", "notes.txt"), "utf8"), "not a build");
+});
+
+test("a rebuild into the same folder replaces its own package/ and its two files", (t) => {
+  const first = build(t, "--version", "1.2.3");
+  const bytes = readFileSync(first.tarball);
+  writeFileSync(first.tarball, "a stale archive");
+  writeFileSync(`${first.tarball}.sha256`, "a stale checksum, longer than the real line. ".repeat(10));
+  writeFileSync(path.join(first.stage, "stale.txt"), "from the earlier build");
+
+  const second = run(first.out, "--version", "1.2.3");
+  assert.equal(second.sha256, first.sha256);
+  assert.deepEqual(readFileSync(second.tarball), bytes);
+  assert.equal(readFileSync(`${second.tarball}.sha256`, "utf8"), `${first.sha256}  openclaw-yorozu-1.2.3.tgz\n`);
+  assert.ok(!existsSync(path.join(second.stage, "stale.txt")));
+  assert.deepEqual(readdirSync(first.out).sort(), ["openclaw-yorozu-1.2.3.tgz", "openclaw-yorozu-1.2.3.tgz.sha256", "package"]);
+});
+
+test("a symbolic link where the build would write is refused before anything is written, and its target is untouched", (t) => {
+  const aside = folder(t);
+  const victim = path.join(aside, "victim.txt");
+  const elsewhere = path.join(aside, "elsewhere");
+  const absent = path.join(aside, "absent.txt");
+  writeFileSync(victim, "keep me");
+  mkdirSync(elsewhere);
+  writeFileSync(path.join(elsewhere, MARKER), "looks like a build");
+  const untouched = () => {
+    assert.equal(readFileSync(victim, "utf8"), "keep me");
+    assert.deepEqual(readdirSync(aside).sort(), ["elsewhere", "victim.txt"]);
+    assert.deepEqual(readdirSync(elsewhere), [MARKER]);
+    assert.equal(readFileSync(path.join(elsewhere, MARKER), "utf8"), "looks like a build");
+  };
+
+  const name = "openclaw-yorozu-1.2.3.tgz";
+  for (const [entry, target] of [[name, victim], [`${name}.sha256`, victim], [name, absent], ["package", elsewhere]] as const) {
+    const out = folder(t);
+    symlinkSync(target, path.join(out, entry));
+    assert.throws(() => run(out, "--version", "1.2.3"), /is a symbolic link/, entry);
+    assert.deepEqual(readdirSync(out), [entry], `${entry}: nothing was written beside the link`);
+    assert.ok(lstatSync(path.join(out, entry)).isSymbolicLink(), `${entry}: the link is left as it was`);
+    untouched();
+  }
+
+  const built = build(t, "--version", "1.2.3");
+  const marker = path.join(built.stage, MARKER);
+  rmSync(marker);
+  symlinkSync(victim, marker);
+  assert.throws(() => run(built.out, "--version", "1.2.3"), /is a symbolic link/);
+  assert.ok(existsSync(path.join(built.stage, "package.json")), "the earlier build is left alone");
+  untouched();
+
+  const real = folder(t);
+  const linked = path.join(folder(t), "out");
+  symlinkSync(real, linked);
+  assert.throws(() => run(linked, "--version", "1.2.3"), /is a symbolic link/);
+  assert.deepEqual(readdirSync(real), []);
+  assert.ok(existsSync(run(path.join(linked, "under"), "--version", "1.2.3").tarball), "a link above --out is fine, as /tmp is on macOS");
 });
 
 function nothingWritten() {

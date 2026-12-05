@@ -6,7 +6,7 @@ How to put Yorozu on an OpenClaw Gateway, pair a device and chat, plus what buil
 
 | Need | Version | Notes |
 |---|---|---|
-| OpenClaw | 2026.9.8 or later (`peerDependencies` in `plugins/openclaw-yorozu/package.json`) | The `openclaw` CLI on `PATH` and a running Gateway. The release package holds compiled JavaScript, built for the package install rules of OpenClaw 2026.12.1. A linked checkout loads the plugin's TypeScript from source, with no build step. |
+| OpenClaw | 2026.10.5 or later (`peerDependencies` in `plugins/openclaw-yorozu/package.json`) | The `openclaw` CLI on `PATH` and a running Gateway. The release package holds compiled JavaScript, built for the package install rules of OpenClaw 2026.12.1. A linked checkout loads the plugin's TypeScript from source, with no build step. |
 | Xcode | 27 (CI uses 27.1) | Builds the client (`apps/ios`) and `packages/YorozuWire`. |
 | Tuist | pinned in `mise.toml` | Install with `mise install`. The generated Xcode project and workspace are gitignored. |
 | Upload tools | system | `scripts/upload_ios.sh` also uses `openssl`, `curl`, `jq`, `awk` and `xxd`. |
@@ -23,7 +23,7 @@ shasum -a 256 -c "openclaw-yorozu-$VERSION.tgz.sha256" &&
 openclaw channels status
 ```
 
-- Take the newest release whose assets list both `openclaw-yorozu-<version>.tgz` and `openclaw-yorozu-<version>.tgz.sha256`. A release that was just published gets them only when the `Release OpenClaw host` workflow has finished, and releases from before the package existed never get them. If the newest release lacks either file, wait or use the next one down. A beta is named `v<version>-beta`, a stable release `v<version>`, and the files have the same names on both.
+- Take the newest release that shows both `openclaw-yorozu-<version>.tgz` and `openclaw-yorozu-<version>.tgz.sha256`. The files reach a release in one of two ways: the `Release OpenClaw host` workflow (`release-host.yml`) attaches them, or Promote copies them from the beta when it creates the stable release. A release from before the package existed has neither. If the newest release lacks either file, use the next one down. A beta is named `v<version>-beta`, a stable release `v<version>`, and the files have the same names on both.
 - The install runs only when `shasum` answers `openclaw-yorozu-<version>.tgz: OK` (on Linux, `sha256sum -c` does the same).
 - A GitHub Release is not a ClawHub source, so OpenClaw shows the source and asks before it installs. In a script, where it cannot ask, add `--force`. `--accept-capabilities` gives the capability consent that the install otherwise stops to ask for. It also approves the read access to conversations that the plugin's manifest asks for (`contracts.conversationAccess: ["read"]`); without that approval OpenClaw drops the hook that adds the plugin's card instructions to the agent's prompt.
 - To update, download a newer release and install it the same way with `--force`, which replaces the installed version, then restart the Gateway.

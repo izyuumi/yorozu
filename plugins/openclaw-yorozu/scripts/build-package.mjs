@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -29,6 +29,21 @@ for (let dir = realpathSync(existing), last; dir !== last; last = dir, dir = dir
 }
 const stage = join(out, "package");
 const marker = join(stage, ".openclaw-yorozu-build");
+const name = `${source.name}-${version}.tgz`;
+const tarball = join(out, name);
+const checksum = `${tarball}.sha256`;
+function isLink(path) {
+  try {
+    return lstatSync(path).isSymbolicLink();
+  } catch (error) {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return false;
+    throw error;
+  }
+}
+const link = [out, stage, marker, tarball, checksum].find(isLink);
+if (link) {
+  throw new Error(`${link} is a symbolic link, and the build writes only to real files and folders, never through a link. Remove the link, or pass another --out.`);
+}
 if (existsSync(stage) && !existsSync(marker)) {
   throw new Error(`${stage} exists and this script did not make it (no ${marker}). Remove it, or pass another --out.`);
 }
@@ -104,19 +119,26 @@ function header(name, size) {
 }
 
 rmSync(stage, { recursive: true, force: true });
-mkdirSync(stage, { recursive: true });
-writeFileSync(marker, "scripts/build-package.mjs made this folder and replaces it on each build. This file is not in the archive.\n");
+mkdirSync(out, { recursive: true });
+mkdirSync(stage);
+writeFileSync(marker, "scripts/build-package.mjs made this folder and replaces it on each build. This file is not in the archive.\n", { flag: "wx" });
 const blocks = [];
 for (const path of [...files.keys()].sort()) {
   const content = files.get(path);
   mkdirSync(dirname(join(stage, path)), { recursive: true });
-  writeFileSync(join(stage, path), content);
+  writeFileSync(join(stage, path), content, { flag: "wx" });
   blocks.push(header(`package/${path}`, content.length), content, Buffer.alloc((512 - (content.length % 512)) % 512));
 }
 const archive = gzipSync(Buffer.concat([...blocks, Buffer.alloc(1024)]), { level: 9 });
 
-const name = `${source.name}-${version}.tgz`;
 const sha256 = createHash("sha256").update(archive).digest("hex");
-writeFileSync(join(out, name), archive);
-writeFileSync(join(out, `${name}.sha256`), `${sha256}  ${name}\n`);
-console.log(JSON.stringify({ version, tarball: join(out, name), sha256, stage }, null, 2));
+const replace = constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW;
+for (const [path, content] of [[tarball, archive], [checksum, `${sha256}  ${name}\n`]]) {
+  const fd = openSync(path, replace, 0o644);
+  try {
+    writeFileSync(fd, content);
+  } finally {
+    closeSync(fd);
+  }
+}
+console.log(JSON.stringify({ version, tarball, sha256, stage }, null, 2));
