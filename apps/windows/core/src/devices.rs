@@ -75,7 +75,11 @@ fn row(value: serde_json::Value) -> Result<DeviceInfo, Option<String>> {
     serde_json::from_value::<DeviceInfo>(value)
         .ok()
         .filter(|d| valid_id(&d.id) && counter(d.paired_at))
-        .ok_or(id)
+        .ok_or(id.filter(|i| valid_id(i)))
+}
+
+fn nonempty(error: Option<String>, fallback: &str) -> Option<String> {
+    error.map(|e| if e.is_empty() { fallback.into() } else { e })
 }
 
 fn valid_id(id: &str) -> bool {
@@ -106,6 +110,7 @@ pub(crate) fn decode(kind: &str, data: serde_json::Value) -> Option<Envelope> {
             let mut list: DeviceList = serde_json::from_value(data).ok()?;
             list.incomplete = rejected.iter().any(Option::is_none);
             list.unreadable = rejected.into_iter().flatten().collect();
+            list.error = nonempty(list.error, FAILED_LIST);
             Some(Envelope::DeviceList(list))
         }
         "device_patch" => serde_json::from_value::<DevicePatch>(data)
@@ -115,7 +120,10 @@ pub(crate) fn decode(kind: &str, data: serde_json::Value) -> Option<Envelope> {
         "pair_invite" => serde_json::from_value::<PairInvite>(data)
             .ok()
             .filter(|i| i.expires_at.is_none_or(counter))
-            .map(Envelope::PairInvite),
+            .map(|mut i| {
+                i.error = nonempty(i.error, FAILED_INVITE);
+                Envelope::PairInvite(i)
+            }),
         _ => None,
     }
 }
@@ -138,6 +146,8 @@ pub struct Invite {
 pub const LOST_INVITE: &str = "Lost the connection to the host before it made a code.";
 pub const SILENT_INVITE: &str = "The host didn’t answer with a code.";
 pub const INCOMPLETE_INVITE: &str = "The host sent an incomplete code.";
+pub const FAILED_INVITE: &str = "The host couldn’t make a code.";
+pub const FAILED_LIST: &str = "The host couldn’t list the paired devices.";
 pub const INVITE_WAIT: u64 = 20;
 pub const REVOKE_WAIT: u64 = 10;
 
@@ -172,6 +182,7 @@ pub struct View {
     pub ready: bool,
     pub roster: u64,
     pub answered: u64,
+    pub complete: bool,
     pub devices: Option<Vec<DeviceInfo>>,
     pub error: Option<String>,
     pub invite: Option<Invite>,
@@ -207,6 +218,7 @@ pub struct Machine {
     pub capabilities: Vec<String>,
     pub roster: u64,
     pub answered: u64,
+    pub complete: bool,
     pub devices: Option<Vec<DeviceInfo>>,
     pub error: Option<String>,
     pub invite: Option<Invite>,
@@ -243,7 +255,7 @@ impl Machine {
                     return effects;
                 }
                 self.answered = self.answered.wrapping_add(1);
-                if let Some(mut devices) = list.devices {
+                if let Some(mut devices) = list.devices.filter(|_| list.error.is_none()) {
                     let tracked: Vec<String> = self
                         .removing
                         .iter()
@@ -265,6 +277,7 @@ impl Machine {
                     self.removing.retain(listed);
                     self.unconfirmed.retain(listed);
                     self.devices = Some(devices);
+                    self.complete = !list.incomplete && list.unreadable.is_empty();
                     self.roster = self.roster.wrapping_add(1);
                 }
                 self.error = list.error;
@@ -417,8 +430,8 @@ impl Machine {
                     effects.push(Effect::Changed);
                 }
                 if self.invite_wait.take().is_some() {
-                    self.invite_held = None;
-                    self.invite = Some(failed_invite(LOST_INVITE));
+                    let error = self.invite_held.take();
+                    self.invite = Some(failed_invite(error.as_deref().unwrap_or(LOST_INVITE)));
                     effects.push(Effect::Changed);
                 }
             }
@@ -435,6 +448,7 @@ impl Machine {
             ready: open,
             roster: self.roster,
             answered: self.answered,
+            complete: self.complete,
             devices: self.devices.clone(),
             error: self.error.clone(),
             invite: self.invite.clone(),

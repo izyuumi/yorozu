@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { command, type DeviceInfo, type DevicesView } from "../api";
 import { CodeImage } from "../components/shared/PairingQr";
-import { awaitRoster, freshInvite, observe, rosterError, type Baseline } from "./addDevice";
+import { awaitRoster, freshInvite, observe, ROSTER_WAIT, rosterError, stage, type Baseline } from "./addDevice";
 import "./devices.css";
 
 type Act = (task: Promise<void>) => void;
@@ -42,7 +42,7 @@ function remaining(ms: number) {
 
 function AddDevice({ view, act, onDone }: { view: DevicesView; act: Act; onDone: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const baseline = useRef<Baseline>(awaitRoster(view.roster, view.answered));
+  const baseline = useRef<Baseline>(awaitRoster(view.roster, view.answered, Date.now()));
   const [issued, setIssued] = useState<number | null>(null);
   const [paired, setPaired] = useState<DeviceInfo | null>(null);
   const [now, setNow] = useState(Date.now());
@@ -59,24 +59,32 @@ function AddDevice({ view, act, onDone }: { view: DevicesView; act: Act; onDone:
   const ask = () => { setIssued(view.inviteAsked); act(command("request_invite")); };
   useEffect(() => {
     if (paired) return;
-    const step = observe(baseline.current, view.roster, view.devices);
+    const step = observe(baseline.current, view.roster, view.devices, view.complete);
     baseline.current = step.baseline;
     if (step.added) setPaired(step.added);
     else if (step.baseline.known && issued === null && view.ready) ask();
   }, [view.roster, paired, issued, view.ready]);
   useEffect(() => {
+    if (view.ready && !baseline.current.known) baseline.current = { ...baseline.current, deadline: Date.now() + ROSTER_WAIT };
+  }, [view.ready]);
+  useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
   useEffect(() => setCopy("idle"), [view.invite?.webLink]);
-  const invite = freshInvite(issued, view);
-  const listError = paired ? null : rosterError(baseline.current, view.answered, view.error);
+  const shown = stage(freshInvite(issued, view));
+  const listError = paired ? null : rosterError(baseline.current, view.answered, view.error, view.ready ? now : 0);
+  const reload = () => {
+    baseline.current = awaitRoster(view.roster, view.answered, Date.now());
+    setNow(Date.now());
+    act(command("refresh_devices"));
+  };
   const another = () => {
-    baseline.current = awaitRoster(view.roster, view.answered);
+    baseline.current = awaitRoster(view.roster, view.answered, Date.now());
     setIssued(null);
     setPaired(null);
   };
-  const waiting = <p role="status">{view.ready ? "Asking the host for a code…" : "Waiting to reconnect to the host…"}</p>;
+  const waiting = <p role="status">{!view.ready ? "Waiting to reconnect to the host…" : baseline.current.known ? "Asking the host for a code…" : "Loading the paired devices…"}</p>;
   let content: ReactNode;
   if (paired) {
     content = <div className="add-device-done">
@@ -89,9 +97,10 @@ function AddDevice({ view, act, onDone }: { view: DevicesView; act: Act; onDone:
     content = <div className="add-device-error" role="alert">
       <h3>Couldn’t load the paired devices</h3>
       <p>{listError}</p>
-      <button type="button" disabled={!view.ready} onClick={() => act(command("refresh_devices"))}>Try Again</button>
+      <button type="button" disabled={!view.ready} onClick={reload}>Try Again</button>
     </div>;
-  } else if (invite?.webLink && invite.expiresAt) {
+  } else if (shown && "code" in shown) {
+    const invite = shown.code;
     const expired = invite.expiresAt <= now;
     content = <>
       <p>On the new iPhone, iPad or Mac, scan this code with the camera or in Yorozu, or open the link there.</p>
@@ -103,7 +112,7 @@ function AddDevice({ view, act, onDone }: { view: DevicesView; act: Act; onDone:
         <p className="note">Valid for {remaining(invite.expiresAt - now)}, for one device.</p>
       </div>}
       <button type="button" onClick={() => {
-        const write = navigator.clipboard?.writeText(invite.webLink!);
+        const write = navigator.clipboard?.writeText(invite.webLink);
         if (!write) { setCopy("failed"); return; }
         write.then(() => setCopy("copied"), () => setCopy("failed"));
       }}>{copy === "copied" ? "Link Copied" : "Copy the Link"}</button>
@@ -117,10 +126,10 @@ function AddDevice({ view, act, onDone }: { view: DevicesView; act: Act; onDone:
         <p className="note">The new device shows it before pairing. Pair only if they match.</p>
       </div>}
     </>;
-  } else if (invite?.error) {
+  } else if (shown && "error" in shown) {
     content = <div className="add-device-error" role="alert">
       <h3>Couldn’t make a code</h3>
-      <p>{invite.error}</p>
+      <p>{shown.error}</p>
       <button type="button" disabled={!view.ready} onClick={ask}>Try Again</button>
     </div>;
   } else {

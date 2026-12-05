@@ -5,11 +5,32 @@
       "devices": [
         {"id": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "name": "iPhone", "pairedAt": 1764460800000, "push": true, "current": false, "kex": "pq1"},
         {"id": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", "pairedAt": 1764547200000, "push": false, "current": true, "kex": "classical"},
-        {"id": "", "pairedAt": 1, "push": true, "current": false},
         {"id": "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC", "pairedAt": "soon", "push": true, "current": false}
       ]
     }
   },
+  "deviceListComplete": {
+    "kind": "device_list",
+    "data": {
+      "devices": [
+        {"id": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "name": "iPhone", "pairedAt": 1764460800000, "push": true, "current": false},
+        {"id": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", "pairedAt": 1764547200000, "push": false, "current": true}
+      ]
+    }
+  },
+  "deviceListEmptyId": {
+    "kind": "device_list",
+    "data": {
+      "devices": [
+        {"id": "", "name": "iPhone", "pairedAt": 1764460800000, "push": true, "current": false},
+        {"id": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", "pairedAt": 1764547200000, "push": false, "current": true}
+      ]
+    }
+  },
+  "deviceListErrorWithRows": {"kind": "device_list", "data": {"devices": [], "error": "host busy"}},
+  "deviceListEmptyError": {"kind": "device_list", "data": {"error": ""}},
+  "pairInviteEmptyError": {"kind": "pair_invite", "data": {"error": ""}},
+  "pairInviteZeroExpiry": {"kind": "pair_invite", "data": {"webLink": "https://example.invalid/pair#v=3", "expiresAt": 0}},
   "deviceListUnreadable": {
     "kind": "device_list",
     "data": {

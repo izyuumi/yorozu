@@ -2,7 +2,8 @@ use serde_json::{json, Value};
 use yorozu_core::{
     devices::{
         DeviceList, DevicePatch, Effect, Event, Machine, PairInvite, Revoke, RevokeView,
-        INCOMPLETE_INVITE, INVITE_WAIT, LOST_INVITE, REVOKE_WAIT, SILENT_INVITE,
+        FAILED_INVITE, FAILED_LIST, INCOMPLETE_INVITE, INVITE_WAIT, LOST_INVITE, REVOKE_WAIT,
+        SILENT_INVITE,
     },
     events::Envelope,
 };
@@ -541,4 +542,104 @@ fn an_invite_reply_without_a_displayable_code_is_a_retryable_error() {
         .step(Event::Answer(decode("pairInviteLinkOnly")), true)
         .is_empty());
     assert!(m.invite.as_ref().unwrap().web_link.is_some());
+}
+
+#[test]
+fn a_tracked_warning_survives_an_empty_id_row_and_an_error_with_rows() {
+    let mut m = capable();
+    m.step(Event::Answer(decode("deviceListComplete")), true);
+    let a = "A".repeat(43);
+    let shown = m.devices.as_ref().unwrap()[0].clone();
+    m.step(Event::Remove(a.clone()), false);
+    let Envelope::DeviceList(empty) = decode("deviceListEmptyId") else {
+        panic!("not a device list")
+    };
+    assert!(empty.incomplete && empty.unreadable.is_empty());
+    m.step(Event::Answer(Envelope::DeviceList(empty)), true);
+    assert!(m.devices.as_ref().unwrap().contains(&shown));
+    assert_eq!(m.view(true).unconfirmed, vec![a.clone()]);
+    m.step(Event::Answer(decode("deviceListComplete")), true);
+    assert_eq!(m.view(true).unconfirmed, vec![a.clone()]);
+
+    m.step(Event::Answer(decode("deviceListErrorWithRows")), true);
+    assert_eq!(m.error.as_deref(), Some("host busy"));
+    assert!(m.devices.as_ref().unwrap().contains(&shown));
+    assert_eq!(m.view(true).unconfirmed, vec![a.clone()]);
+    assert_eq!(m.removing, vec![a.clone()]);
+    m.step(Event::Answer(decode("deviceListComplete")), true);
+    assert_eq!(m.view(true).unconfirmed, vec![a.clone()]);
+
+    let Envelope::DeviceList(mut gone) = decode("deviceListComplete") else {
+        panic!("not a device list")
+    };
+    gone.devices.as_mut().unwrap().retain(|d| d.id != a);
+    m.step(Event::Answer(Envelope::DeviceList(gone)), true);
+    assert!(m.view(true).unconfirmed.is_empty() && m.removing.is_empty());
+}
+
+#[test]
+fn only_a_complete_roster_is_marked_complete() {
+    let mut m = capable();
+    m.step(Event::Answer(decode("deviceListEmptyId")), true);
+    let view = m.view(true);
+    assert_eq!((view.roster, view.complete), (1, false));
+    m.step(Event::Answer(decode("deviceListComplete")), true);
+    let view = m.view(true);
+    assert_eq!((view.roster, view.complete), (2, true));
+    m.step(Event::Answer(decode("deviceList")), true);
+    let view = m.view(true);
+    assert_eq!((view.roster, view.complete), (3, false));
+    m.step(Event::Answer(decode("deviceListComplete")), true);
+    m.step(Event::Answer(decode("deviceListErrorWithRows")), true);
+    let view = m.view(true);
+    assert_eq!((view.roster, view.complete), (4, true));
+    assert_eq!(view.devices.unwrap().len(), 2);
+}
+
+#[test]
+fn a_second_disconnect_surfaces_the_held_error_and_still_takes_a_late_code() {
+    let mut m = capable();
+    m.step(Event::RequestInvite(1), true);
+    m.step(Event::Lost, false);
+    assert_eq!(m.step(Event::RequestInvite(2), true), request(2));
+    assert!(m
+        .step(Event::Answer(decode("pairInviteError")), true)
+        .is_empty());
+    assert_eq!(m.step(Event::Lost, false), vec![Effect::Changed]);
+    let view = m.view(false);
+    assert!(!view.invite_pending);
+    assert_eq!(
+        view.invite.unwrap().error.as_deref(),
+        Some("relay unreachable")
+    );
+    assert!(m.step(Event::InviteTimeout(2), true).is_empty());
+    m.step(Event::Answer(decode("pairInvite")), true);
+    let invite = m.invite.as_ref().unwrap();
+    assert!(invite.web_link.is_some() && invite.error.is_none());
+}
+
+#[test]
+fn empty_errors_get_a_fallback_and_a_zero_expiry_is_still_a_code() {
+    let Envelope::DeviceList(list) = decode("deviceListEmptyError") else {
+        panic!("not a device list")
+    };
+    assert_eq!(list.error.as_deref(), Some(FAILED_LIST));
+    let mut m = capable();
+    m.step(Event::Answer(Envelope::DeviceList(list)), true);
+    assert_eq!(m.view(true).error.as_deref(), Some(FAILED_LIST));
+
+    m.step(Event::RequestInvite(1), true);
+    assert_eq!(
+        m.step(Event::Answer(decode("pairInviteEmptyError")), true),
+        vec![Effect::Changed]
+    );
+    assert_eq!(
+        m.invite.as_ref().unwrap().error.as_deref(),
+        Some(FAILED_INVITE)
+    );
+    m.step(Event::RequestInvite(2), true);
+    m.step(Event::Answer(decode("pairInviteZeroExpiry")), true);
+    let invite = m.invite.as_ref().unwrap();
+    assert_eq!(invite.expires_at, Some(0));
+    assert!(invite.web_link.is_some() && invite.error.is_none());
 }
