@@ -105,24 +105,6 @@ import YorozuWire
         #expect(queue.pending == [next])
     }
 
-    @Test func forgettingAConversationDropsItsWaitingHistoryRequestsOnly() {
-        var queue = loadingOlderInFlight()
-        queue.enqueue(.historyRequest(HistoryRequest(convId: "conv-b", before: 8)))
-        queue.enqueue(.convList(ConvList()))
-        queue.loadOlder("conv-b", before: 3)
-
-        queue.forget("conv-a")
-        #expect(queue.inFlight == older)
-        #expect(queue.pending.count == 4)
-        #expect(queue.loadingOlder == ["conv-b"])
-
-        queue.forget("conv-b")
-        #expect(queue.inFlight == older)
-        #expect(queue.pending == [.convList(ConvList())])
-        #expect(queue.loadingOlder.isEmpty)
-        #expect(queue.catchingUp.isEmpty)
-    }
-
     @Test func aLateHistoryAnswerDoesNotFinishTheNextRequest() {
         var queue = loadingOlderInFlight()
         let third = WireEvent.historyRequest(HistoryRequest(convId: "conv-c"))

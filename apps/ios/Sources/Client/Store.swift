@@ -66,14 +66,17 @@ struct Conversation: Codable, Identifiable, Equatable {
         return plain.map { String($0.characters) } ?? text
     }
 
-    mutating func add(_ incoming: [ChatItem]) {
-        for (index, item) in incoming.enumerated() {
+    mutating func insertMissing(_ page: [ChatItem]) {
+        let places = Dictionary(page.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
+        for (place, item) in page.enumerated() {
             guard let seq = item.seq, !items.contains(where: { $0.id == item.id }) else { continue }
-            let following = Set(incoming[index...].filter { $0.seq == seq }.map(\.id))
-            let lower = items.lastIndex { ($0.seq ?? .max) < seq }.map { $0 + 1 } ?? 0
-            let at = items[lower...].firstIndex { other in
-                other.seq.map { $0 > seq || ($0 == seq && following.contains(other.id)) } ?? (other.ts > item.ts)
-            } ?? items.endIndex
+            func follows(_ other: ChatItem) -> Bool? {
+                guard let its = other.seq ?? places[other.id].flatMap({ page[$0].seq }) else { return nil }
+                if its != seq { return its > seq }
+                return places[other.id].map { $0 > place }
+            }
+            let lower = items.lastIndex { $0.seq != nil && follows($0) == false }.map { $0 + 1 } ?? 0
+            let at = items[lower...].firstIndex { follows($0) ?? ($0.seq == nil && $0.ts > item.ts) } ?? items.endIndex
             items.insert(item, at: at)
         }
     }
