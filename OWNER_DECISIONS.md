@@ -138,11 +138,48 @@ No version numbers: every change from now on stays backward compatible through t
 ## Engineering
 
 - Language: Swift wherever possible, for a native feel; never Python. Code that has to live in another ecosystem uses that ecosystem's language, for example the TypeScript channel plugin that runs inside the OpenClaw Gateway. A separate long-running background process of Yorozu's own is Rust. (2026-10-13)
-- Not used: Electron, Tauri, web frontends, SwiftData, Core Data, agent orchestration frameworks, vector services, or Python in the repo. (2026-10-09) Exception: the Windows client in apps/windows (below). (Windows exception 2026-11-11)
+- Not used: Electron, Tauri, web frontends, SwiftData, Core Data, agent orchestration frameworks, vector services, or Python in the repo. (2026-10-09) Exception: the Tauri desktop client in apps/windows, for Windows and, as a parallel beta, the Mac (below and [Tauri desktop beta](#tauri-desktop-beta)). (Windows exception 2026-11-11, Mac beta 2026-11-30)
 - apps/windows/** only: the Windows client is a Tauri 2 app whose UI is a locked-down web view (strict CSP, only its own commands, no remote content); sockets, crypto and keys are Rust. Its v1 pairs by pasted link and chats over the relay; the other client bullets in this file describe the SwiftUI app. Keys sit under DPAPI, current-user scope. (2026-11-11)
 - The relay is the public `wss://relay.yumi.to` by default; a user can optionally self-host the relay (`apps/relay`) and point the plugin at it with `channels.yorozu.relayUrl`, and the apps then use that relay. (2026-10-09, self-hosting 2026-10-28)
 - The OpenClaw config sets `contextWindow: 272000` for `openai-pool/gpt-6-sol` and `openai-pool/gpt-6-astra` (the owner's global file, approved). OpenClaw's global `contextPruning` stays off. (2026-10-08)
 - Working rules the owner set live in [AGENTS.md](AGENTS.md#rules); their dates are in the log.
+
+## Tauri desktop beta
+
+- Start the parallel Tauri Mac beta: the Tauri app in `apps/windows` becomes a second Mac client next to the SwiftUI Mac app, which stays as it is and stays the released one. The go covers planning and pull requests; each release, each publication of a build and the switch-over need the owner's separate go. (2026-11-30, updated 2026-12-06)
+  - Identity on the Mac: bundle id `to.yumi.yorozu.desktop`, set only in `apps/windows/app/src-tauri/tauri.macos.conf.json`; Keychain service `to.yumi.yorozu.desktop`; data in `~/Library/Application Support/to.yumi.yorozu.desktop`. Windows keeps `to.yumi.yorozu.windows`.
+  - It never reads, changes or deletes the SwiftUI app's Keychain items or its data under `~/Library/Application Support/to.yumi.yorozu`. The [stable contracts](#stable-contracts) are untouched.
+  - No Sparkle and no appcast. No `yorozu://` registration. The directory stays `apps/windows`, which Release Mac excludes.
+  - No switch-over: importing the SwiftUI app's pairing and cache, taking over `to.yumi.yorozu` and the Sparkle hand-off are not started (plan PRs 29–31).
+  - The relay protocol stays backward compatible and keeps the post-quantum handshake; the Tauri client lists a capability only when it fully implements it.
+- "Let's get rid of the browser completely. No need to think about the Windows or browser UI sharing, but Windows UI should be similar to what it is on the Mac." The browser client leaves the repository and nothing is built to be shared with a browser UI. The Tauri UI, on Windows and on the Mac, follows the SwiftUI Mac app's look, layout and wording. (2026-12-06)
+- "Make sure that the reviews are done by Fable or Astra." Sonnet or Sol may write the rewrite's pull requests as sub-agents; Fable or Astra reviews each one. (2026-12-06)
+
+Proposed, awaiting the owner. Nothing below is decided or built until the owner answers. (2026-12-06)
+
+- Voice input. The engines are Swift only (`packages/YorozuVoice`: WhisperKit, FluidAudio and Apple's `SpeechAnalyzer`, which has no Objective-C API).
+  - Recommended: a small Swift helper inside the app bundle, started by the Tauri app when voice is first used and spoken to over stdin and stdout with one JSON message per line (start, stop, cancel; level, partial text, final text, error).
+    - Engines: the helper links `packages/YorozuVoice` unchanged, so the Mac beta gets the same engines and the same text handling as the SwiftUI app.
+    - Models: the helper downloads them into the desktop app's own data directory and checks each file against the size and SHA-256 pinned in `VoiceCatalog`, as the SwiftUI app does. It does not read the SwiftUI app's copies, so a model is downloaded once more.
+    - Microphone: the helper records. macOS asks once, in the Tauri app's name, with the `NSMicrophoneUsageDescription` from its Info.plist. The design spec (plan PR 23) confirms this on a signed build before the split of PRs 24–26 is fixed.
+    - Signing: one more executable in the bundle, signed with the same identity and the hardened runtime, with the audio-input entitlement on the helper and the app, and notarized inside the same DMG. Models are data, not code.
+    - Windows: no voice at first. Later whisper.cpp through Rust bindings behind the same commands, so the UI does not change.
+  - Alternative, a Swift static library linked into the Tauri binary through a C ABI: one process and no message format, but the Rust build then has to build the Swift packages and link the Swift runtime, and an engine crash takes the app down.
+  - Alternative, an XPC service in place of stdio: the same helper with launchd managing it; more bundle structure to sign and nothing gained for one caller.
+  - Alternative, Apple Speech alone through `objc2`: no helper and no download, but only the older `SFSpeechRecognizer` is reachable, which adds a speech-recognition permission and gives up the other engines.
+  - Alternative, whisper.cpp on both Mac and Windows: one engine and one code path, no Swift, but the Mac loses WhisperKit, FluidAudio and Apple Speech, uses other model files, and transcribes differently from the SwiftUI app.
+  - Alternative, no voice in the Tauri beta: nothing to build; voice stays in the SwiftUI app until the switch-over is discussed.
+- App Intents and Shortcuts. They cannot be compiled into the Tauri binary.
+  - Recommended: keep Shortcuts in the SwiftUI app only during the parallel phase. Both apps are installed side by side, so Ask Yorozu and the other actions keep working, and Shortcuts does not show two sets of the same actions. Plan PR 28 is dropped until the switch-over is discussed.
+  - Alternative, a Swift App Intents extension in `Contents/PlugIns`, built by Xcode and signed with the app: real Shortcuts actions, but it needs its own channel to the Rust core (a socket in the app's data directory or XPC), since there is no `yorozu://` link to hand off through.
+  - Alternative, a Swift helper app inside the bundle that carries the intents: the same channel problem, plus a second app that Shortcuts lists under its own name.
+  - Alternative without URLs: command-line arguments passed to the running app through the single-instance check, used from Shortcuts' Run Shell Script; or an AppleScript dictionary. Neither gives Siri phrases or typed actions.
+- Decision needed, pairing on the Mac. The owner was relayed as saying "No re-pair: import pairing from the Keychain", while the plan pairs the Tauri app as a separate device and keeps Keychain import for the switch-over (plan PR 29). Until the owner decides, pull requests build the separate device, because the rule above forbids reading the SwiftUI app's Keychain items.
+  - Option, read-only import on first launch: the Tauri app reads the SwiftUI app's pairing once and copies it into its own Keychain service. No pairing step and no extra device on the host. macOS shows a Keychain prompt, because the item belongs to another app. Both apps then share one device identity: the host keeps only the newest session of a device, so the two apps cannot stay connected at the same time, and revoking one revokes both. It needs an exception to the rule above.
+  - Option, a fresh separate device: one pairing step (link, device code, or "Pair with this Mac"), and one more of the host's 16 device slots. No Keychain prompt, nothing of the SwiftUI app is read, both apps run side by side, and each can be revoked alone.
+- Keychain prompts on development builds. The login keychain ties each item to the code signature of the app that made it. An ad-hoc signed build has a new signature after every rebuild, so macOS asks again each time.
+  - Plan: development builds on the build Mac are signed with one self-signed code-signing identity that stays the same, created once in that Mac's login keychain and never committed; CI builds are signed with the Developer ID identity (plan PR 5).
+  - Known limit: an item made by a development build prompts once, or needs a new pairing, when a Developer ID build first reads it.
 
 ## Process and roadmap
 
