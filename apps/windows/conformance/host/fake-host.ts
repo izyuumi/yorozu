@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
-import type { Message, Event, HistoryItem, ConvUpdate } from "../../../../plugins/openclaw-yorozu/src/envelope.ts";
+import type { Message, Event, HistoryItem, ConvUpdate, ConvPatch } from "../../../../plugins/openclaw-yorozu/src/envelope.ts";
 import { randomUUID } from "node:crypto";
 import type { Link } from "../../../../plugins/openclaw-yorozu/src/hub.ts";
 registerHooks({
@@ -32,6 +32,7 @@ export async function fakeHost() {
   const messages: Message[] = [];
   const store = new Map<string,{title?:string;updatedAt:number;items:HistoryItem[]}>();
   const cursors = new Map<string, Extract<Event,{kind:"read_cursor"}>["data"]>();
+  const patches: ConvPatch[] = [];
   const crons: { answer?: Extract<Event,{kind:"cron_list"}>["data"]; asked: number } = { asked: 0 };
   let mac: Awaited<ReturnType<typeof connectMac>>;
   let link: Link;
@@ -60,6 +61,12 @@ export async function fakeHost() {
       if (event.kind === "read_cursor") {
         const old=cursors.get(event.data.convId);const data={...event.data,ts:Math.max(old?.ts ?? 0,event.data.ts)};
         cursors.set(data.convId,data);reply([{kind:"read_cursor",data}]);return true;
+      }
+      if (event.kind === "conv_patch") {
+        const patch=event.data;patches.push(patch);const row=store.get(patch.convId);
+        if (!row) {hub.broadcast([{kind:"conv_update",data:{convId:patch.convId,deleted:true}}]);return true;}
+        if (patch.title!==undefined) row.title=[...patch.title.trim()].slice(0,60).join("").trim() || undefined;
+        hub.broadcast([{kind:"conv_update",data:{convId:patch.convId,...(row.title ? {title:row.title}:{})}}]);return true;
       }
       if (event.kind === "cron_list") { crons.asked++; if (crons.answer) reply([{kind:"cron_list",data:crons.answer}]); return true; }
       return false;
@@ -92,7 +99,7 @@ export async function fakeHost() {
   }
   await reconnect();
   return {
-    relay, hub, devices, messages, reconnect, crons, cursors,
+    relay, hub, devices, messages, reconnect, crons, cursors, patches, store,
     broadcast(events: Event[]) {return hub.broadcast(events);},
     seed(convId: string, items: HistoryItem[]) {store.set(convId,{items,updatedAt:items.at(-1)?.ts ?? 0});},
     update(data: ConvUpdate) {
@@ -131,6 +138,11 @@ export function probe(dir: string, extra: string[] = []) {
         await new Promise<void>(resolve => { const wake = () => { clearTimeout(timer); waiters.delete(wake); resolve(); }; const timer = setTimeout(wake, Math.min(100, deadline - Date.now())); waiters.add(wake); });
       }
     },
-    async quit() { if (child.exitCode === null) child.stdin.end('{"cmd":"quit"}\n'); await exited; },
+    async quit() {
+      if (child.exitCode === null) child.stdin.end('{"cmd":"quit"}\n');
+      let timer: NodeJS.Timeout | undefined;
+      const stuck = new Promise<never>((_, reject) => { timer = setTimeout(() => { child.kill("SIGKILL"); reject(new Error(`probe ignored quit: ${stderr}`)); }, 10_000); });
+      try { await Promise.race([exited, stuck]); } finally { clearTimeout(timer); }
+    },
   };
 }

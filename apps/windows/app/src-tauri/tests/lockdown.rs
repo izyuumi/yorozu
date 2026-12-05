@@ -44,6 +44,8 @@ fn permissions_are_exact() {
         "allow-retry-message",
         "allow-refresh-crons",
         "allow-ack-erased",
+        "allow-rename-conversation",
+        "allow-search-conversations",
     ];
     assert_eq!(capability["permissions"], json!(want));
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
