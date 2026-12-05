@@ -5483,6 +5483,7 @@ name = "yorozu-windows"
 version = "0.15.0"
 dependencies = [
  "muda",
+ "objc2",
  "serde_json",
  "tauri",
  "tauri-build",

@@ -12,6 +12,7 @@ const platform = navigator.userAgent.includes("Mac") ? "macOS" : "Windows";
 const query = new URLSearchParams(location.search);
 const version = query.get("version");
 const build = query.get("build");
+const icon = new URL("../../src-tauri/icons/128x128@2x.png", import.meta.url).href;
 
 export function Settings() {
   const [tab, setTab] = useState<Tab>("General");
@@ -39,8 +40,11 @@ export function Settings() {
       {tab === "Devices" && <p className="note">Paired devices will appear here.</p>}
       {tab === "Host" && <p className="note">Host details will appear here.</p>}
       {tab === "About" && <div className="settings-about">
-        <h2>Yorozu for {platform}</h2>
-        <p className="note">{version && build ? `Version ${version} (${build})` : "Version unavailable"}</p>
+        <img src={icon} alt="" />
+        <div>
+          <h2>Yorozu for {platform}</h2>
+          <p className="note">{version && build ? `Version ${version} (${build})` : "Version unavailable"}</p>
+        </div>
       </div>}
     </section>
   </div>;

@@ -11,6 +11,7 @@ fn conv(id: &str) -> Conversation {
         title: None,
         archived: false,
         deleted: false,
+        rev: None,
     }
 }
 fn item(id: &str, seq: Option<i64>) -> Item {
@@ -420,4 +421,30 @@ fn history_request_wire_shape_and_retried_item_removal() {
     let open = m.open.as_ref().unwrap();
     let ids: Vec<_> = open.items.iter().map(|i| i.id.as_str()).collect();
     assert_eq!(ids, ["kept"]);
+}
+#[test]
+fn catch_up_answer_leaves_the_open_view_and_its_older_request_alone() {
+    let mut m = Machine::default();
+    let o = outbox::Machine::default();
+    m.step(Event::SessionOpened, &o, 0);
+    live(&mut m, list(&["c", "d"]), &o, 1);
+    assert_eq!(
+        history_sends(&m.step(Event::CatchUp(vec!["c".into(), "d".into()]), &o, 2)),
+        [None]
+    );
+    m.step(Event::Open(Some("c".into())), &o, 3);
+    let catch_up = live(&mut m, page("c", None, span(121, 180), true), &o, 4);
+    assert!(opened(&catch_up).is_none());
+    assert!(m.open.as_ref().unwrap().items.is_empty());
+    assert_eq!(history_sends(&catch_up), [None]);
+    let first = live(&mut m, page("c", None, span(121, 180), true), &o, 5);
+    assert_eq!(opened(&first), Some(true));
+    assert_eq!(history_sends(&first), [None]);
+    m.step(Event::Older("c".into()), &o, 6);
+    let d = live(&mut m, page("d", None, span(1, 2), false), &o, 7);
+    assert_eq!(history_sends(&d), [Some(121)]);
+    live(&mut m, page("c", Some(121), span(120, 120), false), &o, 8);
+    let open = m.open.as_ref().unwrap();
+    assert_eq!(open.items.len(), 61);
+    assert!(!open.older_more);
 }

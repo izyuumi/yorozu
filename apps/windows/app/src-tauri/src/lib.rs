@@ -6,6 +6,8 @@ mod notice;
 mod quit;
 mod settings;
 mod smoke;
+#[cfg(target_os = "macos")]
+mod terminate;
 mod zoom;
 
 use std::sync::Arc;
@@ -58,6 +60,10 @@ pub fn run() {
         .menu(menu::build)
         .on_menu_event(menu::handle)
         .setup(move |app| {
+            #[cfg(target_os = "macos")]
+            if let Err(error) = terminate::install(app.handle()) {
+                eprintln!("Yorozu could not hold Dock Quit for unsent messages: {error}");
+            }
             zoom::manage(app.handle());
             if let Some(window) = app.get_webview_window("main") {
                 zoom::apply(&window)?;

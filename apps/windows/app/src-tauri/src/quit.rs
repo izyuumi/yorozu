@@ -1,16 +1,85 @@
 use crate::commands::Core;
-use std::{
-    future::Future,
-    sync::atomic::{AtomicBool, Ordering},
-    time::Duration,
-};
+use std::{future::Future, sync::Mutex, time::Duration};
 use tauri::{AppHandle, ExitRequestApi, Manager};
 use tokio::time::Instant;
+use yorozu_core::driver::Handle;
 
 pub const LIMIT: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(200);
-static DRAINING: AtomicBool = AtomicBool::new(false);
-static RELEASED: AtomicBool = AtomicBool::new(false);
+
+#[derive(Default)]
+pub struct Guard {
+    draining: bool,
+    released: bool,
+    reply: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Ask {
+    Allow,
+    Start,
+    Wait,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Done {
+    Exit,
+    Reply,
+}
+
+impl Guard {
+    pub const fn new() -> Self {
+        Self {
+            draining: false,
+            released: false,
+            reply: false,
+        }
+    }
+    pub fn ask(&mut self, native: bool) -> Ask {
+        if self.released {
+            return Ask::Allow;
+        }
+        self.reply |= native;
+        if std::mem::replace(&mut self.draining, true) {
+            Ask::Wait
+        } else {
+            Ask::Start
+        }
+    }
+    pub fn done(&mut self) -> Done {
+        self.released = true;
+        if std::mem::take(&mut self.reply) {
+            Done::Reply
+        } else {
+            Done::Exit
+        }
+    }
+}
+
+static GUARD: Mutex<Guard> = Mutex::new(Guard::new());
+
+fn ask(native: bool) -> Ask {
+    GUARD.lock().unwrap_or_else(|e| e.into_inner()).ask(native)
+}
+
+fn core(app: &AppHandle) -> Option<Handle> {
+    app.try_state::<Core>().and_then(|core| core.0.clone())
+}
+
+fn start(app: &AppHandle, handle: Handle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        drain(|| handle.unsent(), LIMIT).await;
+        let done = GUARD.lock().unwrap_or_else(|e| e.into_inner()).done();
+        #[cfg(target_os = "macos")]
+        if done == Done::Reply {
+            crate::terminate::reply(&app);
+            return;
+        }
+        let _ = done;
+        app.exit(0);
+    });
+}
 
 pub fn keep_waiting(unsent: usize, waited: Duration, limit: Duration) -> bool {
     unsent > 0 && waited < limit
@@ -35,22 +104,32 @@ where
 }
 
 pub fn exit_requested(app: &AppHandle, api: &ExitRequestApi) {
-    if RELEASED.load(Ordering::SeqCst) {
-        return;
-    }
-    let Some(handle) = app.try_state::<Core>().and_then(|core| core.0.clone()) else {
+    let Some(handle) = core(app) else {
         return;
     };
-    api.prevent_exit();
-    if DRAINING.swap(true, Ordering::SeqCst) {
-        return;
+    match ask(false) {
+        Ask::Allow => {}
+        Ask::Wait => api.prevent_exit(),
+        Ask::Start => {
+            api.prevent_exit();
+            start(app, handle);
+        }
     }
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        drain(|| handle.unsent(), LIMIT).await;
-        RELEASED.store(true, Ordering::SeqCst);
-        app.exit(0);
-    });
+}
+
+#[cfg(target_os = "macos")]
+pub fn native_terminate(app: &AppHandle) -> bool {
+    let Some(handle) = core(app) else {
+        return false;
+    };
+    match ask(true) {
+        Ask::Allow => false,
+        Ask::Wait => true,
+        Ask::Start => {
+            start(app, handle);
+            true
+        }
+    }
 }
 
 #[cfg(test)]
@@ -71,6 +150,28 @@ mod tests {
         assert!(!keep_waiting(3, Duration::from_secs(10), LIMIT));
         assert!(!keep_waiting(3, Duration::from_secs(60), LIMIT));
         assert!(!keep_waiting(0, Duration::from_secs(5), LIMIT));
+    }
+
+    #[test]
+    fn menu_quit_drains_once_then_exits() {
+        let mut guard = Guard::new();
+        assert_eq!(guard.ask(false), Ask::Start);
+        assert_eq!(guard.ask(false), Ask::Wait);
+        assert_eq!(guard.done(), Done::Exit);
+        assert_eq!(guard.ask(false), Ask::Allow);
+    }
+
+    #[test]
+    fn dock_quit_drains_then_answers_the_deferred_termination() {
+        let mut guard = Guard::new();
+        assert_eq!(guard.ask(true), Ask::Start);
+        assert_eq!(guard.done(), Done::Reply);
+        assert_eq!(guard.ask(true), Ask::Allow);
+
+        let mut guard = Guard::new();
+        assert_eq!(guard.ask(false), Ask::Start);
+        assert_eq!(guard.ask(true), Ask::Wait);
+        assert_eq!(guard.done(), Done::Reply);
     }
 
     struct Refuses;

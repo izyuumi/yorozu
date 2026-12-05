@@ -1,6 +1,25 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 pub const LABEL: &str = "settings";
+
+#[derive(Default)]
+pub struct Opening(AtomicBool);
+
+impl Opening {
+    pub const fn new() -> Self {
+        Self(AtomicBool::new(false))
+    }
+    pub fn begin(&self) -> bool {
+        !self.0.swap(true, Ordering::SeqCst)
+    }
+    pub fn finish(&self, main_alive: bool) -> bool {
+        self.0.store(false, Ordering::SeqCst);
+        main_alive
+    }
+}
+
+static OPENING: Opening = Opening::new();
 
 pub fn url(version: &str, build: &str) -> String {
     let query: String = tauri::Url::parse("tauri://localhost/settings.html")
@@ -25,6 +44,9 @@ pub fn open(app: &AppHandle) {
         }
         return;
     }
+    if !OPENING.begin() {
+        return;
+    }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let page = url(yorozu_core::VERSION, env!("YOROZU_BUILD_SHA"));
@@ -35,7 +57,11 @@ pub fn open(app: &AppHandle) {
             .minimizable(false)
             .maximizable(false)
             .build();
+        let keep = OPENING.finish(app.get_webview_window("main").is_some());
         let ready = built.and_then(|window| {
+            if !keep {
+                return window.close();
+            }
             #[cfg(windows)]
             window.remove_menu()?;
             crate::zoom::apply(&window)
@@ -72,6 +98,25 @@ mod tests {
             "settings.html?version=1.2.3&build=abc1234"
         );
         assert_eq!(url("1 & 2", "x"), "settings.html?version=1+%26+2&build=x");
+    }
+
+    #[test]
+    fn repeated_opens_while_building_start_one_window() {
+        let opening = Opening::new();
+        assert!(opening.begin());
+        assert!(!opening.begin());
+        assert!(!opening.begin());
+        assert!(opening.finish(true));
+        assert!(opening.begin());
+    }
+
+    #[test]
+    fn closing_main_while_settings_builds_discards_the_new_window() {
+        let opening = Opening::new();
+        assert!(opening.begin());
+        assert!(!opening.finish(false));
+        assert!(opening.begin());
+        assert!(opening.finish(true));
     }
 
     #[test]

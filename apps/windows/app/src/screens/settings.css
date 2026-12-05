@@ -5,5 +5,7 @@
 .settings-tabs button[aria-selected="true"] { background: var(--yorozu-muted-fill); }
 .settings-panel { flex: 1; padding: var(--yorozu-section, 24px); }
 .settings-panel p { margin: 0; }
-.settings-about { display: grid; gap: var(--yorozu-inner, 8px); }
+.settings-about { display: flex; align-items: center; gap: var(--yorozu-section, 24px); }
+.settings-about img { width: 64px; height: 64px; }
+.settings-about > div { display: grid; gap: var(--yorozu-inner, 8px); }
 .settings-about h2 { margin: 0; font-size: 1.2rem; }
