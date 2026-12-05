@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { MESSAGE_LIMIT, automationMessage, outgoing, runCaption, startAutomationChat, submitDraft, subscribeDraft, updateDraft, type Draft } from "../src/screens/automation.ts";
+import { MESSAGE_LIMIT, automationMessage, cronsNotice, outgoing, runCaption, startAutomationChat, submitDraft, subscribeDraft, updateDraft, type Draft } from "../src/screens/automation.ts";
 
 const job = {
   id: "11111111-1111-4111-8111-111111111111", name: "Morning brief", enabled: true, schedule: null, scheduleText: "0 8 * * *",
@@ -63,6 +63,41 @@ test("a chat reopened during a slow send drops the sent job chip and sends what 
   await submitDraft(memory, async message => { sent.push(message); });
   assert.deepEqual(sent, [automationMessage("first", job), automationMessage("second", view.automation)]);
   assert.equal(sent[1], "second");
+});
+
+test("a reopened chat cannot send the pending automation edit twice", async () => {
+  const memory: Draft = { draft: "first", automation: job };
+  let sends = 0;
+  let finish!: () => void;
+  const send = () => { sends++; return new Promise<void>(resolve => { finish = resolve; }); };
+  const task = submitDraft(memory, send);
+  subscribeDraft(memory, () => {})();
+  let sending = memory.sending;
+  subscribeDraft(memory, () => { sending = memory.sending; });
+  assert.equal(sending, true);
+  assert.equal(submitDraft(memory, send), undefined);
+  assert.equal(sends, 1);
+  finish();
+  await task;
+  assert.equal(sending, false);
+  assert.equal(sends, 1);
+});
+
+test("a failed send unlocks the draft and keeps it", async () => {
+  const memory: Draft = { draft: "first", automation: job };
+  await assert.rejects(submitDraft(memory, async () => { throw new Error("offline"); })!);
+  assert.equal(memory.sending, false);
+  assert.equal(memory.draft, "first");
+  assert.equal(memory.automation, job);
+});
+
+test("an empty read error still warns and ends loading", () => {
+  assert.deepEqual(cronsNotice({ jobs: null, error: "" }, true), { error: "Couldn’t read the automations.", loading: false });
+  assert.deepEqual(cronsNotice({ jobs: [job], error: "" }, true), { error: "Couldn’t read the automations.", loading: false });
+  assert.deepEqual(cronsNotice({ jobs: null, error: "no file" }, true), { error: "Couldn’t read the automations: no file", loading: false });
+  assert.deepEqual(cronsNotice({ jobs: null, error: null }, true), { error: undefined, loading: true });
+  assert.deepEqual(cronsNotice({ jobs: null, error: null }, false), { error: undefined, loading: false });
+  assert.deepEqual(cronsNotice({ jobs: [], error: null }, true), { error: undefined, loading: false });
 });
 
 test("a job attached while the send is pending stays attached", async () => {

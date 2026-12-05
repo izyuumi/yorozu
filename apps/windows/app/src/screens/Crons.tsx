@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { command, type CronJob, type CronSchedule, type Crons as CronsView } from "../api";
 import { ChatHeader } from "../components/shared/ClientUI";
-import { runCaption } from "./automation";
+import { cronsNotice, runCaption } from "./automation";
 import "./crons.css";
 
 type IconName = "clock" | "check" | "skip" | "failed" | "warning" | "bubble" | "edit" | "refresh";
@@ -79,12 +79,13 @@ export function Crons({ crons, ready, offline, open, edit, act, header }: {
     return () => clearInterval(timer);
   }, []);
   const jobs = crons.jobs ?? [];
+  const notice = cronsNotice(crons, ready);
   const actions = <>{ready && <button className="icon-button" aria-label="Refresh" title="Refresh" onClick={refresh}><CronIcon name="refresh" /></button>}{header.actions}</>;
   return <section className="conversation crons" aria-labelledby="crons-title">
     <ChatHeader title="Automations" titleId="crons-title" navigation={header.navigation} actions={actions}
       status={ready ? undefined : <p role="status">{offline}</p>} />
     <div className="transcript"><div className="reading-column">
-      {crons.error && <p className="cron-error" role="alert"><CronIcon name="warning" />Couldn’t read the automations: {crons.error}</p>}
+      {notice.error !== undefined && <p className="cron-error" role="alert"><CronIcon name="warning" />{notice.error}</p>}
       {jobs.length > 0 ? <>
         <ul className="cron-list">{jobs.map(job => <li key={job.id} className={job.enabled ? undefined : "cron-disabled"}>
           {job.convId ? <button className="cron-open" onClick={() => open(job.convId!)}><CronRow job={job} now={now} /></button> : <div className="cron-open"><CronRow job={job} now={now} /></div>}
@@ -94,7 +95,7 @@ export function Crons({ crons, ready, offline, open, edit, act, header }: {
         </li>)}</ul>
         <p className="cron-footer">To add or change an automation, use Edit in Chat: the agent makes the change.</p>
       </> : crons.jobs ? <div className="empty-chat"><h2><CronIcon name="clock" /> No automations</h2><p>Ask the agent in a chat to schedule something.</p></div> :
-        !crons.error && ready && <p className="empty-chat" role="status">Loading automations…</p>}
+        notice.loading && <p className="empty-chat" role="status">Loading automations…</p>}
     </div></div>
     <dialog ref={dialog} className="settings-dialog" aria-labelledby="cron-failure-title" onClose={() => setFailure(null)}>
       <header><h2 id="cron-failure-title">Last run failed</h2></header>

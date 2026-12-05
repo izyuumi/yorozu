@@ -6,7 +6,7 @@ import { ChatHeader } from "../components/shared/ClientUI";
 import { strings } from "../strings";
 
 type ReadingPosition = { id?: string; offset: number; top: number; follows: boolean };
-export type ConversationMemory = { draft: string; draftListeners?: Set<() => void>; scroll?: ReadingPosition; automation?: CronJob };
+export type ConversationMemory = { draft: string; draftListeners?: Set<() => void>; scroll?: ReadingPosition; automation?: CronJob; sending?: boolean };
 
 export function Conversation({ conversation: c, memory, act, actions, status, navigation }: {
   conversation: OpenConv; memory: ConversationMemory; act: (task: Promise<void>) => void; actions: ReactNode; status: ReactNode; navigation: ReactNode;

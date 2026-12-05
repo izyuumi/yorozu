@@ -1,4 +1,4 @@
-import type { CronJob } from "../api";
+import type { CronJob, Crons } from "../api";
 
 export const MESSAGE_LIMIT = 60_000;
 
@@ -26,7 +26,12 @@ export function runCaption(job: CronJob, now: number): string | undefined {
   return job.nextRunAt === null ? undefined : `Next run ${relative(job.nextRunAt, now)}`;
 }
 
-export type Draft ={ draft: string; automation?: CronJob; draftListeners?: Set<() => void> };
+export function cronsNotice(crons: Crons, ready: boolean): { error?: string; loading: boolean } {
+  const error = crons.error === null ? undefined : crons.error ? `Couldn’t read the automations: ${crons.error}` : "Couldn’t read the automations.";
+  return { error, loading: crons.jobs === null && crons.error === null && ready };
+}
+
+export type Draft = { draft: string; automation?: CronJob; sending?: boolean; draftListeners?: Set<() => void> };
 
 export function subscribeDraft(memory: Draft, listener: () => void): () => void {
   const listeners = memory.draftListeners ??= new Set();
@@ -34,21 +39,27 @@ export function subscribeDraft(memory: Draft, listener: () => void): () => void 
   return () => { listeners.delete(listener); };
 }
 
-export function updateDraft(memory: Draft, change: { draft?: string; automation?: CronJob | undefined }): void {
+export function updateDraft(memory: Draft, change: { draft?: string; automation?: CronJob | undefined; sending?: boolean }): void {
   if ("draft" in change) memory.draft = change.draft ?? "";
   if ("automation" in change) memory.automation = change.automation;
+  if ("sending" in change) memory.sending = change.sending;
   memory.draftListeners?.forEach(listener => listener());
 }
 
 export function submitDraft(memory: Draft, send: (message: string) => Promise<void>): Promise<void> | undefined {
+  if (memory.sending) return undefined;
   const sent = { draft: memory.draft, automation: memory.automation };
   const { message, empty, tooLong } = outgoing(sent.draft, sent.automation);
   if (empty || tooLong) return undefined;
-  return send(message).then(() => {
-    const change: { draft?: string; automation?: CronJob } = {};
+  updateDraft(memory, { sending: true });
+  return new Promise<void>(resolve => resolve(send(message))).then(() => {
+    const change: { draft?: string; automation?: CronJob; sending: boolean } = { sending: false };
     if (memory.draft === sent.draft) change.draft = "";
     if (memory.automation === sent.automation) change.automation = undefined;
     updateDraft(memory, change);
+  }, error => {
+    updateDraft(memory, { sending: false });
+    throw error;
   });
 }
 
