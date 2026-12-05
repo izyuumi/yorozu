@@ -30,6 +30,7 @@ pub enum Envelope {
     History(History),
     ConvUpdate(crate::model::Conversation),
     ReadCursor(ReadCursor),
+    DirectHints(crate::direct::DirectHints),
     #[serde(other)]
     Unknown,
 }
@@ -74,6 +75,7 @@ impl Envelope {
                 | "history"
                 | "conv_update"
                 | "read_cursor"
+                | "direct_hints"
         ) {
             return Some(Self::Unknown);
         }
@@ -110,6 +112,8 @@ impl Envelope {
                     serde_json::from_value(object.get("data")?.clone()).ok()?,
                 ))
             }
+        } else if kind == "direct_hints" {
+            crate::direct::DirectHints::decode_value(object.get("data")?).map(Self::DirectHints)
         } else {
             for key in ["convId", "messageId"] {
                 if let Some(v) = data.get(key) {
