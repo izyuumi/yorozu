@@ -13,7 +13,18 @@ TLC2 2026.11.28.004411, `-workers 1`, 2026-11-29 17:47 JST.
 
 OfficialF2 is `~swept \/ mem.st = "interrupted" \/ NotLostAfterDelivered`. The original-strength `NotLostAfterDelivered` (`~(acked /\ runs = 0 /\ turn = "idle")`) still fails after a restart, before the start-up sweep, with a durable accepted record. That window is unreachable as a product state (the sweep always runs before the relay accepts messages). `Earlier \/ NotLostAfterDelivered` covers that gap, but still fails after the sweep owes Interrupted (turn stays idle and runs stays 0). OfficialF2 treats an owed Interrupted as recovery and therefore passes.
 
-HostClaims covers every no-record claim (HostClaimsLate is folded in). PrepareRun then AgentRunStart models onPreparedAgentRunStart (openclaw agent-run-start.ts:6). Requeue is not atomic; the persisted `requeued` flag makes it idempotent.
+HostClaims covers every no-record claim (HostClaimsLate is folded in). PrepareRun then AgentRunStart models onPreparedAgentRunStart (openclaw agent-run-start.ts:6).
+
+## Marker-first requeue
+
+Requeue is marker first (`ledger.ts` `mark`, used by the start-up sweep and by a duplicate claim of an earlier boot's accepted record). The sweep or claim writes `requeued` and waits for that write (`turn = "marking"`).
+
+- `MarkerLanded`: the marker is on disk. Only now does the code register the retry copy and hand the message to admission (`turn' = "handing"`).
+- `MarkerFailed`: the marker write failed. No copy is registered and nothing runs. Memory is put back to the disk record and the record is written as owed Interrupted (`turn' = "closing"`).
+- `CloseLanded`: that write is on disk. Interrupted is owed and no later boot requeues.
+- `CloseFailed`: that write failed too. Memory is the disk record again, and the store is what it was before this boot. A later claim or boot can requeue it once, and again only after its own marker landed.
+
+The table above and the `.log` files in this directory were recorded before these four steps were added to `RunLedger.tla`. The maintained copy of the model, its configs and its check are in `.claude/skills/verify-yorozu-run-ledger/`.
 
 A failed accepted write resolves `bounded()` immediately (`persist()` logs the error and fulfills the promise). That is the same residual family as a slow accepted write whose 2 s deadline fires, then a restart before the write lands: delivered can go out, and the record may not be on disk to sweep. That slow-store-plus-restart case is the pinned residual, covered by the behavioural test in plugins/openclaw-yorozu/test/hub-ledger.test.ts (`residual: a slow accepted write can be delivered, then lost across a restart before it lands`), not by weakening OfficialF2.
 
