@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { AguiError, createAguiClient, createSseParser, destinationProblem, type AguiErrorKind, type AguiEvent } from "../src/agui-client.ts";
+import {
+  AGUI_LIMITS, AguiError, createAguiClient, createSseParser, destinationProblem, type AguiErrorKind, type AguiEvent,
+} from "../src/agui-client.ts";
+import { createAguiRun, type AguiEffect, type AguiEnd } from "../src/agui-events.ts";
 import { fakeAgui, fixture, sse } from "./agui-server.ts";
 import "./genui-hooks.ts";
 
@@ -147,6 +151,49 @@ test("limits: event size, unterminated line, non-object data", async (t) => {
   const received: AguiEvent[] = [];
   await assert.rejects(collect(createAguiClient({ url: server.url, token }, fast).run(input), received), errorOf("stream"));
   assert.deepEqual(received, [{ type: "A" }]);
+});
+
+test("an event at the size limit is accepted or refused the same however the stream is split", () => {
+  const line = (n: number) => "data: {\"type\":\"A\",\"s\":\"" + "x".repeat(n) + "\"}";
+  for (const [n, ok] of [[80, true], [81, false]] as const) {
+    const text = line(n) + "\n\n";
+    for (let at = 0; at <= text.length; at++) {
+      const parser = createSseParser(100);
+      const run = () => [...parser.push(encode(text.slice(0, at))), ...parser.push(encode(text.slice(at)))];
+      if (ok) assert.deepEqual(run(), [{ type: "A", s: "x".repeat(n) }], "split at " + at);
+      else assert.throws(run, errorOf("stream", { detail: /size limit/ }), "split at " + at);
+    }
+  }
+});
+
+test("an interrupt is armed only if the body closes within the close deadline", { timeout: 3000 }, async (t) => {
+  assert.equal(AGUI_LIMITS.closeMs, 10_000);
+  const body = fixture("interrupt");
+  const server = await fakeAgui(t, [
+    { path: "/agent", reply: { headers: sse, body } },
+    { path: "/agent", reply: { headers: sse, body, chunks: [{ afterMs: 300, body: ": late\n" }] } },
+  ]);
+  const client = createAguiClient({ url: server.url, token }, { ...fast, idleMs: 60_000, closeMs: 100 });
+  const drive = async () => {
+    const reducer = createAguiRun({ threadId: "t1", runId: "r1", label: "Agent" });
+    const effects: AguiEffect[] = [];
+    let how: AguiEnd = "eof";
+    try {
+      for await (const event of client.run(input)) effects.push(...reducer.push(event));
+    } catch (error) {
+      errorOf("timeout", { detail: /close timeout/ })(error);
+      how = "lost";
+    }
+    effects.push(...reducer.end(how));
+    return { effects, checkpoint: reducer.checkpoint() };
+  };
+  const closed = await drive();
+  assert.ok(closed.effects.some((effect) => effect.kind === "interrupt"));
+  assert.deepEqual(closed.checkpoint.interrupts.map((entry) => entry.id), ["i1", "i2"]);
+  const late = await drive();
+  assert.equal(late.effects.some((effect) => effect.kind === "interrupt"), false);
+  assert.deepEqual(late.checkpoint.interrupts, []);
+  assert.deepEqual(late.effects.at(-1), { kind: "fail", text: "Lost contact with Agent; the run may still be going." });
 });
 
 test("an error body is read only up to 4 KiB", { timeout: 3000 }, async (t) => {
@@ -306,4 +353,11 @@ test("readKeyFile refuses symlinks, loose modes, foreign owners and bad contents
   }
   const directory = readKeyFile(mkdtempSync(join(keyDir, "d-")));
   assert.ok("off" in directory && /not a regular file/.test(directory.off));
+});
+
+test("readKeyFile refuses a FIFO with no writer without blocking", { skip: process.platform === "win32" }, () => {
+  const fifo = join(keyDir, "fifo");
+  execFileSync("mkfifo", ["-m", "600", fifo]);
+  const result = readKeyFile(fifo);
+  assert.ok("off" in result && /not a regular file/.test(result.off));
 });

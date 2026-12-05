@@ -4,7 +4,8 @@ import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { createSseParser } from "../src/agui-client.ts";
 import {
-  AguiProtocolError, applyPatch, CANCELLED, createAguiRun, emptyCheckpoint, reduceAgui, STATE_LIMIT, TEXT_LIMIT, TRUNCATED,
+  ACTIVITY_COUNT, ACTIVITY_LIMIT, AguiProtocolError, applyPatch, ARGS_LIMIT, CANCELLED, createAguiRun, emptyCheckpoint,
+  ENCRYPTED_LIMIT, reduceAgui, STATE_LIMIT, TEXT_LIMIT, TRUNCATED,
   type AguiCheckpoint, type AguiEffect, type AguiEnd, type AguiRunOptions,
 } from "../src/agui-events.ts";
 import { fixture, fixtureDir } from "./agui-server.ts";
@@ -329,6 +330,88 @@ test("reopen of a message delivered in an earlier run sends only the new suffix"
   assert.deepEqual(second.shown, [started, reply(" Again."), done()]);
 });
 
+test("closed-run replay is history only: no doubled text, no second tool call, no failure from its RUN_ERROR", () => {
+  const first = reduce(events("replay-before-run")).checkpoint;
+  const live = [{ type: "RUN_STARTED", threadId: "t1", runId: "r2" },
+    { type: "TEXT_MESSAGE_START", messageId: "m2" },
+    { type: "RUN_ERROR", message: "late history error", runId: "r0" },
+    { type: "TEXT_MESSAGE_CONTENT", messageId: "m2", delta: "Next." },
+    { type: "TEXT_MESSAGE_END", messageId: "m2" },
+    { type: "RUN_FINISHED", threadId: "t1", runId: "r2" }];
+  const historyError = { type: "RUN_ERROR", message: "history error", runId: "r0" };
+  const second = reduce([...events("replay-before-run"), historyError, ...live], { runId: "r2", checkpoint: first });
+  assert.equal(second.error, undefined);
+  assert.deepEqual(second.shown, [started, reply("Next."), done()]);
+  assert.equal(message(second.checkpoint, "old1")?.content, "An earlier answer.");
+  assert.equal(message(second.checkpoint, "new1")?.content, "The live answer.");
+  assert.deepEqual((message(second.checkpoint, "oldc")?.toolCalls as Json[]).map((call) => call.id), ["oldc"]);
+  assert.equal(second.checkpoint.messages.filter((entry) => entry.id === "oldr").length, 1);
+  const onlyHistory = reduce([...events("replay-only"), { type: "RUN_ERROR", message: "history error", runId: "r0" }]);
+  assert.deepEqual(onlyHistory.shown, [notice(lost), fail(lost)]);
+});
+
+test("reopening a child message without its subagentRunId keeps it private", () => {
+  const head = [{ type: "RUN_STARTED", threadId: "t1", runId: "r1" },
+    { type: "TEXT_MESSAGE_START", messageId: "x1", subagentRunId: "s1" },
+    { type: "TEXT_MESSAGE_CONTENT", messageId: "x1", delta: "private child text", subagentRunId: "s1" },
+    { type: "TEXT_MESSAGE_END", messageId: "x1", subagentRunId: "s1" }];
+  const result = reduce([...head, { type: "TEXT_MESSAGE_START", messageId: "x1" },
+    { type: "TEXT_MESSAGE_CONTENT", messageId: "x1", delta: " more" }, { type: "TEXT_MESSAGE_END", messageId: "x1" },
+    { type: "RUN_FINISHED", threadId: "t1", runId: "r1" }]);
+  assert.deepEqual(result.shown, [started, notice("Agent finished without a text reply."), done()]);
+  assert.equal(message(result.checkpoint, "x1")?.content, "private child text more");
+  assert.equal(message(result.checkpoint, "x1")?.subagentRunId, "s1");
+  const other = reduce([...head, { type: "TEXT_MESSAGE_START", messageId: "x1", subagentRunId: "s2" }]);
+  assert.match(other.error?.message ?? "", /another owner/);
+  assert.equal(JSON.stringify(other.shown).includes("private"), false);
+});
+
+test("a snapshot rewrite of delivered text moves the delivered offset: a reopen sends only the new suffix", () => {
+  const first = reduce(events("run-basic")).checkpoint;
+  for (const rewrite of ["Hi.", "Hello, world, and a much longer rewrite."]) {
+    const second = reduce([
+      { type: "RUN_STARTED", threadId: "t1", runId: "r2" },
+      { type: "MESSAGES_SNAPSHOT", messages: [{ id: "u1", role: "user", content: "Owner text" },
+        { id: "m1", role: "assistant", content: rewrite }] },
+      { type: "TEXT_MESSAGE_START", messageId: "m1" },
+      { type: "TEXT_MESSAGE_CONTENT", messageId: "m1", delta: " Again." },
+      { type: "TEXT_MESSAGE_END", messageId: "m1" },
+      { type: "RUN_FINISHED", threadId: "t1", runId: "r2" },
+    ], { runId: "r2", checkpoint: first });
+    assert.deepEqual(second.shown, [started, reply(" Again."), done()], rewrite);
+    assert.ok(second.warns.includes("a delivered message changed in MESSAGES_SNAPSHOT; not re-sent"));
+    assert.equal(second.checkpoint.delivered.m1, (rewrite + " Again.").length);
+  }
+});
+
+test("MESSAGES_SNAPSHOT obeys the text, argument, encrypted and activity limits", () => {
+  const activity = (id: string, content: Json) => ({ id, role: "activity", activityType: "PLAN", content });
+  const delta = (messageId: string) => ({ type: "ACTIVITY_DELTA", messageId, activityType: "PLAN",
+    patch: [{ op: "add", path: "/n", value: 1 }] });
+  const result = reduce([
+    { type: "RUN_STARTED", threadId: "t1", runId: "r1" },
+    { type: "MESSAGES_SNAPSHOT", messages: [
+      { id: "u1", role: "user", content: "Owner text" },
+      { id: "a1", role: "assistant", content: "x".repeat(TEXT_LIMIT + 10), encryptedValue: "e".repeat(ENCRYPTED_LIMIT + 1),
+        toolCalls: [{ id: "c1", type: "function", function: { name: "f", arguments: "a".repeat(ARGS_LIMIT + 1) },
+          encryptedValue: "e".repeat(ENCRYPTED_LIMIT + 1) }] },
+      activity("big", { s: "y".repeat(ACTIVITY_LIMIT) }),
+      ...Array.from({ length: ACTIVITY_COUNT + 1 }, (_, i) => activity("act" + i, {})),
+    ] },
+    delta("big"), delta("act" + ACTIVITY_COUNT), delta("act0"),
+    { type: "RUN_FINISHED", threadId: "t1", runId: "r1" },
+  ]);
+  assert.equal(result.error, undefined);
+  const a1 = message(result.checkpoint, "a1");
+  assert.equal(Buffer.byteLength(a1?.content as string), TEXT_LIMIT);
+  assert.ok((a1?.content as string).endsWith(TRUNCATED));
+  const call = (a1?.toolCalls as Json[])[0] as Json;
+  assert.ok(Buffer.byteLength((call.function as Json).arguments as string) <= ARGS_LIMIT);
+  assert.equal(JSON.stringify(result.checkpoint).includes("eee"), false);
+  assert.equal(result.warns.filter((text) => text === "dropped an activity over the limit").length, 2);
+  assert.equal(result.warns.filter((text) => text === "dropped ACTIVITY_DELTA for an unknown activity").length, 2);
+});
+
 test("version handling: absent proceeds silently, unparseable warns once per agent", () => {
   const once = new Set<string>();
   const stream = (version: unknown) => [
@@ -380,6 +463,13 @@ test("state over the cap is fatal for a snapshot and rolled back for a growing d
   assert.equal(result.error, undefined);
   assert.deepEqual(Object.keys(result.checkpoint.state as Json), ["a"]);
   assert.deepEqual(result.warns, ["rolled back an inapplicable STATE_DELTA"]);
+});
+
+test("a copy over an equal-sized member of a document at its cap applies", () => {
+  const doc = { a: "x".repeat(100), b: "y".repeat(100) };
+  const result = applyPatch(doc, [{ op: "copy", from: "/a", path: "/b" }], JSON.stringify(doc).length);
+  assert.equal(result.rolledBack, false);
+  assert.deepEqual(result.value, { a: "x".repeat(100), b: "x".repeat(100) });
 });
 
 test("RFC 6902 operations", () => {

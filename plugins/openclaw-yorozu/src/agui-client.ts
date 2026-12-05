@@ -14,9 +14,11 @@ export class AguiError extends Error {
   }
 }
 
-export type AguiLimits = { headersMs: number; idleMs: number; capMs: number; eventChars: number; errorBodyBytes: number };
+export type AguiLimits = {
+  headersMs: number; idleMs: number; capMs: number; closeMs: number; eventChars: number; errorBodyBytes: number;
+};
 export const AGUI_LIMITS: AguiLimits = {
-  headersMs: 30_000, idleMs: 120_000, capMs: 30 * 60_000, eventChars: 1 << 20, errorBodyBytes: 4096,
+  headersMs: 30_000, idleMs: 120_000, capMs: 30 * 60_000, closeMs: 10_000, eventChars: 1 << 20, errorBodyBytes: 4096,
 };
 
 export type AguiEvent = Record<string, unknown>;
@@ -41,6 +43,12 @@ export function destinationProblem(url: URL): string | undefined {
 
 function object(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+function cost(line: string): number {
+  const colon = line.indexOf(":");
+  if ((colon < 0 ? line : line.slice(0, colon)) !== "data") return line.length;
+  return colon < 0 ? 1 : line.length - colon - (line[colon + 1] === " " ? 1 : 0);
 }
 
 export function createSseParser(eventChars = AGUI_LIMITS.eventChars) {
@@ -82,15 +90,15 @@ export function createSseParser(eventChars = AGUI_LIMITS.eventChars) {
           events.push(event);
           continue;
         }
+        if (size + cost(line) > eventChars) return fail(events, "an SSE event is over the size limit");
         if (line[0] === ":") continue;
         const colon = line.indexOf(":");
         if ((colon < 0 ? line : line.slice(0, colon)) !== "data") continue;
         const value = colon < 0 ? "" : line.slice(line[colon + 1] === " " ? colon + 2 : colon + 1);
         data.push(value);
         size += value.length + 1;
-        if (size > eventChars) return fail(events, "an SSE event is over the size limit");
       }
-      if (pending.length + size > eventChars) return fail(events, "an SSE event is over the size limit");
+      if (size + cost(pending) > eventChars) return fail(events, "an SSE event is over the size limit");
       return events;
     },
     rethrow() {
@@ -157,17 +165,21 @@ export function createAguiClient(
       const body = JSON.stringify({ ...input, protocolVersion: "1.0" });
       const controller = new AbortController();
       const signal = callerSignal ? AbortSignal.any([callerSignal, controller.signal]) : controller.signal;
-      let expired: "headers" | "idle" | "cap" | undefined;
-      const expire = (why: "headers" | "idle" | "cap") => () => {
+      let expired: "headers" | "idle" | "cap" | "close" | undefined;
+      const expire = (why: "headers" | "idle" | "cap" | "close") => () => {
         expired ??= why;
         controller.abort();
       };
       let idle = setTimeout(expire("headers"), limits.headersMs);
       const cap = setTimeout(expire("cap"), limits.capMs);
+      let closing = false;
       const arm = () => {
+        if (closing) return;
         clearTimeout(idle);
         idle = setTimeout(expire("idle"), limits.idleMs);
       };
+      const interrupted = (event: AguiEvent) => event.type === "RUN_FINISHED" && event.runId === input.runId
+        && object(event.outcome)?.type === "interrupt";
       const stopped = () => callerSignal?.aborted ? failure("aborted", "aborted")
         : expired ? failure("timeout", expired + " timeout") : undefined;
       try {
@@ -210,6 +222,11 @@ export function createAguiClient(
             if (chunk.done) return;
             arm();
             for (const event of parse(() => parser.push(chunk.value))) {
+              if (!closing && interrupted(event)) {
+                closing = true;
+                clearTimeout(idle);
+                idle = setTimeout(expire("close"), limits.closeMs);
+              }
               yield event;
               const stop = stopped();
               if (stop) throw stop;

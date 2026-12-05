@@ -61,7 +61,7 @@ const KEY_FILE_MAX = 4096;
 export function readKeyFile(path: string, uid = process.getuid?.()): { token: string } | { off: string } {
   let fd: number;
   try {
-    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch (error) {
     return { off: `key file unreadable (${errorTag(error)})` };
   }

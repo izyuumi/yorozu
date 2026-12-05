@@ -218,7 +218,9 @@ export function applyPatch(doc: unknown, ops: unknown, limit: number): PatchResu
         add(step.path, remove(from));
       } else if (step.op === "copy") {
         const value = structuredClone(child(...locate(step.from ?? [])));
-        budget -= jsonBytes(value);
+        const [container, key] = locate(step.path);
+        const replaced = isObject(container) && Object.hasOwn(container, key) ? jsonBytes(container[key]) : 0;
+        budget -= jsonBytes(value) - replaced;
         if (budget < 0) throw new Inapplicable();
         add(step.path, value);
       } else if (!equal(child(...locate(step.path)), step.value)) throw new Inapplicable();
@@ -242,7 +244,33 @@ type Lane = { kind: "text" | "reasoning" | "tool"; id: string };
 type Finish = { kind: "success" | "interrupt" | "cancelled"; result?: unknown; usage?: Record<string, number>;
   interrupts: AguiInterrupt[]; bound: Set<string> };
 
-function validMessage(message: unknown, warn: (key: string, text: string) => void): AguiMessage | undefined {
+function bounded(target: Json, note: (text: string) => void) {
+  const value = target.encryptedValue;
+  if (value !== undefined && (typeof value !== "string" || bytes(value) > ENCRYPTED_LIMIT)) {
+    delete target.encryptedValue;
+    note("dropped encrypted reasoning over the size limit");
+  }
+}
+
+function limited(message: AguiMessage, note: (text: string) => void): AguiMessage {
+  if (typeof message.content === "string" && message.role !== "activity" && bytes(message.content) > TEXT_LIMIT) {
+    message.content = clip(message.content, TEXT_LIMIT);
+    note(message.role + " message over " + TEXT_LIMIT + " bytes was truncated");
+  }
+  bounded(message, note);
+  for (const call of message.role === "assistant" && Array.isArray(message.toolCalls) ? message.toolCalls as Json[] : []) {
+    const fn = call.function as Json;
+    if (bytes(fn.arguments as string) > ARGS_LIMIT) {
+      fn.arguments = clip(fn.arguments as string, ARGS_LIMIT);
+      note("tool arguments over " + ARGS_LIMIT + " bytes were truncated");
+    }
+    bounded(call, note);
+  }
+  return message;
+}
+
+function validMessage(message: unknown, warn: (key: string, text: string) => void,
+  note: (text: string) => void): AguiMessage | undefined {
   if (!isObject(message) || !id(message.id) || typeof message.role !== "string") {
     return fatal("MESSAGES_SNAPSHOT has a malformed message");
   }
@@ -265,7 +293,7 @@ function validMessage(message: unknown, warn: (key: string, text: string) => voi
     }
   })();
   if (bad) fatal("MESSAGES_SNAPSHOT has a malformed " + message.role + " message");
-  return structuredClone(message) as AguiMessage;
+  return limited(structuredClone(message) as AguiMessage, note);
 }
 
 export function createAguiRun(options: AguiRunOptions): AguiRun {
@@ -366,20 +394,26 @@ export function createAguiRun(options: AguiRunOptions): AguiRun {
   function startMessage(kind: "text" | "reasoning", messageId: string, role: string, laneId: string) {
     flush(kind === "text" ? messageId : undefined);
     if (items[kind].has(messageId)) fatal(kind + " message started twice");
-    if (hostIds.has(messageId)) fatal(kind + " message reuses a host message id");
     const existing = byId.get(messageId);
+    const replay = existing !== undefined && !run?.live;
+    if (hostIds.has(messageId) && !replay) fatal(kind + " message reuses a host message id");
+    let lane = laneId;
     if (existing) {
-      if (existing.role !== role || (existing.content !== undefined && typeof existing.content !== "string")) {
+      if (existing.role !== role || (!replay && existing.content !== undefined && typeof existing.content !== "string")) {
         fatal(kind + " message reopened with another role");
       }
-      if (existing.content === undefined) existing.content = "";
-      pending = pending.filter((entry) => entry !== messageId);
+      lane = (existing.subagentRunId as string | undefined) ?? "";
+      if (laneId && laneId !== lane) fatal(kind + " message reopened by another owner");
+      if (!replay) {
+        if (existing.content === undefined) existing.content = "";
+        pending = pending.filter((entry) => entry !== messageId);
+      }
     } else {
       add({ id: messageId, role, content: "", ...(laneId ? { subagentRunId: laneId } : {}) });
     }
-    const text = byId.get(messageId)?.content as string;
-    items[kind].set(messageId, { kind, lane: laneId, live: run?.live === true,
-      root: kind === "text" && role === "assistant" && !laneId, bytes: bytes(text), truncated: false });
+    const text = byId.get(messageId)?.content;
+    items[kind].set(messageId, { kind, lane, live: run?.live === true, root: kind === "text" && role === "assistant" && !lane,
+      bytes: typeof text === "string" ? bytes(text) : 0, truncated: replay });
   }
 
   function appendMessage(kind: "text" | "reasoning", messageId: string, delta: string, event?: Json) {
@@ -402,8 +436,7 @@ export function createAguiRun(options: AguiRunOptions): AguiRun {
     const item = items[kind].get(messageId) ?? fatal(kind + " end for a message that is not open");
     if (event) owner(item, event);
     items[kind].delete(messageId);
-    const open = lanes.get(item.lane);
-    if (open?.kind === kind && open.id === messageId) lanes.delete(item.lane);
+    for (const [name, open] of lanes) if (open.kind === kind && open.id === messageId) lanes.delete(name);
     if (item.live && item.root) pending.push(messageId);
   }
 
@@ -425,7 +458,11 @@ export function createAguiRun(options: AguiRunOptions): AguiRun {
 
   function startTool(toolCallId: string, name: string, parentId: string | undefined, laneId: string) {
     flush();
-    if (tools.has(toolCallId) || calls.has(toolCallId)) fatal("tool call started twice");
+    if (tools.has(toolCallId) || (calls.has(toolCallId) && run?.live)) fatal("tool call started twice");
+    if (calls.has(toolCallId)) {
+      tools.set(toolCallId, { lane: laneId, open: true, bytes: 0, truncated: true });
+      return;
+    }
     const call: Json = { id: toolCallId, type: "function", function: { name, arguments: "" } };
     const parent = parentId === undefined ? undefined : byId.get(parentId);
     if (parent && parent.role !== "assistant") fatal("tool call parent is not an assistant message");
@@ -533,18 +570,27 @@ export function createAguiRun(options: AguiRunOptions): AguiRun {
     return Object.keys(usage).length ? usage : undefined;
   }
 
+  function hold(messageId: string, activityType: string, value: unknown, replace = true) {
+    warn("activity:" + activityType, "holding activity " + shown(activityType));
+    if (!replace && activities.has(messageId)) return;
+    if (jsonBytes(value) > ACTIVITY_LIMIT || (!activities.has(messageId) && activities.size >= ACTIVITY_COUNT)) {
+      note("dropped an activity over the limit");
+      return;
+    }
+    activities.set(messageId, { activityType, content: structuredClone(value) });
+  }
+
   function reconcile(list: unknown[]) {
     flush();
     const incoming: AguiMessage[] = [];
     const seen = new Set<string>();
     for (const raw of list) {
-      const message = validMessage(raw, warn);
+      const message = validMessage(raw, warn, note);
       if (!message) continue;
       if (seen.has(message.id)) fatal("MESSAGES_SNAPSHOT repeats a message id");
       seen.add(message.id);
       if (message.role === "activity") {
-        warn("activity:" + String(message.activityType), "holding activity " + shown(String(message.activityType)));
-        activities.set(message.id, { activityType: message.activityType as string, content: message.content });
+        hold(message.id, message.activityType as string, message.content);
         continue;
       }
       incoming.push(message);
@@ -556,6 +602,7 @@ export function createAguiRun(options: AguiRunOptions): AguiRun {
       if (replacement) {
         if ((delivered.get(message.id) ?? 0) > 0 && !equal(replacement.content, message.content)) {
           note("a delivered message changed in MESSAGES_SNAPSHOT; not re-sent");
+          delivered.set(message.id, typeof replacement.content === "string" ? replacement.content.length : 0);
         }
         next.push(replacement);
         fresh.delete(message.id);
@@ -621,8 +668,8 @@ export function createAguiRun(options: AguiRunOptions): AguiRun {
     const { type } = event as { type: string };
     if (type === "RUN_ERROR") {
       const text = label + ": " + (event.message as string).slice(0, 500);
-      if (run && !run.live) {
-        resetRun();
+      if (event.runId !== undefined ? event.runId !== runId : run && !run.live) {
+        if (run && !run.live && (event.runId ?? run.id) === run.id) resetRun();
         return;
       }
       flush();
@@ -733,6 +780,7 @@ export function createAguiRun(options: AguiRunOptions): AguiRun {
           if (open?.kind !== "tool" || open.id !== toolCallId) fatal("TOOL_CALL_RESULT before TOOL_CALL_END");
           closeLane(tool.lane);
         }
+        if (answered.has(toolCallId) && !run.live) return;
         if (answered.has(toolCallId)) fatal("a second TOOL_CALL_RESULT for one call");
         if (byId.has(event.messageId as string)) fatal("TOOL_CALL_RESULT reuses a message id");
         add({ id: event.messageId as string, role: "tool", toolCallId, content: structuredClone(event.content) });
@@ -753,18 +801,8 @@ export function createAguiRun(options: AguiRunOptions): AguiRun {
       }
       case "MESSAGES_SNAPSHOT":
         return reconcile(event.messages as unknown[]);
-      case "ACTIVITY_SNAPSHOT": {
-        const activityType = event.activityType as string;
-        warn("activity:" + activityType, "holding activity " + shown(activityType));
-        const messageId = event.messageId as string;
-        if (event.replace === false && activities.has(messageId)) return;
-        if (jsonBytes(event.content) > ACTIVITY_LIMIT || (!activities.has(messageId) && activities.size >= ACTIVITY_COUNT)) {
-          note("dropped an activity over the limit");
-          return;
-        }
-        activities.set(messageId, { activityType, content: structuredClone(event.content) });
-        return;
-      }
+      case "ACTIVITY_SNAPSHOT":
+        return hold(event.messageId as string, event.activityType as string, event.content, event.replace !== false);
       case "ACTIVITY_DELTA": {
         const activity = activities.get(event.messageId as string);
         const patched = applyPatch(activity?.content ?? {}, event.patch, ACTIVITY_LIMIT);
