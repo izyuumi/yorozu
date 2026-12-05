@@ -52,8 +52,8 @@ pub fn open(app: &AppHandle) {
         let page = url(yorozu_core::VERSION, env!("YOROZU_BUILD_SHA"));
         let built = WebviewWindowBuilder::new(&app, LABEL, WebviewUrl::App(page.into()))
             .title("Settings")
-            .inner_size(520.0, 440.0)
-            .min_inner_size(420.0, 320.0)
+            .inner_size(520.0, 260.0)
+            .min_inner_size(420.0, 220.0)
             .minimizable(false)
             .maximizable(false)
             .build();

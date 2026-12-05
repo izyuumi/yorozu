@@ -180,7 +180,6 @@ impl Driver {
             snapshot: Arc::new(RwLock::new(Snapshot::initial(crate::VERSION, build))),
         };
         let store = FileStore::new(platform.data_dir(), protector);
-        let unread = unread::Tally::load(platform.data_dir().join("unread.json"));
         let driver = Self {
             platform,
             store,
@@ -201,7 +200,7 @@ impl Driver {
             chat: sync::Machine::default(),
             outbox: outbox::Machine::default(),
             reads: reads::Machine::default(),
-            unread,
+            unread: unread::Tally::default(),
             drop_on_accepted: None,
         };
         (handle, driver)
@@ -329,7 +328,6 @@ impl Driver {
                 }
             }
             self.publish();
-            let _ = self.unread.save();
         }
         self.close();
         for (_, task) in self.timers.drain() {
@@ -646,7 +644,10 @@ impl Driver {
                             json!({"ev":"reply","convId":r.conv_id,"messageId":r.message_id,"length":r.text.encode_utf16().count(),"sha256":format!("{:x}",Sha256::digest(r.text.as_bytes()))}),
                         ));
                     }
-                    Envelope::ConvUpdate(c) if c.deleted => self.unread.remove(&c.conv_id),
+                    Envelope::ConvUpdate(c) if c.deleted => {
+                        self.unread.remove(&c.conv_id);
+                        self.reads.forget(&c.conv_id);
+                    }
                     _ => {}
                 }
                 let reply = matches!(&event, Envelope::Reply(r) if self.chat.open.as_ref().is_some_and(|o|o.conv_id==r.conv_id));
@@ -778,27 +779,12 @@ impl Driver {
                 sync::Effect::Listed => (self.notify)(Notification::Chat(
                     json!({"ev":"list","convIds":self.chat.list.iter().map(|c|&c.conv_id).collect::<Vec<_>>()}),
                 )),
-                sync::Effect::Catalog { rows, capped } => {
-                    let open = self.chat.open.as_ref().map(|o| o.conv_id.clone());
-                    let outbox = &self.outbox;
-                    let stale = self.unread.listed(&rows, capped, |id| {
-                        open.as_deref() == Some(id) || outbox.pending(id, None)
-                    });
-                    if !stale.is_empty() {
-                        self.sync_event(sync::Event::CatchUp(stale));
-                    }
-                }
-                sync::Effect::Replies {
-                    conv_id,
-                    replies,
-                    newest,
-                } => self.unread.page(&conv_id, &replies, newest),
                 sync::Effect::Page {
                     conv_id,
                     items,
                     more,
+                    newest,
                     opened,
-                    ..
                 } => {
                     (self.notify)(Notification::Chat(
                         json!({"ev":"history","convId":conv_id,"items":items,"more":more}),
@@ -807,6 +793,8 @@ impl Driver {
                         if let Some(cursor) = self.newest_cursor() {
                             self.read_event(reads::Event::Opened(cursor));
                         }
+                    } else if newest {
+                        self.advance_open();
                     }
                 }
             }
@@ -1218,30 +1206,20 @@ mod desktop_tests {
         assert_eq!(handle.unread(), 0);
     }
 
-    fn driver_in(dir: &std::path::Path) -> (Handle, Driver) {
-        Driver::new(
-            Arc::new(SystemPlatform { dir: dir.into() }),
-            Box::new(Refuses),
-            Options::default(),
-            "test",
-            |_| {},
-        )
-    }
-    fn list(driver: &mut Driver, rows: &[(&str, i64)], raw: usize) {
+    fn list(driver: &mut Driver, ids: &[&str]) {
         driver.execute(Effect::Chat(Envelope::ConvList(crate::events::ConvList {
             conversations: Some(
-                rows.iter()
-                    .map(|(id, rev)| crate::model::Conversation {
+                ids.iter()
+                    .map(|id| crate::model::Conversation {
                         conv_id: (*id).into(),
                         updated_at: 1,
                         title: None,
                         archived: false,
                         deleted: false,
-                        rev: Some(*rev),
                     })
                     .collect(),
             ),
-            raw,
+            raw: ids.len(),
         })));
         driver.publish();
     }
@@ -1263,6 +1241,12 @@ mod desktop_tests {
         })));
         driver.publish();
     }
+    fn reconnect(driver: &mut Driver) {
+        driver.sync_event(sync::Event::SessionLost);
+        driver.read_event(reads::Event::SessionLost);
+        driver.sync_event(sync::Event::SessionOpened);
+        driver.read_event(reads::Event::SessionOpened);
+    }
     fn update(driver: &mut Driver, conv_id: &str, archived: bool, deleted: bool) {
         driver.execute(Effect::Chat(Envelope::ConvUpdate(
             crate::model::Conversation {
@@ -1271,74 +1255,86 @@ mod desktop_tests {
                 title: None,
                 archived,
                 deleted,
-                rev: None,
             },
         )));
         driver.publish();
     }
 
     #[tokio::test]
-    async fn restart_keeps_an_unread_reply_in_a_closed_chat_and_catches_up_on_reconnect() {
+    async fn unread_counts_stay_in_memory() {
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
-        {
-            let (handle, mut driver) = driver_in(&dir);
-            reply(&mut driver, A, "a1", 10);
-            assert_eq!(handle.unread(), 1);
-            driver.unread.save().unwrap();
-        }
-        let (handle, mut driver) = driver_in(&dir);
-        driver.publish();
-        assert_eq!(handle.unread(), 1);
-
-        driver.sync_event(sync::Event::SessionOpened);
-        list(&mut driver, &[(A, 3), (B, 1)], 2);
-        assert_eq!(handle.unread(), 1);
-        page(&mut driver, A, &[("a1", 10), ("a2", 20)]);
-        assert_eq!(handle.unread(), 2);
-        page(&mut driver, B, &[("b1", 5)]);
-        assert_eq!(handle.unread(), 3);
-
-        driver.sync_event(sync::Event::SessionLost);
-        driver.sync_event(sync::Event::SessionOpened);
-        list(&mut driver, &[(A, 3), (B, 1)], 2);
-        assert!(!driver.chat.due(u64::MAX));
-        assert_eq!(handle.unread(), 3);
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[tokio::test]
-    async fn a_page_accepted_before_deletion_is_cleared_by_it() {
-        let (handle, mut driver) = driver();
-        driver.sync_event(sync::Event::SessionOpened);
-        list(&mut driver, &[(A, 1)], 1);
-        page(&mut driver, A, &[("a1", 10)]);
-        assert_eq!(handle.unread(), 1);
-        update(&mut driver, A, false, true);
-        assert_eq!(handle.unread(), 0);
-    }
-
-    #[tokio::test]
-    async fn a_page_arriving_after_deletion_is_rejected() {
-        let (handle, mut driver) = driver();
-        driver.sync_event(sync::Event::SessionOpened);
-        list(&mut driver, &[(A, 1)], 1);
-        update(&mut driver, A, false, true);
-        page(&mut driver, A, &[("a1", 10)]);
-        assert_eq!(handle.unread(), 0);
-    }
-
-    #[tokio::test]
-    async fn a_deletion_missed_offline_drops_the_count_unless_the_list_is_capped() {
-        let (handle, mut driver) = driver();
+        let (handle, mut driver) = Driver::new(
+            Arc::new(SystemPlatform { dir: dir.clone() }),
+            Box::new(Refuses),
+            Options::default(),
+            "test",
+            |_| {},
+        );
+        driver.launch();
         reply(&mut driver, A, "a1", 10);
-        driver.sync_event(sync::Event::SessionOpened);
-        list(&mut driver, &[(B, 1)], 2000);
-        assert_eq!(handle.unread(), 1);
+        cursor(&mut driver, B, "b1", 10, true);
+        assert_eq!(handle.unread(), 2);
+        let files: Vec<_> = std::fs::read_dir(&dir)
+            .map(|entries| entries.flatten().map(|e| e.file_name()).collect())
+            .unwrap_or_default();
+        assert!(files.is_empty(), "{files:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
-        driver.sync_event(sync::Event::SessionLost);
-        driver.sync_event(sync::Event::SessionOpened);
-        list(&mut driver, &[(B, 1)], 1);
+    #[tokio::test]
+    async fn deleting_before_the_acknowledgement_drops_the_pending_cursor() {
+        let (handle, mut driver) = driver();
+        driver.focus(true);
+        driver.sync_event(sync::Event::Open(Some(B.into())));
+        reply(&mut driver, B, "b1", 10);
+        cursor(&mut driver, B, "b1", 10, true);
+        reply(&mut driver, B, "b2", 20);
+        assert_eq!(handle.unread(), 1);
+        assert!(!driver.reads.pending().is_empty());
+
+        update(&mut driver, B, false, true);
+        assert!(driver.reads.pending().is_empty());
+        driver.focus(false);
+        driver.focus(true);
+        reconnect(&mut driver);
+        driver.publish();
         assert_eq!(handle.unread(), 0);
+        assert!(driver.reads.pending().is_empty());
+    }
+
+    fn refreshed_while_open(focused: bool) -> (Handle, Driver) {
+        let (handle, mut driver) = driver();
+        driver.focus(true);
+        driver.sync_event(sync::Event::SessionOpened);
+        driver.read_event(reads::Event::SessionOpened);
+        list(&mut driver, &[A]);
+        driver.sync_event(sync::Event::Open(Some(A.into())));
+        page(&mut driver, A, &[("a1", 10)]);
+        cursor(&mut driver, A, "a1", 10, true);
+        assert_eq!(handle.unread(), 1);
+        driver.focus(focused);
+
+        reconnect(&mut driver);
+        list(&mut driver, &[A]);
+        page(&mut driver, A, &[("a1", 10), ("a2", 20)]);
+        (handle, driver)
+    }
+
+    #[tokio::test]
+    async fn a_focused_chat_refreshed_after_reconnect_reads_the_missed_reply_and_keeps_its_mark() {
+        let (handle, driver) = refreshed_while_open(true);
+        let sent = driver.reads.pending().last().cloned().unwrap();
+        assert_eq!((sent.message_id.as_str(), sent.unread), ("a2", true));
+        assert_eq!(handle.unread(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_background_chat_refreshed_after_reconnect_reads_the_missed_reply_on_refocus() {
+        let (_, mut driver) = refreshed_while_open(false);
+        assert!(!driver.reads.pending().iter().any(|c| c.message_id == "a2"));
+        driver.focus(true);
+        let sent = driver.reads.pending().last().cloned().unwrap();
+        assert_eq!((sent.message_id.as_str(), sent.unread), ("a2", true));
     }
 
     #[tokio::test]

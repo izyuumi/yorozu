@@ -18,9 +18,9 @@ use yorozu_core::{
     store::Protector,
 };
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 struct UnsupportedProtector;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 impl Protector for UnsupportedProtector {
     fn protect(&self, _: &[u8]) -> std::io::Result<Vec<u8>> {
         Err(std::io::Error::other("DPAPI requires Windows"))
@@ -72,7 +72,12 @@ pub fn run() {
                 let dir = app.path().app_local_data_dir()?;
                 #[cfg(windows)]
                 let protector: Box<dyn Protector> = Box::new(yorozu_core::store::DpapiProtector);
-                #[cfg(not(windows))]
+                #[cfg(target_os = "macos")]
+                let protector: Box<dyn Protector> =
+                    Box::new(yorozu_core::store::KeychainProtector::new(
+                        yorozu_core::store::DESKTOP_KEYCHAIN_SERVICE,
+                    ));
+                #[cfg(not(any(windows, target_os = "macos")))]
                 let protector: Box<dyn Protector> = Box::new(UnsupportedProtector);
                 let events = app.handle().clone();
                 let (handle, driver) = Driver::new(
@@ -108,7 +113,13 @@ pub fn run() {
             } else {
                 None
             };
+            #[cfg(target_os = "macos")]
+            let restored = core.clone();
             app.manage(commands::Core(core));
+            #[cfg(target_os = "macos")]
+            if let Some(handle) = restored {
+                badge::update(app.handle(), handle.unread());
+            }
             app.manage(smoke);
             Ok(())
         })

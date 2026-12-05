@@ -1,16 +1,10 @@
 use crate::events::ReadCursor;
-use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, fs, io, path::PathBuf};
+use std::collections::HashMap;
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default)]
 struct Conv {
-    #[serde(default)]
     replies: HashMap<String, i64>,
-    #[serde(default)]
     cursor: Option<ReadCursor>,
-    #[serde(default)]
-    rev: Option<i64>,
-    #[serde(skip)]
     count: usize,
 }
 
@@ -22,95 +16,59 @@ impl Conv {
                 .map_or(c.ts, |ts| c.ts.max(*ts))
         })
     }
+    fn marked(&self) -> usize {
+        usize::from(self.cursor.as_ref().is_some_and(|c| c.unread))
+    }
     fn recount(&mut self) {
         let after = self.read_up_to();
         let anchor = self.cursor.as_ref().map(|c| c.message_id.as_str());
         self.replies
             .retain(|id, ts| *ts > after || Some(id.as_str()) == anchor);
         let later = self.replies.values().filter(|ts| **ts > after).count();
-        self.count = later.max(usize::from(self.cursor.as_ref().is_some_and(|c| c.unread)));
+        self.count = later.max(self.marked());
     }
 }
 
 #[derive(Default)]
 pub struct Tally {
     convs: HashMap<String, Conv>,
-    wanted: HashMap<String, i64>,
     total: usize,
-    path: Option<PathBuf>,
-    dirty: bool,
 }
 
 impl Tally {
-    pub fn load(path: PathBuf) -> Self {
-        let mut convs: HashMap<String, Conv> = fs::read(&path)
-            .ok()
-            .and_then(|data| serde_json::from_slice(&data).ok())
-            .unwrap_or_default();
-        for conv in convs.values_mut() {
-            conv.recount();
-        }
-        Self {
-            total: convs.values().map(|c| c.count).sum(),
-            convs,
-            path: Some(path),
-            ..Self::default()
-        }
-    }
-    pub fn save(&mut self) -> io::Result<()> {
-        let Some(path) = self.path.as_ref().filter(|_| self.dirty) else {
-            return Ok(());
-        };
-        if self.convs.is_empty() {
-            match fs::remove_file(path) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-                _ => {}
-            }
-        } else {
-            let dir = path.parent().unwrap_or(path);
-            fs::create_dir_all(dir)?;
-            let tmp = path.with_extension("json.tmp");
-            crate::store::write_synced(&tmp, &serde_json::to_vec(&self.convs)?)
-                .and_then(|()| crate::store::atomic_replace(&tmp, path))
-                .inspect_err(|_| {
-                    let _ = fs::remove_file(&tmp);
-                })?;
-        }
-        self.dirty = false;
-        Ok(())
-    }
     pub fn clear(&mut self) {
-        self.convs.clear();
-        self.wanted.clear();
-        self.total = 0;
-        self.dirty = true;
+        *self = Self::default();
     }
-    fn edit(&mut self, conv_id: &str, change: impl FnOnce(&mut Conv)) {
+    fn recount(&mut self, conv_id: &str, change: impl FnOnce(&mut Conv)) {
         let conv = self.convs.entry(conv_id.into()).or_default();
         let before = conv.count;
         change(conv);
         conv.recount();
         self.total = self.total - before + conv.count;
-        self.dirty = true;
     }
     pub fn reply(&mut self, conv_id: &str, message_id: &str, ts: i64) {
-        self.edit(conv_id, |c| {
-            c.replies.insert(message_id.into(), ts);
-        });
-    }
-    pub fn page(&mut self, conv_id: &str, replies: &[(String, i64)], newest: bool) {
-        let rev = newest.then(|| self.wanted.remove(conv_id)).flatten();
-        self.edit(conv_id, |c| {
-            for (id, ts) in replies {
-                c.replies.insert(id.clone(), *ts);
-            }
-            if rev.is_some() {
-                c.rev = rev;
-            }
-        });
+        if self
+            .cursor(conv_id)
+            .is_some_and(|c| c.message_id == message_id)
+        {
+            return self.recount(conv_id, |c| {
+                c.replies.insert(message_id.into(), ts);
+            });
+        }
+        let conv = self.convs.entry(conv_id.into()).or_default();
+        if ts <= conv.read_up_to() || conv.replies.insert(message_id.into(), ts).is_some() {
+            return;
+        }
+        let anchored = conv
+            .cursor
+            .as_ref()
+            .is_some_and(|c| conv.replies.contains_key(&c.message_id));
+        let count = (conv.replies.len() - usize::from(anchored)).max(conv.marked());
+        self.total = self.total - conv.count + count;
+        conv.count = count;
     }
     pub fn read(&mut self, cursor: &ReadCursor) {
-        self.edit(&cursor.conv_id, |c| match &mut c.cursor {
+        self.recount(&cursor.conv_id, |c| match &mut c.cursor {
             Some(old) if old.ts > cursor.ts => old.unread = cursor.unread,
             _ => c.cursor = Some(cursor.clone()),
         });
@@ -122,39 +80,9 @@ impl Tally {
         self.convs.get(conv_id).is_none_or(|c| ts > c.read_up_to())
     }
     pub fn remove(&mut self, conv_id: &str) {
-        self.wanted.remove(conv_id);
         if let Some(conv) = self.convs.remove(conv_id) {
             self.total -= conv.count;
-            self.dirty = true;
         }
-    }
-    pub fn listed(
-        &mut self,
-        rows: &[(String, Option<i64>)],
-        capped: bool,
-        keep: impl Fn(&str) -> bool,
-    ) -> Vec<String> {
-        if !capped {
-            let gone: Vec<_> = self
-                .convs
-                .keys()
-                .filter(|id| !rows.iter().any(|(r, _)| r == *id) && !keep(id))
-                .cloned()
-                .collect();
-            for id in gone {
-                self.remove(&id);
-            }
-        }
-        let mut stale = vec![];
-        for (id, rev) in rows {
-            if let Some(rev) = rev {
-                if self.convs.get(id).and_then(|c| c.rev) != Some(*rev) {
-                    self.wanted.insert(id.clone(), *rev);
-                    stale.push(id.clone());
-                }
-            }
-        }
-        stale
     }
     pub fn count(&self, conv_id: &str) -> usize {
         self.convs.get(conv_id).map_or(0, |c| c.count)
@@ -210,37 +138,21 @@ mod tests {
     }
 
     #[test]
-    fn survives_a_restart() {
-        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
-        let path = dir.join("unread.json");
-        let mut tally = Tally::load(path.clone());
-        tally.reply("a", "m1", 10);
-        tally.read(&cursor("b", "m2", 20, true));
-        tally.save().unwrap();
-        let mut again = Tally::load(path.clone());
-        assert_eq!(again.total(), 2);
-        assert_eq!(again.count("a"), 1);
-        again.clear();
-        again.save().unwrap();
-        assert!(!path.exists());
-        assert_eq!(Tally::load(path).total(), 0);
-        fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn listing_drops_unlisted_chats_unless_capped_or_kept_and_asks_for_changed_ones() {
+    fn a_reply_counts_incrementally_against_the_cursor_and_its_mark() {
         let mut tally = Tally::default();
+        tally.read(&cursor("a", "m1", 10, true));
+        assert_eq!(tally.total(), 1);
         tally.reply("a", "m1", 10);
-        tally.reply("b", "m2", 10);
-        tally.reply("c", "m3", 10);
-        let rows = [("b".to_string(), Some(4)), ("d".to_string(), None)];
-        assert_eq!(tally.listed(&rows, true, |_| false), ["b"]);
-        assert_eq!(tally.total(), 3);
-        assert_eq!(tally.listed(&rows, false, |id| id == "c"), ["b"]);
+        assert_eq!(tally.total(), 1);
+        tally.reply("a", "m2", 20);
+        assert_eq!(tally.total(), 1);
+        tally.reply("a", "m3", 30);
         assert_eq!(tally.total(), 2);
-        assert_eq!(tally.count("a"), 0);
-        tally.page("b", &[], true);
-        assert!(tally.listed(&rows, false, |_| false).is_empty());
+        tally.reply("a", "m3", 30);
+        assert_eq!(tally.total(), 2);
+        tally.read(&cursor("a", "m3", 30, false));
+        assert_eq!(tally.total(), 0);
+        tally.reply("a", "m4", 40);
         assert_eq!(tally.total(), 1);
     }
 }

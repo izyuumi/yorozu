@@ -28,25 +28,11 @@ enum Request {
         conv_id: String,
         before: Option<i64>,
     },
-    CatchUp(String),
-}
-impl Request {
-    fn about(&self, conv: &str) -> bool {
-        matches!(self, Request::History { conv_id, .. } | Request::CatchUp(conv_id) if conv_id == conv)
-    }
-    fn answered_by(&self, conv: &str, page: Option<i64>) -> bool {
-        match self {
-            Request::History { conv_id, before } => conv_id == conv && *before == page,
-            Request::CatchUp(conv_id) => conv_id == conv && page.is_none(),
-            Request::List => false,
-        }
-    }
 }
 struct Flight {
     request: Request,
     arrival: u64,
     deadline: u64,
-    dropped: bool,
 }
 pub enum Event {
     SessionOpened,
@@ -57,7 +43,6 @@ pub enum Event {
     Outgoing(Message),
     Retried(String),
     Live(Envelope),
-    CatchUp(Vec<String>),
     Tick,
 }
 #[derive(Debug)]
@@ -65,15 +50,6 @@ pub enum Effect {
     Send(Envelope),
     Notice(&'static str),
     Listed,
-    Catalog {
-        rows: Vec<(String, Option<i64>)>,
-        capped: bool,
-    },
-    Replies {
-        conv_id: String,
-        replies: Vec<(String, i64)>,
-        newest: bool,
-    },
     Page {
         conv_id: String,
         items: usize,
@@ -151,26 +127,13 @@ impl Machine {
                         o.items.push(item);
                     }
                 }
-                let opened = self.open.as_ref().map(|o| o.conv_id.clone());
-                self.queue.retain(|r| match r {
-                    Request::List => true,
-                    Request::CatchUp(c) => opened.as_ref() != Some(c),
-                    Request::History { .. } => false,
-                });
+                self.queue.retain(|r| matches!(r, Request::List));
                 if let Some(o) = &self.open {
                     if self.online {
-                        let at = self
-                            .queue
-                            .iter()
-                            .take_while(|r| matches!(r, Request::List))
-                            .count();
-                        self.queue.insert(
-                            at,
-                            Request::History {
-                                conv_id: o.conv_id.clone(),
-                                before: None,
-                            },
-                        );
+                        self.queue.push_back(Request::History {
+                            conv_id: o.conv_id.clone(),
+                            before: None,
+                        });
                     }
                 }
             }
@@ -181,7 +144,6 @@ impl Machine {
                     title: None,
                     archived: false,
                     deleted: false,
-                    rev: None,
                 });
                 effects.extend(self.step(Event::Open(Some(id)), outbox, now));
             }
@@ -207,7 +169,6 @@ impl Machine {
                         title: None,
                         archived: false,
                         deleted: false,
-                        rev: None,
                     });
                 }
                 self.add(
@@ -220,11 +181,6 @@ impl Machine {
                     o.items.retain(|i| i.kind != "user" || i.id != id);
                 }
             }
-            Event::CatchUp(ids) => {
-                for id in ids {
-                    self.enqueue(Request::CatchUp(id));
-                }
-            }
             Event::Tick => {
                 if self.flight.as_ref().is_some_and(|f| now >= f.deadline) {
                     self.flight = None;
@@ -235,186 +191,150 @@ impl Machine {
                     }
                 }
             }
-            Event::Live(event) => match event {
-                Envelope::ConvList(ConvList {
-                    conversations: Some(rows),
-                    raw,
-                }) if matches!(
-                    self.flight.as_ref().map(|f| &f.request),
-                    Some(Request::List)
-                ) =>
-                {
-                    let capped = raw.max(rows.len()) >= 2000;
-                    effects.push(Effect::Catalog {
-                        rows: rows.iter().map(|c| (c.conv_id.clone(), c.rev)).collect(),
-                        capped,
-                    });
-                    self.list.retain(|c| {
-                        !rows.iter().any(|r| r.conv_id == c.conv_id)
-                            && (capped
-                                || self.open.as_ref().is_some_and(|o| o.conv_id == c.conv_id)
-                                || outbox.pending(&c.conv_id, None))
-                    });
-                    for c in rows {
-                        self.upsert(c);
-                    }
-                    self.flight = None;
-                    effects.push(Effect::Listed);
-                }
-                Envelope::History(History {
-                    conv_id,
-                    items: Some(items),
-                    more,
-                    before,
-                }) => {
-                    if let Some(flight) = self
-                        .flight
-                        .as_ref()
-                        .filter(|f| f.request.answered_by(&conv_id, before))
+            Event::Live(event) => {
+                match event {
+                    Envelope::ConvList(ConvList {
+                        conversations: Some(rows),
+                        raw,
+                    }) if matches!(
+                        self.flight.as_ref().map(|f| &f.request),
+                        Some(Request::List)
+                    ) =>
                     {
-                        let newest = before.is_none();
-                        if !flight.dropped {
-                            effects.push(Effect::Replies {
-                                conv_id: conv_id.clone(),
-                                replies: items
-                                    .iter()
-                                    .filter(|i| i.kind == "agent")
-                                    .map(|i| (i.id.clone(), i.ts))
-                                    .collect(),
-                                newest,
-                            });
-                        }
-                        if let Some(o) = self.open.as_mut().filter(|o| {
-                            !flight.dropped
-                                && o.conv_id == conv_id
-                                && matches!(flight.request, Request::History { .. })
-                        }) {
-                            let opened = newest && std::mem::take(&mut o.fresh);
-                            if newest {
-                                self.queue.retain(|r| !matches!(r, Request::History {conv_id:id,before:Some(_)} if *id==conv_id));
-                                o.items.retain(|i| {
-                                    (i.kind == "user" && outbox.pending(&conv_id, Some(&i.id)))
-                                        || (i.seq.is_none()
-                                            && i.arrival > flight.arrival
-                                            && !items.iter().any(|p| p.same_key(i)))
-                                });
-                            }
-                            for item in &items {
-                                o.items.retain(|i| !i.same_key(item));
-                                o.items.push(item.clone());
-                            }
-                            o.older_more = more;
-                            effects.push(Effect::Page {
-                                conv_id,
-                                items: items.len(),
-                                more,
-                                newest,
-                                opened,
-                            });
+                        let capped = raw.max(rows.len()) >= 2000;
+                        self.list.retain(|c| {
+                            !rows.iter().any(|r| r.conv_id == c.conv_id)
+                                && (capped
+                                    || self.open.as_ref().is_some_and(|o| o.conv_id == c.conv_id)
+                                    || outbox.pending(&c.conv_id, None))
+                        });
+                        for c in rows {
+                            self.upsert(c);
                         }
                         self.flight = None;
+                        effects.push(Effect::Listed);
                     }
-                }
-                Envelope::Error(_) => self.flight = None,
-                Envelope::MessageError(e) if e.code == "run_failed" => {
-                    if let Some(o) = self
-                        .open
-                        .as_mut()
-                        .filter(|o| e.conv_id.as_ref().is_none_or(|c| *c == o.conv_id))
-                    {
-                        for item in &mut o.items {
-                            if item.kind == "user" && e.message_id.as_ref() == Some(&item.id) {
-                                item.run_failed = true;
+                    Envelope::History(History {
+                        conv_id,
+                        items: Some(items),
+                        more,
+                        before,
+                    }) => {
+                        if let Some(flight) = self.flight.as_ref().filter(|f| {
+                            matches!(&f.request, Request::History {conv_id:id,before:b} if *id==conv_id && *b==before)
+                        }) {
+                            let newest = before.is_none();
+                            if let Some(o) = self.open.as_mut().filter(|o|o.conv_id==conv_id) {
+                                let opened = newest && std::mem::take(&mut o.fresh);
+                                if newest {
+                                    self.queue.retain(|r| !matches!(r, Request::History {conv_id:id,before:Some(_)} if *id==conv_id));
+                                    o.items.retain(|i| {
+                                        (i.kind=="user" && outbox.pending(&conv_id,Some(&i.id)))
+                                        || (i.seq.is_none() && i.arrival>flight.arrival && !items.iter().any(|p|p.same_key(i)))
+                                    });
+                                }
+                                for item in &items {
+                                    o.items.retain(|i|!i.same_key(item));
+                                    o.items.push(item.clone());
+                                }
+                                o.older_more=more;
+                                effects.push(Effect::Page {conv_id,items:items.len(),more,newest,opened});
+                            }
+                            self.flight=None;
+                        }
+                    }
+                    Envelope::Error(_) => self.flight = None,
+                    Envelope::MessageError(e) if e.code == "run_failed" => {
+                        if let Some(o) = self
+                            .open
+                            .as_mut()
+                            .filter(|o| e.conv_id.as_ref().is_none_or(|c| *c == o.conv_id))
+                        {
+                            for item in &mut o.items {
+                                if item.kind == "user" && e.message_id.as_ref() == Some(&item.id) {
+                                    item.run_failed = true;
+                                }
                             }
                         }
                     }
-                }
-                Envelope::ConvUpdate(mut c) => {
-                    if c.deleted {
-                        self.queue.retain(|r| !r.about(&c.conv_id));
-                        if let Some(f) =
-                            self.flight.as_mut().filter(|f| f.request.about(&c.conv_id))
-                        {
-                            f.dropped = true;
-                        }
-                    }
-                    if c.archived || c.deleted {
-                        self.list.retain(|old| old.conv_id != c.conv_id);
-                        if self.open.as_ref().is_some_and(|o| o.conv_id == c.conv_id) {
-                            self.open = None;
-                            effects.push(Effect::Notice(REMOVED));
-                        }
-                    } else {
-                        c.updated_at = self
-                            .list
-                            .iter()
-                            .find(|old| old.conv_id == c.conv_id)
-                            .map_or(now as i64, |old| old.updated_at);
-                        self.upsert(c);
-                    }
-                    effects.push(Effect::Listed);
-                }
-                Envelope::Reply(r) => {
-                    if let Some(c) = self.list.iter_mut().find(|c| c.conv_id == r.conv_id) {
-                        c.updated_at = c.updated_at.max(r.ts);
-                    } else {
-                        self.upsert(Conversation {
-                            conv_id: r.conv_id.clone(),
-                            updated_at: r.ts,
-                            title: None,
-                            archived: false,
-                            deleted: false,
-                            rev: None,
-                        });
-                    }
-                    if let Some(o) = self.open.as_mut().filter(|o| o.conv_id == r.conv_id) {
-                        o.typing_until = None;
-                    }
-                    self.add(
-                        &r.conv_id,
-                        Item::live("agent", &r.message_id, &r.text, r.ts),
-                    );
-                }
-                Envelope::RunStarted(r) => {
-                    if self.open.as_ref().is_some_and(|o| {
-                        o.conv_id == r.conv_id
-                            && !o
-                                .items
-                                .iter()
-                                .any(|i| i.kind == "user" && i.id == r.message_id)
-                    }) {
-                        let request = Request::History {
-                            conv_id: r.conv_id,
-                            before: None,
-                        };
-                        if self.online && !self.queue.contains(&request) {
-                            self.queue.push_back(request);
-                        }
-                    }
-                }
-                Envelope::Typing(t) => {
-                    if let Some(o) = self.open.as_mut().filter(|o| o.conv_id == t.conv_id) {
-                        o.typing_until = t.active.then_some(now + 30_000);
-                    }
-                }
-                Envelope::Tool(t) if t.call.known() => {
-                    if let Some(o) = self.open.as_mut().filter(|o| o.conv_id == t.conv_id) {
-                        if let Some(i) = o
-                            .items
-                            .iter_mut()
-                            .find(|i| i.kind == "tools" && i.id == t.message_id)
-                        {
-                            i.tools.retain(|c| c.call_id != t.call.call_id);
-                            i.tools.push(t.call);
+                    Envelope::ConvUpdate(mut c) => {
+                        if c.archived || c.deleted {
+                            self.list.retain(|old| old.conv_id != c.conv_id);
+                            if self.open.as_ref().is_some_and(|o| o.conv_id == c.conv_id) {
+                                self.open = None;
+                                effects.push(Effect::Notice(REMOVED));
+                            }
                         } else {
-                            let mut item = Item::live("tools", &t.message_id, "", now as i64);
-                            item.tools.push(t.call);
-                            self.add(&t.conv_id, item);
+                            c.updated_at = self
+                                .list
+                                .iter()
+                                .find(|old| old.conv_id == c.conv_id)
+                                .map_or(now as i64, |old| old.updated_at);
+                            self.upsert(c);
+                        }
+                        effects.push(Effect::Listed);
+                    }
+                    Envelope::Reply(r) => {
+                        if let Some(c) = self.list.iter_mut().find(|c| c.conv_id == r.conv_id) {
+                            c.updated_at = c.updated_at.max(r.ts);
+                        } else {
+                            self.upsert(Conversation {
+                                conv_id: r.conv_id.clone(),
+                                updated_at: r.ts,
+                                title: None,
+                                archived: false,
+                                deleted: false,
+                            });
+                        }
+                        if let Some(o) = self.open.as_mut().filter(|o| o.conv_id == r.conv_id) {
+                            o.typing_until = None;
+                        }
+                        self.add(
+                            &r.conv_id,
+                            Item::live("agent", &r.message_id, &r.text, r.ts),
+                        );
+                    }
+                    Envelope::RunStarted(r) => {
+                        if self.open.as_ref().is_some_and(|o| {
+                            o.conv_id == r.conv_id
+                                && !o
+                                    .items
+                                    .iter()
+                                    .any(|i| i.kind == "user" && i.id == r.message_id)
+                        }) {
+                            let request = Request::History {
+                                conv_id: r.conv_id,
+                                before: None,
+                            };
+                            if self.online && !self.queue.contains(&request) {
+                                self.queue.push_back(request);
+                            }
                         }
                     }
+                    Envelope::Typing(t) => {
+                        if let Some(o) = self.open.as_mut().filter(|o| o.conv_id == t.conv_id) {
+                            o.typing_until = t.active.then_some(now + 30_000);
+                        }
+                    }
+                    Envelope::Tool(t) if t.call.known() => {
+                        if let Some(o) = self.open.as_mut().filter(|o| o.conv_id == t.conv_id) {
+                            if let Some(i) = o
+                                .items
+                                .iter_mut()
+                                .find(|i| i.kind == "tools" && i.id == t.message_id)
+                            {
+                                i.tools.retain(|c| c.call_id != t.call.call_id);
+                                i.tools.push(t.call);
+                            } else {
+                                let mut item = Item::live("tools", &t.message_id, "", now as i64);
+                                item.tools.push(t.call);
+                                self.add(&t.conv_id, item);
+                            }
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
-            },
+            }
         }
         if let Some(o) = &mut self.open {
             o.items
@@ -434,18 +354,11 @@ impl Machine {
                         items: None,
                         more: false,
                     }),
-                    Request::CatchUp(conv_id) => Envelope::History(History {
-                        conv_id: conv_id.clone(),
-                        before: None,
-                        items: None,
-                        more: false,
-                    }),
                 };
                 self.flight = Some(Flight {
                     request,
                     arrival: self.arrival,
                     deadline: now + 30_000,
-                    dropped: false,
                 });
                 effects.push(Effect::Send(envelope));
             }

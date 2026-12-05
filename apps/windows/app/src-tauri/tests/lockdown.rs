@@ -58,6 +58,20 @@ fn no_dev_tools_feature() {
 }
 
 #[test]
+fn macos_pairing_uses_the_desktop_keychain() {
+    let lib = read("src/lib.rs");
+    let mac = lib
+        .split("#[cfg(target_os = \"macos\")]\n                let protector")
+        .nth(1)
+        .expect("a macOS protector");
+    let mac = &mac[..mac.find(';').unwrap()];
+    assert!(mac.contains("KeychainProtector::new("), "{mac}");
+    assert!(mac.contains("DESKTOP_KEYCHAIN_SERVICE"), "{mac}");
+    assert!(lib
+        .contains("#[cfg(not(any(windows, target_os = \"macos\")))]\nstruct UnsupportedProtector"));
+}
+
+#[test]
 fn no_global_tauri_and_a_relative_frontend() {
     let config = json_file("tauri.conf.json");
     assert_eq!(config["app"]["withGlobalTauri"], false);
