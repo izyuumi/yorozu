@@ -66,6 +66,17 @@ actor DemoTransport: ClientTransport {
             })))
         case .historyRequest(let request):
             let all = histories[request.convId] ?? []
+            #if DEBUG
+            if let late = DemoData.lateTail, request.convId == DemoData.longChatID, request.after == nil, request.before == nil, all.count > late {
+                let head = Array(all.dropLast(late)), tail = Array(all.suffix(late))
+                emit(.history(History(convId: request.convId, before: nil, after: nil, items: head, more: false, rev: head.last?.seq ?? 0)))
+                Task { [weak self] in
+                    try? await Task.sleep(for: .milliseconds(450))
+                    await self?.emit(.history(History(convId: request.convId, before: nil, after: head.last?.seq, items: tail, more: false, rev: all.last?.seq ?? 0)))
+                }
+                return true
+            }
+            #endif
             let items = all.filter { item in
                 (request.after.map { item.seq > $0 } ?? true) && (request.before.map { item.seq < $0 } ?? true)
             }

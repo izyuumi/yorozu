@@ -16,7 +16,11 @@ struct YorozuApp: App {
                 .zoomable()
                 #if DEBUG
                 .task {
-                    if DemoData.longChatCount != nil, delegate.model.isDemo { delegate.model.requestedConversation = DemoData.longChatID }
+                    if DemoData.longChatCount != nil, delegate.model.isDemo {
+                        if DemoData.seedsDraft { delegate.model.drafts.set(DemoData.seededDraft, for: DemoData.longChatID) }
+                        try? await Task.sleep(for: .milliseconds(DemoData.openDelayMilliseconds))
+                        delegate.model.requestedConversation = DemoData.longChatID
+                    }
                 }
                 #endif
                 #if os(macOS)
