@@ -12,25 +12,88 @@ concurrency:
   group: >-
     ${{ github.ref == 'refs/heads/main' &&
         (github.event_name != 'workflow_run' ||
-         (github.event.workflow_run.name == 'Release Mac' && github.event.workflow_run.head_branch == 'main') ||
-         (github.event.workflow_run.name == 'Promote' && github.event.workflow_run.head_branch == 'release'))
+         (github.event.workflow_run.head_repository.full_name == github.repository &&
+          ((github.event.workflow_run.name == 'Release Mac' && github.event.workflow_run.head_branch == 'main') ||
+           (github.event.workflow_run.name == 'Promote' && github.event.workflow_run.head_branch == 'release'))))
         && 'release-host' || format('release-host-skipped-{0}', github.run_id) }}
   cancel-in-progress: false
 permissions:
   contents: read
 
 jobs:
-  release:
+  build:
     if: >-
       github.ref == 'refs/heads/main' &&
       (github.event_name != 'workflow_run' ||
-       (github.event.workflow_run.name == 'Release Mac' && github.event.workflow_run.head_branch == 'main') ||
-       (github.event.workflow_run.name == 'Promote' && github.event.workflow_run.head_branch == 'release'))
+       (github.event.workflow_run.head_repository.full_name == github.repository &&
+        ((github.event.workflow_run.name == 'Release Mac' && github.event.workflow_run.head_branch == 'main') ||
+         (github.event.workflow_run.name == 'Promote' && github.event.workflow_run.head_branch == 'release'))))
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      targets: ${{ steps.targets.outputs.list }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { persist-credentials: false }
+        with: { fetch-depth: 0, persist-credentials: false }
+      - name: Find the newest beta and the newest stable release, and the commit of each
+        id: targets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          note() { echo "::$1 title=OpenClaw host package::$2" >&2; }
+          api() {
+            local attempt out
+            for attempt in 1 2 3 4 5; do
+              if out=$(gh api "$@"); then
+                printf '%s\n' "$out"
+                return 0
+              fi
+              if [ "$attempt" -lt 5 ]; then sleep 15; fi
+            done
+            note error "gh api $* failed 5 times."
+            return 1
+          }
+          releases=$(api --paginate "repos/$REPO/releases?per_page=100" | jq -s 'add // []')
+          found=$(jq -r '
+            def key: ltrimstr("v") | split("-beta") as [$version, $build]
+              | ($version | split(".") | map(tonumber))
+                + [$build // "" | ltrimstr(".") | if . == "" then infinite else tonumber end];
+            def newest(pre; pattern):
+              [.[] | select(.draft == false and .prerelease == pre) | .tag_name | select(test(pattern))]
+              | max_by(key) // empty | "\(.) \(ltrimstr("v") | sub("-.*"; ""))";
+            (newest(true; "^v[0-9]+\\.[0-9]+\\.[0-9]+-beta(\\.[0-9]+)?$") | "beta \(.)"),
+            (newest(false; "^v[0-9]+\\.[0-9]+\\.[0-9]+$") | "stable \(.)")' <<<"$releases")
+          if [ -z "$found" ]; then note notice "No v* release exists, so there is nothing to attach a package to."; fi
+          script=plugins/openclaw-yorozu/scripts/build-package.mjs
+          list=
+          released=false
+          mapfile -t lines <<<"$found"
+          for line in "${lines[@]}"; do
+            read -r kind tag version <<<"$line"
+            [ -n "$kind" ] || continue
+            if ! commit=$(git rev-parse --verify --quiet "refs/tags/$tag^{commit}"); then
+              note error "$tag has a release, and this checkout has no tag of that name. Run the workflow again."
+              exit 1
+            fi
+            if git merge-base --is-ancestor "$GITHUB_SHA" "$commit"; then released=true; fi
+            if ! git cat-file -e "$commit:$script" 2>/dev/null; then
+              note notice "$tag is $commit, which predates $script, so it gets no package."
+              continue
+            fi
+            echo "$tag is $commit: its package is built from that commit as version $version."
+            echo "$kind=$commit" >> "$GITHUB_OUTPUT"
+            list+="$kind $tag $version $commit"$'\n'
+          done
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$released" = false ]; then
+            note notice "$GITHUB_SHA is in neither target release, so no package attached by this run contains it. It reaches the public package with the next beta, attached by the run that follows Release Mac. A host-only push publishes no beta, so its change waits for the next beta or stable release."
+          fi
+          {
+            echo 'list<<END_OF_TARGETS'
+            printf '%s' "$list"
+            echo END_OF_TARGETS
+          } >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: 26
@@ -47,60 +110,35 @@ jobs:
           name: yorozu-openclaw-host-${{ github.sha }}
           path: yorozu-openclaw-host-${{ github.sha }}.tar.gz
           if-no-files-found: error
-      - name: Find the versions of the releases that take the package
-        id: target
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: steps.targets.outputs.beta != ''
+        with: { ref: '${{ steps.targets.outputs.beta }}', path: release/beta, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: steps.targets.outputs.stable != ''
+        with: { ref: '${{ steps.targets.outputs.stable }}', path: release/stable, persist-credentials: false }
+      - name: Build each package with the build script of its release's own commit
+        if: steps.targets.outputs.list != ''
         env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
+          TARGETS: ${{ steps.targets.outputs.list }}
         run: |
           set -euo pipefail
-          api() {
-            local attempt out
-            for attempt in 1 2 3 4 5; do
-              if out=$(gh api "$@"); then
-                printf '%s\n' "$out"
-                return 0
-              fi
-              if [ "$attempt" -lt 5 ]; then sleep 15; fi
-            done
-            echo "::error title=OpenClaw host package::gh api $1 failed 5 times." >&2
-            return 1
-          }
-          targets() {
-            jq -r '
-              def newest(pre; pattern):
-                [.[] | select(.draft == false and .prerelease == pre) | .tag_name | select(test(pattern))
-                 | {tag: ., version: (ltrimstr("v") | sub("-.*"; ""))}]
-                | max_by(.version | split(".") | map(tonumber)) // empty;
-              (newest(true; "^v[0-9]+\\.[0-9]+\\.[0-9]+-beta(\\.[0-9]+)?$") | "beta \(.tag) \(.version)"),
-              (newest(false; "^v[0-9]+\\.[0-9]+\\.[0-9]+$") | "stable \(.tag) \(.version)")'
-          }
-          releases=$(api "repos/$REPO/releases?per_page=100")
-          found=$(targets <<<"$releases")
-          printf '%s\n' "${found:-No v* release exists.}"
-          versions=$(cut -d ' ' -f 3 <<<"$found" | sort -u | tr '\n' ' ')
-          echo "versions=$versions" >> "$GITHUB_OUTPUT"
-      - name: Build the package
-        env:
-          VERSIONS: ${{ steps.target.outputs.versions }}
-        run: |
-          set -euo pipefail
-          build() { node plugins/openclaw-yorozu/scripts/build-package.mjs --out "$RUNNER_TEMP/openclaw-yorozu" "$@"; }
-          read -ra versions <<<"$VERSIONS"
-          if [ "${#versions[@]}" -eq 0 ]; then build; fi
-          for version in "${versions[@]}"; do build --version "$version"; done
-          cd "$RUNNER_TEMP/openclaw-yorozu"
-          sha256sum --check ./*.tgz.sha256
+          mapfile -t lines <<<"$TARGETS"
+          for line in "${lines[@]}"; do
+            read -r kind _ version _ <<<"$line"
+            [ -n "$kind" ] || continue
+            node "release/$kind/plugins/openclaw-yorozu/scripts/build-package.mjs" \
+              --out "$RUNNER_TEMP/openclaw-yorozu/$kind" --version "$version"
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: steps.targets.outputs.list != ''
         with:
           name: openclaw-yorozu-package
-          path: |
-            ${{ runner.temp }}/openclaw-yorozu/openclaw-yorozu-*.tgz
-            ${{ runner.temp }}/openclaw-yorozu/openclaw-yorozu-*.tgz.sha256
+          path: ${{ runner.temp }}/openclaw-yorozu
           if-no-files-found: error
 
   attach:
-    needs: release
+    needs: build
+    if: needs.build.outputs.targets != ''
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -110,14 +148,14 @@ jobs:
         with:
           name: openclaw-yorozu-package
           path: package
-      - name: Attach the package to the newest beta and the newest stable release
+      - name: Attach each package to its release
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          TARGETS: ${{ needs.build.outputs.targets }}
         run: |
           set -euo pipefail
           cd package
-          sha256sum --check ./*.tgz.sha256
           note() { echo "::$1 title=OpenClaw host package::$2" >&2; }
           api() {
             local attempt out
@@ -128,79 +166,62 @@ jobs:
               fi
               if [ "$attempt" -lt 5 ]; then sleep 15; fi
             done
-            note error "gh api $1 failed 5 times."
+            note error "gh api $* failed 5 times."
             return 1
           }
-          targets() {
-            jq -r '
-              def newest(pre; pattern):
-                [.[] | select(.draft == false and .prerelease == pre) | .tag_name | select(test(pattern))
-                 | {tag: ., version: (ltrimstr("v") | sub("-.*"; ""))}]
-                | max_by(.version | split(".") | map(tonumber)) // empty;
-              (newest(true; "^v[0-9]+\\.[0-9]+\\.[0-9]+-beta(\\.[0-9]+)?$") | "beta \(.tag) \(.version)"),
-              (newest(false; "^v[0-9]+\\.[0-9]+\\.[0-9]+$") | "stable \(.tag) \(.version)")'
+          list() { releases=$(api --paginate "repos/$REPO/releases?per_page=100" | jq -s 'add // []'); }
+          digest() {
+            jq -r --arg tag "$1" --arg name "$2" '
+              .[] | select(.tag_name == $tag and .draft == false) | .assets[] | select(.name == $name)
+              | .digest // "none"' <<<"$releases"
           }
-          list() { releases=$(api "repos/$REPO/releases?per_page=100"); }
-          asset() {
-            jq -r --arg tag "$1" --arg name "$2" \
-              '.[] | select(.tag_name == $tag) | .assets[] | select(.name == $name) | .digest // "no digest"' <<<"$releases"
-          }
+          built() { echo "sha256:$(sha256sum "$1" | cut -d ' ' -f 1)"; }
           attach() {
-            local kind=$1 tag=$2 file=openclaw-yorozu-$3.tgz
-            local sum have files flags attempt
-            if [ ! -f "$file" ]; then
-              note error "$tag appeared after this run built its packages, so it has no $file to attach. Run the workflow again."
-              return 1
+            local kind=$1 tag=$2 commit=$4 file=openclaw-yorozu-$3.tgz
+            local name have want now='' upload=() flags=()
+            (cd "$kind" && sha256sum --check --strict "$file.sha256")
+            if jq -e --arg tag "$tag" 'any(.[]; .tag_name == $tag and .draft == false)' <<<"$releases" >/dev/null; then
+              now=$(api "repos/$REPO/commits/$tag" --jq .sha)
             fi
-            sum=sha256:$(cut -d ' ' -f 1 "$file.sha256")
-            for attempt in 1 2 3 4 5 6; do
-              files=("$file" "$file.sha256")
-              flags=(--clobber)
-              if [ "$kind" = stable ]; then
-                flags=()
-                have=$(asset "$tag" "$file")
-                if [ -n "$have" ] && [ -n "$(asset "$tag" "$file.sha256")" ]; then
-                  echo "$tag has $file and its checksum. A stable release keeps the package it has."
-                  return 0
-                fi
-                if [ -n "$have" ] && [ "$have" != "$sum" ]; then
-                  note error "$tag has $file without its checksum file, and it is not this build. A stable package is never replaced: repair the release by hand."
-                  return 1
-                fi
-                if [ -n "$have" ]; then files=("$file.sha256"); fi
+            if [ "$now" != "$commit" ]; then
+              note notice "$tag was deleted or moved from $commit after this run built its package, so nothing was attached to it. Release Mac and Promote do that, and the run that follows either one attaches the package of the release that replaced it."
+              return 0
+            fi
+            for name in "$file" "$file.sha256"; do
+              have=$(digest "$tag" "$name")
+              want=$(built "$kind/$name")
+              if [ -z "$have" ]; then
+                upload+=("$kind/$name")
+              elif [ "$have" != "$want" ] && [ "$kind" = stable ]; then
+                note error "$tag has $name with digest $have, and the build of $commit gives $want. A stable package is never replaced: compare the two and repair the release by hand."
+                return 1
+              elif [ "$have" != "$want" ]; then
+                upload=("$kind/$file" "$kind/$file.sha256")
+                flags=(--clobber)
+                break
               fi
-              if gh release upload "$tag" "${files[@]}" --repo "$REPO" "${flags[@]}"; then
-                list
-                if [ "$(asset "$tag" "$file")" = "$sum" ] && [ -n "$(asset "$tag" "$file.sha256")" ]; then
-                  echo "Attached $file and its checksum to $tag."
-                  return 0
-                fi
-              else
-                list
-              fi
-              if ! jq -e --arg tag "$tag" 'any(.[]; .tag_name == $tag)' <<<"$releases" >/dev/null; then
-                note warning "$tag was deleted while this run attached to it. Release Mac and Promote delete a beta, and the run that follows either one attaches the package to the release that replaced it."
-                return 0
-              fi
-              if [ "$attempt" -lt 6 ]; then sleep 20; fi
             done
-            note error "$tag exists and does not carry $file and $file.sha256 from this run."
-            return 1
+            if [ "${#upload[@]}" -eq 0 ]; then
+              echo "$tag already has $file and its checksum file as built from $commit."
+              return 0
+            fi
+            gh release upload "$tag" "${upload[@]}" --repo "$REPO" "${flags[@]}"
+            list
+            for name in "$file" "$file.sha256"; do
+              have=$(digest "$tag" "$name")
+              want=$(built "$kind/$name")
+              if [ "$have" != "$want" ]; then
+                note error "After the upload $tag has $name with digest ${have:-missing}, and the build of $commit gives $want."
+                return 1
+              fi
+            done
+            echo "Attached ${upload[*]} to $tag."
           }
 
-          tip=$(api "repos/$REPO/commits/main" --jq .sha)
-          if [ "$tip" != "$GITHUB_SHA" ]; then
-            note warning "This run built $GITHUB_SHA and main is at $tip, so nothing was attached: an older build must not replace a newer package. The package is this run's artifact. Run the workflow by hand on main if no later run attaches it."
-            exit 0
-          fi
           list
-          found=$(targets <<<"$releases")
-          if [ -z "$found" ]; then
-            note warning "No v* release exists, so nothing was attached. The package is this run's artifact, and the run that follows the next Release Mac attaches it."
-            exit 0
-          fi
-          mapfile -t lines <<<"$found"
+          mapfile -t lines <<<"$TARGETS"
           for line in "${lines[@]}"; do
-            read -r kind tag version <<<"$line"
-            attach "$kind" "$tag" "$version"
+            read -r kind tag version commit <<<"$line"
+            [ -n "$kind" ] || continue
+            attach "$kind" "$tag" "$version" "$commit"
           done

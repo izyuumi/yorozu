@@ -17,7 +17,7 @@ Current state of `main`. Version: SemVer from the Conventional Commits since the
 - **iPhone and iPad updates**: once a day the App Store build looks up its newest App Store version; a newer one shows a dismissible row at the top of the chat list that opens the App Store. Not on TestFlight or in demo mode.
 - **Website** (`apps/web`): Astro site with pairing link page, AASA, and Mac download and update-feed redirects.
 - **CI**: PR compile checks and relay tests; Mac beta per merge, promotion to stable by merging the release PR; TestFlight upload per merge; web and relay deploy per merge ([release.md](release.md#ci)).
-- **Plugin package** ([design](designs/plugin-public-package.md)): `openclaw-yorozu-<version>.tgz` with compiled JavaScript and its `.sha256`, attached to the GitHub Release per merge, installed without a clone ([setup.md](setup.md#1-install-the-plugin)). A checkout still links with `--link`.
+- **Plugin package** ([design](designs/plugin-public-package.md)): `openclaw-yorozu-<version>.tgz` with compiled JavaScript and its `.sha256`, attached to the newest beta and the newest stable GitHub Release and built from each release's own commit, installed without a clone ([setup.md](setup.md#1-install-the-plugin)). A plugin change reaches the package with the next beta. A checkout still links with `--link`.
 
 ## Open items
 

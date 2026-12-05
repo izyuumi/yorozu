@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -10,6 +10,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const plugin = fileURLToPath(new URL("..", import.meta.url));
 const source = JSON.parse(readFileSync(path.join(plugin, "package.json"), "utf8"));
+const MARKER = ".openclaw-yorozu-build";
 
 function folder(t: TestContext): string {
   const out = realpathSync(mkdtempSync(path.join(tmpdir(), "yorozu-package-")));
@@ -59,7 +60,9 @@ test("the tarball is a public package with compiled entries, the manifest at its
   for (const entry of [...packaged.openclaw.extensions, packaged.openclaw.setupEntry]) assert.ok(existsSync(path.join(root, entry)), entry);
   const files = tree(root);
   assert.deepEqual(files.filter((file) => /\.[cm]?tsx?$/.test(file)), [], "no TypeScript in the package");
-  assert.deepEqual(files.map((file) => path.relative(root, file)).sort(), tree(built.stage).map((file) => path.relative(built.stage, file)).sort());
+  const staged = tree(built.stage).map((file) => path.relative(built.stage, file));
+  assert.ok(staged.includes(MARKER), "the build marks the package/ it made");
+  assert.deepEqual(files.map((file) => path.relative(root, file)).sort(), staged.filter((file) => file !== MARKER).sort(), "the marker stays out of the archive");
   assert.ok(files.some((file) => file.endsWith(path.join("vendor", "noble", "post-quantum", "LICENSE"))), "vendored licenses ship");
   const readme = readFileSync(path.join(root, "README.md"), "utf8");
   assert.doesNotMatch(readme, /\]\((?!#|https:\/\/)/, "every link is a heading of the README or a full address");
@@ -96,6 +99,26 @@ test("a build replaces only the package/ it made and the two files of its versio
   assert.throws(() => run(unrelated), /this script did not make it/);
   assert.deepEqual(readdirSync(unrelated, { recursive: true }).sort(), ["package", path.join("package", "notes.txt")]);
   assert.equal(readFileSync(path.join(unrelated, "package", "notes.txt"), "utf8"), "not a build");
+});
+
+test("a package/ that replaced a moved build is refused: the marker travels with the folder the build made", (t) => {
+  const first = build(t, "--version", "1.2.3");
+  const moved = path.join(first.out, "moved");
+  renameSync(first.stage, moved);
+  assert.ok(existsSync(path.join(moved, MARKER)));
+  assert.deepEqual(readdirSync(first.out).sort(), ["moved", "openclaw-yorozu-1.2.3.tgz", "openclaw-yorozu-1.2.3.tgz.sha256"]);
+
+  mkdirSync(first.stage);
+  writeFileSync(path.join(first.stage, "notes.txt"), "not a build");
+  assert.throws(() => run(first.out, "--version", "1.2.3"), /this script did not make it/);
+  assert.deepEqual(readdirSync(first.stage), ["notes.txt"]);
+  assert.equal(readFileSync(path.join(first.stage, "notes.txt"), "utf8"), "not a build");
+
+  rmSync(first.stage, { recursive: true });
+  renameSync(moved, first.stage);
+  rmSync(path.join(first.stage, MARKER));
+  assert.throws(() => run(first.out, "--version", "1.2.3"), /this script did not make it/);
+  assert.ok(existsSync(path.join(first.stage, "package.json")), "a build that lost its marker is left alone too");
 });
 
 test("the unpacked package loads under plain Node with only openclaw stubbed", async (t) => {

@@ -19,7 +19,7 @@ if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version)) {
 }
 const out = resolve(values.out ?? join(repo, "artifacts/openclaw-yorozu"));
 const stage = join(out, "package");
-const marker = join(out, ".openclaw-yorozu-build");
+const marker = join(stage, ".openclaw-yorozu-build");
 if (existsSync(stage) && !existsSync(marker)) {
   throw new Error(`${stage} exists and this script did not make it (no ${marker}). Remove it, or pass another --out.`);
 }
@@ -94,9 +94,9 @@ function header(name, size) {
   return block;
 }
 
-mkdirSync(out, { recursive: true });
-writeFileSync(marker, "scripts/build-package.mjs made package/ in this folder and replaces it on each build.\n");
 rmSync(stage, { recursive: true, force: true });
+mkdirSync(stage, { recursive: true });
+writeFileSync(marker, "scripts/build-package.mjs made this folder and replaces it on each build. This file is not in the archive.\n");
 const blocks = [];
 for (const path of [...files.keys()].sort()) {
   const content = files.get(path);
