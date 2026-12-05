@@ -3,12 +3,15 @@ use crate::{
     model::{Conversation, Item},
     outbox,
 };
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 pub const REMOVED: &str = "This conversation was archived or deleted on another device.";
 #[derive(Default)]
 pub struct Machine {
     pub list: Vec<Conversation>,
     pub open: Option<Open>,
+    pub erased: Vec<(u64, String)>,
+    erased_seq: u64,
+    stash: HashMap<String, Vec<Item>>,
     online: bool,
     queue: VecDeque<Request>,
     flight: Option<Flight>,
@@ -33,6 +36,7 @@ struct Flight {
     request: Request,
     arrival: u64,
     deadline: u64,
+    obsolete: bool,
 }
 pub enum Event {
     SessionOpened,
@@ -49,6 +53,7 @@ pub enum Event {
 pub enum Effect {
     Send(Envelope),
     Notice(&'static str),
+    Erased(String),
     Listed,
     Page {
         conv_id: String,
@@ -126,6 +131,8 @@ impl Machine {
                         item.arrival = self.arrival;
                         o.items.push(item);
                     }
+                    o.items
+                        .extend(self.stash.remove(&o.conv_id).unwrap_or_default());
                 }
                 self.queue.retain(|r| matches!(r, Request::List));
                 if let Some(o) = &self.open {
@@ -209,7 +216,11 @@ impl Machine {
                                     || outbox.pending(&c.conv_id, None))
                         });
                         for c in rows {
-                            self.upsert(c);
+                            if c.deleted {
+                                self.erase(&c.conv_id, &mut effects);
+                            } else {
+                                self.upsert(c);
+                            }
                         }
                         self.flight = None;
                         effects.push(Effect::Listed);
@@ -224,7 +235,7 @@ impl Machine {
                             matches!(&f.request, Request::History {conv_id:id,before:b} if *id==conv_id && *b==before)
                         }) {
                             let newest = before.is_none();
-                            if let Some(o) = self.open.as_mut().filter(|o|o.conv_id==conv_id) {
+                            if let Some(o) = self.open.as_mut().filter(|o|o.conv_id==conv_id && !flight.obsolete) {
                                 let opened = newest && std::mem::take(&mut o.fresh);
                                 if newest {
                                     self.queue.retain(|r| !matches!(r, Request::History {conv_id:id,before:Some(_)} if *id==conv_id));
@@ -258,12 +269,11 @@ impl Machine {
                         }
                     }
                     Envelope::ConvUpdate(mut c) => {
-                        if c.archived || c.deleted {
+                        if c.deleted {
+                            self.erase(&c.conv_id, &mut effects);
+                        } else if c.archived {
                             self.list.retain(|old| old.conv_id != c.conv_id);
-                            if self.open.as_ref().is_some_and(|o| o.conv_id == c.conv_id) {
-                                self.open = None;
-                                effects.push(Effect::Notice(REMOVED));
-                            }
+                            self.close(&c.conv_id, &mut effects);
                         } else {
                             c.updated_at = self
                                 .list
@@ -275,6 +285,16 @@ impl Machine {
                         effects.push(Effect::Listed);
                     }
                     Envelope::Reply(r) => {
+                        let open = self.open.as_ref().is_some_and(|o| o.conv_id == r.conv_id);
+                        let listed = self.list.iter().any(|c| c.conv_id == r.conv_id);
+                        if !open && (!listed || self.stash.contains_key(&r.conv_id)) {
+                            self.arrival += 1;
+                            let mut item = Item::live("agent", &r.message_id, &r.text, r.ts);
+                            item.arrival = self.arrival;
+                            let stash = self.stash.entry(r.conv_id.clone()).or_default();
+                            stash.retain(|i| !i.same_key(&item));
+                            stash.push(item);
+                        }
                         if let Some(c) = self.list.iter_mut().find(|c| c.conv_id == r.conv_id) {
                             c.updated_at = c.updated_at.max(r.ts);
                         } else {
@@ -359,6 +379,7 @@ impl Machine {
                     request,
                     arrival: self.arrival,
                     deadline: now + 30_000,
+                    obsolete: false,
                 });
                 effects.push(Effect::Send(envelope));
             }
@@ -372,10 +393,45 @@ impl Machine {
                 .as_ref()
                 .is_some_and(|o| o.typing_until.is_some_and(|t| now >= t))
     }
+    pub fn reset(&mut self) {
+        *self = Self {
+            erased_seq: self.erased_seq,
+            ..Self::default()
+        };
+    }
+    pub fn acknowledge(&mut self, seq: u64) {
+        self.erased.retain(|e| e.0 > seq);
+    }
+    fn close(&mut self, conv_id: &str, effects: &mut Vec<Effect>) {
+        if self.open.as_ref().is_some_and(|o| o.conv_id == conv_id) {
+            self.open = None;
+            effects.push(Effect::Notice(REMOVED));
+        }
+    }
+    fn erase(&mut self, conv_id: &str, effects: &mut Vec<Effect>) {
+        self.list.retain(|c| c.conv_id != conv_id);
+        self.close(conv_id, effects);
+        self.stash.remove(conv_id);
+        self.queue
+            .retain(|r| !matches!(r, Request::History { conv_id: id, .. } if id == conv_id));
+        if let Some(f) = self
+            .flight
+            .as_mut()
+            .filter(|f| matches!(&f.request, Request::History { conv_id: id, .. } if id == conv_id))
+        {
+            f.obsolete = true;
+        }
+        self.erased_seq += 1;
+        self.erased.push((self.erased_seq, conv_id.to_owned()));
+        effects.push(Effect::Erased(conv_id.to_owned()));
+    }
     fn enqueue(&mut self, request: Request) {
         if self.online
             && !self.queue.contains(&request)
-            && !self.flight.as_ref().is_some_and(|f| f.request == request)
+            && !self
+                .flight
+                .as_ref()
+                .is_some_and(|f| f.request == request && !f.obsolete)
         {
             self.queue.push_back(request);
         }

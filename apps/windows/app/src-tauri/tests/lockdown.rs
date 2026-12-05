@@ -43,6 +43,7 @@ fn permissions_are_exact() {
         "allow-send-message",
         "allow-retry-message",
         "allow-refresh-crons",
+        "allow-ack-erased",
     ];
     assert_eq!(capability["permissions"], json!(want));
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
