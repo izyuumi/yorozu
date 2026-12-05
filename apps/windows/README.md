@@ -14,6 +14,12 @@ The app needs Windows 10 version 1803 or later and the WebView2 runtime. Windows
 
 Uninstalling keeps the app's data folder (it holds the pairing once pairing lands), so a reinstall is still paired. To remove it too, tick "Delete the application data" in the uninstaller.
 
+## Download the Mac desktop build
+
+1. On GitHub, open a successful **Mac desktop artifact** run from the pull request's checks or the repository's Actions tab.
+2. Under **Artifacts**, download and unzip `yorozu-desktop-mac-<sha>`, then unzip the included `Yorozu.app.zip`. This test build runs on Apple silicon.
+3. Keep the extracted `Yorozu.app` in its own folder, then right-click it in Finder and choose **Open**. If Gatekeeper blocks the app, go to **System Settings → Privacy & Security** and choose **Open Anyway**.
+
 ## Docs live here
 
 Windows documentation belongs in this directory. `apps/mcp/scripts/generate.ts` builds `apps/mcp/src/content.json` from the root `README.md`, the top-level `docs/*.md` and the plugin README, and a change to that file deploys the website.
