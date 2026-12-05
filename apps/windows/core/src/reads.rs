@@ -14,6 +14,9 @@ pub enum Event {
     Focus(bool),
 }
 impl Machine {
+    pub fn forget(&mut self, conv_id: &str) {
+        self.pending.retain(|c| c.conv_id != conv_id);
+    }
     pub fn reset(&mut self) {
         *self = Self {
             focused: self.focused,

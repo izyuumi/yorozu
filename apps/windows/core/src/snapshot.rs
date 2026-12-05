@@ -13,6 +13,8 @@ pub struct Snapshot {
     pub update_required: bool,
     pub notice: Option<Notice>,
     pub list: Vec<ConvSummary>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub erased: Vec<Erased>,
     pub open: Option<OpenConv>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub crons: Option<crate::crons::CronsView>,
@@ -59,6 +61,13 @@ pub struct ConvSummary {
 
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
+pub struct Erased {
+    pub seq: u64,
+    pub conv_id: String,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
 pub struct OpenConv {
     pub conv_id: String,
     pub items: Vec<Item>,
@@ -90,6 +99,7 @@ impl Snapshot {
             update_required: false,
             notice: None,
             list: Vec::new(),
+            erased: Vec::new(),
             open: None,
             crons: None,
             version: version.to_owned(),
