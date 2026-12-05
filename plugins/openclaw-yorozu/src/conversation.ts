@@ -39,11 +39,11 @@ const TYPING_KEEPALIVE_MS = 8_000;
 const TYPING_MAX_MS = 30 * 60 * 1000;
 const NATIVE_MODE = { steer: "steer", queue: "followup" } as const;
 const EXPLICIT_FOLLOWUP = /^\s*\/followup(?:\s|$)/i;
-const sdk: Partial<typeof commandAuth> = commandAuth;
+const authSdk: Partial<typeof commandAuth> = commandAuth;
 
 export async function commandsAllowed(cfg: OpenClawConfig, accountId?: string | null): Promise<boolean> {
   try {
-    const authorize = sdk.resolveCommandAuthorizationAsync;
+    const authorize = authSdk.resolveCommandAuthorizationAsync;
     if (!authorize) return false;
     const { isAuthorizedSender } = await authorize({
       ctx: {
@@ -61,14 +61,14 @@ export async function commandsAllowed(cfg: OpenClawConfig, accountId?: string | 
 
 function queueOverride(): boolean {
   try {
-    return !!sdk.listChatCommands?.().some((command) => command.key === "followup");
+    return !!authSdk.listChatCommands?.().some((command) => command.key === "followup");
   } catch {
     return false;
   }
 }
 
 export async function hostModes(cfg: OpenClawConfig, accountId?: string | null): Promise<InputMode[]> {
-  if (!sdk.resolveCommandAuthorizationAsync) return ["steer"];
+  if (!authSdk.resolveCommandAuthorizationAsync) return ["steer"];
   if (!(await commandsAllowed(cfg, accountId))) return [];
   return queueOverride() ? ["steer", "queue"] : ["steer"];
 }
