@@ -56,6 +56,8 @@ pub enum Command {
         message_id: String,
     },
     Focus(bool),
+    PatchConversation(crate::patch::ConvPatch),
+    Search(String),
 }
 #[derive(Clone, Debug)]
 pub enum Notification {
@@ -144,6 +146,8 @@ pub struct Driver {
     outbox: outbox::Machine,
     reads: reads::Machine,
     drop_on_accepted: Option<String>,
+    search: String,
+    found: Option<(String, u64, Option<crate::search::Results>)>,
 }
 impl Driver {
     pub fn new(
@@ -180,6 +184,8 @@ impl Driver {
             outbox: outbox::Machine::default(),
             reads: reads::Machine::default(),
             drop_on_accepted: None,
+            search: String::new(),
+            found: None,
         };
         (handle, driver)
     }
@@ -233,11 +239,7 @@ impl Driver {
                         }
                     }
                     Command::Drop => self.conn_event(EventKind::Error, None),
-                    Command::NewConversation => {
-                        let id = uuid::Uuid::new_v4().to_string();
-                        self.sync_event(sync::Event::New(id.clone()));
-                        (self.notify)(Notification::Chat(json!({"ev":"conv","convId":id})));
-                    }
+                    Command::NewConversation => self.new_conversation(),
                     Command::OpenConversation(id) => {
                         if id.as_deref().is_none_or(valid_id) {
                             self.sync_event(sync::Event::Open(id));
@@ -276,6 +278,12 @@ impl Driver {
                         });
                     }
                     Command::Focus(focused) => self.read_event(reads::Event::Focus(focused)),
+                    Command::PatchConversation(patch) => {
+                        if valid_id(&patch.conv_id) {
+                            self.sync_event(sync::Event::Patch(patch));
+                        }
+                    }
+                    Command::Search(query) => self.search = query,
                     Command::Quit => unreachable!(),
                 },
                 Input::DeviceCode(generation, result) => {
@@ -389,6 +397,8 @@ impl Driver {
                     self.outbox = outbox::Machine::default();
                     self.reads.reset();
                     self.drop_on_accepted = None;
+                    self.search.clear();
+                    self.found = None;
                 }
                 PairEffect::Notice(text) => self.notice(text),
                 PairEffect::PersistKnown => {
@@ -726,13 +736,20 @@ impl Driver {
             self.send_envelope(&Envelope::ReadCursor(cursor));
         }
     }
+    fn new_conversation(&mut self) {
+        let id = uuid::Uuid::new_v4().to_string();
+        self.sync_event(sync::Event::New(id.clone()));
+        (self.notify)(Notification::Chat(json!({"ev":"conv","convId":id})));
+    }
     fn sync_event(&mut self, event: sync::Event) {
         for effect in self.chat.step(event, &self.outbox, self.platform.now_ms()) {
             match effect {
                 sync::Effect::Send(e) => self.send_envelope(&e),
                 sync::Effect::Notice(text) => self.notice(text),
+                sync::Effect::Failed(text) => self.notice(&text),
+                sync::Effect::Fresh => self.new_conversation(),
                 sync::Effect::Listed => (self.notify)(Notification::Chat(
-                    json!({"ev":"list","convIds":self.chat.list.iter().map(|c|&c.conv_id).collect::<Vec<_>>()}),
+                    json!({"ev":"list","convIds":self.chat.list.iter().map(|c|&c.conv_id).collect::<Vec<_>>(),"archived":self.chat.list.iter().filter(|c|c.archived).map(|c|&c.conv_id).collect::<Vec<_>>()}),
                 )),
                 sync::Effect::Page {
                     conv_id,
@@ -922,7 +939,17 @@ impl Driver {
             let _ = tx.send(Input::Socket(generation, SocketEvent::Error));
         }));
     }
-    fn publish(&self) {
+    fn publish(&mut self) {
+        let revision = self.chat.revision();
+        if self
+            .found
+            .as_ref()
+            .is_none_or(|(q, r, _)| *q != self.search || *r != revision)
+        {
+            let results = crate::search::run(&self.chat, &self.search);
+            self.found = Some((self.search.clone(), revision, results));
+        }
+        let found = self.found.as_ref().and_then(|(_, _, r)| r.clone());
         let mut snapshot = self
             .handle
             .snapshot
@@ -935,8 +962,12 @@ impl Driver {
             .map(|c| crate::ConvSummary {
                 conv_id: c.conv_id.clone(),
                 title: self.chat.title(c),
+                archived: c.archived,
+                named: c.title.is_some(),
             })
             .collect();
+        snapshot.can_patch = self.conn.state == State::Open && self.session.is_some();
+        snapshot.search = found;
         snapshot.open = self.chat.open.as_ref().map(|o| crate::OpenConv {
             conv_id: o.conv_id.clone(),
             title: self
@@ -1075,6 +1106,66 @@ mod device_code_tests {
         assert!(snapshot.device_code.is_none());
         assert!(driver.record.is_none());
         assert!(driver.socket.is_none());
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::*;
+    use crate::{model::Conversation, platform::SystemPlatform};
+
+    struct Unused;
+    impl Protector for Unused {
+        fn protect(&self, _: &[u8]) -> std::io::Result<Vec<u8>> {
+            Err(std::io::Error::other("unused"))
+        }
+        fn unprotect(&self, _: &[u8]) -> std::io::Result<Vec<u8>> {
+            Err(std::io::Error::other("unused"))
+        }
+    }
+    fn chat(driver: &mut Driver, id: &str, title: &str) {
+        driver.chat.list.push(Conversation {
+            conv_id: id.into(),
+            updated_at: 1,
+            title: Some(title.into()),
+            archived: false,
+            deleted: false,
+        });
+    }
+    #[tokio::test]
+    async fn forgetting_the_pairing_clears_the_search_before_the_next_host() {
+        let dir = std::env::temp_dir().join(format!("yorozu-search-{}", uuid::Uuid::new_v4()));
+        let (handle, mut driver) = Driver::new(
+            Arc::new(SystemPlatform { dir }),
+            Box::new(Unused),
+            Options::default(),
+            "test",
+            |_| {},
+        );
+        driver.pairing = pairing::State::Paired;
+        chat(
+            &mut driver,
+            "00000000-0000-4000-8000-00000000000a",
+            "Blue tent",
+        );
+        driver.search = "blue".into();
+        driver.publish();
+        assert_eq!(handle.snapshot().search.unwrap().groups.len(), 1);
+
+        driver.pair_event(PairEvent::Forget);
+        driver.publish();
+        assert!(handle.snapshot().search.is_none());
+        assert!(handle.snapshot().list.is_empty());
+
+        driver.pairing = pairing::State::Paired;
+        chat(
+            &mut driver,
+            "00000000-0000-4000-8000-00000000000b",
+            "Blue sky",
+        );
+        driver.publish();
+        assert!(handle.snapshot().search.is_none());
+        assert_eq!(handle.snapshot().list.len(), 1);
     }
 }
 

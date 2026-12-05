@@ -25,6 +25,7 @@ fn all_chat_kinds_and_future_fields() {
             json!({"convId":c,"items":[{"kind":"reset","id":c,"seq":1,"ts":1}],"more":false,"rev":1}),
         ),
         ("conv_update", json!({"convId":c,"archived":true})),
+        ("conv_patch", json!({"convId":c,"deleted":true})),
         (
             "read_cursor",
             json!({"convId":c,"messageId":c,"ts":1,"unread":false}),

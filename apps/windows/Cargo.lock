@@ -5452,6 +5452,7 @@ dependencies = [
  "ed25519-dalek",
  "futures-util",
  "hkdf",
+ "icu_normalizer",
  "ml-kem",
  "rand_core 0.6.4",
  "rustls",
