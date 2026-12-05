@@ -245,7 +245,7 @@ Every box's plaintext is one UTF-8 JSON object `{"kind": <string>, "data": <obje
 | `kind` | Direction | `data` |
 |---|---|---|
 | `peer_info` | both, first box | `protocolMin`, `protocolMax` (both 3), `app`, `name`?, `capabilities` (strings), `mediaMaxBytes`?, `agent`?, `hostVersion`? |
-| `message` | client → plugin | `convId`, `messageId` (client-made), `text` (may be empty with attachments), `attachments`?, `replyTo`? |
+| `message` | client → plugin | `convId`, `messageId` (client-made), `text` (may be empty with attachments), `attachments`?, `replyTo`?, `mode`? (`"steer"` or `"queue"`, read only from a client listing `input-modes-1`, [Input modes](#input-modes-input-modes-1)) |
 | `delivered` | plugin → clients | `convId`, `messageId` |
 | `run_started` | plugin → clients | `convId`, `messageId` |
 | `typing` | plugin → clients | `convId`, `active` |
@@ -274,6 +274,10 @@ Every box's plaintext is one UTF-8 JSON object `{"kind": <string>, "data": <obje
 | `push_preview_key` | client → plugin, only on a pq1 session to a plugin listing `pq-push-1` | `key`: 32-byte preview key, base64url ([Push](#push)) |
 | `direct_hints` | plugin → client, only to a client listing `direct`: after its `peer_info` and on every address change | `port`, `lan`: [{`address`, `prefix`}], `tailscale`: [{`address`}], `magicDNS`? ([Direct path](#direct-path)) |
 | `auth_health` | plugin → client, only to a client listing `auth-health`: after its `peer_info` once a check has succeeded, and when the banner set changes | `providers`: [{`id`, `status`: `"expired"`, and only to a client listing `auth-login`: `label`?, `login`?, `hostHint`?, `hostStep`?}], at most 8, sorted by `id`; empty is the cleared state; for an `auth-login` session a change is any change of the full entries ([Sign-in health](#sign-in-health-auth_health)) |
+| `input_state` | plugin → clients listing `input-modes-1` | `convId`, `messageId`, `mode`?, `state`, `position`?, `reason`?, `text`?, `attachments`?, `replyTo`?, `truncated`? ([Input modes](#input-modes-input-modes-1)) |
+| `input_cancel` | client listing `input-modes-1` → plugin | `convId`, `messageId`? (absent: Stop) |
+| `input_query` | client listing `input-modes-1` → plugin; answered to that client with `input_snapshot` | `convId`, `messageIds`? (the plugin reads the first 50) |
+| `input_snapshot` | plugin → that client, only one listing `input-modes-1` | `convId`?, `inputs`, `ended`, `more`? (`true`), `queried`? |
 
 A request and its answer share a kind; a `cron_list`, `device_list` or `pair_invite` with none of the answer fields is a request, and a client ignores one.
 
@@ -285,7 +289,7 @@ Each side sends its own as its first box and acts on nothing else until it has t
 |---|---|---|
 | `app` | the app version | the plugin version (`0.1.0`) |
 | `name` | device model | the host's hostname |
-| `capabilities` | `attachments`, `devices`, `replies`, `reactions`, `resume`, `direct`, `unversioned-wire`, `presentation`, `auth-health`, `auth-login` | `attachments`, `devices`, `invite`, `replies`, `reactions`, `resume`, `unversioned-wire`, `presentation`, `liveActivityPush` while its relay's `registered` said `liveActivity: true`, `direct` while its direct listener is listening, `push-proxy` while its relay's `registered` said `pushProxy: true`, `auth-health` when the official auth loader imported at channel start and `hostVersion` is at least 2026.11.10, and `auth-login` when it lists `auth-health` and `commands.ownerAllowFrom` names the owner sender at channel start, plus `pq-kex-1` and `pq-push-1` always ([Push](#push)) |
+| `capabilities` | `attachments`, `devices`, `replies`, `reactions`, `resume`, `direct`, `unversioned-wire`, `presentation`, `auth-health`, `auth-login` | `attachments`, `devices`, `invite`, `replies`, `reactions`, `resume`, `unversioned-wire`, `presentation`, `liveActivityPush` while its relay's `registered` said `liveActivity: true`, `direct` while its direct listener is listening, `push-proxy` while its relay's `registered` said `pushProxy: true`, `auth-health` when the official auth loader imported at channel start and `hostVersion` is at least 2026.11.10, and `auth-login` when it lists `auth-health` and `commands.ownerAllowFrom` names the owner sender at channel start, plus `pq-kex-1` and `pq-push-1` always ([Push](#push)), and `input-modes-1` always ([Input modes](#input-modes-input-modes-1)) |
 | `mediaMaxBytes`, `agent`, `hostVersion` | — | attachment limit; `channels.yorozu.agent`; OpenClaw version |
 
 `direct` and `push-proxy` were introduced by [#532](https://github.com/izyuumi/yorozu/issues/532) (`Direct.capability`, `DIRECT`; `PushProxy.capability`, `PUSH_PROXY`; [Direct path](#direct-path)). The client lists `direct`, which asks the plugin for [`direct_hints`](#direct-path), and not `push-proxy`; it trusts a direct listener for its probe, not for the plugin's capability. `protocolMin` and `protocolMax` stay 3; new behavior is gated on a capability, never on a version.
@@ -328,6 +332,32 @@ Terms: a **sign-in turn** is a turn whose inbound text, trimmed, matches `/^\/lo
 - **One heading**: inside a sign-in turn, for every client, the first heading goes out as text with the URL and without its presentation, and the second heading message is not sent. Outside sign-in turns nothing changes (golden test on `presentation` bytes).
 - **No push, no retry**: a sign-in turn and the plugin's own answers send no `notify` or sealed preview. A sign-in turn is never parked for retry, and its run-ledger record is written `settled` once it is dispatched or answered, so neither a restart sweep nor an outbox resend dispatches it again.
 - **Privacy**: the code and URL exist only in the live `reply`, the plugin's memory (up to 15 minutes) and each device's store; the plugin never logs them; the transcript, so `history`, keeps OpenClaw's "[login URL redacted]" and "[login code redacted]". The client keeps the Host sign-in conversation out of the in-app notice, Mac notifications, Spotlight and the widget.
+
+#### Input modes: `input-modes-1`
+
+`input-modes-1` (`INPUT_MODES`, [design](designs/queue-steer-modes.md)) gates everything in this section, per device. The plugin always lists it. It sends `input_state` and `input_snapshot` only to a session whose client listed it. From a client that did not, it drops `mode` from a `message`, so the message takes the path it took before the capability, and it answers `input_cancel` and `input_query` with `error unsupported`. A browser session sends and gets none of it. No client lists the capability yet. The protocol version stays 3.
+
+- **`message.mode`**: `"steer"` puts the text into the running turn and `"queue"` waits until the conversation is idle and then gets its own turn. The transcript keeps the bare text. A text that starts with `/` or `!` is dispatched as it is, and a sign-in turn ignores `mode`. A message with attachments and no text never steers: sent while the conversation is busy, it waits like `queue`. At most 10 messages that carry a mode wait in one conversation; the eleventh gets `dropped` with `reason: "queue-full"`. A message without a mode is never counted, refused or reported here.
+- **`input_state`** goes to every capable device, only for a message that carried a mode or as the answer to a cancel. `mode` is the mode the message asked for, absent only on an `unknown` for an id the plugin has no record of.
+
+  | `state` | Meaning |
+  |---|---|
+  | `waiting` | Held behind a run. Carries `position` (1-based, in queue order) and the message's `text`, `attachments` and `replyTo`. `reason: "steering-unavailable"` when the message asked for `steer` and waits instead. |
+  | `steered` | OpenClaw confirmed the injection into the running turn. |
+  | `started` | Its own turn began; sent next to `run_started`. |
+  | `cancelled` | Withdrawn by `input_cancel`. Sent only after the outcome is written to the run ledger. |
+  | `dropped` | Not run. `reason` is `queue-full` or `refused`. |
+  | `unknown` | The plugin cannot establish what happened to the message, or could not record a cancel. |
+
+  The content of one `waiting` entry (`text`, `attachments` and `replyTo`, serialized) is at most 16 KiB, here and in `input_snapshot`. Over that, the plugin cuts `replyTo.text` to 1 KiB, then `text` at a character boundary, then leaves out `attachments`, and sets `truncated: true`.
+- **`input_cancel`** with a `messageId` asks to withdraw that message. The answer is an `input_state`: `cancelled`, `started` or `steered` when the cancel came too late, or `unknown`. An id the plugin has no record of is answered `unknown` without `mode`, and the answer is recorded, so a `message` that arrives later with that id is not run. Without `messageId` it is Stop: the plugin withdraws every waiting message that carries a mode and aborts the running turn. Stop never touches a waiting message without a mode, and the plugin dispatches no `/stop`.
+- **`input_query`** is answered with one `input_snapshot` for that conversation. With `messageIds` the plugin reads the first 50: `ended` then holds exactly the named messages it has a record of, and `queried` repeats the ids it read. A query writes nothing.
+- **`input_snapshot`** is one frame for one device. `inputs` lists the waiting messages in queue order, as `waiting` entries. `ended` lists outcomes newest first, as `{convId, messageId, state, mode?, reason?}`, for as long as the run-ledger record lives (24 hours at most). `more: true` means the plugin left entries out. The plugin sends it:
+  - after the client's `peer_info`, without `convId`: every conversation, no content fields, at most 100 waiting entries, the 100 newest outcomes and 64 KiB; also when both lists are empty.
+  - after each `history` answer and as the answer to `input_query`, with that `convId`: all of its waiting entries with their content, and its 50 newest outcomes.
+- **A repeated `message`** from a capable device is answered `delivered` and, to that client, the recorded `input_state`.
+- **After a host restart** a waiting message is requeued at most once and is `waiting` again. One that cannot be requeued gets the `error` with `reason: "interrupted"`, and one whose cancel was not confirmed before the restart ends `unknown` and never runs.
+- **Hermes-routed conversations** ignore the mode: a message that carries one is `waiting` while the serial queue holds it and `started` when its run starts.
 
 #### Replies: `replyTo`
 
@@ -515,7 +545,8 @@ Capability `liveActivityPush` (iPhone, iPad). Counts-only ActivityKit pushes kee
 | Frames | `Frame(payload:)`, `.payload`, `.sid` | `decodeFrame`, `encodeFrame`, `frameSid` |
 | Boxes | `Session.seal`, `.open`, `.openEvent` | `Session.seal`, `.open` |
 | Envelope | `WireEvent`, `PeerInfo.negotiate`, `WireEvent.newId`, `isId` | `Event`, `parseEvent`, `encodeEvent`, `negotiate`, `isId` |
-| Capabilities | `Attachment.capability`, `Devices.capability`, `Invite.capability`, `ReplyTo.capability`, `Reaction.capability`, `ActivityReport.capability`, `Direct.capability`, `PushProxy.capability`, `UnversionedWire.capability`, `Presentation.capability`, `AuthHealth.capability`, `AuthLogin.capability`, `PQKex.capability`, `PushPreview.pqCapability` | `ATTACHMENTS`, `DEVICES`, `INVITE`, `REPLIES`, `REACTIONS`, `LIVE_ACTIVITY_PUSH`, `DIRECT`, `PUSH_PROXY`, `UNVERSIONED_WIRE`, `PRESENTATION`, `AUTH_HEALTH`, `AUTH_LOGIN`, `PQ_KEX`, `PQ_PUSH` |
+| Capabilities | `Attachment.capability`, `Devices.capability`, `Invite.capability`, `ReplyTo.capability`, `Reaction.capability`, `ActivityReport.capability`, `Direct.capability`, `PushProxy.capability`, `UnversionedWire.capability`, `Presentation.capability`, `AuthHealth.capability`, `AuthLogin.capability`, `PQKex.capability`, `PushPreview.pqCapability` | `ATTACHMENTS`, `DEVICES`, `INVITE`, `REPLIES`, `REACTIONS`, `LIVE_ACTIVITY_PUSH`, `DIRECT`, `PUSH_PROXY`, `UNVERSIONED_WIRE`, `PRESENTATION`, `AUTH_HEALTH`, `AUTH_LOGIN`, `PQ_KEX`, `PQ_PUSH`, `INPUT_MODES` |
+| Input modes | — | `admit`, `cancel`, `snapshot`, `stateOf` (`inputs.ts`); `HubOptions.inputSnapshot`, `inputState` (`hub.ts`); `Ledger.setInput` (`ledger.ts`); `withdraw` (`retry.ts`) |
 | Sign-in health | `AuthHealth`, `AuthHealth.Provider` (`isValidId`, `command`), the app's `SignInHealth` | `prepareAuthHealth`, `officialAuthSource`, `projectAuthHealth`, `watchAuthHealth`, `sanitize` (`authhealth.ts`); `HubOptions.authHealth` (`hub.ts`) |
 | Live Activity push | `ActivityReport` (the app's `ActivityReports.swift`, `YorozuActivities`) | `applyTurn`, `plan`, `contentState`, `holdFor` (`liveactivity.ts`) |
 | Attachments | `Attachment` (`chunkBytes`, `chunkCount`), `Upload`, `UploadAck`, `Download`, `Chunk` | `CHUNK_BYTES`, `attachments.ts` |
