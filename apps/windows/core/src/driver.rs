@@ -750,6 +750,10 @@ impl Driver {
             match effect {
                 sync::Effect::Send(e) => self.send_envelope(&e),
                 sync::Effect::Notice(text) => self.notice(text),
+                sync::Effect::Erased(conv_id) => {
+                    self.outbox.forget(&conv_id);
+                    self.reads.forget(&conv_id);
+                }
                 sync::Effect::Listed => (self.notify)(Notification::Chat(
                     json!({"ev":"list","convIds":self.chat.list.iter().map(|c|&c.conv_id).collect::<Vec<_>>()}),
                 )),
@@ -954,6 +958,15 @@ impl Driver {
             .map(|c| crate::ConvSummary {
                 conv_id: c.conv_id.clone(),
                 title: self.chat.title(c),
+            })
+            .collect();
+        snapshot.erased = self
+            .chat
+            .erased
+            .iter()
+            .map(|(seq, conv_id)| crate::Erased {
+                seq: *seq,
+                conv_id: conv_id.clone(),
             })
             .collect();
         snapshot.open = self.chat.open.as_ref().map(|o| crate::OpenConv {

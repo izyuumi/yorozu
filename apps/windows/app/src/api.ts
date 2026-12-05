@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { ReceiverCode } from "./components/shared/PairingQr";
+import type { Erased } from "./screens/erased";
 export type PairingView =
   | { state: "unpaired" | "pairing" | "paired" }
   | { state: "confirming"; fingerprint: string; relayHost: string }
@@ -28,6 +29,7 @@ export type Snapshot = {
   updateRequired?: boolean;
   notice: { seq: number; text: string } | null;
   list: { convId: string; title: string }[];
+  erased?: Erased[];
   open: OpenConv | null;
   crons?: Crons;
   version: string;

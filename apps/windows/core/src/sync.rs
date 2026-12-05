@@ -9,6 +9,7 @@ pub const REMOVED: &str = "This conversation was archived or deleted on another 
 pub struct Machine {
     pub list: Vec<Conversation>,
     pub open: Option<Open>,
+    pub erased: Vec<(u64, String)>,
     online: bool,
     queue: VecDeque<Request>,
     flight: Option<Flight>,
@@ -49,6 +50,7 @@ pub enum Event {
 pub enum Effect {
     Send(Envelope),
     Notice(&'static str),
+    Erased(String),
     Listed,
     Page {
         conv_id: String,
@@ -263,6 +265,15 @@ impl Machine {
                             if self.open.as_ref().is_some_and(|o| o.conv_id == c.conv_id) {
                                 self.open = None;
                                 effects.push(Effect::Notice(REMOVED));
+                            }
+                            if c.deleted {
+                                self.queue.retain(|r| !matches!(r, Request::History { conv_id, .. } if *conv_id == c.conv_id));
+                                let seq = self.erased.last().map_or(1, |e| e.0 + 1);
+                                self.erased.push((seq, c.conv_id.clone()));
+                                if self.erased.len() > 32 {
+                                    self.erased.remove(0);
+                                }
+                                effects.push(Effect::Erased(c.conv_id));
                             }
                         } else {
                             c.updated_at = self

@@ -6,6 +6,7 @@ import { Removed } from "./screens/Removed";
 import { List } from "./screens/List";
 import { Crons } from "./screens/Crons";
 import { startAutomationChat } from "./screens/automation";
+import { forgetErased } from "./screens/erased";
 import { Conversation, type ConversationMemory } from "./screens/Conversation";
 import { ChatHeader, ClientIcon } from "./components/shared/ClientUI";
 import "./components/chat.css";
@@ -18,6 +19,7 @@ export function App() {
   const mobileChats = useRef<HTMLDialogElement>(null);
   const previousPairing = useRef<Snapshot["pairing"]["state"] | undefined>(undefined);
   const conversationMemory = useRef(new Map<string, ConversationMemory>());
+  const erasedSeen = useRef(0);
   const settings = useRef<HTMLDialogElement>(null);
   const [settingsSession, setSettingsSession] = useState(0);
   const [section, setSection] = useState<"chats" | "crons">("chats");
@@ -32,7 +34,10 @@ export function App() {
     return () => { active = false; stop(); };
   }, []);
   useEffect(() => {
-    if (snapshot && snapshot.pairing.state !== "paired") conversationMemory.current.clear();
+    if (snapshot && snapshot.pairing.state !== "paired") {
+      conversationMemory.current.clear();
+      erasedSeen.current = 0;
+    }
     if (previousPairing.current === "paired" && snapshot?.pairing.state === "unpaired") document.getElementById("pairing-link")?.focus();
     previousPairing.current = snapshot?.pairing.state;
   }, [snapshot?.pairing.state]);
@@ -47,6 +52,7 @@ export function App() {
   const status = <p role="status">{snapshot.status || "Connecting…"}</p>;
   const navigation = <button className="icon-button mobile-chats-toggle" aria-label="Show chats"
     aria-haspopup="dialog" aria-controls="win-mobile-chats" onClick={() => mobileChats.current?.showModal()}><ClientIcon name="chats" /></button>;
+  erasedSeen.current = forgetErased(conversationMemory.current, snapshot.erased, erasedSeen.current);
   let memory = snapshot.open && conversationMemory.current.get(snapshot.open.convId);
   if (snapshot.open && !memory) {
     memory = { draft: "" };
