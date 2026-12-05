@@ -30,6 +30,18 @@ export async function requeue(message: Message): Promise<void> {
   await store().register(message.messageId, { message, attempt: 1, due: Date.now() });
 }
 
+type Claim = { holders: number; cancelled?: true };
+const claims = new Map<string, Claim>();
+
+export async function withdraw(messageId: string): Promise<boolean> {
+  const cancelClaim = () => {
+    const claim = claims.get(messageId);
+    if (claim) claim.cancelled = true;
+    return !!claim;
+  };
+  return cancelClaim() || (await store().delete(messageId)) !== false || cancelClaim();
+}
+
 export function runParked(signal: AbortSignal, run: (message: Message, attempt: number) => void): void {
   let busy = false;
   const tick = async () => {
@@ -40,13 +52,22 @@ export function runParked(signal: AbortSignal, run: (message: Message, attempt: 
       for (const { value } of await store().entries()) {
         if (signal.aborted) break;
         if (value.due > now) continue;
-        if ((await store().delete(value.message.messageId)) === false) continue;
-        if (isSignIn(value.message.text)) continue;
-        if (signal.aborted) {
-          await store().register(value.message.messageId, value);
-          break;
+        const { messageId } = value.message;
+        const claim = claims.get(messageId) ?? { holders: 0 };
+        claims.set(messageId, claim);
+        claim.holders++;
+        try {
+          if ((await store().delete(messageId)) === false) continue;
+          if (isSignIn(value.message.text)) continue;
+          if (signal.aborted) {
+            if (!claim.cancelled) await store().register(messageId, value);
+            if (claim.cancelled) await store().delete(messageId);
+            break;
+          }
+          if (!claim.cancelled) run(value.message, value.attempt);
+        } finally {
+          if (!--claim.holders) claims.delete(messageId);
         }
-        run(value.message, value.attempt);
       }
     } finally {
       busy = false;
