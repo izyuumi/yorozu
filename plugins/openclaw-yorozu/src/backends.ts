@@ -1,4 +1,4 @@
-import { readFileSync, statSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ChannelGatewayContext } from "openclaw/plugin-sdk/channel-contract";
@@ -54,6 +54,48 @@ export function resolveHermesBackend(cfg: OpenClawConfig, log?: Log, keyFile = K
 
   log?.info("yorozu: hermes backend on");
   return { url: new URL("http://127.0.0.1:8652"), key };
+}
+
+const KEY_FILE_MAX = 4096;
+
+export function readKeyFile(path: string, uid = process.getuid?.()): { token: string } | { off: string } {
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  } catch (error) {
+    return { off: `key file unreadable (${errorTag(error)})` };
+  }
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) return { off: "key file is not a regular file" };
+    if (uid === undefined || stat.uid !== uid) return { off: "key file is not owned by the Gateway user" };
+    if ((stat.mode & 0o077) !== 0) {
+      const mode = (stat.mode & 0o7777).toString(8).padStart(4, "0");
+      return { off: `key file mode is ${mode}; group and other must have no access (0600 or 0400)` };
+    }
+    const buffer = Buffer.alloc(KEY_FILE_MAX + 1);
+    let length = 0;
+    while (length < buffer.length) {
+      const read = readSync(fd, buffer, length, buffer.length - length, null);
+      if (read === 0) break;
+      length += read;
+    }
+    if (length > KEY_FILE_MAX) return { off: "key file is larger than 4 KiB" };
+    let text: string;
+    try {
+      text = new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, length));
+    } catch {
+      return { off: "key file is not UTF-8" };
+    }
+    const line = text.replace(/\r?\n$/, "");
+    if (!line) return { off: "key file is empty" };
+    if (/\p{Cc}/u.test(line)) return { off: "key file must hold one line without control characters" };
+    return { token: line };
+  } catch (error) {
+    return { off: `key file unreadable (${errorTag(error)})` };
+  } finally {
+    closeSync(fd);
+  }
 }
 
 type ClaimCommand = { key: string; nativeName?: string; textAliases?: string[] };
