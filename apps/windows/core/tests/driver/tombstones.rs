@@ -57,6 +57,7 @@ struct Host {
     now: Arc<AtomicU64>,
     chats: Vec<String>,
     reads: BTreeMap<String, bool>,
+    messages: Vec<(String, String)>,
 }
 fn conv(id: &str) -> Value {
     json!({"convId":id,"updatedAt":1})
@@ -80,6 +81,18 @@ fn reply(id: &str, ts: i64) -> Value {
 }
 fn scoped_error(id: &str) -> Value {
     json!({"kind":"error","data":{"code":"internal","message":"failed","convId":id}})
+}
+fn unscoped_error() -> Value {
+    json!({"kind":"error","data":{"code":"internal","message":"failed"}})
+}
+fn empty(id: &str) -> Value {
+    json!({"kind":"history","data":{"convId":id,"items":[],"more":false}})
+}
+fn delivered(id: &str, message_id: &str) -> Value {
+    json!({"kind":"delivered","data":{"convId":id,"messageId":message_id}})
+}
+fn refused(id: &str, message_id: &str) -> Value {
+    json!({"kind":"error","data":{"code":"bad_request","message":"refused","convId":id,"messageId":message_id}})
 }
 fn message(id: &str) -> outbox::Event {
     outbox::Event::Send(ChatMessage {
@@ -113,6 +126,7 @@ impl Host {
             now,
             chats: chats.iter().map(|c| c.to_string()).collect(),
             reads: BTreeMap::new(),
+            messages: vec![],
         };
         host.pair();
         host
@@ -161,7 +175,13 @@ impl Host {
                 ("read_cursor", Some(c)) => {
                     self.reads.insert(c.clone(), unread);
                 }
-                ("message", Some(c)) if !self.chats.contains(c) => self.chats.push(c.clone()),
+                ("message", Some(c)) => {
+                    if !self.chats.contains(c) {
+                        self.chats.push(c.clone());
+                    }
+                    let id = e["data"]["messageId"].as_str().unwrap().to_owned();
+                    self.messages.push((c.clone(), id));
+                }
                 _ => {}
             }
             let mut line = kind;
@@ -225,6 +245,33 @@ impl Host {
     }
     fn notice(&self) -> Option<String> {
         self.snapshot().notice.map(|n| n.text)
+    }
+    fn last(&self, conv: &str) -> String {
+        self.messages
+            .iter()
+            .rev()
+            .find(|(c, _)| c == conv)
+            .map(|(_, id)| id.clone())
+            .unwrap()
+    }
+    fn received(&self, conv: &str) -> Vec<String> {
+        self.messages
+            .iter()
+            .filter(|(c, _)| c == conv)
+            .map(|(_, id)| id.clone())
+            .collect()
+    }
+    fn retry(&mut self, conv: &str, message_id: &str) -> Vec<String> {
+        self.driver.outbox_event(outbox::Event::Retry {
+            conv_id: conv.into(),
+            message_id: message_id.into(),
+            new_id: uuid::Uuid::new_v4().to_string(),
+        });
+        self.sent()
+    }
+    fn delete(&mut self, id: &str) -> Vec<String> {
+        self.driver.sync_event(sync::Event::Delete(id.into()));
+        self.sent()
     }
 }
 
@@ -329,17 +376,7 @@ async fn offline_sends_to_known_chats_wait_for_the_catalog_and_new_chats_go_firs
     assert!(!h.chats.iter().any(|c| c == GONE));
     assert!(!h.shows(GONE));
     assert!(h.shows(FRESH));
-    let failed = ChatMessage {
-        conv_id: GONE.into(),
-        message_id: uuid::Uuid::new_v4().to_string(),
-        text: "again".into(),
-    };
-    h.driver.outbox_event(outbox::Event::Send(failed));
-    h.driver.outbox_event(outbox::Event::Retry {
-        conv_id: GONE.into(),
-        message_id: uuid::Uuid::new_v4().to_string(),
-        new_id: uuid::Uuid::new_v4().to_string(),
-    });
+    h.driver.outbox_event(message(GONE));
     assert!(h.sent().is_empty());
     h.lose();
     assert_eq!(h.connect(), ["conv_list", "cron_list"]);
@@ -500,4 +537,208 @@ async fn the_oldest_tombstone_is_evicted_at_the_bound() {
             .collect::<Vec<_>>(),
         [id(0)]
     );
+}
+
+#[tokio::test]
+async fn only_a_retry_of_a_failed_message_in_a_live_chat_reaches_the_host() {
+    let mut h = Host::new(&[GONE, KEPT]);
+    h.connect();
+    h.catalog();
+    h.driver.outbox_event(message(GONE));
+    h.driver.outbox_event(message(KEPT));
+    assert_eq!(
+        h.sent(),
+        [format!("message {GONE}"), format!("message {KEPT}")]
+    );
+    let gone = h.last(GONE);
+    let kept = h.last(KEPT);
+    assert!(h.hear(refused(GONE, &gone)).is_empty());
+    assert!(h.hear(refused(KEPT, &kept)).is_empty());
+    assert!(h.delete(GONE).is_empty());
+    assert!(h.retry(GONE, &gone).is_empty());
+    assert_eq!(h.retry(KEPT, &kept), [format!("message {KEPT}")]);
+    assert_ne!(h.last(KEPT), kept);
+    assert_eq!(h.hear(scoped_error(GONE)), ["conv_list"]);
+    assert!(h.catalog().is_empty());
+    assert!(h.shows(GONE));
+    assert_eq!(h.received(GONE), std::slice::from_ref(&gone));
+    assert_eq!(h.retry(GONE, &gone), [format!("message {GONE}")]);
+    assert_eq!(h.received(GONE).len(), 2);
+}
+
+#[tokio::test]
+async fn a_held_message_survives_a_failed_delete_and_goes_out_once() {
+    let mut h = Host::new(&[GONE, KEPT]);
+    h.connect();
+    h.catalog();
+    h.lose();
+    h.driver.outbox_event(message(GONE));
+    assert_eq!(h.connect(), ["conv_list", "cron_list"]);
+    assert_eq!(h.hear(list(&[KEPT], 1999)), [format!("history {GONE}")]);
+    assert!(h.delete(GONE).is_empty());
+    assert!(!h.shows(GONE));
+    assert!(h.hear(page(GONE)).is_empty());
+    assert_eq!(h.hear(scoped_error(GONE)), ["conv_list"]);
+    assert!(!h.shows(GONE));
+    assert_eq!(h.catalog(), [format!("message {GONE}")]);
+    assert!(h.shows(GONE));
+    let id = h.last(GONE);
+    assert!(h.hear(delivered(GONE, &id)).is_empty());
+    h.lose();
+    assert_eq!(h.connect(), ["conv_list", "cron_list"]);
+    assert!(h.catalog().is_empty());
+    assert_eq!(h.received(GONE), [id]);
+}
+
+#[tokio::test]
+async fn a_capped_recovery_list_and_an_unscoped_error_keep_a_pending_delete_hidden() {
+    let mut h = Host::new(&[GONE, KEPT]);
+    h.connect();
+    h.catalog();
+    h.read(GONE);
+    h.reads.clear();
+    assert!(h.delete(GONE).is_empty());
+    assert_eq!(h.tick(30_000), ["conv_list"]);
+    assert_eq!(h.notice().as_deref(), Some(sync::UNCONFIRMED));
+    assert!(h.hear(unscoped_error()).is_empty());
+    assert!(!h.shows(GONE));
+    assert_eq!(h.tick(30_000), ["conv_list"]);
+    assert!(h.hear(list(&[KEPT], 1999)).is_empty());
+    assert!(!h.shows(GONE));
+    h.lose();
+    assert_eq!(h.connect(), ["conv_list", "cron_list"]);
+    assert!(h.catalog().is_empty());
+    assert!(!h.shows(GONE));
+    assert_eq!(h.tick(30_000), ["conv_list"]);
+    h.delete_elsewhere(GONE);
+    assert!(h.hear(deleted(GONE)).is_empty());
+    assert!(h.tick(30_000).is_empty());
+    h.chats.push(GONE.into());
+    assert!(h.hear(update(GONE)).is_empty());
+    assert!(h.hear(reply(GONE, 30)).is_empty());
+    h.lose();
+    assert_eq!(h.connect(), ["conv_list", "cron_list"]);
+    assert!(h.catalog().is_empty());
+    assert!(!h.shows(GONE));
+    assert!(h.reads.is_empty());
+}
+
+#[tokio::test]
+async fn timeouts_and_a_disconnect_leave_a_pending_delete_unconfirmed_until_the_host_answers() {
+    let mut h = Host::new(&[GONE, KEPT]);
+    h.connect();
+    h.catalog();
+    assert!(h.delete(GONE).is_empty());
+    assert_eq!(h.tick(30_000), ["conv_list"]);
+    assert_eq!(h.notice().as_deref(), Some(sync::UNCONFIRMED));
+    assert_eq!(h.tick(30_000), ["conv_list"]);
+    assert!(!h.shows(GONE));
+    h.lose();
+    assert!(!h.shows(GONE));
+    assert_eq!(h.connect(), ["conv_list", "cron_list"]);
+    assert!(h.catalog().is_empty());
+    assert!(!h.shows(GONE));
+    assert_eq!(h.tick(30_000), ["conv_list"]);
+    assert!(h.catalog().is_empty());
+    assert!(!h.shows(GONE));
+    assert!(h.hear(update(GONE)).is_empty());
+    assert!(h.shows(GONE));
+    assert!(h.tick(30_000).is_empty());
+}
+
+#[tokio::test]
+async fn a_late_list_error_between_a_history_request_and_its_page_keeps_the_page() {
+    let mut h = Host::new(&[GONE, KEPT]);
+    h.connect();
+    h.catalog();
+    assert!(h.delete(GONE).is_empty());
+    assert_eq!(h.tick(30_000), ["conv_list"]);
+    assert!(h.open(Some(KEPT)).is_empty());
+    assert_eq!(h.tick(30_000), [format!("history {KEPT}")]);
+    assert!(h.hear(unscoped_error()).is_empty());
+    assert_eq!(
+        h.hear(page(KEPT)),
+        [format!("read_cursor {KEPT}"), "conv_list".into()]
+    );
+    let open = h.snapshot().open.unwrap();
+    assert_eq!(open.conv_id, KEPT);
+    assert_eq!(
+        open.items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+        [AGENT]
+    );
+    assert!(!h.shows(GONE));
+}
+
+#[tokio::test]
+async fn a_late_reply_never_releases_held_work_for_a_chat_seen_in_an_earlier_session() {
+    let mut h = Host::new(&[KEPT]);
+    h.connect();
+    h.catalog();
+    h.chats.push(LIVE.into());
+    assert!(h.hear(update(LIVE)).is_empty());
+    assert_eq!(
+        h.unread_cursor(LIVE),
+        ["read_cursor ".to_owned() + LIVE + " unread"]
+    );
+    h.lose();
+    h.driver.outbox_event(message(LIVE));
+    h.delete_elsewhere(LIVE);
+    assert_eq!(h.connect(), ["conv_list", "cron_list"]);
+    assert_eq!(h.catalog(), [format!("history {LIVE}")]);
+    assert!(h.hear(empty(LIVE)).is_empty());
+    h.driver.read_event(reads::Event::Focus(true));
+    assert!(h.hear(reply(LIVE, 20)).is_empty());
+    assert!(h.tick(1_000).is_empty());
+    assert!(h.shows(LIVE));
+    assert!(!h.reads.contains_key(LIVE));
+    assert_eq!(h.unread(), 0);
+    assert!(h.received(LIVE).is_empty());
+    assert!(!h.chats.iter().any(|c| c == LIVE));
+}
+
+#[tokio::test]
+async fn a_send_to_a_chat_first_heard_before_the_catalog_goes_out_after_the_host_shows_it() {
+    let mut h = Host::new(&[KEPT]);
+    assert_eq!(h.connect(), ["conv_list", "cron_list"]);
+    h.chats.push(LIVE.into());
+    assert!(h.hear(reply(LIVE, 2)).is_empty());
+    h.driver.outbox_event(message(LIVE));
+    assert!(h.sent().is_empty());
+    assert!(h.shows(LIVE));
+    assert_eq!(h.hear(list(&[KEPT], 1999)), [format!("history {LIVE}")]);
+    assert!(h.shows(LIVE));
+    assert_eq!(h.hear(page(LIVE)), [format!("message {LIVE}")]);
+    assert_eq!(h.received(LIVE).len(), 1);
+    assert!(h.shows(LIVE));
+}
+
+#[tokio::test]
+async fn a_chat_the_host_acknowledged_waits_for_the_catalog_after_a_reconnect() {
+    for page_first in [false, true] {
+        let mut h = Host::new(&[KEPT]);
+        h.connect();
+        h.catalog();
+        h.driver.sync_event(sync::Event::New(FRESH.into()));
+        assert_eq!(h.sent(), [format!("history {FRESH}")]);
+        if page_first {
+            assert_eq!(h.hear(page(FRESH)), cursors(&[FRESH]));
+        } else {
+            assert!(h.hear(empty(FRESH)).is_empty());
+            h.driver.outbox_event(message(FRESH));
+            assert_eq!(h.sent(), [format!("message {FRESH}")]);
+            let id = h.last(FRESH);
+            assert!(h.hear(delivered(FRESH, &id)).is_empty());
+        }
+        h.open(None);
+        h.lose();
+        h.delete_elsewhere(FRESH);
+        let before = h.received(FRESH).len();
+        h.driver.outbox_event(message(FRESH));
+        assert_eq!(h.connect(), ["conv_list", "cron_list"]);
+        assert_eq!(h.catalog(), [format!("history {FRESH}")]);
+        assert!(h.hear(empty(FRESH)).is_empty());
+        assert_eq!(h.received(FRESH).len(), before);
+        assert!(!h.chats.iter().any(|c| c == FRESH));
+        assert!(!h.reads.contains_key(FRESH));
+    }
 }

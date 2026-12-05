@@ -103,15 +103,39 @@ impl Machine {
             Gate::Wait
         }
     }
+    pub fn is_deleted(&self, conv_id: &str) -> bool {
+        self.tombstones.state(conv_id) == Some(tombstone::State::Deleted)
+    }
     pub fn send_gate(&self, conv_id: &str) -> Gate {
-        if self.tombstones.blocks(conv_id) {
-            Gate::Drop
-        } else if self.verified.contains(conv_id)
-            || !(self.listed.contains(conv_id) || self.observed.contains(conv_id))
-        {
-            Gate::Send
-        } else {
-            Gate::Wait
+        match self.tombstones.state(conv_id) {
+            Some(tombstone::State::Deleted) => Gate::Drop,
+            Some(tombstone::State::Pending { .. }) => Gate::Wait,
+            None if self.verified.contains(conv_id) || !self.known(conv_id) => Gate::Send,
+            None => Gate::Wait,
+        }
+    }
+    fn known(&self, conv_id: &str) -> bool {
+        self.listed.contains(conv_id) || self.observed.contains(conv_id)
+    }
+    fn acknowledged(&mut self, conv_id: &str) {
+        if !self.listed.contains(conv_id) {
+            self.observed.insert(conv_id.into());
+        }
+        self.verified.insert(conv_id.into());
+    }
+    fn probe(&mut self, outbox: &outbox::Machine) {
+        let held: Vec<String> = outbox
+            .rows
+            .iter()
+            .filter(|r| r.mark.pending() && !self.tombstones.blocks(&r.message.conv_id))
+            .map(|r| r.message.conv_id.clone())
+            .filter(|id| self.send_gate(id) == Gate::Wait)
+            .collect();
+        for conv_id in held {
+            self.enqueue(Request::History {
+                conv_id,
+                before: None,
+            });
         }
     }
     pub fn step(&mut self, event: Event, outbox: &outbox::Machine, now: u64) -> Vec<Effect> {
@@ -173,14 +197,17 @@ impl Machine {
                         o.items.push(item);
                     }
                 }
-                self.queue.retain(|r| matches!(r, Request::List));
-                if let Some(o) = &self.open {
-                    if self.online {
-                        self.queue.push_back(Request::History {
-                            conv_id: o.conv_id.clone(),
-                            before: None,
-                        });
+                self.queue.retain(|r| match r {
+                    Request::List => true,
+                    Request::History { conv_id, before } => {
+                        before.is_none() && outbox.pending(conv_id, None)
                     }
+                });
+                if let Some(conv_id) = self.open.as_ref().map(|o| o.conv_id.clone()) {
+                    self.enqueue(Request::History {
+                        conv_id,
+                        before: None,
+                    });
                 }
             }
             Event::New(id) => {
@@ -223,6 +250,9 @@ impl Machine {
                     &message.conv_id,
                     Item::live("user", &message.message_id, &message.text, now as i64),
                 );
+                if self.reconciled {
+                    self.probe(outbox);
+                }
             }
             Event::Retried(id) => {
                 if let Some(o) = &mut self.open {
@@ -301,6 +331,7 @@ impl Machine {
                         self.flight = None;
                         self.reconciled = true;
                         self.retry_at = None;
+                        self.probe(outbox);
                         effects.push(Effect::Listed);
                     }
                     Envelope::History(History {
@@ -309,11 +340,11 @@ impl Machine {
                         more,
                         before,
                     }) => {
-                        if let Some(flight) = self.flight.as_ref().filter(|f| {
+                        if let Some(arrival) = self.flight.as_ref().filter(|f| {
                             matches!(&f.request, Request::History {conv_id:id,before:b} if *id==conv_id && *b==before)
-                        }) {
+                        }).map(|f| f.arrival) {
                             if !items.is_empty() && !self.tombstones.blocks(&conv_id) {
-                                self.verified.insert(conv_id.clone());
+                                self.acknowledged(&conv_id);
                             }
                             let newest = before.is_none();
                             if let Some(o) = self.open.as_mut().filter(|o|o.conv_id==conv_id) {
@@ -322,7 +353,7 @@ impl Machine {
                                     self.queue.retain(|r| !matches!(r, Request::History {conv_id:id,before:Some(_)} if *id==conv_id));
                                     o.items.retain(|i| {
                                         (i.kind=="user" && outbox.pending(&conv_id,Some(&i.id)))
-                                        || (i.seq.is_none() && i.arrival>flight.arrival && !items.iter().any(|p|p.same_key(i)))
+                                        || (i.seq.is_none() && i.arrival>arrival && !items.iter().any(|p|p.same_key(i)))
                                     });
                                 }
                                 for item in &items {
@@ -338,13 +369,11 @@ impl Machine {
                         }
                     }
                     Envelope::Error(e) => match e.conv_id {
-                        None => match self.flight.take().map(|f| f.request) {
-                            Some(Request::List) => self.relist(now),
-                            Some(Request::History { conv_id, .. }) => {
-                                *self.abandoned.entry(conv_id).or_default() += 1;
+                        None => {
+                            if self.flight.take_if(|f| f.request == Request::List).is_some() {
+                                self.relist(now);
                             }
-                            None => {}
-                        },
+                        }
                         Some(c) => {
                             if self.flight.as_ref().is_some_and(|f| {
                                 matches!(&f.request, Request::History { conv_id, .. } if *conv_id == c)
@@ -363,7 +392,7 @@ impl Machine {
                             o.message.conv_id == r.conv_id && o.message.message_id == r.message_id
                         }) && !self.tombstones.blocks(&r.conv_id) =>
                     {
-                        self.verified.insert(r.conv_id);
+                        self.acknowledged(&r.conv_id);
                     }
                     Envelope::MessageError(e) if e.code == "run_failed" => {
                         if let Some(o) = self
@@ -407,7 +436,7 @@ impl Machine {
                     }
                     Envelope::Reply(r) if self.tombstones.blocks(&r.conv_id) => {}
                     Envelope::Reply(r) => {
-                        if !self.listed.contains(&r.conv_id) {
+                        if !self.known(&r.conv_id) {
                             self.observed.insert(r.conv_id.clone());
                             if self.reconciled {
                                 self.verified.insert(r.conv_id.clone());

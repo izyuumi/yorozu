@@ -702,6 +702,7 @@ impl Driver {
                 (self.notify)(Notification::Chat(value));
             }
         }
+        let mut send = false;
         for effect in effects {
             match effect {
                 outbox::Effect::Refused(reason) => {
@@ -710,8 +711,11 @@ impl Driver {
                         json!({"ev":"refused","reason":"too_long"}),
                     ));
                 }
-                outbox::Effect::Send(_) => self.flush(),
+                outbox::Effect::Send(_) => send = true,
             }
+        }
+        if send {
+            self.flush();
         }
     }
     fn flush(&mut self) {
@@ -770,7 +774,7 @@ impl Driver {
         let effects = self.chat.step(event, &self.outbox, self.platform.now_ms());
         self.outbox
             .rows
-            .retain(|r| !self.chat.blocks(&r.message.conv_id));
+            .retain(|r| !self.chat.is_deleted(&r.message.conv_id));
         self.read_event(reads::Event::Refresh);
         self.flush();
         for effect in effects {

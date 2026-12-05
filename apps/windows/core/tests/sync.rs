@@ -216,6 +216,11 @@ fn queue_releases_on_answer_unscoped_error_timeout_and_loss() {
     m.step(Event::Open(Some("d".into())), &o, 30_001);
     let e = Envelope::decode(br#"{"kind":"error","data":{"code":"internal","message":"oops"}}"#)
         .unwrap();
+    assert!(live(&mut m, e, &o, 30_002).is_empty());
+    let e = Envelope::decode(
+        br#"{"kind":"error","data":{"code":"internal","message":"oops","convId":"c"}}"#,
+    )
+    .unwrap();
     assert!(matches!(
         live(&mut m, e, &o, 30_002).first(),
         Some(Effect::Send(Envelope::History(_)))
