@@ -19,6 +19,7 @@ pub mod wire;
 
 pub mod model;
 pub mod outbox;
+pub mod presentation;
 pub mod reads;
 pub mod sync;
 

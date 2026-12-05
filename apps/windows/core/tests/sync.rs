@@ -111,6 +111,7 @@ fn newest_replaces_except_pending_and_late_seqless_then_older_pages_merge() {
             message_id: "late".into(),
             text: "late".into(),
             ts: 2,
+            presentation: None,
         }),
         &o,
         2,
@@ -161,6 +162,223 @@ fn newest_replaces_except_pending_and_late_seqless_then_older_pages_merge() {
             .map(|i| i.id.as_str())
             .collect::<Vec<_>>(),
         vec!["p"]
+    );
+}
+#[test]
+fn history_row_without_card_keeps_the_live_card() {
+    let mut m = Machine::default();
+    let o = outbox::Machine::default();
+    m.step(Event::Open(Some("c".into())), &o, 0);
+    m.step(Event::SessionOpened, &o, 0);
+    live(&mut m, list(&["c"]), &o, 1);
+    let card = yorozu_core::presentation::Presentation::from_value(
+        &serde_json::json!({"blocks":[{"type":"text","text":"card"}]}),
+    );
+    live(
+        &mut m,
+        Envelope::Reply(Reply {
+            conv_id: "c".into(),
+            message_id: "r".into(),
+            text: "text".into(),
+            ts: 1,
+            presentation: card.clone(),
+        }),
+        &o,
+        2,
+    );
+    live(
+        &mut m,
+        page(
+            "c",
+            None,
+            vec![item("r", Some(5)), item("x", Some(6))],
+            false,
+        ),
+        &o,
+        3,
+    );
+    let items = &m.open.as_ref().unwrap().items;
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].seq, Some(5));
+    assert_eq!(items[0].presentation, card);
+    assert_eq!(items[1].presentation, None);
+}
+#[test]
+fn history_rows_with_other_ids_take_live_cards_by_trimmed_text_in_order() {
+    let mut m = Machine::default();
+    let o = outbox::Machine::default();
+    m.step(Event::Open(Some("c".into())), &o, 0);
+    let card = |t: &str| {
+        yorozu_core::presentation::Presentation::from_value(
+            &serde_json::json!({"blocks":[{"type":"text","text":t}]}),
+        )
+    };
+    for (id, text, c) in [
+        ("cron1", " text\n", "one"),
+        ("cron2", "text", "two"),
+        ("r", "text", "exact"),
+    ] {
+        live(
+            &mut m,
+            Envelope::Reply(Reply {
+                conv_id: "c".into(),
+                message_id: id.into(),
+                text: text.into(),
+                ts: 1,
+                presentation: card(c),
+            }),
+            &o,
+            2,
+        );
+    }
+    m.step(Event::SessionOpened, &o, 2);
+    live(&mut m, list(&["c"]), &o, 2);
+    live(
+        &mut m,
+        page(
+            "c",
+            None,
+            vec![item("r", Some(4)), item("a", Some(5)), item("b", Some(6))],
+            false,
+        ),
+        &o,
+        3,
+    );
+    let items = &m.open.as_ref().unwrap().items;
+    assert_eq!(
+        items
+            .iter()
+            .map(|i| (i.id.as_str(), i.presentation.clone()))
+            .collect::<Vec<_>>(),
+        vec![("r", card("exact")), ("a", card("one")), ("b", card("two"))]
+    );
+}
+#[test]
+fn replies_arriving_during_a_newest_request_keep_their_rows_and_cards() {
+    let card = yorozu_core::presentation::Presentation::from_value(
+        &serde_json::json!({"blocks":[{"type":"text","text":"card"}]}),
+    );
+    for presentation in [None, card.clone()] {
+        let mut m = Machine::default();
+        let o = outbox::Machine::default();
+        m.step(Event::Open(Some("c".into())), &o, 0);
+        m.step(Event::SessionOpened, &o, 0);
+        live(&mut m, list(&["c"]), &o, 1);
+        live(
+            &mut m,
+            Envelope::Reply(Reply {
+                conv_id: "c".into(),
+                message_id: "live".into(),
+                text: "Done".into(),
+                ts: 9,
+                presentation: presentation.clone(),
+            }),
+            &o,
+            2,
+        );
+        let mut old = item("old", Some(3));
+        old.text = "Done".into();
+        old.ts = 9;
+        live(&mut m, page("c", None, vec![old], false), &o, 3);
+        let items = &m.open.as_ref().unwrap().items;
+        assert_eq!(
+            items
+                .iter()
+                .map(|i| (i.id.as_str(), i.presentation.clone()))
+                .collect::<Vec<_>>(),
+            vec![("old", None), ("live", presentation)]
+        );
+    }
+}
+#[test]
+fn cards_move_across_ids_only_when_the_timestamp_agrees() {
+    let mut m = Machine::default();
+    let o = outbox::Machine::default();
+    m.step(Event::Open(Some("c".into())), &o, 0);
+    let card = yorozu_core::presentation::Presentation::from_value(
+        &serde_json::json!({"blocks":[{"type":"text","text":"card"}]}),
+    );
+    for (id, ts) in [("a", 5), ("b", 7)] {
+        live(
+            &mut m,
+            Envelope::Reply(Reply {
+                conv_id: "c".into(),
+                message_id: id.into(),
+                text: "Done".into(),
+                ts,
+                presentation: card.clone(),
+            }),
+            &o,
+            1,
+        );
+    }
+    m.step(Event::SessionOpened, &o, 2);
+    live(&mut m, list(&["c"]), &o, 2);
+    let mut x = item("x", Some(1));
+    x.text = "Done".into();
+    x.ts = 6;
+    let mut y = item("y", Some(2));
+    y.text = "Done".into();
+    y.ts = 7;
+    live(&mut m, page("c", None, vec![x, y], false), &o, 3);
+    let items = &m.open.as_ref().unwrap().items;
+    assert_eq!(
+        items
+            .iter()
+            .map(|i| (i.id.as_str(), i.presentation.clone()))
+            .collect::<Vec<_>>(),
+        vec![("x", None), ("y", card)]
+    );
+}
+#[test]
+fn older_pages_match_live_replies_by_id_only() {
+    let mut m = Machine::default();
+    let o = outbox::Machine::default();
+    m.step(Event::Open(Some("c".into())), &o, 0);
+    m.step(Event::SessionOpened, &o, 0);
+    live(&mut m, list(&["c"]), &o, 1);
+    live(
+        &mut m,
+        page("c", None, vec![item("new", Some(10))], true),
+        &o,
+        2,
+    );
+    let card = yorozu_core::presentation::Presentation::from_value(
+        &serde_json::json!({"blocks":[{"type":"text","text":"card"}]}),
+    );
+    for (id, text, c) in [("recent", "Done", card.clone()), ("plain", "Hi", None)] {
+        live(
+            &mut m,
+            Envelope::Reply(Reply {
+                conv_id: "c".into(),
+                message_id: id.into(),
+                text: text.into(),
+                ts: 3,
+                presentation: c,
+            }),
+            &o,
+            3,
+        );
+    }
+    m.step(Event::Older("c".into()), &o, 4);
+    let mut done = item("old-done", Some(1));
+    done.text = "Done".into();
+    let mut hi = item("old-hi", Some(2));
+    hi.text = "Hi".into();
+    live(&mut m, page("c", Some(10), vec![done, hi], false), &o, 5);
+    let items = &m.open.as_ref().unwrap().items;
+    assert_eq!(
+        items
+            .iter()
+            .map(|i| (i.id.as_str(), i.presentation.clone()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("old-done", None),
+            ("old-hi", None),
+            ("new", None),
+            ("recent", card),
+            ("plain", None),
+        ]
     );
 }
 #[test]
@@ -420,4 +638,83 @@ fn history_request_wire_shape_and_retried_item_removal() {
     let open = m.open.as_ref().unwrap();
     let ids: Vec<_> = open.items.iter().map(|i| i.id.as_str()).collect();
     assert_eq!(ids, ["kept"]);
+}
+fn text_card(t: &str) -> Option<yorozu_core::presentation::Presentation> {
+    yorozu_core::presentation::Presentation::from_value(
+        &serde_json::json!({"blocks":[{"type":"text","text":t}]}),
+    )
+}
+fn done(id: &str, seq: i64, card: Option<&str>) -> Item {
+    let mut i = item(id, Some(seq));
+    i.text = "Done".into();
+    i.ts = 9;
+    i.presentation = card.and_then(text_card);
+    i
+}
+type Cards = Vec<(String, Option<yorozu_core::presentation::Presentation>)>;
+fn cards_after(rows: Vec<Item>) -> Cards {
+    let mut m = Machine::default();
+    let o = outbox::Machine::default();
+    m.step(Event::Open(Some("c".into())), &o, 0);
+    live(
+        &mut m,
+        Envelope::Reply(Reply {
+            conv_id: "c".into(),
+            message_id: "live".into(),
+            text: "Done".into(),
+            ts: 9,
+            presentation: text_card("live"),
+        }),
+        &o,
+        1,
+    );
+    m.step(Event::SessionOpened, &o, 2);
+    live(&mut m, list(&["c"]), &o, 2);
+    live(&mut m, page("c", None, rows, false), &o, 3);
+    m.open
+        .unwrap()
+        .items
+        .into_iter()
+        .map(|i| (i.id, i.presentation))
+        .collect()
+}
+#[test]
+fn competing_history_rows_take_a_live_card_only_when_unambiguous() {
+    assert_eq!(
+        cards_after(vec![done("a", 1, None), done("b", 2, None)]),
+        vec![("a".into(), None), ("b".into(), None)]
+    );
+    assert_eq!(
+        cards_after(vec![done("a", 1, Some("own")), done("b", 2, None)]),
+        vec![
+            ("a".into(), text_card("own")),
+            ("b".into(), text_card("live"))
+        ]
+    );
+    assert_eq!(
+        cards_after(vec![done("a", 1, None), done("b", 2, Some("live"))]),
+        vec![("a".into(), None), ("b".into(), text_card("live"))]
+    );
+    assert_eq!(
+        cards_after(vec![done("a", 1, None), done("live", 2, None)]),
+        vec![("a".into(), None), ("live".into(), text_card("live"))]
+    );
+}
+#[test]
+fn user_history_rows_drop_presentations_and_keep_their_text() {
+    let mut m = Machine::default();
+    let o = outbox::Machine::default();
+    m.step(Event::Open(Some("c".into())), &o, 0);
+    m.step(Event::SessionOpened, &o, 0);
+    live(&mut m, list(&["c"]), &o, 1);
+    let user: Item = serde_json::from_value(serde_json::json!({
+        "kind": "user", "id": "u", "seq": 1, "ts": 1, "text": "Hi",
+        "presentation": {"blocks": [{"type": "text", "text": "Hi"}]}
+    }))
+    .unwrap();
+    assert!(user.presentation.as_ref().unwrap().is_fallback("Hi"));
+    live(&mut m, page("c", None, vec![user], false), &o, 2);
+    let items = &m.open.as_ref().unwrap().items;
+    assert_eq!(items[0].presentation, None);
+    assert_eq!(items[0].view(), ("Hi".to_string(), None));
 }
