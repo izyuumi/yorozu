@@ -13,11 +13,16 @@ Yorozu is an end-to-end-encrypted chat channel for OpenClaw: a native app for iP
 
 ## Install
 
+Download `openclaw-yorozu-<version>.tgz` and its `.sha256` file from a [GitHub Release](https://github.com/izyuumi/yorozu/releases), then in that folder:
+
 ```sh
-openclaw plugins install --link plugins/openclaw-yorozu --force --accept-capabilities
+shasum -a 256 -c openclaw-yorozu-<version>.tgz.sha256
+openclaw plugins install ./openclaw-yorozu-<version>.tgz --accept-capabilities
 openclaw gateway restart
 openclaw yorozu pair          # scan the QR, or paste the link, in the app
 ```
+
+No clone is needed. To develop the plugin, link a checkout instead: `openclaw plugins install --link plugins/openclaw-yorozu --force --accept-capabilities`.
 
 Full steps, config keys and troubleshooting: [docs/setup.md](docs/setup.md).
 

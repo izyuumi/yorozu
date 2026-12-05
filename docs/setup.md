@@ -1,29 +1,62 @@
 # Setup
 
-How to put Yorozu on an OpenClaw Gateway, pair a device and chat, plus what building the client needs. Run the OpenClaw commands below on the computer that runs the Gateway, from the repository root of the main checkout. The parts are described in [architecture.md](architecture.md), and the plugin's behaviour in [its README](../plugins/openclaw-yorozu/README.md).
+How to put Yorozu on an OpenClaw Gateway, pair a device and chat, plus what building the client needs. Run the OpenClaw commands below on the computer that runs the Gateway. Installing the plugin needs no clone of this repository; the commands that name a repository path run from the repository root of the main checkout. The parts are described in [architecture.md](architecture.md), and the plugin's behaviour in [its README](../plugins/openclaw-yorozu/README.md).
 
 ## Tools
 
 | Need | Version | Notes |
 |---|---|---|
-| OpenClaw | 2026.9.8 or later (`peerDependencies` in `plugins/openclaw-yorozu/package.json`) | The `openclaw` CLI on `PATH` and a running Gateway. The Gateway loads the plugin's TypeScript from source; there is no build step. |
+| OpenClaw | 2026.9.8 or later (`peerDependencies` in `plugins/openclaw-yorozu/package.json`) | The `openclaw` CLI on `PATH` and a running Gateway. The release package holds compiled JavaScript, built for the package install rules of OpenClaw 2026.12.1. A linked checkout loads the plugin's TypeScript from source, with no build step. |
 | Xcode | 27 (CI uses 27.1) | Builds the client (`apps/ios`) and `packages/YorozuWire`. |
 | Tuist | pinned in `mise.toml` | Install with `mise install`. The generated Xcode project and workspace are gitignored. |
 | Upload tools | system | `scripts/upload_ios.sh` also uses `openssl`, `curl`, `jq`, `awk` and `xxd`. |
 
 ## 1. Install the plugin
 
+Download `openclaw-yorozu-<version>.tgz` and `openclaw-yorozu-<version>.tgz.sha256` from a [GitHub Release](https://github.com/izyuumi/yorozu/releases) into one folder on the Gateway's computer. Then, in that folder:
+
 ```sh
-openclaw plugins install --link plugins/openclaw-yorozu --force --accept-capabilities
+shasum -a 256 -c openclaw-yorozu-<version>.tgz.sha256
+openclaw plugins install ./openclaw-yorozu-<version>.tgz --accept-capabilities
 openclaw gateway restart
 openclaw channels status
 ```
 
-- `--link` loads the plugin from this directory, and code changes load on the next Gateway restart. Link from a checkout that stays, not from a worktree that will be removed.
-- `--force` accepts a source that is not on ClawHub. `--accept-capabilities` gives the capability consent that the install otherwise stops to ask for.
+- The newest release on that page carries the newest plugin. A beta is named `v<version>-beta`, a stable release `v<version>`, and the files have the same names on both.
+- `shasum` must answer `openclaw-yorozu-<version>.tgz: OK` (on Linux, `sha256sum -c` does the same). Install only then.
+- A GitHub Release is not a ClawHub source, so OpenClaw shows the source and asks before it installs. In a script, where it cannot ask, add `--force`. `--accept-capabilities` gives the capability consent that the install otherwise stops to ask for.
+- To update, download a newer release and install it the same way with `--force`, which replaces the installed version, then restart the Gateway.
 - No `channels.yorozu` entry is needed, because every key has a default ([Config](#2-config)).
 - On first start the plugin makes its host keys. The Gateway log shows `yorozu started (agent <agent>, room <room id>)`, then `yorozu: registered at relay, room <room id>`, and `openclaw channels status` shows the Yorozu channel connected.
-- The Mac app also carries a copy of the plugin at `Yorozu.app/Contents/Resources/openclaw-channel`. A Gateway linked there runs the plugin version of the installed app.
+- `openclaw plugins install git:github.com/izyuumi/yorozu` is not supported. OpenClaw looks for `openclaw.plugin.json` at the root of the clone, this repository keeps the plugin under `plugins/openclaw-yorozu`, and the clone holds TypeScript only, which a package install refuses.
+
+### From a checkout (development)
+
+```sh
+openclaw plugins install --link plugins/openclaw-yorozu --force --accept-capabilities
+openclaw gateway restart
+```
+
+- `--link` loads the plugin's TypeScript from this directory, and code changes load on the next Gateway restart. Link from a checkout that stays, not from a worktree that will be removed.
+- `--force` accepts a source that is not on ClawHub without asking.
+- Keep the linked directory free of a `dist` folder: OpenClaw would load `dist/index.js` from it instead of `index.ts`. The package build writes outside the plugin directory for that reason ([plugin README](../plugins/openclaw-yorozu/README.md#package)).
+- The Mac app also carries a copy of the plugin's source at `Yorozu.app/Contents/Resources/openclaw-channel`. A Gateway linked there runs the plugin version of the installed app.
+
+### From a linked checkout to the package
+
+Paired devices stay paired. The host keys (`<stateDir>/credentials/yorozu/host-keys.json`) and the device allowlist (OpenClaw's state store, under the plugin id `yorozu`) are in OpenClaw's state directory, not in the plugin's directory ([Data on each side](architecture.md#data-on-each-side)), and the package has the same plugin id.
+
+```sh
+openclaw config get channels.yorozu
+openclaw plugins uninstall yorozu
+openclaw plugins install ./openclaw-yorozu-<version>.tgz --accept-capabilities
+openclaw gateway restart
+openclaw yorozu devices
+```
+
+- Uninstall first: a linked path outranks an installed package, so the Gateway would keep loading the checkout.
+- `uninstall` lists what it removes before it asks: the link, and the `channels.yorozu` config if there is one. The first command prints that config; set those keys again after the install. Host keys and devices are not on the list.
+- `openclaw yorozu devices` then shows the same devices as before.
 
 The `openclaw yorozu` commands reach the running plugin through Gateway methods, so the Gateway must be running with the channel connected. They accept the usual Gateway client options (`--url`, `--port`, `--token`, `--password`, `--timeout`).
 
@@ -183,7 +216,8 @@ Where each side keeps keys, state and cache: [architecture.md](architecture.md#d
 | `channels status` shows Yorozu `recovering` with `unable to get local issuer certificate` | Node cannot verify the relay's TLS certificate because its OpenSSL has no CA bundle. Restore that OpenSSL's CA bundle, then run `openclaw gateway restart`. |
 | `channels status` shows `recovering` with another error | The relay is unreachable. The plugin redials with backoff (up to 30 s) and registers again by itself. |
 | The channel stops with `yorozu host key file is malformed` | The host key file is damaged. Restore it from a backup. Deleting it makes a new room, and every device has to pair again. |
-| `Configured plugin load path is unavailable: …/plugins/openclaw-yorozu` | The linked directory is gone (for example, a removed worktree). Install again with `--link` from a checkout that exists. |
+| `Configured plugin load path is unavailable: …/plugins/openclaw-yorozu` | The linked directory is gone (for example, a removed worktree). Install again with `--link` from a checkout that exists, or install the release package ([Install the plugin](#1-install-the-plugin)). |
+| `plugins install` is refused with `requires compiled runtime output for TypeScript entry` | The source was installed as a package: a clone, a source archive, or a path without `--link`. Install the release package, or link the checkout with `--link` ([Install the plugin](#1-install-the-plugin)). |
 | `OpenClaw does not know the command "yorozu"` | The plugin is not installed in this profile, or the Gateway has not been restarted since the install. |
 | `openclaw yorozu pair` or `devices` cannot connect, or `pair` fails with `the yorozu channel reaches neither its relay nor its direct listener` | The Gateway is not running, or the channel reaches neither its relay nor its direct listener. Check `openclaw channels status`. With only the relay down, `pair` prints a code that pairs over the direct path only (same network, Tailscale or the Gateway's Mac). For a non-default port or a remote Gateway, pass `--port`, or `--url` with `--token`. |
 | The app shows "Couldn’t pair", or "Removed from the host" right after pairing | The relay refused the token (`unknown token` or `expired token`: already used, or older than 10 minutes), or the plugin no longer holds the pairing secret (used, expired, or the Gateway restarted). Run `openclaw yorozu pair` again. |

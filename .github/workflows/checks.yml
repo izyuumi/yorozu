@@ -95,6 +95,8 @@ jobs:
         with:
           node-version: 26
       - run: node --test 'plugins/openclaw-yorozu/test/*.test.ts'
+      - name: Build the installable package (nothing is uploaded)
+        run: node plugins/openclaw-yorozu/scripts/build-package.mjs --out "$RUNNER_TEMP/openclaw-yorozu"
 
   release-guards:
     runs-on: ubuntu-latest

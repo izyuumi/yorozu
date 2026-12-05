@@ -1,10 +1,16 @@
 {
   "name": "openclaw-yorozu",
-  "version": "0.1.0",
-  "private": true,
+  "version": "0.18.0",
   "description": "Yorozu channel for OpenClaw: the Yorozu apps talk to the Gateway through the relay",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/izyuumi/yorozu.git",
+    "directory": "plugins/openclaw-yorozu"
+  },
   "type": "module",
   "scripts": {
+    "build": "node scripts/build-package.mjs",
     "test": "node --test test/*.test.ts"
   },
   "peerDependencies": {

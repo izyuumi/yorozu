@@ -6,7 +6,7 @@
       "steps": [
         {
           "title": "Install the Yorozu plugin on the computer that runs OpenClaw",
-          "text": "Yorozu needs your own OpenClaw Gateway (2026.9.8 or later). Run these on that computer, from a checkout of the Yorozu repository that will stay in place.",
+          "text": "Yorozu needs your own OpenClaw Gateway (2026.9.8 or later). Download the plugin package from a GitHub Release and run these on that computer; no clone of the repository is needed.",
           "section": { "doc": "setup", "heading": "1. Install the plugin" }
         },
         {
@@ -39,7 +39,7 @@
       "steps": [
         {
           "title": "Install the Yorozu plugin on the computer that runs OpenClaw",
-          "text": "Yorozu needs your own OpenClaw Gateway (2026.9.8 or later). It can be this Mac or another computer. Run these on that computer, from a checkout of the Yorozu repository that will stay in place.",
+          "text": "Yorozu needs your own OpenClaw Gateway (2026.9.8 or later). It can be this Mac or another computer. Download the plugin package from a GitHub Release and run these on that computer; no clone of the repository is needed.",
           "section": { "doc": "setup", "heading": "1. Install the plugin" }
         },
         {
