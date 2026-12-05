@@ -100,7 +100,7 @@ export const generateConversationLabel = async () => null;
 export const buildChannelInboundEventContext = (context) => context;
 export const toInboundMediaFactsWithMetadata = async () => [];
 export const getAgentScopedMediaLocalRoots = () => [];
-export const createTypingCallbacks = () => ({});
+export const createTypingCallbacks = ({ start, stop }) => ({ onReplyStart: start, onIdle: stop, onCleanup: stop });
 export const runChannelInboundEvent = async ({ adapter }) => {
   const turn = adapter.resolveTurn();
   host.calls?.push({ kind: "dispatch", messageId: turn.ctxPayload.messageId });
@@ -113,7 +113,7 @@ export const runChannelInboundEvent = async ({ adapter }) => {
     if (contract !== "prepared") legacy();
   };
   if (!host.queued) start();
-  const dispatchResult = await host.run?.(turn.delivery.deliver, start, turn.ctxPayload);
+  const dispatchResult = await host.run?.(turn.delivery.deliver, start, turn.ctxPayload, turn);
   return { dispatched: true, dispatchResult };
 };
 
@@ -189,7 +189,7 @@ export const reactionActions = {};
 export const userReaction = () => {};
 export const yorozuRuntime = { getRuntime: () => ({ state: { openKeyedStore }, channel: { reply: {} } }) };
 export const broadcast = (events) => host.sent.push(...events);
-export const activityTurn = () => {};
+export const activityTurn = (convId, change) => host.calls?.push({ kind: "activity", convId, change });
 export const requestAuthHealthCheck = () => {};
 export const modelCallEnded = () => {};
 export const notifyReply = async (...args) => { host.notifications.push(args); };

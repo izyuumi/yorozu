@@ -24,7 +24,7 @@ registerHooks({ resolve(specifier, context, next) {
   if (specifier === "openclaw/plugin-sdk/channel-inbound") return { url: inbound, shortCircuit: true };
   return next(specifier, context);
 } });
-const { handleMessage } = await import("../src/conversation.ts");
+const { handleMessage, liveTurn, sendConversationText } = await import("../src/conversation.ts");
 
 const message = (): Message => ({ convId: randomUUID(), messageId: randomUUID(), text: "hi" });
 const boot = `${process.pid}:${Math.round(performance.timeOrigin)}`;
@@ -168,7 +168,10 @@ test("no deferral, steer, and an already-started follow-up settle", async () => 
   const states = [];
   for (const [deferredToActiveRun, queued] of [[undefined, false], ["steer", true], ["followup", false]] as const) {
     host.queued = queued;
-    host.run = () => ({ deferredToActiveRun });
+    host.run = (_deliver, _start, _ctx, turn: DispatchTurn) => {
+      if (deferredToActiveRun === "followup") turn.replyOptions.onAgentRunTerminalOutcome?.("completed");
+      return { deferredToActiveRun };
+    };
     states.push(await h.run(message()));
   }
   assert.deepEqual(states, ["settled", "settled", "settled"], "ordinary, steered and started follow-up turns all settle");
@@ -258,4 +261,127 @@ test("a failed started write is logged and the turn still settles", async () => 
   const state = await h.run(message());
   assert.ok(h.lines.includes("yorozu: run ledger write failed: Error: started store down"), "the failed started write was logged");
   assert.equal(state, "settled");
+});
+
+type DispatchTurn = {
+  dispatcherOptions: { typingCallbacks: { onReplyStart(): Promise<void>; onIdle(): void } };
+  replyOptions: { onAgentRunTerminalOutcome?(outcome: "completed" | "failed"): void };
+};
+
+for (const mode of ["steer", "followup"] as const) {
+  test(`deferred ${mode} preserves the owner's typing, activity and ledger until its run ends`, async () => {
+    const h = await open();
+    const owner = message();
+    const input = { ...message(), convId: owner.convId };
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    host.run = async (deliver, _start, _ctx, turn: DispatchTurn) => {
+      await turn.dispatcherOptions.typingCallbacks.onReplyStart();
+      entered.resolve();
+      await release.promise;
+      turn.replyOptions.onAgentRunTerminalOutcome?.("completed");
+      await deliver({ text: "owner reply" }, { kind: "final" });
+    };
+    const ownerDone = h.run(owner);
+    await entered.promise;
+    let start!: () => void;
+    let queued!: DispatchTurn;
+    host.queued = true;
+    host.run = async (_deliver, callback, _ctx, turn: DispatchTurn) => {
+      queued = turn;
+      start = callback;
+      await queued.dispatcherOptions.typingCallbacks.onReplyStart();
+      queued.dispatcherOptions.typingCallbacks.onIdle();
+      return { deferredToActiveRun: mode };
+    };
+    const typingStops = () => host.sent.filter(e => e.kind === "typing" && !e.data.active).length;
+    const activity = () => host.calls.filter(c => c.kind === "activity").map(c => c.change.kind);
+    const settlements = () => host.calls.filter(c => c.namespace === "runs" &&
+      c.key === input.messageId && c.value.state === "settled").length;
+    try {
+      assert.deepEqual([await h.run(input), typingStops(), activity()], ["handed", 0, []]);
+    } finally {
+      release.resolve();
+      await ownerDone;
+    }
+    assert.deepEqual([await h.state(owner), typingStops(), activity()], ["settled", 1, ["done"]]);
+    if (mode === "followup") {
+      assert.equal(await h.state(input), "handed");
+      await queued.dispatcherOptions.typingCallbacks.onReplyStart();
+      start();
+      assert.equal(await h.state(input), "started");
+      assert.ok(liveTurn(owner.convId));
+      queued.replyOptions.onAgentRunTerminalOutcome?.("completed");
+      queued.dispatcherOptions.typingCallbacks.onIdle();
+      queued.replyOptions.onAgentRunTerminalOutcome?.("completed");
+      assert.deepEqual([typingStops(), activity()], [2, ["done", "done"]]);
+      assert.equal(liveTurn(owner.convId), undefined);
+    }
+    assert.deepEqual([await h.state(input), settlements()], ["settled", 1]);
+  });
+}
+
+test("a failed queued run releases its message-tool delivery key and admits /login", async () => {
+  const h = await open();
+  const input = message();
+  const { convId } = input;
+  host.sessions.set(`agent:main:yorozu:direct:owner:thread:${convId}`, { sessionId: "session" });
+  let start!: () => void;
+  let queued!: DispatchTurn;
+  host.queued = true;
+  host.run = (_deliver, callback, _ctx, turn: DispatchTurn) => {
+    start = callback;
+    queued = turn;
+    return { deferredToActiveRun: "followup" };
+  };
+  await h.run(input);
+  start();
+  const send = () => sendConversationText({ threadId: convId, text: "tool reply" });
+  const during = await send();
+  const cards = host.stores.get("presentations");
+  assert.ok(cards.has(`session:turn:${input.messageId}:${during}`));
+  queued.replyOptions.onAgentRunTerminalOutcome?.("failed");
+  assert.deepEqual(host.calls.filter(c => c.kind === "activity").map(c => c.change.kind), ["failed"]);
+  const after = await send();
+  const login = { ...message(), convId, text: "/login" };
+  host.queued = false;
+  let loginReply: string | undefined;
+  host.run = async () => { loginReply = await send(); };
+  await h.run(login);
+  assert.deepEqual({
+    outsideKey: cards.has(`session:media:${after}`),
+    loginDispatched: host.calls.some(c => c.kind === "dispatch" && c.messageId === login.messageId),
+    loginKey: cards.has(`session:turn:${login.messageId}:${loginReply}`),
+    state: await h.state(input),
+  }, { outsideKey: true, loginDispatched: true, loginKey: true, state: "settled" });
+});
+
+test("a follow-up that starts during dispatch ends after both return and terminal outcome", async () => {
+  const h = await open();
+  for (const terminalFirst of [false, true]) {
+    const input = message();
+    const entered = Promise.withResolvers<DispatchTurn>();
+    const release = Promise.withResolvers<void>();
+    host.run = async (_deliver, _start, _ctx, turn: DispatchTurn) => {
+      entered.resolve(turn);
+      await release.promise;
+      return { deferredToActiveRun: "followup" };
+    };
+    const done = h.run(input);
+    const { replyOptions } = await entered.promise;
+    const terminal = () => replyOptions.onAgentRunTerminalOutcome?.("completed");
+    if (terminalFirst) terminal();
+    else release.resolve();
+    try {
+      if (!terminalFirst) await done;
+      assert.equal(await h.state(input), "started");
+      assert.ok(liveTurn(input.convId));
+    } finally {
+      if (!terminalFirst) terminal();
+      release.resolve();
+      await done;
+    }
+    assert.equal(await h.state(input), "settled");
+    assert.equal(liveTurn(input.convId), undefined);
+  }
 });
