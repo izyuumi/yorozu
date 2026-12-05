@@ -25,11 +25,28 @@ pub struct Reaction {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "serde_json::Map<String, Value>")]
 pub struct Reactions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+}
+
+impl TryFrom<serde_json::Map<String, Value>> for Reactions {
+    type Error = serde_json::Error;
+
+    fn try_from(object: serde_json::Map<String, Value>) -> Result<Self, Self::Error> {
+        #[derive(Deserialize)]
+        struct Keyed {
+            #[serde(default)]
+            user: Option<String>,
+            #[serde(default)]
+            agent: Option<String>,
+        }
+        let Keyed { user, agent } = serde_json::from_value(Value::Object(object))?;
+        Ok(Self { user, agent })
+    }
 }
 
 pub fn emoji_fits(emoji: &str) -> bool {

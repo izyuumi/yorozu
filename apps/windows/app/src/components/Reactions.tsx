@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Reactions } from "../api";
-import { holdFocus } from "./reactionPicker";
+import { holdFocus, menuItemTabIndex, menuKey } from "./reactionPicker";
 
 const quick = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
 const more = [
@@ -42,17 +42,15 @@ export function ReactionMenu({ current, onReact, onClose }: { current?: string; 
   const choices = current && !quick.includes(current) ? [current, ...quick] : quick;
   return <div role="menu" aria-label="React" className="reaction-menu" ref={menu}
     onKeyDown={e => {
-      if (e.key === "Escape") { e.stopPropagation(); dismiss(); }
-      if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
-        const items = Array.from(e.currentTarget.querySelectorAll("button"));
-        const at = items.indexOf(document.activeElement as HTMLButtonElement);
-        items[(at + (e.key === "ArrowRight" ? 1 : items.length - 1)) % items.length]?.focus();
-      }
+      const items = Array.from(e.currentTarget.querySelectorAll("button"));
+      const action = menuKey(e.key, items.indexOf(document.activeElement as HTMLButtonElement), items.length);
+      if (action?.type === "dismiss") { e.stopPropagation(); dismiss(); }
+      if (action?.type === "focus") { e.preventDefault(); items[action.index]?.focus(); }
     }}
     onMouseDown={holdFocus}
     onBlur={e => { if (!choosingRef.current && !e.currentTarget.contains(e.relatedTarget)) onClose(false); }}>
-    {choices.map(emoji => <button key={emoji} type="button" role="menuitemradio" aria-checked={emoji === current} className={emoji === current ? "current" : undefined} onClick={() => pick(emoji)}>{emoji}</button>)}
-    <button type="button" role="menuitem" className="more" onClick={() => { choosingRef.current = true; setChoosing(true); }}>More…</button>
+    {choices.map(emoji => <button key={emoji} type="button" role="menuitemradio" tabIndex={menuItemTabIndex} aria-checked={emoji === current} className={emoji === current ? "current" : undefined} onClick={() => pick(emoji)}>{emoji}</button>)}
+    <button type="button" role="menuitem" tabIndex={menuItemTabIndex} className="more" onClick={() => { choosingRef.current = true; setChoosing(true); }}>More…</button>
   </div>;
 }
 

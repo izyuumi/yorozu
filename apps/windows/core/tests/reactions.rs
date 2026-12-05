@@ -112,6 +112,37 @@ fn history_items_carry_reactions_and_bad_ones_drop_the_item() {
     assert_eq!(items[1].reactions, None);
 }
 
+#[test]
+fn history_reactions_must_be_a_keyed_object() {
+    let event = Envelope::decode(
+        &serde_json::to_vec(
+            &json!({"kind":"history","data":{"convId":CONV,"more":false,"items":[
+                {"kind":"agent","id":MSG,"seq":1,"ts":1,"text":"a","reactions":{"agent":"🎉"}},
+                {"kind":"user","id":CONV,"seq":2,"ts":2,"text":"b","reactions":["👍","🎉"]},
+                {"kind":"user","id":CONV,"seq":3,"ts":3,"text":"c","reactions":null}
+            ]}}),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let Envelope::History(h) = event else {
+        panic!("history expected")
+    };
+    let items = h.items.unwrap();
+    assert_eq!(
+        items.iter().map(|i| i.seq).collect::<Vec<_>>(),
+        [Some(1), Some(3)]
+    );
+    assert_eq!(
+        items[0].reactions,
+        Some(Reactions {
+            user: None,
+            agent: Some("🎉".into())
+        })
+    );
+    assert_eq!(items[1].reactions, None);
+}
+
 fn by(e: &str, who: By, remove: bool) -> Envelope {
     let mut r = plain(e);
     r.by = Some(who);
