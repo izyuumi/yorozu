@@ -22,6 +22,8 @@ export function App() {
   const search = useConversationSearch(act);
   const [target, setTarget] = useState<{ convId: string; messageId: string; nonce: number } | null>(null);
   const reveal = (convId: string, messageId: string) => setTarget({ convId, messageId, nonce: Date.now() });
+  const leaving = useRef<string | undefined>(undefined);
+  const leave = (convId: string) => { leaving.current = convId; };
   useEffect(() => {
     let active = true;
     let request = 0;
@@ -32,7 +34,16 @@ export function App() {
     return () => { active = false; stop(); };
   }, []);
   useEffect(() => {
-    if (snapshot && snapshot.pairing.state !== "paired") conversationMemory.current.clear();
+    if (!leaving.current || !snapshot?.open || snapshot.open.convId === leaving.current) return;
+    leaving.current = undefined;
+    document.getElementById("message")?.focus();
+  }, [snapshot?.open?.convId]);
+  useEffect(() => {
+    if (snapshot && snapshot.pairing.state !== "paired") {
+      conversationMemory.current.clear();
+      search.setQuery("");
+      setTarget(null);
+    }
     if (previousPairing.current === "paired" && snapshot?.pairing.state === "unpaired") document.getElementById("pairing-link")?.focus();
     previousPairing.current = snapshot?.pairing.state;
   }, [snapshot?.pairing.state]);
@@ -59,7 +70,7 @@ export function App() {
       {snapshot.pairing.state === "removed" ? <Removed reason={snapshot.pairing.reason} act={act} /> : snapshot.pairing.state === "paired" ? <>
         <div className="chat">
           <aside id="win-sidebar">
-            <List conversations={snapshot.list} activeId={snapshot.open?.convId} act={act} canPatch={snapshot.canPatch} search={snapshot.search} field={search} reveal={reveal} />
+            <List conversations={snapshot.list} activeId={snapshot.open?.convId} act={act} canPatch={snapshot.canPatch} search={snapshot.search} field={search} reveal={reveal} leave={leave} />
           </aside>
           <div className="chat-content">
             {snapshot.open && memory ? <Conversation key={snapshot.open.convId} conversation={snapshot.open} memory={memory} act={act} actions={actions} status={status} navigation={navigation}
@@ -74,7 +85,7 @@ export function App() {
         </div>
         <dialog ref={mobileChats} id="win-mobile-chats" aria-labelledby="windows-chats">
           <header><h2 id="windows-chats">Chats</h2><form method="dialog"><button aria-label="Close chats" className="icon-button">×</button></form></header>
-          <List conversations={snapshot.list} activeId={snapshot.open?.convId} act={task => { mobileChats.current?.close(); act(task); }} canPatch={snapshot.canPatch} search={snapshot.search} field={search} reveal={reveal} />
+          <List conversations={snapshot.list} activeId={snapshot.open?.convId} act={task => { mobileChats.current?.close(); act(task); }} canPatch={snapshot.canPatch} search={snapshot.search} field={search} reveal={reveal} leave={leave} />
         </dialog>
         <dialog ref={settings} className="settings-dialog" aria-labelledby="windows-settings">
           <header><h2 id="windows-settings">Settings</h2><form method="dialog"><button aria-label="Close" className="icon-button">×</button></form></header>

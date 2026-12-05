@@ -95,7 +95,13 @@ fn fold(chars: &[char]) -> Folded {
         } else {
             for d in nfkd.normalize(c.encode_utf8(&mut buf)).chars() {
                 if ccc.get_u8(d) == 0 {
-                    text.extend(d.to_lowercase());
+                    for l in d.to_lowercase() {
+                        match l {
+                            'ß' => text.push_str("ss"),
+                            'ς' => text.push('σ'),
+                            _ => text.push(l),
+                        }
+                    }
                 }
             }
         }
@@ -234,33 +240,123 @@ pub fn plain(text: &str) -> String {
         return text.to_owned();
     }
     let chars: Vec<char> = text.chars().collect();
-    let mut out = String::with_capacity(text.len());
-    inline(&chars, &mut out);
-    out
+    let mut parser = Parser {
+        budget: chars.len().saturating_mul(32).saturating_add(4096),
+        failed: false,
+    };
+    let out = parser.inline(&chars, 0);
+    if parser.failed {
+        text.to_owned()
+    } else {
+        out
+    }
+}
+
+const DEPTH: usize = 16;
+
+enum Piece {
+    Text(String),
+    Run {
+        c: char,
+        n: usize,
+        open: bool,
+        close: bool,
+    },
+}
+
+struct Parser {
+    budget: usize,
+    failed: bool,
 }
 
 fn run_of(chars: &[char], i: usize) -> usize {
     chars[i..].iter().take_while(|&&c| c == chars[i]).count()
 }
 
-fn closing(chars: &[char], open: usize, pair: (char, char)) -> Option<usize> {
-    let mut depth = 0;
-    let mut i = open;
-    while i < chars.len() {
-        match chars[i] {
-            '\\' => i += 1,
-            c if c == pair.0 => depth += 1,
-            c if c == pair.1 => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(i);
-                }
-            }
-            _ => {}
+fn resolve(pieces: Vec<Piece>) -> String {
+    let mut used = vec![0; pieces.len()];
+    let mut stack: Vec<usize> = vec![];
+    for i in 0..pieces.len() {
+        let Piece::Run { c, n, open, close } = pieces[i] else {
+            continue;
+        };
+        while close && used[i] < n {
+            let Some(at) = stack
+                .iter()
+                .rposition(|&j| matches!(pieces[j], Piece::Run { c: d, .. } if d == c))
+            else {
+                break;
+            };
+            let j = stack[at];
+            let Piece::Run { n: m, .. } = pieces[j] else {
+                break;
+            };
+            let (a, b) = (n - used[i], m - used[j]);
+            let k = match c {
+                '~' if a == b && a <= 2 => a,
+                '~' => break,
+                _ if a >= 2 && b >= 2 => 2,
+                _ => 1,
+            };
+            used[i] += k;
+            used[j] += k;
+            stack.truncate(if used[j] == m { at } else { at + 1 });
         }
-        i += 1;
+        if open && used[i] < n {
+            stack.push(i);
+        }
     }
-    None
+    let mut out = String::new();
+    for (piece, used) in pieces.into_iter().zip(used) {
+        match piece {
+            Piece::Text(t) => out.push_str(&t),
+            Piece::Run { c, n, .. } => out.extend(std::iter::repeat_n(c, n - used)),
+        }
+    }
+    out
+}
+
+impl Parser {
+    fn spend(&mut self) -> bool {
+        if self.budget == 0 {
+            self.failed = true;
+        } else {
+            self.budget -= 1;
+        }
+        !self.failed
+    }
+
+    fn closing(&mut self, chars: &[char], open: usize, pair: (char, char)) -> Option<usize> {
+        let mut depth = 0usize;
+        let mut i = open;
+        while i < chars.len() && self.spend() {
+            match chars[i] {
+                '\\' => i += 1,
+                c if c == pair.0 => depth += 1,
+                c if c == pair.1 => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return Some(i);
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        None
+    }
+
+    fn code(&mut self, chars: &[char], body: usize, run: usize) -> Option<usize> {
+        for j in body..chars.len() {
+            if !self.spend() {
+                return None;
+            }
+            if chars[j] == '`' && chars[j - 1] != '`' && run_of(chars, j) == run {
+                return Some(j);
+            }
+        }
+        None
+    }
 }
 
 fn entity(name: &str) -> Option<char> {
@@ -282,110 +378,139 @@ fn entity(name: &str) -> Option<char> {
     }
 }
 
-fn inline(chars: &[char], out: &mut String) {
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        match c {
-            '\\' if chars.get(i + 1).is_some_and(char::is_ascii_punctuation) => {
-                out.push(chars[i + 1]);
-                i += 2;
-            }
-            '`' => {
-                let run = run_of(chars, i);
-                let body = i + run;
-                let close = (body..chars.len())
-                    .find(|&j| chars[j] == '`' && chars[j - 1] != '`' && run_of(chars, j) == run);
-                match close {
-                    Some(j) => {
-                        let code: String = chars[body..j].iter().collect();
-                        let trimmed = code
-                            .strip_prefix(' ')
-                            .and_then(|s| s.strip_suffix(' '))
-                            .filter(|s| !s.trim().is_empty());
-                        out.push_str(trimmed.unwrap_or(&code));
-                        i = j + run;
-                    }
-                    None => {
-                        out.extend(&chars[i..body]);
-                        i = body;
+impl Parser {
+    fn inline(&mut self, chars: &[char], depth: usize) -> String {
+        if depth > DEPTH {
+            self.failed = true;
+        }
+        let mut pieces = vec![];
+        let mut out = String::new();
+        let mut i = 0;
+        while i < chars.len() && !self.failed {
+            let c = chars[i];
+            match c {
+                '\\' if chars.get(i + 1).is_some_and(char::is_ascii_punctuation) => {
+                    out.push(chars[i + 1]);
+                    i += 2;
+                }
+                '`' => {
+                    let run = run_of(chars, i);
+                    let body = i + run;
+                    match self.code(chars, body, run) {
+                        Some(j) => {
+                            let code: String = chars[body..j].iter().collect();
+                            let trimmed = code
+                                .strip_prefix(' ')
+                                .and_then(|s| s.strip_suffix(' '))
+                                .filter(|s| !s.trim().is_empty());
+                            out.push_str(trimmed.unwrap_or(&code));
+                            i = j + run;
+                        }
+                        None => {
+                            out.extend(&chars[i..body]);
+                            i = body;
+                        }
                     }
                 }
-            }
-            '*' | '_' | '~' => {
-                let run = run_of(chars, i);
-                let before = i.checked_sub(1).map(|b| chars[b]);
-                let after = chars.get(i + run).copied();
-                let flanking = after.is_some_and(|a| !a.is_whitespace())
-                    || before.is_some_and(|b| !b.is_whitespace());
-                let intraword = c == '_'
-                    && before.is_some_and(char::is_alphanumeric)
-                    && after.is_some_and(char::is_alphanumeric);
-                if !flanking || intraword {
-                    out.extend(&chars[i..i + run]);
-                }
-                i += run;
-            }
-            '!' | '[' => {
-                let open = if c == '!' { i + 1 } else { i };
-                let link = (chars.get(open) == Some(&'['))
-                    .then(|| closing(chars, open, ('[', ']')))
-                    .flatten()
-                    .filter(|&close| chars.get(close + 1) == Some(&'('))
-                    .and_then(|close| Some((close, closing(chars, close + 1, ('(', ')'))?)));
-                match link {
-                    Some((close, end)) => {
-                        inline(&chars[open + 1..close], out);
-                        i = end + 1;
+                '*' | '_' | '~' => {
+                    let run = run_of(chars, i);
+                    let before = i.checked_sub(1).map(|b| chars[b]);
+                    let after = chars.get(i + run).copied();
+                    let space = |c: Option<char>| c.is_none_or(char::is_whitespace);
+                    let punct = |c: Option<char>| {
+                        c.is_some_and(|c| !c.is_alphanumeric() && !c.is_whitespace())
+                    };
+                    let left = !space(after) && (!punct(after) || space(before) || punct(before));
+                    let right = !space(before) && (!punct(before) || space(after) || punct(after));
+                    let (open, close) = if c == '_' {
+                        (
+                            left && (!right || punct(before)),
+                            right && (!left || punct(after)),
+                        )
+                    } else {
+                        (left, right)
+                    };
+                    if !out.is_empty() {
+                        pieces.push(Piece::Text(std::mem::take(&mut out)));
                     }
-                    None => {
-                        out.push(c);
-                        i += 1;
-                    }
-                }
-            }
-            '<' => {
-                let end = chars[i + 1..]
-                    .iter()
-                    .position(|&c| c == '>' || c == '<' || c.is_whitespace())
-                    .map(|p| i + 1 + p)
-                    .filter(|&k| chars[k] == '>');
-                match end {
-                    Some(k) if chars[i + 1..k].iter().any(|&c| c == ':' || c == '@') => {
-                        out.extend(&chars[i + 1..k]);
-                        i = k + 1;
-                    }
-                    _ => {
-                        out.push(c);
-                        i += 1;
-                    }
-                }
-            }
-            '&' => {
-                let decoded = chars[i + 1..]
-                    .iter()
-                    .take(32)
-                    .position(|&c| c == ';')
-                    .and_then(|p| {
-                        let name: String = chars[i + 1..i + 1 + p].iter().collect();
-                        Some((entity(&name)?, p))
+                    pieces.push(Piece::Run {
+                        c,
+                        n: run,
+                        open,
+                        close,
                     });
-                match decoded {
-                    Some((ch, p)) => {
-                        out.push(ch);
-                        i += p + 2;
-                    }
-                    None => {
-                        out.push(c);
-                        i += 1;
+                    i += run;
+                }
+                '!' | '[' => {
+                    let open = if c == '!' { i + 1 } else { i };
+                    let label = if chars.get(open) == Some(&'[') {
+                        self.closing(chars, open, ('[', ']'))
+                    } else {
+                        None
+                    };
+                    let link = match label.filter(|&close| chars.get(close + 1) == Some(&'(')) {
+                        Some(close) => self
+                            .closing(chars, close + 1, ('(', ')'))
+                            .map(|end| (close, end)),
+                        None => None,
+                    };
+                    match link {
+                        Some((close, end)) => {
+                            let label = self.inline(&chars[open + 1..close], depth + 1);
+                            out.push_str(&label);
+                            i = end + 1;
+                        }
+                        None => {
+                            out.push(c);
+                            i += 1;
+                        }
                     }
                 }
-            }
-            _ => {
-                out.push(c);
-                i += 1;
+                '<' => {
+                    let end = chars[i + 1..]
+                        .iter()
+                        .position(|&c| c == '>' || c == '<' || c.is_whitespace())
+                        .map(|p| i + 1 + p)
+                        .filter(|&k| chars[k] == '>');
+                    match end {
+                        Some(k) if chars[i + 1..k].iter().any(|&c| c == ':' || c == '@') => {
+                            out.extend(&chars[i + 1..k]);
+                            i = k + 1;
+                        }
+                        _ => {
+                            out.push(c);
+                            i += 1;
+                        }
+                    }
+                }
+                '&' => {
+                    let decoded = chars[i + 1..]
+                        .iter()
+                        .take(32)
+                        .position(|&c| c == ';')
+                        .and_then(|p| {
+                            let name: String = chars[i + 1..i + 1 + p].iter().collect();
+                            Some((entity(&name)?, p))
+                        });
+                    match decoded {
+                        Some((ch, p)) => {
+                            out.push(ch);
+                            i += p + 2;
+                        }
+                        None => {
+                            out.push(c);
+                            i += 1;
+                        }
+                    }
+                }
+                _ => {
+                    out.push(c);
+                    i += 1;
+                }
             }
         }
+        pieces.push(Piece::Text(out));
+        resolve(pieces)
     }
 }
 

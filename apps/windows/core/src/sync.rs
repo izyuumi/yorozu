@@ -11,7 +11,8 @@ pub struct Machine {
     pub list: Vec<Conversation>,
     pub open: Option<Open>,
     seen: HashMap<String, Cached>,
-    pending: HashMap<String, Confirmed>,
+    pending: HashMap<String, Conversation>,
+    stale: Vec<ConvPatch>,
     online: bool,
     queue: VecDeque<Request>,
     flight: Option<Flight>,
@@ -22,10 +23,6 @@ pub struct Machine {
 struct Cached {
     items: Vec<Item>,
     older_more: bool,
-}
-struct Confirmed {
-    row: Conversation,
-    cached: Option<Cached>,
 }
 pub struct Open {
     pub conv_id: String,
@@ -41,6 +38,7 @@ enum Request {
         conv_id: String,
         before: Option<i64>,
     },
+    Patch(ConvPatch),
 }
 struct Flight {
     request: Request,
@@ -64,6 +62,7 @@ pub enum Effect {
     Send(Envelope),
     Notice(&'static str),
     Failed(String),
+    Fresh,
     Listed,
     Page {
         conv_id: String,
@@ -88,12 +87,18 @@ impl Machine {
     }
     pub fn step(&mut self, event: Event, outbox: &outbox::Machine, now: u64) -> Vec<Effect> {
         let mut effects = vec![];
-        self.revision += 1;
+        let quiet = matches!(
+            event,
+            Event::Tick | Event::Live(Envelope::Typing(_) | Envelope::ReadCursor(_))
+        );
         match event {
             Event::SessionOpened => {
                 self.online = true;
                 self.queue.clear();
                 self.flight = None;
+                if self.settle() {
+                    effects.push(Effect::Listed);
+                }
                 self.queue.push_back(Request::List);
                 if let Some(o) = &self.open {
                     self.queue.push_back(Request::History {
@@ -109,11 +114,7 @@ impl Machine {
                 if let Some(o) = &mut self.open {
                     o.typing_until = None;
                 }
-                let ids: Vec<String> = self.pending.keys().cloned().collect();
-                if !ids.is_empty() {
-                    for id in ids {
-                        self.restore(&id);
-                    }
+                if self.settle() {
                     effects.push(Effect::Listed);
                 }
             }
@@ -150,7 +151,8 @@ impl Machine {
                         o.items.push(item);
                     }
                 }
-                self.queue.retain(|r| matches!(r, Request::List));
+                self.queue
+                    .retain(|r| matches!(r, Request::List | Request::Patch(_)));
                 if let Some(o) = &self.open {
                     if self.online {
                         self.queue.push_back(Request::History {
@@ -212,52 +214,39 @@ impl Machine {
                 let Some(i) = self.list.iter().position(|c| c.conv_id == patch.conv_id) else {
                     break 'patch;
                 };
-                let open = self.open.as_ref().is_some_and(|o| o.conv_id == patch.conv_id);
                 if !self.online || (patch.deleted == Some(true) && !self.list[i].archived) {
                     break 'patch;
                 }
-                let before = self.list[i].clone();
-                if patch.deleted == Some(true) {
-                    self.list.remove(i);
-                    if open {
-                        self.close();
-                    }
-                    let cached = self.seen.remove(&patch.conv_id);
-                    let confirmed = self
-                        .pending
-                        .entry(patch.conv_id.clone())
-                        .or_insert(Confirmed {
-                            row: before,
-                            cached: None,
-                        });
-                    confirmed.cached = cached.or(confirmed.cached.take());
-                } else {
-                    let c = &mut self.list[i];
-                    if let Some(title) = patch.title.as_ref().filter(|t| !t.is_empty()) {
-                        c.title = Some(title.clone());
-                    }
-                    if let Some(archived) = patch.archived {
-                        c.archived = archived;
-                    }
-                    let changed = *c != before;
-                    if patch.archived == Some(true) && open {
-                        self.close();
-                    }
-                    if changed {
-                        self.pending
-                            .entry(patch.conv_id.clone())
-                            .or_insert(Confirmed {
-                                row: before,
-                                cached: None,
-                            });
-                    }
+                let id = patch.conv_id.clone();
+                let leaves = patch.deleted == Some(true) || patch.archived == Some(true);
+                self.pending
+                    .entry(id.clone())
+                    .or_insert_with(|| self.list[i].clone());
+                self.queue.push_back(Request::Patch(patch));
+                self.reconcile(&id);
+                if leaves && self.open.as_ref().is_some_and(|o| o.conv_id == id) {
+                    self.close();
+                    effects.push(Effect::Fresh);
                 }
-                effects.push(Effect::Send(Envelope::ConvPatch(patch)));
                 effects.push(Effect::Listed);
             }
             Event::Tick => {
                 if self.flight.as_ref().is_some_and(|f| now >= f.deadline) {
-                    self.flight = None;
+                    match self.flight.take().map(|f| f.request) {
+                        Some(Request::Patch(p)) => {
+                            self.stale.push(p);
+                            if !self.queue.contains(&Request::List) {
+                                self.queue.push_front(Request::List);
+                            }
+                        }
+                        Some(Request::List) if !self.stale.is_empty() => {
+                            for p in std::mem::take(&mut self.stale) {
+                                self.reconcile(&p.conv_id);
+                            }
+                            effects.push(Effect::Listed);
+                        }
+                        _ => {}
+                    }
                 }
                 if let Some(o) = &mut self.open {
                     if o.typing_until.is_some_and(|t| now >= t) {
@@ -282,10 +271,32 @@ impl Machine {
                                     || self.open.as_ref().is_some_and(|o| o.conv_id == c.conv_id)
                                     || outbox.pending(&c.conv_id, None))
                         });
+                        if !capped {
+                            let gone: Vec<String> = self
+                                .pending
+                                .keys()
+                                .filter(|id| !rows.iter().any(|r| r.conv_id == **id))
+                                .cloned()
+                                .collect();
+                            for id in gone {
+                                self.pending.remove(&id);
+                                self.queue.retain(
+                                    |r| !matches!(r, Request::Patch(p) if p.conv_id == id),
+                                );
+                            }
+                        }
                         for c in rows {
-                            self.upsert(c);
+                            match self.pending.get_mut(&c.conv_id) {
+                                Some(base) => *base = c,
+                                None => self.upsert(c),
+                            }
                         }
                         self.flight = None;
+                        self.stale.clear();
+                        let ids: Vec<String> = self.pending.keys().cloned().collect();
+                        for id in ids {
+                            self.reconcile(&id);
+                        }
                         effects.push(Effect::Listed);
                     }
                     Envelope::History(History {
@@ -304,7 +315,7 @@ impl Machine {
                                 if newest {
                                     self.queue.retain(|r| !matches!(r, Request::History {conv_id:id,before:Some(_)} if *id==conv_id));
                                     let floor = items.iter().filter_map(|i| i.seq).min();
-                                    let keep = floor.filter(|floor| opened && more && o.items.iter().filter_map(|i| i.seq).max().is_some_and(|top| top >= *floor));
+                                    let keep = floor.filter(|floor| more && o.items.iter().filter_map(|i| i.seq).max().is_some_and(|top| top >= *floor));
                                     if keep.is_some() {
                                         older_more = o.older_more;
                                     }
@@ -325,16 +336,23 @@ impl Machine {
                         }
                     }
                     Envelope::Error(e) => {
-                        match e.conv_id.filter(|c| self.pending.contains_key(c)) {
-                            Some(conv_id) => {
-                                self.restore(&conv_id);
+                        let ours = |id: &String| e.conv_id.as_ref().is_none_or(|c| c == id);
+                        match self.flight.as_ref().map(|f| &f.request) {
+                            Some(Request::Patch(p)) if ours(&p.conv_id) => {
+                                let id = p.conv_id.clone();
+                                self.flight = None;
+                                self.reconcile(&id);
                                 effects.push(Effect::Failed(format!(
                                     "The host couldn’t change this conversation: {}",
                                     e.message
                                 )));
                                 effects.push(Effect::Listed);
                             }
-                            None => self.flight = None,
+                            Some(Request::History { conv_id, .. }) if ours(conv_id) => {
+                                self.flight = None
+                            }
+                            Some(Request::List) => self.flight = None,
+                            _ => {}
                         }
                     }
                     Envelope::MessageError(e) if e.code == "run_failed" => {
@@ -351,28 +369,35 @@ impl Machine {
                         }
                     }
                     Envelope::ConvUpdate(mut c) => {
-                        if let Some(confirmed) = self.pending.remove(&c.conv_id) {
-                            if !c.deleted && !self.list.iter().any(|old| old.conv_id == c.conv_id) {
-                                self.list.push(confirmed.row);
-                                if let Some(cached) = confirmed.cached {
-                                    self.seen.insert(c.conv_id.clone(), cached);
-                                }
-                            }
+                        let id = c.conv_id.clone();
+                        if matches!(self.flight.as_ref().map(|f| &f.request), Some(Request::Patch(p)) if p.conv_id == id)
+                        {
+                            self.flight = None;
                         }
                         if c.deleted {
-                            self.list.retain(|old| old.conv_id != c.conv_id);
-                            self.seen.remove(&c.conv_id);
-                            if self.open.as_ref().is_some_and(|o| o.conv_id == c.conv_id) {
+                            self.pending.remove(&id);
+                            self.stale.retain(|p| p.conv_id != id);
+                            self.queue
+                                .retain(|r| !matches!(r, Request::Patch(p) if p.conv_id == id));
+                            self.list.retain(|old| old.conv_id != id);
+                            self.seen.remove(&id);
+                            if self.open.as_ref().is_some_and(|o| o.conv_id == id) {
                                 self.open = None;
                                 effects.push(Effect::Notice(REMOVED));
+                                effects.push(Effect::Fresh);
                             }
                         } else {
                             c.updated_at = self
                                 .list
                                 .iter()
-                                .find(|old| old.conv_id == c.conv_id)
+                                .find(|old| old.conv_id == id)
+                                .or(self.pending.get(&id))
                                 .map_or(now as i64, |old| old.updated_at);
-                            self.upsert(c);
+                            match self.pending.get_mut(&id) {
+                                Some(base) => *base = c,
+                                None => self.upsert(c),
+                            }
+                            self.reconcile(&id);
                         }
                         effects.push(Effect::Listed);
                     }
@@ -395,6 +420,7 @@ impl Machine {
                             &r.conv_id,
                             Item::live("agent", &r.message_id, &r.text, r.ts),
                         );
+                        self.reconcile(&r.conv_id);
                     }
                     Envelope::RunStarted(r) => {
                         if self.open.as_ref().is_some_and(|o| {
@@ -456,6 +482,7 @@ impl Machine {
                         items: None,
                         more: false,
                     }),
+                    Request::Patch(p) => Envelope::ConvPatch(p.clone()),
                 };
                 self.flight = Some(Flight {
                     request,
@@ -464,6 +491,9 @@ impl Machine {
                 });
                 effects.push(Effect::Send(envelope));
             }
+        }
+        if !quiet || !effects.is_empty() {
+            self.revision += 1;
         }
         effects
     }
@@ -506,18 +536,58 @@ impl Machine {
             );
         }
     }
-    fn restore(&mut self, conv_id: &str) {
-        let Some(confirmed) = self.pending.remove(conv_id) else {
+    fn settle(&mut self) -> bool {
+        self.stale.clear();
+        let ids: Vec<String> = self.pending.keys().cloned().collect();
+        for id in &ids {
+            self.reconcile(id);
+        }
+        !ids.is_empty()
+    }
+    fn reconcile(&mut self, conv_id: &str) {
+        let Some(base) = self.pending.get(conv_id) else {
             return;
         };
-        if let Some(cached) = confirmed.cached {
-            self.seen.insert(conv_id.to_owned(), cached);
+        let mut row = base.clone();
+        let ops: Vec<&ConvPatch> = self
+            .stale
+            .iter()
+            .chain(
+                self.flight
+                    .iter()
+                    .map(|f| &f.request)
+                    .chain(&self.queue)
+                    .filter_map(|r| match r {
+                        Request::Patch(p) => Some(p),
+                        _ => None,
+                    }),
+            )
+            .filter(|p| p.conv_id == conv_id)
+            .collect();
+        let empty = ops.is_empty();
+        let mut gone = row.deleted;
+        for p in ops {
+            if let Some(title) = p.title.as_ref().filter(|t| !t.is_empty()) {
+                row.title = Some(title.clone());
+            }
+            if let Some(archived) = p.archived {
+                row.archived = archived;
+            }
+            gone |= p.deleted == Some(true);
         }
-        let row = confirmed.row;
-        let archived = row.archived;
-        self.upsert(row);
-        if archived && self.open.as_ref().is_some_and(|o| o.conv_id == conv_id) {
-            self.close();
+        if let Some(shown) = self.list.iter().find(|c| c.conv_id == conv_id) {
+            row.updated_at = row.updated_at.max(shown.updated_at);
+        }
+        if empty {
+            self.pending.remove(conv_id);
+        }
+        match self.list.iter().position(|c| c.conv_id == conv_id) {
+            Some(i) if gone => {
+                self.list.remove(i);
+            }
+            Some(i) => self.list[i] = row,
+            None if !gone => self.list.push(row),
+            None => {}
         }
     }
     fn upsert(&mut self, conv: Conversation) {

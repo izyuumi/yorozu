@@ -239,11 +239,7 @@ impl Driver {
                         }
                     }
                     Command::Drop => self.conn_event(EventKind::Error, None),
-                    Command::NewConversation => {
-                        let id = uuid::Uuid::new_v4().to_string();
-                        self.sync_event(sync::Event::New(id.clone()));
-                        (self.notify)(Notification::Chat(json!({"ev":"conv","convId":id})));
-                    }
+                    Command::NewConversation => self.new_conversation(),
                     Command::OpenConversation(id) => {
                         if id.as_deref().is_none_or(valid_id) {
                             self.sync_event(sync::Event::Open(id));
@@ -401,6 +397,8 @@ impl Driver {
                     self.outbox = outbox::Machine::default();
                     self.reads.reset();
                     self.drop_on_accepted = None;
+                    self.search.clear();
+                    self.found = None;
                 }
                 PairEffect::Notice(text) => self.notice(text),
                 PairEffect::PersistKnown => {
@@ -738,12 +736,18 @@ impl Driver {
             self.send_envelope(&Envelope::ReadCursor(cursor));
         }
     }
+    fn new_conversation(&mut self) {
+        let id = uuid::Uuid::new_v4().to_string();
+        self.sync_event(sync::Event::New(id.clone()));
+        (self.notify)(Notification::Chat(json!({"ev":"conv","convId":id})));
+    }
     fn sync_event(&mut self, event: sync::Event) {
         for effect in self.chat.step(event, &self.outbox, self.platform.now_ms()) {
             match effect {
                 sync::Effect::Send(e) => self.send_envelope(&e),
                 sync::Effect::Notice(text) => self.notice(text),
                 sync::Effect::Failed(text) => self.notice(&text),
+                sync::Effect::Fresh => self.new_conversation(),
                 sync::Effect::Listed => (self.notify)(Notification::Chat(
                     json!({"ev":"list","convIds":self.chat.list.iter().map(|c|&c.conv_id).collect::<Vec<_>>(),"archived":self.chat.list.iter().filter(|c|c.archived).map(|c|&c.conv_id).collect::<Vec<_>>()}),
                 )),
@@ -1102,6 +1106,66 @@ mod device_code_tests {
         assert!(snapshot.device_code.is_none());
         assert!(driver.record.is_none());
         assert!(driver.socket.is_none());
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::*;
+    use crate::{model::Conversation, platform::SystemPlatform};
+
+    struct Unused;
+    impl Protector for Unused {
+        fn protect(&self, _: &[u8]) -> std::io::Result<Vec<u8>> {
+            Err(std::io::Error::other("unused"))
+        }
+        fn unprotect(&self, _: &[u8]) -> std::io::Result<Vec<u8>> {
+            Err(std::io::Error::other("unused"))
+        }
+    }
+    fn chat(driver: &mut Driver, id: &str, title: &str) {
+        driver.chat.list.push(Conversation {
+            conv_id: id.into(),
+            updated_at: 1,
+            title: Some(title.into()),
+            archived: false,
+            deleted: false,
+        });
+    }
+    #[tokio::test]
+    async fn forgetting_the_pairing_clears_the_search_before_the_next_host() {
+        let dir = std::env::temp_dir().join(format!("yorozu-search-{}", uuid::Uuid::new_v4()));
+        let (handle, mut driver) = Driver::new(
+            Arc::new(SystemPlatform { dir }),
+            Box::new(Unused),
+            Options::default(),
+            "test",
+            |_| {},
+        );
+        driver.pairing = pairing::State::Paired;
+        chat(
+            &mut driver,
+            "00000000-0000-4000-8000-00000000000a",
+            "Blue tent",
+        );
+        driver.search = "blue".into();
+        driver.publish();
+        assert_eq!(handle.snapshot().search.unwrap().groups.len(), 1);
+
+        driver.pair_event(PairEvent::Forget);
+        driver.publish();
+        assert!(handle.snapshot().search.is_none());
+        assert!(handle.snapshot().list.is_empty());
+
+        driver.pairing = pairing::State::Paired;
+        chat(
+            &mut driver,
+            "00000000-0000-4000-8000-00000000000b",
+            "Blue sky",
+        );
+        driver.publish();
+        assert!(handle.snapshot().search.is_none());
+        assert_eq!(handle.snapshot().list.len(), 1);
     }
 }
 

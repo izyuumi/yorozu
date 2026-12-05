@@ -66,10 +66,11 @@ function Menu({ conv, x, y, canPatch, close, rename, archive, remove }: {
   </div>;
 }
 
-export function List({ conversations, activeId, act, canPatch = false, search, field, reveal }: {
+export function List({ conversations, activeId, act, canPatch = false, search, field, reveal, leave }: {
   conversations: Snapshot["list"]; activeId?: string; act: Act; canPatch?: boolean; search?: SearchResults; field?: SearchField;
-  reveal?: (convId: string, messageId: string) => void;
+  reveal?: (convId: string, messageId: string) => void; leave?: (convId: string) => void;
 }) {
+  const leaving = (convId: string) => { if (convId === activeId) leave?.(convId); };
   const id = useId();
   const [showArchived, setShowArchived] = useState(false);
   const [menu, setMenu] = useState<{ conv: Conv; x: number; y: number; from: HTMLElement | null } | null>(null);
@@ -96,7 +97,7 @@ export function List({ conversations, activeId, act, canPatch = false, search, f
   };
   const submitDelete = (e: FormEvent) => {
     e.preventDefault();
-    if (deleting) act(command("patch_conversation", { convId: deleting.convId, deleted: true }));
+    if (deleting) { leaving(deleting.convId); act(command("patch_conversation", { convId: deleting.convId, deleted: true })); }
     deleteDialog.current?.close();
   };
   return <nav className="conversations" aria-label="Conversations">
@@ -128,7 +129,7 @@ export function List({ conversations, activeId, act, canPatch = false, search, f
     </>}
     {menu && <Menu conv={menu.conv} x={menu.x} y={menu.y} canPatch={canPatch} close={closeMenu}
       rename={() => { setTitle(menu.conv.named ? menu.conv.title : ""); setRenaming(menu.conv); }}
-      archive={() => act(command("patch_conversation", { convId: menu.conv.convId, archived: !menu.conv.archived }))}
+      archive={() => { if (!menu.conv.archived) leaving(menu.conv.convId); act(command("patch_conversation", { convId: menu.conv.convId, archived: !menu.conv.archived })); }}
       remove={() => setDeleting(menu.conv)} />}
     <dialog ref={renameDialog} className="settings-dialog conv-dialog" aria-labelledby={`${id}-rename`} onClose={() => setRenaming(null)}>
       <form onSubmit={submitRename}>

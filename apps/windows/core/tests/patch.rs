@@ -111,21 +111,32 @@ fn patches_apply_locally_only_when_sent() {
     let want = wire(json!({"convId": A, "title": "Trip"}));
     assert_eq!(sent(effects), vec![want]);
     assert_eq!(m.list[0].title.as_deref(), Some("Trip"));
-    m.step(Event::Patch(ConvPatch::rename(A, "")), &o, 2);
+    let effects = m.step(Event::Patch(ConvPatch::rename(A, "")), &o, 2);
+    assert!(sent(effects).is_empty());
     assert_eq!(m.list[0].title.as_deref(), Some("Trip"));
+    let effects = m.step(update(A, Some("Trip"), false), &o, 3);
+    assert_eq!(sent(effects), vec![wire(json!({"convId": A, "title": ""}))]);
+    assert_eq!(m.list[0].title.as_deref(), Some("Trip"));
+    m.step(update(A, None, false), &o, 3);
+    assert_eq!(m.list[0].title, None);
 
     let effects = m.step(Event::Patch(ConvPatch::delete(A)), &o, 3);
     assert!(sent(effects).is_empty());
     assert_eq!(m.list.len(), 2);
 
     m.step(Event::Open(Some(A.into())), &o, 4);
+    m.step(page(A, None, vec![], false), &o, 4);
     let effects = m.step(Event::Patch(ConvPatch::archive(A, true)), &o, 5);
+    assert!(effects.iter().any(|e| matches!(e, Effect::Fresh)));
     assert_eq!(sent(effects).len(), 1);
     assert!(m.open.is_none());
     assert!(m.list.iter().all(|c| c.archived));
+    m.step(update(A, None, true), &o, 5);
 
     m.step(Event::Open(Some(B.into())), &o, 6);
+    m.step(page(B, None, vec![], false), &o, 6);
     let effects = m.step(Event::Patch(ConvPatch::delete(B)), &o, 7);
+    assert!(effects.iter().any(|e| matches!(e, Effect::Fresh)));
     let want = wire(json!({"convId": B, "deleted": true}));
     assert_eq!(sent(effects), vec![want]);
     assert!(m.open.is_none());
@@ -135,10 +146,252 @@ fn patches_apply_locally_only_when_sent() {
     assert!(sent(effects).is_empty());
     m.step(Event::SessionLost, &o, 9);
     assert_eq!(m.list.len(), 2);
-    assert!(m.list.iter().any(|c| c.conv_id == A && !c.archived));
-    let effects = m.step(Event::Patch(ConvPatch::archive(A, true)), &o, 10);
+    assert!(m.list.iter().any(|c| c.conv_id == A && c.archived));
+    let effects = m.step(Event::Patch(ConvPatch::archive(A, false)), &o, 10);
     assert!(sent(effects).is_empty());
-    assert!(m.list.iter().all(|c| c.conv_id != A || !c.archived));
+    assert!(m.list.iter().all(|c| c.archived));
+}
+
+fn update(id: &str, title: Option<&str>, archived: bool) -> Event {
+    let mut c = conv(id, archived);
+    c.title = title.map(str::to_owned);
+    Event::Live(Envelope::ConvUpdate(c))
+}
+fn title(m: &Machine, id: &str) -> Option<(Option<String>, bool)> {
+    m.list
+        .iter()
+        .find(|c| c.conv_id == id)
+        .map(|c| (c.title.clone(), c.archived))
+}
+fn failed(effects: &[Effect]) -> bool {
+    effects.iter().any(|e| matches!(e, Effect::Failed(_)))
+}
+fn history_sent(effects: &[Effect], id: &str) -> bool {
+    effects
+        .iter()
+        .any(|e| matches!(e, Effect::Send(Envelope::History(h)) if h.conv_id == id))
+}
+
+#[test]
+fn a_history_failure_never_rolls_back_a_queued_rename() {
+    let (mut m, o) = online(vec![conv(A, false), conv(B, false)]);
+    let effects = m.step(Event::Open(Some(A.into())), &o, 1);
+    assert!(history_sent(&effects, A));
+    let effects = m.step(Event::Patch(ConvPatch::rename(A, "Trip")), &o, 2);
+    assert!(sent(effects).is_empty());
+    assert_eq!(title(&m, A), Some((Some("Trip".into()), false)));
+    let effects = m.step(Event::Live(error(A)), &o, 3);
+    assert!(!failed(&effects));
+    assert_eq!(
+        sent(effects),
+        vec![wire(json!({"convId": A, "title": "Trip"}))]
+    );
+    assert_eq!(title(&m, A), Some((Some("Trip".into()), false)));
+    m.step(update(A, Some("Trip"), false), &o, 4);
+    let effects = m.step(Event::Live(error(A)), &o, 5);
+    assert!(!failed(&effects));
+    assert_eq!(title(&m, A), Some((Some("Trip".into()), false)));
+}
+
+#[test]
+fn a_rejected_title_clear_is_reported_and_leaves_another_load_alone() {
+    let (mut m, o) = online(vec![conv(A, false), conv(B, false)]);
+    m.list[0].title = Some("Manual".into());
+    let effects = m.step(Event::Patch(ConvPatch::rename(A, "")), &o, 1);
+    assert_eq!(sent(effects), vec![wire(json!({"convId": A, "title": ""}))]);
+    let effects = m.step(Event::Open(Some(B.into())), &o, 2);
+    assert!(!history_sent(&effects, B));
+    let effects = m.step(Event::Live(error(A)), &o, 3);
+    assert!(failed(&effects));
+    assert!(history_sent(&effects, B));
+    assert_eq!(title(&m, A), Some((Some("Manual".into()), false)));
+    let effects = m.step(page(B, None, vec![], false), &o, 4);
+    assert!(effects
+        .iter()
+        .any(|e| matches!(e, Effect::Page { conv_id, .. } if conv_id == B)));
+}
+
+#[test]
+fn each_patch_is_confirmed_or_rejected_on_its_own() {
+    let (mut m, o) = online(vec![conv(A, false), conv(B, false)]);
+    m.step(Event::Patch(ConvPatch::rename(A, "Trip")), &o, 1);
+    let effects = m.step(Event::Patch(ConvPatch::archive(A, true)), &o, 2);
+    assert!(sent(effects).is_empty());
+    assert_eq!(title(&m, A), Some((Some("Trip".into()), true)));
+    let effects = m.step(update(A, Some("Trip"), false), &o, 3);
+    assert_eq!(
+        sent(effects),
+        vec![wire(json!({"convId": A, "archived": true}))]
+    );
+    assert_eq!(title(&m, A), Some((Some("Trip".into()), true)));
+    let effects = m.step(Event::Live(error(A)), &o, 4);
+    assert!(failed(&effects));
+    assert_eq!(title(&m, A), Some((Some("Trip".into()), false)));
+}
+
+#[test]
+fn a_missing_confirmation_resyncs_the_list() {
+    let (mut m, o) = online(vec![conv(A, true), conv(B, false)]);
+    m.step(Event::Patch(ConvPatch::delete(A)), &o, 1);
+    assert_eq!(title(&m, A), None);
+    let effects = m.step(Event::Tick, &o, 30_001);
+    assert!(effects
+        .iter()
+        .any(|e| matches!(e, Effect::Send(Envelope::ConvList(_)))));
+    assert_eq!(title(&m, A), None);
+    let list = |rows: Vec<Conversation>| {
+        let raw = rows.len();
+        Event::Live(Envelope::ConvList(ConvList {
+            conversations: Some(rows),
+            raw,
+        }))
+    };
+    m.step(list(vec![conv(B, false)]), &o, 30_002);
+    assert_eq!(title(&m, A), None);
+    assert_eq!(m.list.len(), 1);
+
+    let (mut m, o) = online(vec![conv(A, true), conv(B, false)]);
+    m.step(Event::Patch(ConvPatch::delete(A)), &o, 1);
+    m.step(Event::Tick, &o, 30_001);
+    m.step(list(vec![conv(A, true), conv(B, false)]), &o, 30_002);
+    assert_eq!(title(&m, A), Some((None, true)));
+
+    let (mut m, o) = online(vec![conv(A, true), conv(B, false)]);
+    m.step(Event::Patch(ConvPatch::delete(A)), &o, 1);
+    m.step(Event::Tick, &o, 30_001);
+    let effects = m.step(Event::Tick, &o, 60_002);
+    assert!(effects.iter().any(|e| matches!(e, Effect::Listed)));
+    assert_eq!(title(&m, A), Some((None, true)));
+    let effects = m.step(Event::Patch(ConvPatch::delete(A)), &o, 60_003);
+    assert_eq!(sent(effects).len(), 1);
+}
+
+#[test]
+fn archiving_or_deleting_the_open_chat_asks_for_a_fresh_one() {
+    let (mut m, o) = online(vec![conv(A, false), conv(B, true)]);
+    m.step(Event::Open(Some(A.into())), &o, 1);
+    m.step(page(A, None, vec![], false), &o, 2);
+    let effects = m.step(Event::Patch(ConvPatch::delete(B)), &o, 3);
+    assert!(!effects.iter().any(|e| matches!(e, Effect::Fresh)));
+    let effects = m.step(Event::Patch(ConvPatch::archive(B, false)), &o, 3);
+    assert!(!effects.iter().any(|e| matches!(e, Effect::Fresh)));
+    assert_eq!(m.open.as_ref().map(|o| o.conv_id.as_str()), Some(A));
+    let effects = m.step(
+        Event::Live(Envelope::ConvUpdate(Conversation {
+            deleted: true,
+            ..conv(A, false)
+        })),
+        &o,
+        4,
+    );
+    assert!(effects.iter().any(|e| matches!(e, Effect::Fresh)));
+    assert!(m.open.is_none());
+}
+
+#[test]
+fn reconnecting_keeps_older_pages_of_the_open_chat() {
+    let id = |n: u8| format!("00000000-0000-4000-8000-0000000000{n:02}");
+    let (mut m, o) = online(vec![conv(A, false)]);
+    m.step(Event::Open(Some(A.into())), &o, 1);
+    m.step(
+        page(
+            A,
+            None,
+            vec![seq(&id(10), 10, "ten"), seq(&id(11), 11, "eleven")],
+            true,
+        ),
+        &o,
+        2,
+    );
+    m.step(Event::Older(A.into()), &o, 3);
+    m.step(
+        page(A, Some(10), vec![seq(&id(1), 1, "first")], true),
+        &o,
+        4,
+    );
+    m.step(Event::SessionLost, &o, 5);
+    m.step(Event::SessionOpened, &o, 6);
+    m.step(
+        Event::Live(Envelope::ConvList(ConvList {
+            conversations: Some(vec![conv(A, false)]),
+            raw: 1,
+        })),
+        &o,
+        7,
+    );
+    m.step(
+        page(
+            A,
+            None,
+            vec![seq(&id(11), 11, "eleven"), seq(&id(12), 12, "twelve")],
+            true,
+        ),
+        &o,
+        8,
+    );
+    assert_eq!(ids(&m), vec![id(1), id(10), id(11), id(12)]);
+    assert!(m.open.as_ref().unwrap().older_more);
+    assert_eq!(search::run(&m, "first").unwrap().groups.len(), 1);
+
+    let effects = m.step(
+        Event::Live(Envelope::RunStarted(yorozu_core::events::MessageRef {
+            conv_id: A.into(),
+            message_id: id(40),
+        })),
+        &o,
+        9,
+    );
+    assert!(history_sent(&effects, A));
+    m.step(
+        page(
+            A,
+            None,
+            vec![seq(&id(12), 12, "twelve"), seq(&id(13), 13, "thirteen")],
+            true,
+        ),
+        &o,
+        10,
+    );
+    assert_eq!(ids(&m), vec![id(1), id(10), id(11), id(12), id(13)]);
+}
+
+#[test]
+fn search_keeps_unmatched_markdown_and_folds_case_fully() {
+    assert_eq!(search::plain("Send me *.pdf files"), "Send me *.pdf files");
+    assert_eq!(search::plain("a * b and *c"), "a * b and *c");
+    assert_eq!(search::plain("~~gone~~ and ~x"), "gone and ~x");
+    let (mut m, o) = online(vec![conv(A, false)]);
+    m.step(Event::Open(Some(A.into())), &o, 1);
+    m.step(
+        page(
+            A,
+            None,
+            vec![
+                seq(A, 1, "Attach every *.pdf here"),
+                seq(B, 2, "Meet at the Straße"),
+            ],
+            false,
+        ),
+        &o,
+        2,
+    );
+    let r = search::run(&m, "*.pdf").unwrap();
+    assert_eq!(r.groups[0].hits[0].message_id.as_deref(), Some(A));
+    let r = search::run(&m, "STRASSE").unwrap();
+    let hit = &r.groups[0].hits[0];
+    assert_eq!(hit.message_id.as_deref(), Some(B));
+    let units: Vec<u16> = hit.snippet.encode_utf16().collect();
+    let [a, b] = hit.highlights[0];
+    assert_eq!(String::from_utf16(&units[a..b]).unwrap(), "Straße");
+}
+
+#[test]
+fn search_parser_is_bounded_on_hostile_markdown() {
+    let deep = format!("{}x{}", "[".repeat(5_000), "](u)".repeat(5_000));
+    assert_eq!(search::plain(&deep), deep);
+    let open = "[`*".repeat(40_000);
+    assert_eq!(search::plain(&open), open);
+    assert_eq!(search::plain("[[a](u)](v)"), "a");
 }
 
 #[test]
@@ -244,6 +497,7 @@ fn rename_clips_to_the_host_limit_before_sending() {
         vec![wire(json!({"convId": A, "title": long}))]
     );
     assert_eq!(m.list[0].title.as_deref(), Some(long.as_str()));
+    m.step(update(A, Some(&long), false), &o, 1);
     let effects = m.step(
         Event::Patch(ConvPatch {
             conv_id: A.into(),
@@ -289,45 +543,31 @@ fn rejected_delete_restores_the_row_and_keeps_another_load_in_flight() {
         .iter()
         .any(|e| matches!(e, Effect::Send(Envelope::History(h)) if h.conv_id == B)));
     let effects = m.step(Event::Patch(ConvPatch::delete(A)), &o, 4);
-    assert_eq!(sent(effects).len(), 1);
+    assert!(sent(effects).is_empty());
     assert!(m.list.iter().all(|c| c.conv_id != A));
     assert!(search::run(&m, "keep").unwrap().groups.is_empty());
 
-    let effects = m.step(Event::Live(error(A)), &o, 5);
+    let effects = m.step(page(B, None, vec![], false), &o, 5);
+    assert!(effects
+        .iter()
+        .any(|e| matches!(e, Effect::Page { conv_id, .. } if conv_id == B)));
+    assert_eq!(sent(effects).len(), 1);
+
+    let effects = m.step(Event::Live(error(A)), &o, 6);
     assert!(effects
         .iter()
         .any(|e| matches!(e, Effect::Failed(t) if t.contains("disk full"))));
     assert!(m.list.iter().any(|c| c.conv_id == A && c.archived));
     assert_eq!(search::run(&m, "keep").unwrap().groups.len(), 1);
 
-    let effects = m.step(
-        Event::Live(Envelope::History(History {
-            conv_id: B.into(),
-            before: None,
-            items: Some(vec![]),
-            more: false,
-        })),
-        &o,
-        6,
-    );
-    assert!(effects
-        .iter()
-        .any(|e| matches!(e, Effect::Page { conv_id, .. } if conv_id == B)));
-
     m.step(Event::Patch(ConvPatch::rename(A, "New")), &o, 7);
     m.step(Event::Patch(ConvPatch::archive(A, false)), &o, 8);
-    assert_eq!(
-        m.list
-            .iter()
-            .find(|c| c.conv_id == A)
-            .unwrap()
-            .title
-            .as_deref(),
-        Some("New")
-    );
+    assert_eq!(title(&m, A), Some((Some("New".into()), false)));
+    let effects = m.step(Event::Live(error(A)), &o, 9);
+    assert_eq!(sent(effects).len(), 1);
+    assert_eq!(title(&m, A), Some((None, false)));
     m.step(Event::Live(error(A)), &o, 9);
-    let a = m.list.iter().find(|c| c.conv_id == A).unwrap();
-    assert_eq!((a.title.as_deref(), a.archived), (None, true));
+    assert_eq!(title(&m, A), Some((None, true)));
 
     m.step(Event::Patch(ConvPatch::rename(A, "Done")), &o, 10);
     let mut update = conv(A, true);

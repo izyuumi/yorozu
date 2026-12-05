@@ -397,11 +397,11 @@ fn newest_page_drops_a_queued_older_request_and_answers_match_before() {
     let effects = live(&mut m, page("c", None, span(121, 180), true), &o, 8);
     assert!(history_sends(&effects).is_empty());
     let open = m.open.as_ref().unwrap();
-    assert_eq!(open.items.len(), 60);
+    assert_eq!(open.items.len(), 120);
     assert!(open.older_more);
     assert_eq!(
         history_sends(&m.step(Event::Older("c".into()), &o, 9)),
-        [Some(121)]
+        [Some(61)]
     );
 }
 #[test]
