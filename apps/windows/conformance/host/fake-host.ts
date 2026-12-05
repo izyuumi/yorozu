@@ -22,7 +22,7 @@ const { startRelay } = await import("../../../relay/src/index.ts");
 const { connectMac, mintToken } = await import("../../../relay/src/testing.ts");
 const { createPrivateKey } = await import("node:crypto");
 
-export async function fakeHost() {
+export async function fakeHost(capabilities: string[] = []) {
   const relay = await startRelay(0);
   const signing = ed25519Keypair();
   const identity = { pub: b64u(signing.publicKey), priv: createPrivateKey({ key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), signing.privateKey]), format: "der", type: "pkcs8" }) };
@@ -31,13 +31,15 @@ export async function fakeHost() {
   const devices = new Map<string, string>();
   const messages: Message[] = [];
   const store = new Map<string,{title?:string;updatedAt:number;items:HistoryItem[]}>();
+  const reactions: Extract<Event,{kind:"reaction"}>["data"][] = [];
+  const hold = { reactions: false };
   const cursors = new Map<string, Extract<Event,{kind:"read_cursor"}>["data"]>();
   let mac: Awaited<ReturnType<typeof connectMac>>;
   let link: Link;
   const announce = () => mac.send({ type: "devices", devices: [...devices.keys()] });
   const pair = pairer({ pending, put: async d => { devices.set(d.signingPub, d.staticPub); announce(); return []; }, forget: () => {}, allowlist: async () => [...devices.keys()], relaySend: () => null });
   const hub = new Hub({
-    keys, peerInfo: () => ({ app: "conformance", protocolMin: 3, protocolMax: 3, capabilities: ["devices", "unversioned-wire"] }),
+    keys, peerInfo: () => ({ app: "conformance", protocolMin: 3, protocolMax: 3, capabilities: ["devices", "unversioned-wire", ...capabilities] }),
     staticKeyOf: async key => devices.get(key), pair,
     refused: pubkey => mac.send({ type: "revoke", pubkey }),
     onMessage: message => {
@@ -59,6 +61,14 @@ export async function fakeHost() {
       if (event.kind === "read_cursor") {
         const old=cursors.get(event.data.convId);const data={...event.data,ts:Math.max(old?.ts ?? 0,event.data.ts)};
         cursors.set(data.convId,data);reply([{kind:"read_cursor",data}]);return true;
+      }
+      if (event.kind === "reaction") reactions.push(event.data);
+      if (event.kind === "reaction" && capabilities.includes("reactions")) {
+        const {convId,messageId,emoji,remove}=event.data;
+        const item=store.get(convId)?.items.find(i=>i.id===messageId && (i.kind==="user" || i.kind==="agent"));
+        if (hold.reactions || !item || !("text" in item) || (remove ? item.reactions?.user!==emoji : item.reactions?.user===emoji)) return true;
+        item.reactions={...item.reactions,user:remove ? undefined : emoji};
+        hub.broadcast([{kind:"reaction",data:{convId,messageId,emoji,...(remove ? {remove:true}:{}),by:"user"}}]);return true;
       }
       return false;
     },
@@ -90,7 +100,7 @@ export async function fakeHost() {
   }
   await reconnect();
   return {
-    relay, hub, devices, messages, reconnect,
+    relay, hub, devices, messages, reactions, hold, reconnect,
     broadcast(events: Event[]) {return hub.broadcast(events);},
     seed(convId: string, items: HistoryItem[]) {store.set(convId,{items,updatedAt:items.at(-1)?.ts ?? 0});},
     update(data: ConvUpdate) {

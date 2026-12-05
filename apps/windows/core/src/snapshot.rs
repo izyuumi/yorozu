@@ -14,6 +14,8 @@ pub struct Snapshot {
     pub notice: Option<Notice>,
     pub list: Vec<ConvSummary>,
     pub open: Option<OpenConv>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub reactions: bool,
     pub version: String,
     pub build: String,
 }
@@ -74,6 +76,8 @@ pub struct Item {
     pub tools: Vec<crate::model::ToolCall>,
     pub mark: Option<crate::outbox::Mark>,
     pub run_failed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reactions: Option<crate::reactions::Reactions>,
 }
 
 impl Snapshot {
@@ -87,6 +91,7 @@ impl Snapshot {
             notice: None,
             list: Vec::new(),
             open: None,
+            reactions: false,
             version: version.to_owned(),
             build: build.to_owned(),
         }

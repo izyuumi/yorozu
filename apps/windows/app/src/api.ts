@@ -6,7 +6,8 @@ export type PairingView =
   | { state: "confirming"; fingerprint: string; relayHost: string }
   | { state: "removed"; reason: "revoked" | "unreadable" };
 export type Mark = { state: "queued" | "sent" | "delivered" | "read" } | { state: "failed"; reason: string };
-export type Item = { id: string; kind: "user" | "agent" | "tools" | "reset"; text: string; tools: {callId:string;name:string;status:string}[]; mark: Mark | null; runFailed: boolean };
+export type Item = { id: string; kind: "user" | "agent" | "tools" | "reset"; text: string; tools: {callId:string;name:string;status:string}[]; mark: Mark | null; runFailed: boolean; reactions?: Reactions };
+export type Reactions = { user?: string; agent?: string };
 export type OpenConv = { convId: string; title: string; items: Item[]; olderMore: boolean; typing: boolean };
 export type Snapshot = {
   pairing: PairingView;
@@ -17,12 +18,13 @@ export type Snapshot = {
   notice: { seq: number; text: string } | null;
   list: { convId: string; title: string }[];
   open: OpenConv | null;
+  reactions?: boolean;
   version: string;
   build: string;
 };
 export const fetchSnapshot = () => invoke<Snapshot>("snapshot");
-export type Command = "submit_link" | "confirm_pairing" | "cancel_pairing" | "forget_pairing" | "pair_again" | "retry_connection" | "open_conversation" | "new_conversation" | "load_older" | "send_message" | "retry_message" | "start_device_code" | "stop_device_code";
-export const command = (name: Command, args?: { link?: string; convId?: string | null; text?: string; messageId?: string }) => invoke<void>(name, args);
+export type Command = "submit_link" | "confirm_pairing" | "cancel_pairing" | "forget_pairing" | "pair_again" | "retry_connection" | "open_conversation" | "new_conversation" | "load_older" | "send_message" | "retry_message" | "start_device_code" | "stop_device_code" | "react";
+export const command = (name: Command, args?: { link?: string; convId?: string | null; text?: string; messageId?: string; emoji?: string }) => invoke<void>(name, args);
 export function onChanged(callback: () => void): () => void {
   let active = true;
   const unlisten = listen("changed", callback).then(stop => { if (active) callback(); return stop; });
