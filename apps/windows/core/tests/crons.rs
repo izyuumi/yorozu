@@ -59,16 +59,31 @@ fn an_error_keeps_the_last_list() {
     assert!(state.answer(list(&fixture()["answer"])));
     assert!(state.answer(list(&fixture()["error"])));
     let view = state.view().unwrap();
-    assert_eq!(view.jobs.unwrap().len(), 3);
+    assert_eq!(view.jobs.as_ref().unwrap().len(), 3);
     assert_eq!(view.error.as_deref(), Some("cron store unreadable"));
     state.session_lost();
     assert_eq!(state.view().unwrap().error, None);
+    assert_eq!(state.view().unwrap().jobs.as_ref().unwrap().len(), 3);
 
     let mut fresh = State::default();
     assert!(fresh.answer(list(&fixture()["error"])));
     let view = serde_json::to_value(fresh.view().unwrap()).unwrap();
     let want = json!({"jobs":null,"error":"cron store unreadable"});
     assert_eq!(view, want);
+    fresh.session_lost();
+    let view = serde_json::to_value(fresh.view().unwrap()).unwrap();
+    assert_eq!(view, json!({"jobs":null,"error":null}));
+}
+
+#[test]
+fn support_shows_only_after_an_answer() {
+    let mut state = State::default();
+    state.session_lost();
+    assert_eq!(state.view(), None);
+    let empty = json!({"kind":"cron_list","data":{"jobs":[]}});
+    assert!(state.answer(list(&empty)));
+    let view = serde_json::to_value(state.view().unwrap()).unwrap();
+    assert_eq!(view, json!({"jobs":[],"error":null}));
 }
 
 #[test]

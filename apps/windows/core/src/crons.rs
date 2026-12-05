@@ -216,8 +216,7 @@ pub struct CronsView {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct State {
-    pub jobs: Option<Vec<CronJob>>,
-    pub error: Option<String>,
+    view: Option<CronsView>,
 }
 
 impl State {
@@ -225,21 +224,21 @@ impl State {
         if list.jobs.is_none() && list.error.is_none() {
             return false;
         }
+        let view = self.view.get_or_insert_with(Default::default);
         if list.error.is_none() {
-            self.jobs = list.jobs;
+            view.jobs = list
+                .jobs
+                .map(|jobs| jobs.iter().map(JobView::from).collect());
         }
-        self.error = list.error;
+        view.error = list.error;
         true
     }
     pub fn session_lost(&mut self) {
-        self.error = None;
+        if let Some(view) = &mut self.view {
+            view.error = None;
+        }
     }
-    pub fn view(&self) -> Option<CronsView> {
-        let jobs = self.jobs.as_ref();
-        let jobs = jobs.map(|jobs| jobs.iter().map(JobView::from).collect());
-        (jobs.is_some() || self.error.is_some()).then(|| CronsView {
-            jobs,
-            error: self.error.clone(),
-        })
+    pub fn view(&self) -> Option<&CronsView> {
+        self.view.as_ref()
     }
 }

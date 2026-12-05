@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { command, fetchSnapshot, onChanged, type Snapshot } from "./api";
+import { command, fetchSnapshot, onChanged, type CronJob, type Snapshot } from "./api";
 import { Pairing } from "./screens/Pairing";
 import { Status } from "./screens/Status";
 import { Removed } from "./screens/Removed";
@@ -20,6 +20,7 @@ export function App() {
   const settings = useRef<HTMLDialogElement>(null);
   const [settingsSession, setSettingsSession] = useState(0);
   const [section, setSection] = useState<"chats" | "crons">("chats");
+  const editing = useRef<CronJob | undefined>(undefined);
   const act = (task: Promise<void>) => { void task.catch(e => setError(String(e))); };
   useEffect(() => {
     let active = true;
@@ -48,12 +49,18 @@ export function App() {
     aria-haspopup="dialog" aria-controls="win-mobile-chats" onClick={() => mobileChats.current?.showModal()}><ClientIcon name="chats" /></button>;
   let memory = snapshot.open && conversationMemory.current.get(snapshot.open.convId);
   if (snapshot.open && !memory) {
-    memory = { draft: "" };
+    const automation = snapshot.open.items.length === 0 ? editing.current : undefined;
+    editing.current = undefined;
+    memory = { draft: "", automation };
     conversationMemory.current.set(snapshot.open.convId, memory);
   }
+  const crons = snapshot.crons;
+  const showCrons = section === "crons" && !!crons;
   const chatAct = (task: Promise<void>) => { setSection("chats"); act(task); };
-  const activeId = section === "chats" ? snapshot.open?.convId : undefined;
-  const automations = (close?: () => void) => ({ current: section === "crons", show: () => { close?.(); setSection("crons"); } });
+  const activeId = showCrons ? undefined : snapshot.open?.convId;
+  const automations = (close?: () => void) => crons && ({ current: showCrons, show: () => {
+    close?.(); setSection("crons"); act(command("open_conversation", { convId: null }));
+  } });
   return <div className="app">
     <main>
       {snapshot.notice && snapshot.notice.seq > dismissed && <div className="app-notice"><p role="status">{snapshot.notice.text}</p><button aria-label="Dismiss status" onClick={() => setDismissed(snapshot.notice!.seq)}>×</button></div>}
@@ -64,8 +71,9 @@ export function App() {
             <List conversations={snapshot.list} activeId={activeId} act={chatAct} automations={automations()} />
           </aside>
           <div className="chat-content">
-            {section === "crons" ? <Crons crons={snapshot.crons} ready={snapshot.status === null} offline={snapshot.status ?? ""}
-              open={convId => chatAct(command("open_conversation", { convId }))} act={act} header={{ navigation, status, actions }} /> :
+            {showCrons ? <Crons crons={crons} ready={snapshot.status === null} offline={snapshot.status || "Connecting…"}
+              open={convId => chatAct(command("open_conversation", { convId }))}
+              edit={job => { editing.current = job; chatAct(command("new_conversation")); }} act={act} header={{ navigation, actions }} /> :
             snapshot.open && memory ? <Conversation key={snapshot.open.convId} conversation={snapshot.open} memory={memory} act={act} actions={actions} status={status} navigation={navigation} /> :
               <section className="conversation">
                 <ChatHeader title="Chats" navigation={navigation} status={status} actions={actions} />

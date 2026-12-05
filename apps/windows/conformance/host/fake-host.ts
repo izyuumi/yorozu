@@ -92,7 +92,7 @@ export async function fakeHost() {
   }
   await reconnect();
   return {
-    relay, hub, devices, messages, reconnect, crons,
+    relay, hub, devices, messages, reconnect, crons, cursors,
     broadcast(events: Event[]) {return hub.broadcast(events);},
     seed(convId: string, items: HistoryItem[]) {store.set(convId,{items,updatedAt:items.at(-1)?.ts ?? 0});},
     update(data: ConvUpdate) {

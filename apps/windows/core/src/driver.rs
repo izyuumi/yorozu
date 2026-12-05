@@ -603,6 +603,7 @@ impl Driver {
                 self.outbox_event(outbox::Event::SessionOpened);
                 self.read_event(reads::Event::SessionOpened);
                 self.sync_event(sync::Event::SessionOpened);
+                self.send_envelope(&Envelope::CronList(Default::default()));
             }
             Effect::Terminal(terminal) => self.pair_event(PairEvent::Terminal(terminal)),
             Effect::SessionLost => {
@@ -991,7 +992,9 @@ impl Driver {
             older_more: o.older_more,
             typing: o.typing_until.is_some(),
         });
-        snapshot.crons = self.crons.view();
+        if snapshot.crons.as_ref() != self.crons.view() {
+            snapshot.crons = self.crons.view().cloned();
+        }
         snapshot.device_code = self.receiver.as_ref().map(|receiver| receiver.view.clone());
         snapshot.pairing = match &self.pairing {
             pairing::State::Unpaired => PairingView::Unpaired,

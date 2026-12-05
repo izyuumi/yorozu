@@ -108,6 +108,7 @@ async fn main() {
                     _ => continue,
                 },
                 Some("crons") => Command::RefreshCrons,
+                Some("focus") => Command::Focus(value.get("focused") == Some(&Value::Bool(true))),
                 Some("forget") => Command::Forget,
                 Some("drop") => Command::Drop,
                 Some("quit") => Command::Quit,

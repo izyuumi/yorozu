@@ -3,7 +3,7 @@ import { command, type CronJob, type CronSchedule, type Crons as CronsView } fro
 import { ChatHeader } from "../components/shared/ClientUI";
 import "./crons.css";
 
-type IconName = "clock" | "check" | "skip" | "failed" | "warning" | "bubble";
+type IconName = "clock" | "check" | "skip" | "failed" | "warning" | "bubble" | "edit" | "refresh";
 export function CronIcon({ name }: { name: IconName }) {
   return <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
     strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -13,6 +13,8 @@ export function CronIcon({ name }: { name: IconName }) {
     {name === "failed" && <><circle cx="12" cy="12" r="9" fill="currentColor" stroke="none" /><path className="cron-x" d="m9 9 6 6m0-6-6 6" /></>}
     {name === "warning" && <><path d="M12 3.5 2.5 20h19L12 3.5Z" /><path d="M12 10v4.5M12 17.2v.1" /></>}
     {name === "bubble" && <path d="M5 5h14v10H10l-4 3.5V15H5V5Z" />}
+    {name === "edit" && <><path d="M11 4H5v15h15v-6" /><path d="m17.5 3.5 3 3L12 15H9v-3l8.5-8.5Z" /></>}
+    {name === "refresh" && <><path d="M20 11a8 8 0 1 0-2.3 5.7" /><path d="M20 4v7h-7" /></>}
   </svg>;
 }
 
@@ -60,35 +62,47 @@ function CronRow({ job }: { job: CronJob }) {
   </span>;
 }
 
-export function Crons({ crons, ready, offline, open, act, header }: {
-  crons?: CronsView; ready: boolean; offline: string; open: (convId: string) => void;
-  act: (task: Promise<void>) => void; header: { navigation: ReactNode; status: ReactNode; actions: ReactNode };
+export function automationMessage(text: string, job?: CronJob): string {
+  if (!job) return text;
+  const reference = `Cron job "${job.name}" (id ${job.id})`;
+  const typed = text.trim();
+  return typed ? `${reference}: ${typed}` : reference;
+}
+
+export function AutomationChip({ job, remove }: { job: CronJob; remove: () => void }) {
+  return <div className="cron-chip">
+    <CronIcon name="clock" />
+    <span className="cron-chip-copy"><strong>{job.name}</strong><span>{scheduleText(job)}</span></span>
+    <button type="button" className="icon-button" aria-label={`Remove ${job.name}`} title={`Remove ${job.name}`} onClick={remove}>×</button>
+  </div>;
+}
+
+export function Crons({ crons, ready, offline, open, edit, act, header }: {
+  crons: CronsView; ready: boolean; offline: string; open: (convId: string) => void; edit: (job: CronJob) => void;
+  act: (task: Promise<void>) => void; header: { navigation: ReactNode; actions: ReactNode };
 }) {
   const [failure, setFailure] = useState<CronJob | null>(null);
-  const [waited, setWaited] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    if (!ready) return;
-    act(command("refresh_crons"));
-    setWaited(false);
-    const timer = setTimeout(() => setWaited(true), 10_000);
-    return () => clearTimeout(timer);
-  }, [ready]);
+  const refresh = () => act(command("refresh_crons"));
+  useEffect(() => { if (ready) refresh(); }, [ready]);
   useEffect(() => { if (failure) dialog.current?.showModal(); }, [failure]);
-  const jobs = crons?.jobs ?? [];
+  const jobs = crons.jobs ?? [];
+  const actions = <>{ready && <button className="icon-button" aria-label="Refresh" title="Refresh" onClick={refresh}><CronIcon name="refresh" /></button>}{header.actions}</>;
   return <section className="conversation crons" aria-labelledby="crons-title">
-    <ChatHeader title="Automations" titleId="crons-title" {...header} />
+    <ChatHeader title="Automations" titleId="crons-title" navigation={header.navigation} actions={actions}
+      status={ready ? undefined : <p role="status">{offline}</p>} />
     <div className="transcript"><div className="reading-column">
-      {crons?.error && <p className="cron-error" role="alert"><CronIcon name="warning" />Couldn’t read the automations: {crons.error}</p>}
+      {crons.error && <p className="cron-error" role="alert"><CronIcon name="warning" />Couldn’t read the automations: {crons.error}</p>}
       {jobs.length > 0 ? <>
         <ul className="cron-list">{jobs.map(job => <li key={job.id} className={job.enabled ? undefined : "cron-disabled"}>
           {job.convId ? <button className="cron-open" onClick={() => open(job.convId!)}><CronRow job={job} /></button> : <div className="cron-open"><CronRow job={job} /></div>}
           {job.lastStatus === "error" && <button className="icon-button cron-failed" aria-label="Last run failed. Show the error"
             title="Last run failed. Show the error" onClick={() => setFailure(job)}><CronIcon name="failed" /></button>}
+          <button className="icon-button" aria-label="Edit in Chat" title="Edit in Chat" onClick={() => edit(job)}><CronIcon name="edit" /></button>
         </li>)}</ul>
-        <p className="cron-footer">To add or change an automation, ask the agent in a chat.</p>
-      </> : !crons?.jobs && ready && !waited ? <p className="empty-chat" role="status">Loading automations…</p> :
-        <div className="empty-chat"><h2><CronIcon name="clock" /> No automations</h2><p>{ready ? "Ask the agent in a chat to schedule something." : offline}</p></div>}
+        <p className="cron-footer">To add or change an automation, use Edit in Chat: the agent makes the change.</p>
+      </> : crons.jobs ? <div className="empty-chat"><h2><CronIcon name="clock" /> No automations</h2><p>Ask the agent in a chat to schedule something.</p></div> :
+        !crons.error && ready && <p className="empty-chat" role="status">Loading automations…</p>}
     </div></div>
     <dialog ref={dialog} className="settings-dialog" aria-labelledby="cron-failure-title" onClose={() => setFailure(null)}>
       <header><h2 id="cron-failure-title">Last run failed</h2></header>
