@@ -249,7 +249,7 @@ Every box's plaintext is one UTF-8 JSON object `{"kind": <string>, "data": <obje
 | `delivered` | plugin → clients | `convId`, `messageId` |
 | `run_started` | plugin → clients | `convId`, `messageId` |
 | `input_state` | plugin → clients listing `input-modes-1` | `convId`, `messageId`, `mode`, `state` (`steered`, `queued`, `accepted`, `started` or `dropped`), `reason`? (`queue-full`), `backend`? (`hermes`) |
-| `input_stop` | request `convId`; answer to that client | `convId`, `ok` |
+| `input_stop` | request `convId` only, from a client listing `input-modes-1`; answer to that client | `convId`, `ok` |
 | `typing` | plugin → clients | `convId`, `active` |
 | `reply` | plugin → clients | `convId`, `messageId` (plugin-made), `text`, `ts`, `attachments`?, `replyTo`?, `presentation`?, `signIn`? (only to a client listing `auth-login`, [Sign-in turns](#sign-in-turns-login)) |
 | `reaction` | both | `convId`, `messageId`, `emoji`, `remove`? (`true`), `by`? (`user` or `agent`; plugin → clients only) |
@@ -335,9 +335,9 @@ Terms: a **sign-in turn** is a turn whose inbound text, trimmed, matches `/^\/lo
 
 Capability `input-modes-1` (`INPUT_MODES`). A message sent while the agent is working either **steers** the current run or is **queued** for a turn of its own after it. OpenClaw holds every waiting message; the plugin keeps no list of its own, and a waiting message cannot be taken back.
 
-- **`peer_info.inputModes`** (plugin only): the modes each backend takes, `{openclaw: ["steer", "queue"]}`, with `hermes: ["steer"]` added while the Hermes test backend is on. A client offers Queue only where the conversation's backend lists `queue`. It learns that a conversation runs on Hermes from `backend` on an `input_state`.
+- **`peer_info.inputModes`** (plugin only): the modes each backend takes, `{openclaw: ["steer", "queue"]}`, with `hermes: ["steer"]` added while the Hermes test backend is on. A host whose OpenClaw command authorization (`commands.allowFrom`, owner rules) would refuse this channel's `/steer` and `/followup` sends no `inputModes`, and the client offers no modes there. A client offers Queue only where the conversation's backend lists `queue`. It learns that a conversation runs on Hermes from `backend` on an `input_state`.
 - **`message.mode`**, `steer` or `queue`. The plugin reads it only from a session whose client listed `input-modes-1`. From any other session, and for any other value, it removes the field before the message is recorded or dispatched; that message takes the path it took before this capability and gets no `input_state`.
-- **Mapping** (OpenClaw conversations): `steer` is dispatched as OpenClaw's `/steer <text>` and `queue` as `/followup <text>`, for that message only. The agent and the transcript get the text without the command. A message with no text (attachments only), or one whose text starts with `/` or `!` (a command such as `/login` or `/stop`), is dispatched unchanged and follows OpenClaw's configured queue mode.
+- **Mapping** (OpenClaw conversations): `steer` is dispatched as OpenClaw's `/steer <text>` and `queue` as `/followup <text>`, for that message only. The agent and the transcript get the text without the command. A message the command cannot carry unchanged (no text, so attachments only; leading or trailing whitespace; a leading `:`; a literal `\n`), and every message on a host that refuses the command, is dispatched with its exact text and files and takes the same mode as OpenClaw's per-message queue mode instead, so a `queue` message never interrupts the running turn. A message whose text starts with `/` or `!` (a command such as `/login` or `/stop`) is dispatched unchanged and follows OpenClaw's configured queue mode.
 - **`input_state`**: one per message that carried a `mode`, to every session listing the capability, sent after OpenClaw's dispatch call has returned and read from its result.
 
   | `state` | Meaning |
@@ -348,13 +348,13 @@ Capability `input-modes-1` (`INPUT_MODES`). A message sent while the agent is wo
   | `accepted` | OpenClaw took the message and nothing more is known: an unconfirmed steer, a command, or a result the plugin does not know. Never read as `started`. |
   | `dropped` | Not run. `reason` is `queue-full`: OpenClaw's queue refused it. No `run_started` is sent for it. |
 
-  A client ignores a `state` it does not know. A dispatch that fails sends [`error`](#error-codes) `run_failed` as before and no `input_state`. OpenClaw's own texts for these cases ("Your message is queued…", "Your followup has started.", the queue-full notices) are not sent as a `reply`. A message with a `mode` gets `run_started` when its own run starts or a reply of its run is delivered, not when typing starts.
-- **`input_stop`**: `{convId}` asks to stop the conversation's current run; the plugin answers that client `{convId, ok}`. Only the current run is interrupted. Waiting messages stay and run afterwards.
-  - OpenClaw conversation: the plugin aborts the signal the running message was dispatched with. `ok: false` means no run was live there, or the running message carried no `mode` and so has no signal. A stopped run sends no `run_failed`.
-  - Hermes conversation: the plugin asks Hermes to stop the conversation's unsettled runs. `ok: false` means there was none, or Hermes refused or did not answer; nothing changed, and Stop can be sent again.
+  A client ignores a `state` it does not know. A dispatch that fails sends [`error`](#error-codes) `run_failed` as before and no `input_state`. OpenClaw's own texts for these cases ("Your message is queued…", "Your followup has started.", the queue-full notices) are not sent as a `reply`, whenever they arrive; any other notice or error text is. A message with a `mode` gets `run_started` only when its own run starts, not when typing starts or a text is delivered for it.
+- **`input_stop`**: `{convId}`, and nothing else, asks to stop the conversation's current run; the plugin answers that client `{convId, ok}`. The plugin takes it only from a session whose client listed `input-modes-1`; from any other session, or with any other field, it answers `error` `unsupported` and stops nothing. Only the current run is interrupted, whichever backend runs it and whether or not its message carried a `mode`. Waiting messages stay and run afterwards.
+  - OpenClaw run: the plugin aborts the signal the running message was dispatched with. `ok: false` means no run was live there. A stopped run sends no `run_failed`.
+  - Hermes run: the plugin asks Hermes to stop that run. `ok: false` means Hermes refused or did not answer; nothing changed, and Stop can be sent again.
 - **Hermes** conversations ignore `mode`: every message runs in turn. A message that carried one is answered `input_state {state: "started", backend: "hermes"}` when its run starts.
 - **Restart**: unchanged. A message is recorded in the run ledger, with its `mode`, before it is handed to OpenClaw, and the restart sweep treats it as before.
-- **Known limits**: with OpenClaw's `messages.queue.drop: "old"`, a `queued` message that a later one pushes out is not reported. With the default `summarize`, OpenClaw can fold overflowing queued messages into one turn.
+- **Known limits**: with OpenClaw's `messages.queue.drop: "old"`, a `queued` message that a later one pushes out after its `input_state` is not reported again; the plugin settles it, so a restart does not run it. With the default `summarize`, OpenClaw can fold overflowing queued messages into one turn.
 
 #### Replies: `replyTo`
 
