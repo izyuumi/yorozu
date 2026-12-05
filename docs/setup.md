@@ -23,7 +23,7 @@ shasum -a 256 -c "openclaw-yorozu-$VERSION.tgz.sha256" &&
 openclaw channels status
 ```
 
-- The newest release on that page carries the newest plugin. A beta is named `v<version>-beta`, a stable release `v<version>`, and the files have the same names on both.
+- Take the newest release whose assets list both `openclaw-yorozu-<version>.tgz` and `openclaw-yorozu-<version>.tgz.sha256`. A release that was just published gets them only when the `Release OpenClaw host` workflow has finished, and releases from before the package existed never get them. If the newest release lacks either file, wait or use the next one down. A beta is named `v<version>-beta`, a stable release `v<version>`, and the files have the same names on both.
 - The install runs only when `shasum` answers `openclaw-yorozu-<version>.tgz: OK` (on Linux, `sha256sum -c` does the same).
 - A GitHub Release is not a ClawHub source, so OpenClaw shows the source and asks before it installs. In a script, where it cannot ask, add `--force`. `--accept-capabilities` gives the capability consent that the install otherwise stops to ask for. It also approves the read access to conversations that the plugin's manifest asks for (`contracts.conversationAccess: ["read"]`); without that approval OpenClaw drops the hook that adds the plugin's card instructions to the agent's prompt.
 - To update, download a newer release and install it the same way with `--force`, which replaces the installed version, then restart the Gateway.

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
-import { dirname, join, posix, resolve, sep } from "node:path";
+import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { gzipSync } from "node:zlib";
@@ -18,8 +18,14 @@ if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version)) {
   throw new Error(`version must be <major>.<minor>.<patch> without leading zeros, got ${JSON.stringify(version)}`);
 }
 const out = resolve(values.out ?? join(repo, "artifacts/openclaw-yorozu"));
-if (`${out}${sep}`.startsWith(`${plugin}${sep}`)) {
-  throw new Error(`--out ${out} is inside the plugin folder ${plugin}, where the next build and a linked Gateway would read it. Pass a folder outside it.`);
+const home = statSync(plugin, { bigint: true });
+let existing = out;
+while (!existsSync(existing) && existing !== dirname(existing)) existing = dirname(existing);
+for (let dir = realpathSync(existing), last; dir !== last; last = dir, dir = dirname(dir)) {
+  const here = statSync(dir, { bigint: true });
+  if (here.dev === home.dev && here.ino === home.ino) {
+    throw new Error(`--out ${out} is inside the plugin folder ${plugin}, where the next build and a linked Gateway would read it. Pass a folder outside it.`);
+  }
 }
 const stage = join(out, "package");
 const marker = join(stage, ".openclaw-yorozu-build");

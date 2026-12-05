@@ -180,8 +180,20 @@ jobs:
             done
             echo "${object#* }"
           }
+          fetch() {
+            local attempt err
+            err=$(mktemp)
+            for attempt in 1 2 3 4 5; do
+              if release=$(gh api "repos/$REPO/releases/$1" 2>"$err"); then return 0; fi
+              cat "$err" >&2
+              if grep -q 'HTTP 404' "$err"; then return 3; fi
+              if [ "$attempt" -lt 5 ]; then sleep 15; fi
+            done
+            note error "gh api repos/$REPO/releases/$1 failed 5 times."
+            return 1
+          }
           same() {
-            release=$(api "repos/$REPO/releases/$1") || return 1
+            fetch "$1" || return "$?"
             now=$(tag_commit "$2") || return 1
             if [ "$now" != "$3" ] || [ "$(jq -r 'select(.draft == false) | .tag_name' <<<"$release")" != "$2" ]; then return 2; fi
           }
@@ -192,7 +204,7 @@ jobs:
             id=$(jq -r --arg tag "$tag" 'first(.[] | select(.tag_name == $tag and .draft == false) | .id) // empty' <<<"$releases")
             if [ -n "$id" ]; then same "$id" "$tag" "$commit" || status=$?; fi
             if [ "$status" -eq 1 ]; then return 1; fi
-            if [ -z "$id" ] || [ "$status" -eq 2 ]; then
+            if [ -z "$id" ] || [ "$status" -ne 0 ]; then
               note notice "$tag was deleted or moved from $commit after this run built its package, so nothing was attached to it. Release Mac and Promote do that, and the run that follows either one attaches the package of the release that replaced it."
               return 0
             fi
@@ -224,12 +236,12 @@ jobs:
                 "https://uploads.github.com/repos/$REPO/releases/$id/assets?name=$name" >/dev/null
             done
             same "$id" "$tag" "$commit" || status=$?
-            if [ "$status" -eq 1 ]; then
-              note error "Release $id ($tag) could not be read after the upload. If Release Mac or Promote replaced it, the release that took its place has no package from this run, and the run that follows attaches its own."
-              return 1
-            fi
             if [ "$status" -eq 2 ]; then
               note error "Release $id was $tag at $commit when this run uploaded to it. Now it is $(jq -r '.tag_name' <<<"$release"), and $tag names $now. It may hold the package of $commit: run the workflow again, which replaces a beta's files, and repair a stable release by hand."
+              return 1
+            fi
+            if [ "$status" -ne 0 ]; then
+              note error "Release $id ($tag) could not be read after the upload. If Release Mac or Promote replaced it, the release that took its place has no package from this run, and the run that follows attaches its own."
               return 1
             fi
             for name in "$file" "$file.sha256"; do

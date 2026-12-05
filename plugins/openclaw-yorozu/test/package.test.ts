@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -104,13 +104,59 @@ test("a build replaces only the package/ it made and the two files of its versio
   assert.equal(readFileSync(path.join(unrelated, "package", "notes.txt"), "utf8"), "not a build");
 });
 
-test("--out inside the plugin folder is refused before anything is written", () => {
+function nothingWritten() {
+  for (const made of ["package", "package-out", path.join("src", "package"), path.join("src", "package-out")]) {
+    assert.ok(!existsSync(path.join(plugin, made)), made);
+  }
+}
+
+test("--out inside the plugin folder is refused before anything is written", (t) => {
   for (const out of [plugin, path.join(plugin, "src", "package-out"), path.join(plugin, "package-out")]) {
     assert.throws(() => run(out), /is inside the plugin folder/);
   }
-  assert.ok(!existsSync(path.join(plugin, "package")));
-  assert.ok(!existsSync(path.join(plugin, "src", "package-out")));
-  assert.ok(!existsSync(path.join(plugin, "package-out")));
+  nothingWritten();
+  assert.ok(existsSync(build(t).tarball), "a folder outside it still builds");
+});
+
+test("--out that reaches the plugin folder through a symlink is refused", (t) => {
+  const links = folder(t);
+  symlinkSync(plugin, path.join(links, "plugin"));
+  symlinkSync(path.join(plugin, "src"), path.join(links, "src"));
+  for (const out of [path.join(links, "plugin"), path.join(links, "plugin", "src", "package-out"), path.join(links, "src", "package-out")]) {
+    assert.throws(() => run(out), /is inside the plugin folder/);
+  }
+  nothingWritten();
+});
+
+test("--out that spells the plugin folder in another letter case is refused where the filesystem ignores case", (t) => {
+  const real = realpathSync(plugin);
+  const variant = path.join(path.dirname(real), path.basename(real).toUpperCase());
+  if (variant === real || !existsSync(variant)) return t.skip("this filesystem tells letter cases apart");
+  for (const out of [variant, path.join(variant, "src", "package-out"), path.join(variant, "package-out")]) {
+    assert.throws(() => run(out), /is inside the plugin folder/);
+  }
+  nothingWritten();
+});
+
+test("the cron store module is loaded when the job list is asked for, so a host without it still loads the plugin", async (t) => {
+  const built = build(t);
+  const root = unpack(built.tarball, mkdtempSync(path.join(built.out, "x-")));
+  const cron = path.join(root, "dist/src/cron.js");
+  const compiled = readFileSync(cron, "utf8");
+  assert.doesNotMatch(compiled, /from\s*["']openclaw\/plugin-sdk\/cron-store-runtime["']/);
+  assert.match(compiled, /await import\("openclaw\/plugin-sdk\/cron-store-runtime"\)/);
+
+  const stub = path.join(built.out, "cron-stub.mjs");
+  writeFileSync(stub, "export const tryResolveDefaultAgentId = () => 'main';\nexport const normalizeAgentId = (id) => id;\n");
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      if (specifier === "openclaw/plugin-sdk/cron-store-runtime") throw new Error("cron-store-runtime is withheld");
+      return specifier.startsWith("openclaw/") ? { url: pathToFileURL(stub).href, shortCircuit: true } : next(specifier, context);
+    },
+  });
+  t.after(() => hooks.deregister());
+  const { listCronJobs } = await import(pathToFileURL(cron).href);
+  await assert.rejects(listCronJobs({}, "main"), /cron-store-runtime is withheld/);
 });
 
 test("a package/ that replaced a moved build is refused: the marker travels with the folder the build made", (t) => {
