@@ -31,6 +31,13 @@ test("an unknown kind is unknown, not invalid, so the session answers unsupporte
   assert.deepEqual(parse({ kind: "someday" }), { kind: "unknown", name: "someday" });
 });
 
+test("only untargeted requests can mint a native pairing invite", () => {
+  const invite = (data: object) => parse({ kind: "pair_invite", data })?.kind;
+  assert.equal(invite({}), "pair_invite");
+  assert.equal(invite({ target: "other" }), "invalid");
+  assert.equal(invite({ requestId: "orphan" }), "invalid");
+});
+
 test("unknown enum values and false flags pass validation", () => {
   const ref = { convId: CONV, messageId: MSG };
   for (const [kind, data] of [

@@ -65,7 +65,7 @@ These come from the 2026-11-29 product brief, except where this spec notes a rev
 
 ### Wire
 
-The existing `error` event (kind `error`) with code `run_failed` gains two optional string fields in its `data` object, sent only to a peer that lists the capability `failure-reasons` in `peer_info` (a list each side sends of the features it supports). The plugin also lists `failure-reasons`, and omits both fields through the existing event-downgrade path when the client did not list it, including for a browser peer (the browser output path today forwards an `error` event unchanged, and the browser does not list this capability). The iOS/Mac app lists it. The Windows app does not list it in this work.
+The existing `error` event (kind `error`) with code `run_failed` gains two optional string fields in its `data` object, sent only to a peer that lists the capability `failure-reasons` in `peer_info` (a list each side sends of the features it supports). The plugin also lists `failure-reasons`, and omits both fields through the existing event-downgrade path when the client did not list it. The iOS/Mac app lists it. The Windows app does not list it in this work.
 
 | Field | Values | When |
 |---|---|---|
@@ -146,7 +146,7 @@ Phases, in order: plugin, then the wire package, then the iOS/Mac app. The capab
 
 | Phase | Area | What changes |
 |---|---|---|
-| 1 | Plugin | Optional `reason` and `provider` on the error type; `failure-reasons` on the plugin's peer info; one `runFailed` builder used at the three send sites; downgrade and browser output omit the fields when the peer did not list the capability; tests including the recorded strings, negatives, a throwing tagger, and a browser peer. |
+| 1 | Plugin | Optional `reason` and `provider` on the error type; `failure-reasons` on the plugin's peer info; one `runFailed` builder used at the three send sites; downgrade omits the fields when the peer did not list the capability; tests including the recorded strings, negatives and a throwing tagger. |
 | 2 | Wire package | Optional fields on the error type; derived-id function next to the existing random id generator, with a fixed test vector; a decoder test that unknown keys and the new fields still decode. |
 | 3 | iOS/Mac app | Store `errorCode` and the new row fields; upsert a later `run_failed` over an existing error row unless it is Resent; localized sentences and Japanese strings; `resendUserMessage`; the failed-row UI; app-model tests. |
 | 4 | Windows | No change in this PR. A decode test can follow in a later small PR. |

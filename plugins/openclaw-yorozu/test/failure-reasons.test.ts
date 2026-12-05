@@ -27,7 +27,7 @@ registerHooks({ resolve(specifier, context, next) {
   return next(specifier, context);
 } });
 const { externalTurn, handleMessage } = await import("../src/conversation.ts");
-const { browserOutput, downgrade } = await import("../src/hub.ts");
+const { downgrade } = await import("../src/hub.ts");
 const { FAILURE_REASONS, PEER_INFO } = await import("../src/envelope.ts");
 
 const DB_DAMAGED =
@@ -123,7 +123,6 @@ test("the plugin lists failure-reasons, and only peers listing it receive reason
   const peer = (...capabilities: string[]): PeerInfo => ({ app: "test", protocolMin: 3, protocolMax: 3, capabilities });
   assert.equal(downgrade(event, peer(FAILURE_REASONS)), event);
   assert.deepEqual(downgrade(event, peer("replies", "presentation")), { kind: "error", data: raw });
-  assert.deepEqual(browserOutput(event), [{ kind: "error", data: raw }]);
   const plain: Event = { kind: "error", data: raw };
   assert.equal(downgrade(plain, peer()), plain);
 });

@@ -25,7 +25,7 @@ Evidence, read-only, taken from the brief and from Gateway log copies already on
 - **Requeue once, then report.** If a later restart again finds a message that was already requeued and still never started, it is not requeued a second time. It gets the Interrupted row with Resend instead, so a crash loop cannot replay a message forever.
 - **Parked messages are unchanged.** Messages waiting in the retry store under the owner's about-4-minute auto-retry rule stay there and are never reported.
 - **Resend is the one from failed-turn messages.** A user tap, never automatic, through the existing shared action.
-- **Older apps, Windows and browsers see nothing new.** The report goes only to sessions that list the new capability `session-report`. iOS/Mac lists it. Windows and browser peers do not get it.
+- **Older apps and Windows see nothing new.** The report goes only to sessions that list the new capability `session-report`. iOS/Mac lists it. Windows peers do not get it.
 
 ## User stories
 
@@ -39,7 +39,7 @@ Evidence, read-only, taken from the brief and from Gateway log copies already on
 8. As the owner, when the Gateway keeps crashing while it retries a requeued message, I want the second restart to show an Interrupted row with Resend instead of trying again, so that a crash loop cannot replay my message forever.
 9. As the owner, I want messages already parked by the about-4-minute auto-retry to keep retrying as today, with no Interrupted row, so that the auto-retry rule is unchanged.
 10. As the owner, when the conversation's OpenClaw session is gone (reset or deleted) by the time my device reconnects, I want no Interrupted row, so that I am not offered a Resend into a session that no longer exists.
-11. As the owner using an older iOS app, the Windows app or a browser, I want everything to behave as today, so that a newer host is safe to ship first.
+11. As the owner using an older iOS app or the Windows app, I want everything to behave as today, so that a newer host is safe to ship first.
 12. As the owner using a newer app with an older host (no `session-report` in its `peer_info`), I want everything to behave as today, so that the app is safe to ship first.
 13. As the owner, I want each Interrupted report shown once, not again at every reconnect, so that a dismissed or resent row doesn't come back.
 14. As Yorozu (the agent), I want one log line per requeue and per report, so that after release every `turn interrupted` line can be matched to a restart in the logs the Gateway still retains (about four days today).
@@ -134,7 +134,7 @@ Ticket 01's transitions (`accepted → handed → started → settled`, plus `pa
 
 On each `peer_info`, in the same hook that sends read cursors:
 
-1. Skip unless the peer lists `session-report` and is not a browser peer.
+1. Skip unless the peer lists `session-report`.
 2. For each owed entry whose sending device key equals this session's device key:
    - If the conversation's OpenClaw session is gone, settle the entry with no event and log `yorozu: turn not reported <messageId> session gone`.
    - Otherwise reply to this session only with the existing `error` event: code `run_failed`, the conversation id and message id, raw message `interrupted by a host restart`, reason `interrupted`. Settle the entry and log `yorozu: turn interrupted reported <messageId>`.
@@ -183,14 +183,13 @@ The plugin part touches the plugin and starts Release Mac and Release OpenClaw h
   3. A handed and started message: after the restart it is not run again and the retry store does not hold it; at session open the sending device, listing `session-report`, gets one `run_failed` with reason `interrupted` and raw message `interrupted by a host restart`; a second session open gets nothing.
   4. Another device, and a second session from a device that did not send it, get nothing.
   5. A session without `session-report` gets no new event, and the owed report stays for the sending device.
-  6. A browser peer gets nothing.
-  7. The conversation's OpenClaw session is gone: no event, entry settled.
-  8. A second restart while an already requeued never-held message is `accepted` or `handed`: not put in the retry store again; reported as Interrupted at session open.
-  9. A parked message across a restart: still rerun by the retry loop, never reported.
-  10. A follow-up that started after its dispatch returned: not reported.
-  11. An earlier entry with no device key: not reported, settled.
-  12. Degraded mode: no sweep, no report.
-  13. A peer without `failure-reasons` but with `session-report` gets the event without `reason`.
+  6. The conversation's OpenClaw session is gone: no event, entry settled.
+  7. A second restart while an already requeued never-held message is `accepted` or `handed`: not put in the retry store again; reported as Interrupted at session open.
+  8. A parked message across a restart: still rerun by the retry loop, never reported.
+  9. A follow-up that started after its dispatch returned: not reported.
+  10. An earlier entry with no device key: not reported, settled.
+  11. Degraded mode: no sweep, no report.
+  12. A peer without `failure-reasons` but with `session-report` gets the event without `reason`.
 - **App cases.**
   1. A `run_failed` with reason `interrupted` shows an Interrupted row with the sentence, Details and an enabled Resend, and the conversation is no longer awaiting.
   2. Tapping Resend sends exactly one new message through `resendUserMessage`, with the derived id and the original's text, attachments and reply target, and the row collapses to Resent.
@@ -251,7 +250,7 @@ Later work, not this PR: a Report liveness property (fair Report, `acked ~> runs
 - Editing the relay contract or regenerating help-mcp content.
 - Changing the about-4-minute auto-retry rule or its delays.
 - A per-device watermark (A-7).
-- Telling devices other than the sender, and an Interrupted row on Windows or in a browser.
+- Telling devices other than the sender, and an Interrupted row on Windows.
 - Multi-account hosts (one ledger per process, as in ticket 01).
 - Merging and releasing.
 

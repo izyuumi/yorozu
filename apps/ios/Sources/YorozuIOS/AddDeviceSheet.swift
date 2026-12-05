@@ -269,17 +269,13 @@ private struct DeviceAddingAlerts: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .alert(model.pendingDevice?.target == .browser ? String(localized: "Add this browser?") : String(localized: "Add \(model.pendingDevice?.name ?? "")?"),
+            .alert(String(localized: "Add \(model.pendingDevice?.name ?? "")?"),
                 isPresented: Binding(get: { model.pendingDevice != nil }, set: { if !$0 { model.pendingDevice = nil } }),
                 presenting: model.pendingDevice) { code in
                 Button(String(localized: "Add")) { model.addDevice(code) }
                 Button(String(localized: "Cancel"), role: .cancel) { model.pendingDevice = nil }
-            } message: { code in
-                if code.target == .browser {
-                    Text("This browser can read chat history and send messages. Pair it only if its host fingerprint matches\n\n\(model.fingerprint ?? "")")
-                } else {
-                    Text("It pairs with your host and sees every conversation. Next, the new device shows a host key: pair it only if the key is\n\n\(model.fingerprint ?? "")")
-                }
+            } message: { _ in
+                Text("It pairs with your host and sees every conversation. Next, the new device shows a host key: pair it only if the key is\n\n\(model.fingerprint ?? "")")
             }
             .alert(title, isPresented: Binding(get: { done }, set: { if !$0 { model.deviceAdding = nil } })) {
                 Button(String(localized: "OK")) { model.deviceAdding = nil }

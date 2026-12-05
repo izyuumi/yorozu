@@ -28599,16 +28599,6 @@
         }
       }
     },
-    "Your host’s Yorozu plugin is older than this browser, or browser pairing is off. Update the plugin and set YOROZU_BROWSER_EPHEMERAL=1 on the host." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ホストの Yorozu プラグインがこのブラウザより古いか、ブラウザでのペアリングがオフになっています。プラグインを更新し、ホストで YOROZU_BROWSER_EPHEMERAL=1 を設定してください。"
-          }
-        }
-      }
-    },
     "Yorozu is still connecting to your host. Try again once it’s connected." : {
       "localizations" : {
         "ja" : {

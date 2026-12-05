@@ -65,7 +65,7 @@ This uses the additive capability **auth-health** and the event **auth_health**.
 - `missing` and `expiring` banners; providers outside the configured model chain; treating a pending fence as expired. *(2026-11-30: changed by [in-app sign-in](in-app-llm-login.md): `missing_credential` for a primary or fallback provider, and a pending fence seen on two successful checks 60 s apart, now count; `expiring` and a provider with no profiles still do not.)*
 - Push or local notifications for sign-in health.
 - The relay, re-pairing, clock changes, or changing how the Gateway is started.
-- The Windows app and the in-browser client.
+- The Windows app.
 - A shared failed-turn classifier. Revoked logins that still look valid belong to the failed-turn-messages brief. Never-signed-in providers belong to a later `missing` status. *(2026-11-30: a profile with no credential now counts for primary and fallback providers ([in-app sign-in](in-app-llm-login.md)); a provider with no profiles still waits for `missing`.)*
 
 ## Implementation decisions

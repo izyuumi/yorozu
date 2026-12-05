@@ -35,7 +35,7 @@ function harness() {
     keys,
     peerInfo: () => PEER_INFO,
     staticKeyOf: (key) => getDevice(key).then((device): StaticKey => device
-      ? { ...(device.browser ? { browser: true as const } : { staticPub: device.staticPub }), ...(device.kex === "pq1" && { kex: device.kex }) }
+      ? { staticPub: device.staticPub, ...(device.kex === "pq1" && { kex: device.kex }) }
       : { absent: true }),
     pinPq: (key) => mutateDevices(async () => {
       const device = await getDevice(key);

@@ -26,17 +26,16 @@ const DESCRIPTION = [
   "Derived values:",
   "protocolName: the Noise protocol name, hashed into h at init.",
   "deviceStaticPublic, deviceSigningPublic, hostStaticPublic, initiatorEphemeralPublic, responderEphemeralPublic: the public keys of the fixed private keys.",
-  "kemPublicKey: ek (1184 bytes), kemCiphertext: ct (1088 bytes), kemSharedSecret: ss_kem (32 bytes); the same in both variants.",
+  "kemPublicKey: ek (1184 bytes), kemCiphertext: ct (1088 bytes), kemSharedSecret: ss_kem (32 bytes).",
   "initPayload: the msg1 payload, UTF-8 JSON {\"ts\":ts}. responsePayload: the msg2 payload, UTF-8 JSON {\"kex\":\"pq1\"}.",
   "sid: the session id, the first 8 bytes of initiatorEphemeralPublic.",
-  "Native variant (frames 0x15 and 0x16):",
+  "Handshake (frames 0x15 and 0x16):",
   "prologue: UTF-8 yorozu-pq1|room|base64url(deviceSigningPublic).",
   "message1: the Noise msg1 (e, es, e1, s, ss, payload). initFrame: 0x15 || deviceSigningPublic || message1; the relay and direct payload is its unpadded base64url.",
   "initSignature: the Ed25519 signature by the device signing key over the UTF-8 bytes of that base64url string.",
   "message2: the Noise msg2 (e, ee, ekem1, se, payload). responseFrame: 0x16 || sid || message2.",
   "handshakeHash: h after msg2. initiatorSendKey, initiatorReceiveKey: the split keys of the device (the host sends with initiatorReceiveKey).",
   "initiatorFirstBox: the 0x13 box frame (counter 0) of boxPlaintext from the device; responderFirstBox: the same from the host.",
-  "Browser variant: every native field prefixed with browser, for frames 0x25 and 0x16 and the prologue yorozu-browser-pq1|room|base64url(deviceSigningPublic).",
 ].join(" ");
 
 const fixed = (label: string, length = 32): string =>
@@ -72,35 +71,31 @@ export function vectors(inputs: VectorInputs) {
   const kemSeed = Buffer.concat([bin(inputs.kemSeedD), bin(inputs.kemSeedZ)]);
   const kem = ml_kem768.keygen(kemSeed);
   const encaps = ml_kem768.encapsulate(kem.publicKey, bin(inputs.encapsRandomnessM));
-  const run = (browser: boolean) => {
-    const init = pqInitiator({
-      device, hostStatic: host.publicKey, room: inputs.room, ts: inputs.ts, browser,
-      inputs: { ephemeral: bin(inputs.initiatorEphemeralPrivate), kemSeed },
-    });
-    const accepted = respondHandshake({
-      host, room: inputs.room, payload: init.payload, sig: init.sig, now: inputs.ts,
-      ephemeral: bin(inputs.responderEphemeralPrivate), encapsRandomness: bin(inputs.encapsRandomnessM),
-    });
-    const session = init.finish(accepted.response);
-    if (!session.handshakeHash.equals(accepted.session.handshakeHash)) throw new Error("the two sides disagree on h");
-    const response = decodeFrame(accepted.response);
-    if (response?.type !== "response") throw new Error("no response");
-    return {
-      prologue: hex(prologue(inputs.room, device.signing.publicKey, false, browser, true)),
-      message1: hex(init.message),
-      initFrame: raw(init.payload),
-      initSignature: raw(init.sig),
-      message2: hex(response.message),
-      responseFrame: raw(accepted.response),
-      handshakeHash: hex(session.handshakeHash),
-      initiatorSendKey: hex(session["sendKey"]),
-      initiatorReceiveKey: hex(session["recvKey"]),
-      initiatorFirstBox: raw(session.seal(bin(inputs.boxPlaintext))),
-      responderFirstBox: raw(accepted.session.seal(bin(inputs.boxPlaintext))),
-    };
+  const init = pqInitiator({
+    device, hostStatic: host.publicKey, room: inputs.room, ts: inputs.ts,
+    inputs: { ephemeral: bin(inputs.initiatorEphemeralPrivate), kemSeed },
+  });
+  const accepted = respondHandshake({
+    host, room: inputs.room, payload: init.payload, sig: init.sig, now: inputs.ts,
+    ephemeral: bin(inputs.responderEphemeralPrivate), encapsRandomness: bin(inputs.encapsRandomnessM),
+  });
+  const session = init.finish(accepted.response);
+  if (!session.handshakeHash.equals(accepted.session.handshakeHash)) throw new Error("the two sides disagree on h");
+  const response = decodeFrame(accepted.response);
+  if (response?.type !== "response") throw new Error("no response");
+  const transcript = {
+    prologue: hex(prologue(inputs.room, device.signing.publicKey, false, true)),
+    message1: hex(init.message),
+    initFrame: raw(init.payload),
+    initSignature: raw(init.sig),
+    message2: hex(response.message),
+    responseFrame: raw(accepted.response),
+    handshakeHash: hex(session.handshakeHash),
+    initiatorSendKey: hex(session["sendKey"]),
+    initiatorReceiveKey: hex(session["recvKey"]),
+    initiatorFirstBox: raw(session.seal(bin(inputs.boxPlaintext))),
+    responderFirstBox: raw(accepted.session.seal(bin(inputs.boxPlaintext))),
   };
-  const native = run(false);
-  const browser = Object.fromEntries(Object.entries(run(true)).map(([key, value]) => [`browser${key[0]!.toUpperCase()}${key.slice(1)}`, value]));
   return {
     description: DESCRIPTION,
     protocolName: PQ_PROTOCOL_NAME,
@@ -116,8 +111,7 @@ export function vectors(inputs: VectorInputs) {
     initPayload: hex(Buffer.from(JSON.stringify({ ts: inputs.ts }), "utf8")),
     responsePayload: hex(PQ_RESPONSE_PAYLOAD),
     sid: hex(x25519Keypair(bin(inputs.initiatorEphemeralPrivate)).publicKey.subarray(0, 8)),
-    ...native,
-    ...browser,
+    ...transcript,
   };
 }
 
