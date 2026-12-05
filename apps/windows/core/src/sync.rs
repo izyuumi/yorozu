@@ -226,60 +226,22 @@ impl Machine {
                             let newest = before.is_none();
                             if let Some(o) = self.open.as_mut().filter(|o|o.conv_id==conv_id) {
                                 let opened = newest && std::mem::take(&mut o.fresh);
-                                let mut used = vec![false; o.items.len()];
-                                let matched: Vec<Option<usize>> = items.iter().map(|p| {
-                                    let m = o.items.iter().position(|i| i.same_key(p));
-                                    if let Some(k) = m { used[k] = true; }
-                                    m
-                                }).collect();
-                                let mut donor = matched.clone();
-                                let anchors: Vec<(usize, u64)> = (0..items.len()).filter_map(|j| matched[j].filter(|_| items[j].kind == "user").map(|k| (j, o.items[k].arrival))).collect();
-                                let turn = |j: usize| anchors.iter().filter(|a| a.0 < j).count();
-                                let live_turn = |arrival: u64| anchors.iter().filter(|a| a.1 < arrival).count();
-                                let free = |j: usize| items[j].kind == "agent" && matched[j].is_none_or(|k| o.items[k].presentation.is_none());
-                                let mut by_text = vec![false; o.items.len()];
-                                let mut seen = vec![false; items.len()];
-                                for n in 0..items.len() {
-                                    let p = &items[n];
-                                    if !newest || seen[n] || !free(n) { continue; }
-                                    let rows: Vec<usize> = (n..items.len()).filter(|&j| !seen[j] && free(j) && turn(j) == turn(n) && items[j].text.trim() == p.text.trim()).collect();
-                                    for &j in &rows { seen[j] = true; }
-                                    let mut lives: Vec<usize> = (0..o.items.len()).filter(|&k| { let i = &o.items[k]; !used[k] && i.seq.is_none() && i.kind == "agent" && i.arrival <= flight.arrival && live_turn(i.arrival) == turn(n) && i.text.trim() == p.text.trim() }).collect();
-                                    let mut open = vec![];
-                                    for j in rows {
-                                        match &items[j].presentation {
-                                            None => open.push(j),
-                                            Some(own) => if let Some(x) = lives.iter().position(|&k| o.items[k].presentation.as_ref() == Some(own)) {
-                                                let k = lives.remove(x);
-                                                donor[j] = Some(k); used[k] = true; by_text[k] = true;
-                                            },
-                                        }
-                                    }
-                                    if open.len() == lives.len() {
-                                        for (j, k) in open.into_iter().zip(lives) {
-                                            donor[j] = Some(k); used[k] = true; by_text[k] = true;
-                                        }
-                                    }
-                                }
-                                let arrivals: Vec<u64> = (0..items.len()).map(|j| matched[j].or(donor[j]).map_or(if newest { flight.arrival } else { 0 }, |k| o.items[k].arrival)).collect();
-                                let mut cards: Vec<_> = donor.iter().map(|m| m.and_then(|k| o.items[k].presentation.take())).collect();
-                                let mut k = 0;
-                                o.items.retain(|_| { k += 1; !by_text[k - 1] });
                                 if newest {
                                     self.queue.retain(|r| !matches!(r, Request::History {conv_id:id,before:Some(_)} if *id==conv_id));
                                     o.items.retain(|i| {
                                         (i.kind=="user" && outbox.pending(&conv_id,Some(&i.id)))
                                         || (i.seq.is_none() && i.arrival>flight.arrival && !items.iter().any(|p|p.same_key(i)))
+                                        || live_card(i, &items)
                                     });
                                 }
-                                for ((item, card), arrival) in items.iter().zip(cards.iter_mut()).zip(arrivals) {
+                                for item in &items {
+                                    if o.items.iter().any(|i| i.same_key(item) && live_card(i, &items)) {
+                                        continue;
+                                    }
                                     o.items.retain(|i|!i.same_key(item));
                                     let mut item = item.clone();
-                                    item.arrival = arrival;
                                     if item.kind != "agent" {
                                         item.presentation = None;
-                                    } else if item.presentation.is_none() {
-                                        item.presentation = card.take();
                                     }
                                     o.items.push(item);
                                 }
@@ -439,4 +401,12 @@ impl Machine {
             o.items.push(item);
         }
     }
+}
+fn live_card(i: &Item, history: &[Item]) -> bool {
+    i.seq.is_none()
+        && i.kind == "agent"
+        && i.presentation.is_some()
+        && !history
+            .iter()
+            .any(|p| p.same_key(i) && p.presentation.is_some())
 }
