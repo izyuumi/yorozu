@@ -70,6 +70,11 @@ pub fn open(app: &AppHandle) {
     });
 }
 
+#[tauri::command]
+pub fn open_settings(app: AppHandle) {
+    open(&app);
+}
+
 pub fn chat_focus(label: &str, event: &WindowEvent) -> Option<bool> {
     match event {
         WindowEvent::Focused(focused) if label == "main" => Some(*focused),

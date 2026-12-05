@@ -48,7 +48,10 @@ export function App() {
     return () => width.removeEventListener("change", closeOnWide);
   }, []);
   if (!snapshot) return <p className="app-opening" role={error ? "alert" : "status"}>{error || "Opening Yorozu…"}</p>;
-  const actions = <button className="icon-button" aria-label="Settings" title="Settings" aria-haspopup="dialog" onClick={() => { setSettingsSession(value => value + 1); settings.current?.showModal(); }}><ClientIcon name="settings" /></button>;
+  const actions = <>
+    <button aria-haspopup="dialog" onClick={() => { setSettingsSession(value => value + 1); settings.current?.showModal(); }}>Connection</button>
+    <button className="icon-button" aria-label="Settings" title="Settings" onClick={() => act(command("open_settings"))}><ClientIcon name="settings" /></button>
+  </>;
   const status = <p role="status">{snapshot.status || "Connecting…"}</p>;
   const navigation = <button className="icon-button mobile-chats-toggle" aria-label="Show chats"
     aria-haspopup="dialog" aria-controls="win-mobile-chats" onClick={() => mobileChats.current?.showModal()}><ClientIcon name="chats" /></button>;
@@ -93,8 +96,7 @@ export function App() {
             automations={automations(() => mobileChats.current?.close())} />
         </dialog>
         <dialog ref={settings} className="settings-dialog" aria-labelledby="windows-settings">
-          <header><h2 id="windows-settings">Settings</h2><form method="dialog"><button aria-label="Close" className="icon-button">×</button></form></header>
-          <h3>Connection</h3>
+          <header><h2 id="windows-settings">Connection</h2><form method="dialog"><button aria-label="Close" className="icon-button">×</button></form></header>
           <Status key={settingsSession} snapshot={snapshot} act={act} />
           <p className="note">{strings.appName} {snapshot.version} ({snapshot.build})</p>
         </dialog>

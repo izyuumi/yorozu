@@ -22,6 +22,7 @@
     "allow-send-message",
     "allow-retry-message",
     "allow-refresh-crons",
-    "allow-ack-erased"
+    "allow-ack-erased",
+    "allow-open-settings"
   ]
 }

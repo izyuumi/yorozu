@@ -80,9 +80,21 @@ pub enum Notification {
 pub struct Handle {
     tx: mpsc::UnboundedSender<Input>,
     snapshot: Arc<RwLock<Snapshot>>,
+    closed: Arc<std::sync::Mutex<bool>>,
 }
 impl Handle {
+    pub fn close_sends(&self) {
+        *self.closed.lock().unwrap_or_else(|e| e.into_inner()) = true;
+    }
     pub fn command(&self, cmd: Command) -> Result<(), String> {
+        let admission = matches!(
+            cmd,
+            Command::SendMessage { .. } | Command::RetryMessage { .. }
+        )
+        .then(|| self.closed.lock().unwrap_or_else(|e| e.into_inner()));
+        if admission.as_deref() == Some(&true) {
+            return Err("Yorozu is quitting, so this message was not sent".into());
+        }
         self.tx
             .send(Input::Command(cmd))
             .map_err(|_| "connection driver stopped".into())
@@ -166,6 +178,7 @@ pub struct Driver {
     outbox: outbox::Machine,
     reads: reads::Machine,
     unread: unread::Tally,
+    open_read: Option<String>,
     drop_on_accepted: Option<String>,
     crons: crate::crons::State,
 }
@@ -181,6 +194,7 @@ impl Driver {
         let handle = Handle {
             tx,
             snapshot: Arc::new(RwLock::new(Snapshot::initial(crate::VERSION, build))),
+            closed: Default::default(),
         };
         let store = FileStore::new(platform.data_dir(), protector);
         let driver = Self {
@@ -204,6 +218,7 @@ impl Driver {
             outbox: outbox::Machine::default(),
             reads: reads::Machine::default(),
             unread: unread::Tally::default(),
+            open_read: None,
             drop_on_accepted: None,
             crons: Default::default(),
         };
@@ -427,6 +442,7 @@ impl Driver {
                     self.outbox = outbox::Machine::default();
                     self.reads.reset();
                     self.unread.clear();
+                    self.open_read = None;
                     self.drop_on_accepted = None;
                     self.crons = Default::default();
                 }
@@ -760,8 +776,15 @@ impl Driver {
     }
     fn focus(&mut self, focused: bool) {
         self.read_event(reads::Event::Focus(focused));
-        if focused {
-            self.advance_open();
+        if !focused {
+            return;
+        }
+        let deferred = self.open_read.take();
+        match self.newest_cursor() {
+            Some(cursor) if deferred.as_deref() == Some(cursor.conv_id.as_str()) => {
+                self.read_event(reads::Event::Opened(cursor));
+            }
+            _ => self.advance_open(),
         }
     }
     fn advance_open(&mut self) {
@@ -812,7 +835,9 @@ impl Driver {
                     (self.notify)(Notification::Chat(
                         json!({"ev":"history","convId":conv_id,"items":items,"more":more}),
                     ));
-                    if opened {
+                    if opened && !self.reads.focused() {
+                        self.open_read = Some(conv_id);
+                    } else if opened {
                         if let Some(cursor) = self.newest_cursor() {
                             self.read_event(reads::Event::Opened(cursor));
                         }
@@ -1320,6 +1345,42 @@ mod desktop_tests {
         assert_eq!(handle.unread(), 0);
         let sent = driver.reads.pending().last().cloned().unwrap();
         assert_eq!((sent.message_id.as_str(), sent.unread), ("b1", false));
+    }
+
+    #[tokio::test]
+    async fn a_first_page_behind_settings_reads_only_after_refocus() {
+        let (handle, mut driver) = driver();
+        driver.focus(true);
+        driver.sync_event(sync::Event::Open(Some(B.into())));
+        driver.read_event(reads::Event::SessionOpened);
+        driver.sync_event(sync::Event::SessionOpened);
+        driver.execute(Effect::Chat(Envelope::ConvList(crate::events::ConvList {
+            conversations: Some(vec![]),
+            raw: 0,
+        })));
+        driver.focus(false);
+        reply(&mut driver, B, "b1", 10);
+        driver.execute(Effect::Chat(Envelope::History(crate::events::History {
+            conv_id: B.into(),
+            items: Some(vec![crate::model::Item::live("agent", "b1", "hi", 10)]),
+            more: false,
+            before: None,
+        })));
+        driver.publish();
+        reply(&mut driver, B, "b2", 20);
+        assert_eq!(handle.unread(), 2);
+        assert!(driver.reads.pending().is_empty());
+
+        driver.focus(true);
+        driver.publish();
+        assert_eq!(handle.unread(), 0);
+        let sent: Vec<_> = driver
+            .reads
+            .pending()
+            .iter()
+            .map(|c| (c.message_id.as_str(), c.unread))
+            .collect();
+        assert_eq!(sent, [("b2", false)]);
     }
 
     #[tokio::test]

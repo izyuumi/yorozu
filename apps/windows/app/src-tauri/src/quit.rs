@@ -68,6 +68,7 @@ fn core(app: &AppHandle) -> Option<Handle> {
 
 fn start(app: &AppHandle, handle: Handle) {
     let app = app.clone();
+    handle.close_sends();
     tauri::async_runtime::spawn(async move {
         drain(|| handle.unsent(), LIMIT).await;
         let done = GUARD.lock().unwrap_or_else(|e| e.into_inner()).done();
@@ -215,29 +216,60 @@ mod tests {
         assert_eq!(started.elapsed(), POLL * 2);
     }
 
-    #[tokio::test]
-    async fn quit_right_after_send_waits_for_that_send() {
+    const CONV: &str = "aaaaaaaa-0000-4000-8000-000000000001";
+
+    fn spawn_driver(name: &str) -> (Handle, tokio::task::JoinHandle<()>) {
         let (handle, driver) = Driver::new(
             Arc::new(SystemPlatform {
-                dir: std::env::temp_dir().join(format!("yorozu-quit-{}", std::process::id())),
+                dir: std::env::temp_dir().join(format!("yorozu-{name}-{}", std::process::id())),
             }),
             Box::new(Refuses),
             Options::default(),
             "test",
             |_| {},
         );
-        let task = tokio::spawn(driver.run());
-        handle
-            .command(Command::SendMessage {
-                conv_id: "aaaaaaaa-0000-4000-8000-000000000001".into(),
-                text: "hello".into(),
-                drop_on_accepted: false,
-            })
-            .unwrap();
+        (handle, tokio::spawn(driver.run()))
+    }
+
+    fn send(handle: &Handle) -> Result<(), String> {
+        handle.command(Command::SendMessage {
+            conv_id: CONV.into(),
+            text: "hello".into(),
+            drop_on_accepted: false,
+        })
+    }
+
+    fn retry(handle: &Handle) -> Result<(), String> {
+        handle.command(Command::RetryMessage {
+            conv_id: CONV.into(),
+            message_id: "bbbbbbbb-0000-4000-8000-000000000002".into(),
+        })
+    }
+
+    #[tokio::test]
+    async fn a_send_admitted_before_quit_is_drained() {
+        let (handle, task) = spawn_driver("quit-before");
+        send(&handle).unwrap();
+        handle.close_sends();
         let limit = Duration::from_millis(400);
         let started = std::time::Instant::now();
         drain(|| handle.unsent(), limit).await;
         assert!(started.elapsed() >= limit, "quit did not wait for the send");
+        assert_eq!(handle.unsent().await, Some(1));
+        handle.command(Command::Quit).unwrap();
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_send_after_quit_starts_is_refused_not_lost() {
+        let (handle, task) = spawn_driver("quit-after");
+        handle.close_sends();
+        let started = std::time::Instant::now();
+        drain(|| handle.unsent(), LIMIT).await;
+        assert!(started.elapsed() < LIMIT);
+        assert!(send(&handle).is_err());
+        assert!(retry(&handle).is_err());
+        assert_eq!(handle.unsent().await, Some(0));
         handle.command(Command::Quit).unwrap();
         task.await.unwrap();
     }

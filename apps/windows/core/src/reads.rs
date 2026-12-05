@@ -17,6 +17,9 @@ impl Machine {
     pub fn pending(&self) -> &[ReadCursor] {
         &self.pending
     }
+    pub fn focused(&self) -> bool {
+        self.focused
+    }
     pub fn forget(&mut self, conv_id: &str) {
         self.pending.retain(|c| c.conv_id != conv_id);
     }

@@ -5485,6 +5485,7 @@ version = "0.15.0"
 dependencies = [
  "muda",
  "objc2",
+ "objc2-app-kit",
  "serde_json",
  "tauri",
  "tauri-build",
