@@ -416,6 +416,41 @@ test("D10: a Hermes-routed conversation ignores the mode, shows its serial queue
   assert.deepEqual(dispatched(), []);
 });
 
+test("R10: Stop reaches a live Hermes stream through the run's own handle and stops the backend run", async (t) => {
+  const { convId } = conversation();
+  const m = message(convId, "long task");
+  const runId = "run-stop";
+  const stops: string[] = [];
+  const live = Promise.withResolvers<void>();
+  const hungUp = Promise.withResolvers<void>();
+  t.after(() => hungUp.resolve());
+  const h = await setup(t, [post(`${m.messageId}:0`, created(runId))], { client: (client) => ({
+    createRun: client.createRun.bind(client),
+    status: async () => ({ status: "cancelled", pendingControls: [] }) as unknown as RunStatus,
+    events: (_runId, signal) => ({ [Symbol.asyncIterator]: () => ({
+      next: () => new Promise<IteratorResult<RunEvent>>((resolve) => {
+        live.resolve();
+        const end = () => resolve({ done: true, value: undefined });
+        signal?.addEventListener("abort", end, { once: true });
+        void hungUp.promise.then(end);
+      }),
+      return: async () => ({ done: true as const, value: undefined }),
+    }) }),
+    deny: client.deny.bind(client), resolveUnknown: client.resolveUnknown.bind(client),
+    stop: async (id) => { stops.push(id); },
+  }) });
+  await h.optIn(convId);
+  await h.ledger.claim(m, "device");
+  admit(m, (dispatch) => routeMessage(h.deps, m, dispatch), { external: true });
+  await live.promise;
+  for (let i = 0; i < 20; i++) await setImmediate();
+  await cancel({ convId }, () => {});
+  await until(() => endLines(h.lines).length === 1, "the Hermes turn to end after Stop", 500);
+  assert.deepEqual([stops, endLines(h.lines)], [[runId], [endLine(m, runId, "cancelled")]], "Stop reached the backend run and ended the turn");
+  assert.deepEqual(errors(), [], "a stop the owner asked for is not reported as a failure");
+  assert.equal(await h.entry(m), "settled");
+});
+
 test("4. a plain turn streams, replies once, mirrors once and logs one completed turn-end line with tokens", async (t) => {
   const { convId, sessionId } = conversation();
   const runId = "run-plain";

@@ -117,6 +117,9 @@ test("Q3: an indeterminate steer is unknown, never started, and a queue-cap refu
     return {};
   };
   await send(lost);
+  const wire = (host.sent as { kind: string; data: { messageId?: string; state?: string } }[])
+    .filter((event) => event.data.messageId === lost.messageId).map((event) => event.data.state ?? event.kind);
+  assert.deepEqual(wire.filter((kind) => kind !== "reply"), ["unknown"], "both wire events: no run_started, and input_state unknown");
   assert.deepEqual(states(lost.messageId), ["unknown"]);
   assert.equal((await runs().lookup(lost.messageId))?.input?.disposition, "unknown");
   await cancel(lost, reply);
@@ -244,15 +247,16 @@ test("Stop withdraws moded waiting messages, aborts the run owner and leaves mes
   await end();
 });
 
-test("Q6: a media-only queue release stays held while an external run is live, under collect and interrupt", async () => {
-  for (const mode of ["collect", "interrupt"] as const) {
+test("Q6: a media-only queue release stays held while an external run is live, under collect and steer (interrupt is refused, R7)", async () => {
+  for (const mode of ["collect", "steer"] as const) {
     const convId = randomUUID();
     const sessionKey = `agent:main:yorozu:direct:owner:thread:${convId}`;
     const harm: string[] = [];
     let live = true;
+    host.sessions.set(sessionKey, { queueMode: mode });
     agentEvent({ runId: "outside", stream: "lifecycle", data: { phase: "start" }, sessionKey });
     host.run = () => {
-      if (live) harm.push(mode === "interrupt" ? "aborted the external run" : "folded into another turn");
+      if (live) harm.push(mode === "steer" ? "steered into the external run" : "folded into another turn");
     };
     const media = message(convId, { mode: "queue", text: "", attachments: [{ id: randomUUID(), name: "a.png", mime: "image/png", size: 1 }] });
     await send(media);
@@ -334,8 +338,11 @@ test("Q4: Stop withdraws a recovered message while the retry worker is paused ri
     t.mock.timers.tick(5_000);
     await paused.promise;
     if (shutdown) controller.abort();
-    await cancel({ convId: m.convId }, reply);
+    const stopping = cancel({ convId: m.convId }, reply);
+    for (let i = 0; i < 20; i++) await setImmediate();
+    assert.deepEqual(states(m.messageId), [], "no answer while the worker still holds the copy");
     resume.resolve();
+    await stopping;
     await settle();
     controller.abort();
     assert.deepEqual([ran, retryRows()?.has(m.messageId), states(m.messageId)], [[], false, ["cancelled"]], `shutdown ${shutdown}`);
@@ -521,65 +528,96 @@ test("content cap on the live path: a waiting input_state over 16 KiB is truncat
   await end();
 });
 
-test("mixed senders across OpenClaw's cap of 20: ten Queue messages each get their own turn, in order, and none is folded", async () => {
-  const { owner, turn: entered, end } = liveRun(randomUUID());
-  await entered;
-  const backlog: { id: string; start: () => void; turn: Turn }[] = [];
-  const folded: string[] = [];
-  const own: string[] = [];
-  const queue: Message[] = [];
-  const plain: Message[] = [];
-  const isQueue = (id: string | undefined) => queue.some((m) => m.messageId === id);
-  let busy = true;
-  let inOpenClaw = 0;
-  let most = 0;
-  host.queued = true;
-  host.run = (_deliver: unknown, start: () => void, context: Context, turn: Turn) => {
-    const id = context.messageId;
-    if (isQueue(id)) most = Math.max(most, ++inOpenClaw);
-    if (busy || backlog.length) {
+test("R9: mixed senders across OpenClaw's cap of 20: the legacy backlog ends exactly as in a legacy-only run, and ten Queue messages each get their own turn", async () => {
+  type Held = { id: string; start: () => void; turn: Turn };
+  const scenario = async (policy: "new" | "summarize", mixed: boolean) => {
+    host.calls = [];
+    host.sent.length = 0;
+    const { owner, turn: entered, end } = liveRun(randomUUID());
+    await entered;
+    const backlog: Held[] = [];
+    const summary: Held[] = [];
+    const lost: string[] = [];
+    const folded: string[] = [];
+    const own: string[] = [];
+    const intoBacklog: string[] = [];
+    const queue: Message[] = [];
+    const plain: Message[] = [];
+    const isQueue = (id: string | undefined) => queue.some((m) => m.messageId === id);
+    let busy = true;
+    host.queued = true;
+    host.run = (_deliver: unknown, start: () => void, context: Context, turn: Turn) => {
+      const id = context.messageId;
+      if (!busy && !backlog.length && !summary.length) {
+        own.push(`${id} ${context.message.commandBody}`);
+        start();
+        return {};
+      }
+      if (isQueue(id)) intoBacklog.push(id);
+      if (backlog.length >= 20) {
+        if (policy === "new") {
+          lost.push(id);
+          turn.replyOptions.onFollowupQueueDisposition?.("queue-cap-new");
+          return {};
+        }
+        summary.push(backlog.shift()!);
+        folded.push(summary.at(-1)!.id);
+      }
       backlog.push({ id, start, turn });
-      if (backlog.length > 20) folded.push(backlog.shift()!.id);
       return { deferredToActiveRun: "followup" };
+    };
+    for (let i = 0; i < 32; i++) {
+      const queued = i % 3 === 0 && i < 30;
+      if (queued && !mixed) continue;
+      const m = queued ? message(owner.convId, { mode: "queue", text: `q${i}` }) : message(owner.convId, { text: `p${i}` });
+      (queued ? queue : plain).push(m);
+      await send(m);
     }
-    own.push(`${id} ${context.message.commandBody}`);
-    start();
-    if (isQueue(id)) inOpenClaw--;
-    return {};
-  };
-  for (let i = 0; i < 31; i++) {
-    const m = i % 3 === 0 && i < 30 ? message(owner.convId, { mode: "queue", text: `q${i}` }) : message(owner.convId, { text: `p${i}` });
-    (m.mode ? queue : plain).push(m);
-    await send(m);
-  }
-  assert.deepEqual([queue.length, plain.length], [10, 21]);
-  assert.deepEqual(dispatched(), [owner.messageId, ...plain.map((m) => m.messageId)], "every mode-less message is handed over as today, no Queue message is");
-  assert.deepEqual(queue.map((m) => states(m.messageId).at(-1)), queue.map(() => "waiting"));
-  assert.deepEqual(plain.flatMap((m) => states(m.messageId)), [], "no input_state for a message without a mode");
-  assert.deepEqual(folded, [plain[0]!.messageId], "OpenClaw's own cap applies among the mode-less messages, as today");
-  const eleventh = message(owner.convId, { mode: "queue" });
-  await send(eleventh);
-  assert.deepEqual(states(eleventh.messageId), ["dropped:queue-full"]);
+    assert.deepEqual([queue.length, plain.length], [mixed ? 10 : 0, 22]);
+    assert.deepEqual(dispatched(), [owner.messageId, ...plain.map((m) => m.messageId)], "every mode-less message is handed over as today, no Queue message is");
+    assert.deepEqual(queue.map((m) => states(m.messageId).at(-1)), queue.map(() => "waiting"));
+    assert.deepEqual(plain.flatMap((m) => states(m.messageId)), [], "no input_state for a message without a mode");
+    if (mixed) {
+      const eleventh = message(owner.convId, { mode: "queue" });
+      await send(eleventh);
+      assert.deepEqual(states(eleventh.messageId), ["dropped:queue-full"]);
+    }
 
-  busy = false;
-  await end();
-  assert.deepEqual([backlog.at(-1)?.id, most], [queue[0]!.messageId, 1], "the head is released alone, behind the backlog OpenClaw already holds");
-  while (backlog.length) {
-    const next = backlog.shift()!;
-    next.start();
-    await settle();
-    if (isQueue(next.id)) inOpenClaw--;
-    next.turn.replyOptions.onAgentRunTerminalOutcome?.("completed");
-    await settle();
+    const drain = async (sources: Held[]) => {
+      busy = true;
+      sources.at(-1)!.start();
+      await settle();
+      busy = false;
+      for (const source of sources) source.turn.replyOptions.onAgentRunTerminalOutcome?.("completed");
+      await settle();
+    };
+    busy = false;
+    await end();
+    if (summary.length) await drain(summary.splice(0));
+    while (backlog.length) await drain([backlog.shift()!]);
+    for (let i = 0; i < 20 && own.length < queue.length; i++) await settle();
+    const index = (ids: (string | undefined)[]) => ids.map((id) => plain.findIndex((m) => m.messageId === id)).filter((at) => at >= 0);
+    const turns = (host.sent as { kind: string; data: { messageId: string } }[]).filter((event) => event.kind === "run_started").map((event) => event.data.messageId);
+    const started = (host.sent as Sent[]).filter((event) => event.kind === "input_state" && event.data.state === "started").map((event) => event.data.messageId);
+    return {
+      legacy: { ran: index(turns), folded: index(folded), lost: index(lost) }, queue, own, intoBacklog, started,
+      ended: queue.flatMap((m) => states(m.messageId).filter((state) => !state.startsWith("waiting") && state !== "started")),
+      handed: dispatched().filter(isQueue),
+    };
+  };
+  for (const policy of ["new", "summarize"] as const) {
+    const alone = await scenario(policy, false);
+    const both = await scenario(policy, true);
+    assert.deepEqual(alone.legacy, policy === "new"
+      ? { ran: Array.from({ length: 20 }, (_, i) => i), folded: [], lost: [20, 21] }
+      : { ran: Array.from({ length: 21 }, (_, i) => i + 1), folded: [0, 1], lost: [] }, `drop ${policy}: OpenClaw's own cap among the mode-less messages`);
+    assert.deepEqual(both.legacy, alone.legacy, `drop ${policy}: exactly the legacy messages that survive without any Queue message`);
+    assert.deepEqual(both.intoBacklog, [], `drop ${policy}: no Queue message enters a backlog OpenClaw still holds`);
+    assert.deepEqual(both.started, both.queue.map((m) => m.messageId), `drop ${policy}: each Queue message starts its own turn, once, in arrival order`);
+    assert.deepEqual(both.own, both.queue.map((m) => `${m.messageId} /followup ${m.text}`), `drop ${policy}: released one at a time into an idle conversation`);
+    assert.deepEqual(both.ended, [], `drop ${policy}: none is dropped or folded`);
+    assert.deepEqual(both.handed, both.queue.map((m) => m.messageId), `drop ${policy}: each is dispatched exactly once`);
   }
-  await settle();
-  const started = (host.sent as Sent[]).filter((event) => event.kind === "input_state" && event.data.state === "started").map((event) => event.data.messageId);
-  assert.deepEqual(started, queue.map((m) => m.messageId), "each Queue message starts its own turn, once, in arrival order");
-  assert.deepEqual(own, queue.slice(1).map((m) => `${m.messageId} /followup ${m.text}`), "the rest are released one at a time into an idle conversation");
-  assert.equal(most, 1, "OpenClaw never holds more than one Queue message");
-  assert.deepEqual(folded.filter(isQueue), [], "no Queue message is folded into another turn");
-  assert.deepEqual(queue.flatMap((m) => states(m.messageId).filter((state) => !state.startsWith("waiting") && state !== "started")), [], "and none is dropped");
-  assert.deepEqual(dispatched().filter(isQueue), queue.map((m) => m.messageId), "each is dispatched exactly once");
 });
 
 test("Stop on a mixed backlog withdraws every message that carries a mode and never touches one without", async () => {

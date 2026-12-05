@@ -134,6 +134,35 @@ test("a device without input-modes-1 gets no input events, its mode is stripped,
   }
 });
 
+test("R1: Stop from a second device during a message's first ledger write leaves nothing to dispatch", async () => {
+  const h = start();
+  const sender = await h.connect(newDevice());
+  const other = await h.connect(newDevice());
+  await sender.send(hello(INPUT_MODES));
+  await other.send(hello(INPUT_MODES));
+  const convId = randomUUID();
+  const m: Message = { convId, messageId: randomUUID(), text: "now", mode: "steer" };
+  const paused = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  storeHost.register = async (namespace: string, key: string) => {
+    if (namespace !== "runs" || key !== m.messageId) return;
+    storeHost.register = undefined;
+    paused.resolve();
+    await release.promise;
+  };
+  const sending = sender.send(sent(m));
+  await paused.promise;
+  const stopping = other.send({ kind: "input_cancel", data: { convId } });
+  for (let i = 0; i < 20; i++) await setImmediate();
+  release.resolve();
+  await Promise.all([sending, stopping]);
+  await h.flush();
+  assert.deepEqual([h.dispatched.map(({ message }) => message.messageId), inputStates(other.drain()).map(brief)], [[], [
+    { messageId: m.messageId, state: "cancelled", mode: "steer", position: undefined, reason: undefined },
+  ]], "the cancel is confirmed, and the message it withdrew is not handed over");
+  assert.deepEqual((await runs().lookup(m.messageId))?.input, { mode: "steer", disposition: "cancelled" });
+});
+
 test("a session-open snapshot lists a waiting input for a second device with ids, mode, state, position and reason only", async () => {
   const h = start();
   const sender = await h.connect(newDevice());
