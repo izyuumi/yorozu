@@ -43,13 +43,17 @@ test("reactions: pick, replace, take back, agent reaction, all through the host"
   assert.deepEqual((await p.wait(e => e.ev === "reaction", from)).reactions, { agent: "😮" });
 });
 
-test("reactions: a connection dropped before the host's echo leaves the chip and says so", async t => {
+test("reactions: a written reaction dropped before the host's echo leaves the chip and stays quiet", async t => {
   const { host, p, convId, agentId } = await open(["reactions"], t);
   host.hold.reactions = true;
   const from = p.events.length;
   p.send({ cmd: "react", convId, messageId: agentId, emoji: "👍" });
+  p.send({ cmd: "react", convId, messageId: agentId, emoji: "👍" });
+  while (host.reactions.length < 2) await new Promise(r => setTimeout(r, 10));
   p.send({ cmd: "drop" });
-  await p.wait(e => typeof e.notice === "string" && e.notice.includes("reaction was not sent"), from);
+  p.send({ cmd: "send", convId, text: "after" });
+  await p.wait(e => e.ev === "reply" && e.convId === convId, from);
+  assert.equal(p.events.slice(from).filter(e => typeof e.notice === "string" && e.notice.includes("reaction was not sent")).length, 0);
   assert.equal(p.events.slice(from).filter(e => e.ev === "reaction").length, 0);
 });
 

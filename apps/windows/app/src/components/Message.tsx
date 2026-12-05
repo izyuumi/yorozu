@@ -1,19 +1,22 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { command, type Item } from "../api";
 import { strings } from "../strings";
 import { ReactionChips, ReactionMenu } from "./Reactions";
 import { TextMessage } from "./shared/ClientUI";
 export function Message({ item, convId, act, canReact = false, latest = false }: { item: Item; convId: string; act: (task: Promise<void>) => void; canReact?: boolean; latest?: boolean }) {
   const [reacting, setReacting] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const refocus = useRef(false);
+  useEffect(() => { if (!reacting && refocus.current) { refocus.current = false; trigger.current?.focus(); } }, [reacting]);
   if (item.kind === "reset") return <li className="session-divider">{strings.newSession}</li>;
   if (item.kind === "tools") return <li className="tools"><ul>{item.tools.map(tool => <li key={tool.callId}>{tool.name}: {tool.status}</li>)}</ul></li>;
   const mark = item.mark;
   const react = canReact ? (emoji: string) => act(command("react", { convId, messageId: item.id, emoji })) : undefined;
-  const menu = react && reacting && <ReactionMenu current={item.reactions?.user} onReact={react} onClose={() => setReacting(false)} />;
+  const menu = react && reacting && <ReactionMenu current={item.reactions?.user} onReact={react} onClose={restore => { refocus.current = restore; setReacting(false); }} />;
   return <TextMessage kind={item.kind} text={item.text} itemId={item.id}>
     <ReactionChips reactions={item.reactions} onReact={react} />
     {react && item.text && <div className={`message-actions${(item.kind === "agent" && latest) || reacting ? " shown" : ""}`}>
-      <button type="button" className="icon-button" title="React" aria-label="React" aria-haspopup="menu" aria-expanded={reacting} onMouseDown={e => e.preventDefault()} onClick={() => setReacting(!reacting)}>☺︎</button>
+      <button ref={trigger} type="button" className="icon-button" title="React" aria-label="React" aria-haspopup="menu" aria-expanded={reacting} onMouseDown={e => e.preventDefault()} onClick={() => setReacting(!reacting)}>☺︎</button>
       {menu}
     </div>}
     {mark && <div className="mark">{mark.state === "failed" ? <>

@@ -22,7 +22,10 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
-    sync::{Arc, RwLock},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, RwLock,
+    },
     time::Duration,
 };
 use tokio::{sync::mpsc, task::JoinHandle};
@@ -150,7 +153,9 @@ pub struct Driver {
     reads: reads::Machine,
     drop_on_accepted: Option<String>,
     host_reactions: bool,
-    reactions_pending: Vec<crate::reactions::Reaction>,
+    reactions_pending: Vec<u64>,
+    queued: u64,
+    written: Arc<AtomicU64>,
 }
 impl Driver {
     pub fn new(
@@ -189,6 +194,8 @@ impl Driver {
             drop_on_accepted: None,
             host_reactions: false,
             reactions_pending: Vec::new(),
+            queued: 0,
+            written: Arc::new(AtomicU64::new(0)),
         };
         (handle, driver)
     }
@@ -482,8 +489,10 @@ impl Driver {
             self.outbox_event(outbox::Event::SessionLost);
             self.read_event(reads::Event::SessionLost);
             self.sync_event(sync::Event::SessionLost);
-            if !self.reactions_pending.is_empty() {
-                self.reactions_pending.clear();
+            let written = self.written.load(Ordering::Acquire);
+            let lost = self.reactions_pending.iter().any(|&seq| seq > written);
+            self.reactions_pending.clear();
+            if lost {
                 self.notice(crate::reactions::NOT_SENT);
             }
         }
@@ -649,17 +658,6 @@ impl Driver {
                             json!({"ev":"reply","convId":r.conv_id,"messageId":r.message_id,"length":r.text.encode_utf16().count(),"sha256":format!("{:x}",Sha256::digest(r.text.as_bytes()))}),
                         ));
                     }
-                    Envelope::Reaction(r) if r.by == Some(crate::reactions::By::User) => {
-                        let echoed = |p: &crate::reactions::Reaction| {
-                            p.conv_id == r.conv_id
-                                && p.message_id == r.message_id
-                                && p.emoji == r.emoji
-                                && p.remove.unwrap_or(false) == r.remove.unwrap_or(false)
-                        };
-                        if let Some(at) = self.reactions_pending.iter().position(echoed) {
-                            self.reactions_pending.remove(at);
-                        }
-                    }
                     _ => {}
                 }
                 let reply = matches!(&event, Envelope::Reply(r) if self.chat.open.as_ref().is_some_and(|o|o.conv_id==r.conv_id));
@@ -778,8 +776,10 @@ impl Driver {
             emoji,
             by: None,
         };
-        if self.send_envelope(&Envelope::Reaction(reaction.clone())) {
-            self.reactions_pending.push(reaction);
+        if self.send_envelope(&Envelope::Reaction(reaction)) {
+            let written = self.written.load(Ordering::Acquire);
+            self.reactions_pending.retain(|&seq| seq > written);
+            self.reactions_pending.push(self.queued);
         } else {
             self.notice(crate::reactions::NOT_SENT);
         }
@@ -933,16 +933,18 @@ impl Driver {
             self.conn_event(kind, Some(generation));
         }
     }
-    fn send_frame(&self, frame: &Frame) -> bool {
+    fn send_frame(&mut self, frame: &Frame) -> bool {
         self.frame_value(frame)
             .is_some_and(|value| self.send(value))
     }
-    fn send(&self, value: Value) -> bool {
-        value.to_string().len() <= 1_048_576
+    fn send(&mut self, value: Value) -> bool {
+        let sent = value.to_string().len() <= 1_048_576
             && self
                 .outgoing
                 .as_ref()
-                .is_some_and(|tx| tx.send(value).is_ok())
+                .is_some_and(|tx| tx.send(value).is_ok());
+        self.queued += u64::from(sent);
+        sent
     }
     fn close(&mut self) {
         self.outgoing = None;
@@ -971,6 +973,9 @@ impl Driver {
         let tx = self.handle.tx.clone();
         let (outgoing, mut rx) = mpsc::unbounded_channel::<Value>();
         self.outgoing = Some(outgoing);
+        self.queued = 0;
+        self.written = Arc::new(AtomicU64::new(0));
+        let written = self.written.clone();
         static TLS_PROVIDER: std::sync::Once = std::sync::Once::new();
         TLS_PROVIDER.call_once(|| {
             let _ = rustls::crypto::ring::default_provider().install_default();
@@ -989,7 +994,7 @@ impl Driver {
             let (mut write, mut read) = socket.split();
             loop {
                 tokio::select! {
-                    value=rx.recv()=>match value { Some(value)=>if write.send(Message::Text(value.to_string().into())).await.is_err() { break; },None=>break },
+                    value=rx.recv()=>match value { Some(value)=>if write.send(Message::Text(value.to_string().into())).await.is_err() { break; } else { written.fetch_add(1, Ordering::Release); },None=>break },
                     incoming=read.next()=>match incoming {
                         Some(Ok(Message::Text(text)))=>if let Ok(value)=serde_json::from_str(&text) { let _=tx.send(Input::Socket(generation,SocketEvent::Json(value))); },
                         Some(Ok(Message::Close(close)))=> { let (code,reason)=close.map_or((1005,String::new()),|c|(u16::from(c.code),c.reason.to_string()));let _=tx.send(Input::Socket(generation,SocketEvent::Close(code,reason)));return; },
@@ -1233,13 +1238,20 @@ mod reaction_tests {
         handle.snapshot().notice.map_or(0, |n| n.seq)
     }
 
+    fn write(driver: &Driver, rx: &mut mpsc::UnboundedReceiver<Value>) {
+        while let Ok(value) = rx.try_recv() {
+            assert_eq!(value["type"], "frame");
+            driver.written.fetch_add(1, Ordering::Release);
+        }
+    }
+
     #[tokio::test]
-    async fn echoed_picks_never_report_failure_and_echoes_update_chips() {
+    async fn written_picks_never_report_failure_and_echoes_update_chips() {
         let (handle, mut driver, mut rx) = open();
         pick(&mut driver, "👍");
         pick(&mut driver, "❤️");
-        assert_eq!(rx.try_recv().unwrap()["type"], "frame");
-        assert_eq!(rx.try_recv().unwrap()["type"], "frame");
+        write(&driver, &mut rx);
+        assert_eq!(driver.written.load(Ordering::Acquire), 2);
         echo(&mut driver, "🎉", By::Agent);
         echo(&mut driver, "👍", By::User);
         let chips = |d: &Driver| d.chat.open.as_ref().unwrap().items[0].reactions.clone();
@@ -1248,19 +1260,46 @@ mod reaction_tests {
             (got.user.as_deref(), got.agent.as_deref()),
             (Some("👍"), Some("🎉"))
         );
-        echo(&mut driver, "❤️", By::User);
         driver.sync_event(sync::Event::Open(Some(OTHER.into())));
+        echo(&mut driver, "❤️", By::User);
         driver.conn_event(EventKind::Stop, None);
         assert_ne!(driver.conn.state, State::Open);
         assert_eq!(notices(&handle), 0);
     }
 
     #[tokio::test]
-    async fn a_drop_before_the_echo_reports_failure_despite_unrelated_echoes() {
+    async fn two_identical_picks_before_one_echo_are_not_reported_after_disconnect() {
+        let (handle, mut driver, mut rx) = open();
+        pick(&mut driver, "👍");
+        pick(&mut driver, "👍");
+        write(&driver, &mut rx);
+        echo(&mut driver, "👍", By::User);
+        driver.conn_event(EventKind::Stop, None);
+        assert_eq!(notices(&handle), 0);
+    }
+
+    #[tokio::test]
+    async fn a_failed_write_reports_failure_despite_a_matching_broadcast() {
         let (handle, mut driver, _rx) = open();
         pick(&mut driver, "👍");
+        echo(&mut driver, "👍", By::User);
+        let got = driver.chat.open.as_ref().unwrap().items[0]
+            .reactions
+            .clone();
+        assert_eq!(got.unwrap().user.as_deref(), Some("👍"));
+        driver.conn_event(EventKind::Error, None);
+        assert_ne!(driver.conn.state, State::Open);
+        assert_eq!(notices(&handle), 1);
+        assert_eq!(handle.snapshot().notice.unwrap().text, NOT_SENT);
+    }
+
+    #[tokio::test]
+    async fn an_abandoned_write_reports_failure_after_earlier_picks_were_written() {
+        let (handle, mut driver, mut rx) = open();
+        pick(&mut driver, "👍");
+        write(&driver, &mut rx);
+        pick(&mut driver, "❤️");
         echo(&mut driver, "👍", By::Agent);
-        echo(&mut driver, "❤️", By::User);
         driver.conn_event(EventKind::Stop, None);
         assert_eq!(notices(&handle), 1);
         assert_eq!(handle.snapshot().notice.unwrap().text, NOT_SENT);

@@ -29,13 +29,12 @@ export function ReactionChips({ reactions, onReact }: { reactions?: Reactions; o
   </div>;
 }
 
-export function ReactionMenu({ current, onReact, onClose }: { current?: string; onReact: (emoji: string) => void; onClose: () => void }) {
+export function ReactionMenu({ current, onReact, onClose }: { current?: string; onReact: (emoji: string) => void; onClose: (refocus: boolean) => void }) {
   const [choosing, setChoosing] = useState(false);
   const choosingRef = useRef(false);
   const menu = useRef<HTMLDivElement>(null);
-  const [opener] = useState(() => document.activeElement instanceof HTMLElement ? document.activeElement : null);
   useEffect(() => { menu.current?.querySelector("button")?.focus(); }, []);
-  const dismiss = () => { onClose(); if (opener?.isConnected) opener.focus(); };
+  const dismiss = () => onClose(true);
   const pick = (emoji: string) => { onReact(emoji); dismiss(); };
   if (choosing) return <EmojiDialog onPick={pick} onCancel={dismiss} />;
   const choices = current && !quick.includes(current) ? [current, ...quick] : quick;
@@ -48,7 +47,7 @@ export function ReactionMenu({ current, onReact, onClose }: { current?: string; 
         items[(at + (e.key === "ArrowRight" ? 1 : items.length - 1)) % items.length]?.focus();
       }
     }}
-    onBlur={e => { if (!choosingRef.current && !e.currentTarget.contains(e.relatedTarget)) onClose(); }}>
+    onBlur={e => { if (!choosingRef.current && !e.currentTarget.contains(e.relatedTarget)) onClose(false); }}>
     {choices.map(emoji => <button key={emoji} type="button" role="menuitemradio" aria-checked={emoji === current} className={emoji === current ? "current" : undefined} onClick={() => pick(emoji)}>{emoji}</button>)}
     <button type="button" role="menuitem" className="more" onClick={() => { choosingRef.current = true; setChoosing(true); }}>More…</button>
   </div>;
