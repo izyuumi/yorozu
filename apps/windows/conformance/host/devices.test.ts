@@ -22,10 +22,9 @@ test("devices: list, add by invite, push, revoke another, revoke this device", {
   const lost = await a.wait(e => e.ev === "devices" && e.invite?.error, from);
   assert.equal(lost.invitePending, false); assert.equal(lost.invite.hasLink, false);
   await a.wait(e => e.ev === "conn" && e.state === "Open", from);
-  host.held.delete("pair_invite");
-
-  from = a.events.length; a.send({ cmd: "invite" });
+  from = a.events.length; await host.release();
   const invite = (await a.wait(e => e.ev === "devices" && e.invite?.hasLink, from)).invite;
+  assert.equal(invite.error, null);
   assert.equal(invite.fingerprint, "conformance"); assert.ok(invite.expiresAt > Date.now());
   assert.ok(!JSON.stringify(a.events).includes("pair?") && !JSON.stringify(a.events).includes("pair#"));
   const minted = host.invites.at(-1)!;
@@ -41,7 +40,7 @@ test("devices: list, add by invite, push, revoke another, revoke this device", {
   await a.wait(e => e.ev === "devices" && e.devices?.some((d: any) => d.id === other && d.push === false), from);
 
   from = a.events.length; a.send({ cmd: "drop" }); a.send({ cmd: "remove", id: other });
-  await a.wait(e => e.ev === "devices" && e.removalError, from);
+  await a.wait(e => e.ev === "devices" && e.unconfirmed?.includes(other), from);
   await a.wait(e => e.ev === "conn" && e.state === "Open", from);
   await a.wait(e => e.ev === "devices" && e.devices?.length === 2, from);
   assert.ok(host.devices.has(other));
@@ -50,7 +49,7 @@ test("devices: list, add by invite, push, revoke another, revoke this device", {
   assert.deepEqual(await b.wait(e => e.ev === "close"), { ev: "close", code: 4001, reason: "revoked" });
   await b.wait(e => e.ev === "pairing" && e.state === "Removed");
   const one = await a.wait(e => e.ev === "devices" && e.devices?.length === 1, from);
-  assert.equal(one.devices[0].id, me); assert.equal(one.removalError, null); assert.ok(!host.devices.has(other));
+  assert.equal(one.devices[0].id, me); assert.deepEqual(one.unconfirmed, []); assert.ok(!host.devices.has(other));
 
   from = a.events.length; a.send({ cmd: "drop" }); a.send({ cmd: "revoke_self" });
   await a.wait(e => e.ev === "devices" && e.revoke === "failed", from);

@@ -109,7 +109,7 @@ enum Input {
     Socket(u64, SocketEvent),
     DeviceCode(u64, device_code::Outcome),
     Timer(Timer, u64),
-    RevokeTimeout(u64),
+    DevicesLater(devices::Event),
 }
 enum SocketEvent {
     Open,
@@ -154,7 +154,7 @@ pub struct Driver {
     reads: reads::Machine,
     drop_on_accepted: Option<String>,
     devices: devices::Machine,
-    revoke_generation: u64,
+    devices_generation: u64,
 }
 impl Driver {
     pub fn new(
@@ -192,7 +192,7 @@ impl Driver {
             reads: reads::Machine::default(),
             drop_on_accepted: None,
             devices: devices::Machine::default(),
-            revoke_generation: 0,
+            devices_generation: 0,
         };
         (handle, driver)
     }
@@ -294,19 +294,20 @@ impl Driver {
                         self.devices_event(devices::Event::SetPush { id, push })
                     }
                     Command::RemoveDevice(id) => self.devices_event(devices::Event::Remove(id)),
-                    Command::RequestInvite => self.devices_event(devices::Event::RequestInvite),
+                    Command::RequestInvite => {
+                        self.devices_generation = self.devices_generation.wrapping_add(1);
+                        self.devices_event(devices::Event::RequestInvite(self.devices_generation))
+                    }
                     Command::RevokeThisDevice => {
-                        self.revoke_generation = self.revoke_generation.wrapping_add(1);
-                        self.devices_event(devices::Event::RevokeSelf(self.revoke_generation))
+                        self.devices_generation = self.devices_generation.wrapping_add(1);
+                        self.devices_event(devices::Event::RevokeSelf(self.devices_generation))
                     }
                     Command::Quit => unreachable!(),
                 },
                 Input::DeviceCode(generation, result) => {
                     self.device_code_finished(generation, result)
                 }
-                Input::RevokeTimeout(generation) => {
-                    self.devices_event(devices::Event::RevokeTimeout(generation))
-                }
+                Input::DevicesLater(event) => self.devices_event(event),
                 Input::Timer(timer, generation) => {
                     self.conn_event(EventKind::Timer(timer), Some(generation))
                 }
@@ -770,12 +771,12 @@ impl Driver {
                 devices::Effect::Changed => {
                     (self.notify)(Notification::Chat(self.devices.redacted()))
                 }
-                devices::Effect::AwaitRevoke(generation) => {
+                devices::Effect::After(seconds, event) => {
                     let tx = self.handle.tx.clone();
                     let platform = self.platform.clone();
                     tokio::spawn(async move {
-                        platform.sleep(Duration::from_secs(10)).await;
-                        let _ = tx.send(Input::RevokeTimeout(generation));
+                        platform.sleep(Duration::from_secs(seconds)).await;
+                        let _ = tx.send(Input::DevicesLater(event));
                     });
                 }
             }

@@ -2,7 +2,7 @@ use serde_json::{json, Value};
 use yorozu_core::{
     devices::{
         DeviceList, DevicePatch, Effect, Event, Machine, PairInvite, Revoke, RevokeView,
-        LOST_INVITE, LOST_REMOVAL,
+        INVITE_WAIT, LOST_INVITE, REVOKE_WAIT, SILENT_INVITE,
     },
     events::Envelope,
 };
@@ -107,7 +107,7 @@ fn old_hosts_without_the_capabilities_get_no_requests() {
     m.step(Event::Peer(vec!["unversioned-wire".into()]), true);
     assert!(!m.available() && !m.invite_available());
     assert!(m.step(Event::Refresh, true).is_empty());
-    assert!(m.step(Event::RequestInvite, true).is_empty());
+    assert!(m.step(Event::RequestInvite(1), true).is_empty());
     let push = Event::SetPush {
         id: "A".into(),
         push: true,
@@ -162,7 +162,7 @@ fn list_answers_requests_and_removal_rules() {
         vec![
             Effect::Changed,
             Effect::Send(revoke),
-            Effect::AwaitRevoke(1)
+            Effect::After(REVOKE_WAIT, Event::RevokeTimeout(1))
         ]
     );
     assert!(m.revoking());
@@ -208,40 +208,113 @@ fn a_stale_revoke_completion_leaves_a_replacement_pairing_alone() {
 #[test]
 fn an_invite_interrupted_by_a_disconnect_becomes_a_retryable_error() {
     let mut m = capable();
-    m.step(Event::RequestInvite, true);
+    m.step(Event::RequestInvite(1), true);
     assert!(m.view(true).invite_pending);
     assert_eq!(m.step(Event::Lost, false), vec![Effect::Changed]);
     let view = m.view(false);
     assert!(!view.invite_pending);
     assert_eq!(view.invite.unwrap().error.as_deref(), Some(LOST_INVITE));
     assert!(m.step(Event::Lost, false).is_empty());
-    m.step(Event::RequestInvite, true);
+    m.step(Event::RequestInvite(2), true);
     m.step(Event::Answer(decode("pairInvite")), true);
-    assert!(!m.invite_pending);
+    assert!(m.invite_wait.is_none());
     assert!(m.step(Event::Lost, false).is_empty());
     assert!(m.invite.as_ref().unwrap().web_link.is_some());
+}
+
+fn request(generation: u64) -> Vec<Effect> {
+    vec![
+        Effect::Changed,
+        Effect::Send(Envelope::PairInvite(PairInvite::default())),
+        Effect::After(INVITE_WAIT, Event::InviteTimeout(generation)),
+    ]
 }
 
 #[test]
 fn reopening_add_a_device_before_the_answer_mints_one_code() {
     let mut m = capable();
-    let request = Effect::Send(Envelope::PairInvite(PairInvite::default()));
-    assert_eq!(
-        m.step(Event::RequestInvite, true),
-        vec![Effect::Changed, request.clone()]
-    );
-    assert!(m.step(Event::RequestInvite, true).is_empty());
-    assert!(m.step(Event::RequestInvite, true).is_empty());
-    assert!(m.invite_pending);
+    assert_eq!(m.step(Event::RequestInvite(1), true), request(1));
+    assert_eq!(m.step(Event::RequestInvite(2), true), vec![Effect::Changed]);
+    assert_eq!(m.step(Event::RequestInvite(3), true), vec![Effect::Changed]);
+    assert_eq!(m.view(true).invite_asked, 3);
+    assert_eq!(m.invite_wait, Some(1));
+    assert!(m.step(Event::InviteTimeout(2), true).is_empty());
     m.step(Event::Answer(decode("pairInvite")), true);
     assert!(m
         .step(Event::Answer(decode("pairInviteError")), true)
         .is_empty());
     let invite = m.invite.as_ref().unwrap();
     assert!(invite.web_link.is_some() && invite.error.is_none());
+    assert!(m.step(Event::InviteTimeout(1), true).is_empty());
+    assert_eq!(m.step(Event::RequestInvite(4), true), request(4));
+}
+
+#[test]
+fn a_held_invite_answer_released_after_reconnect_still_shows_its_code() {
+    let mut m = capable();
+    m.step(Event::RequestInvite(1), true);
+    m.step(Event::Lost, false);
     assert_eq!(
-        m.step(Event::RequestInvite, true),
-        vec![Effect::Changed, request]
+        m.invite.as_ref().unwrap().error.as_deref(),
+        Some(LOST_INVITE)
+    );
+    assert_eq!(
+        m.step(Event::Answer(decode("pairInvite")), true),
+        vec![Effect::Changed]
+    );
+    let invite = m.invite.as_ref().unwrap();
+    assert!(invite.web_link.is_some() && invite.error.is_none());
+    assert!(m.step(Event::InviteTimeout(1), true).is_empty());
+}
+
+#[test]
+fn an_older_error_does_not_end_a_retried_invite() {
+    let mut m = capable();
+    m.step(Event::RequestInvite(1), true);
+    m.step(Event::Lost, false);
+    assert_eq!(m.step(Event::RequestInvite(2), true), request(2));
+    assert!(m
+        .step(Event::Answer(decode("pairInviteError")), true)
+        .is_empty());
+    assert!(m.view(true).invite_pending);
+    assert_eq!(
+        m.step(Event::Answer(decode("pairInvite")), true),
+        vec![Effect::Changed]
+    );
+    assert!(m.invite.as_ref().unwrap().web_link.is_some());
+    assert!(!m.view(true).invite_pending);
+}
+
+#[test]
+fn a_valid_code_recovers_after_an_older_error_was_shown() {
+    let mut m = capable();
+    m.step(Event::RequestInvite(1), true);
+    m.step(Event::InviteTimeout(1), true);
+    m.step(Event::RequestInvite(2), true);
+    m.step(Event::Answer(decode("pairInviteError")), true);
+    assert_eq!(
+        m.invite.as_ref().unwrap().error.as_deref(),
+        Some("relay unreachable")
+    );
+    m.step(Event::Answer(decode("pairInvite")), true);
+    let invite = m.invite.as_ref().unwrap();
+    assert!(invite.web_link.is_some() && invite.error.is_none());
+}
+
+#[test]
+fn a_missing_invite_answer_on_a_live_connection_times_out_and_can_be_retried() {
+    let mut m = capable();
+    assert_eq!(m.step(Event::RequestInvite(1), true), request(1));
+    assert_eq!(m.step(Event::InviteTimeout(1), true), vec![Effect::Changed]);
+    let view = m.view(true);
+    assert!(!view.invite_pending);
+    assert_eq!(view.invite.unwrap().error.as_deref(), Some(SILENT_INVITE));
+    assert!(m.step(Event::InviteTimeout(1), true).is_empty());
+    assert_eq!(m.step(Event::RequestInvite(2), true), request(2));
+    m.step(Event::Answer(decode("pairInviteError")), true);
+    assert_eq!(
+        m.invite.as_ref().unwrap().error.as_deref(),
+        Some("relay unreachable")
     );
 }
 
@@ -260,17 +333,17 @@ fn removing_another_device_across_a_disconnect_is_reported_and_retryable() {
         m.step(Event::Remove(other.clone()), false),
         vec![Effect::Changed]
     );
-    assert_eq!(m.view(false).removal_error.as_deref(), Some(LOST_REMOVAL));
+    assert_eq!(m.view(false).unconfirmed, vec![other.clone()]);
 
     m.step(Event::Answer(decode("deviceList")), true);
-    assert_eq!(m.removal_error.as_deref(), Some(LOST_REMOVAL));
+    assert_eq!(m.unconfirmed, vec![other.clone()]);
     assert_eq!(
         m.step(Event::Remove(other.clone()), true),
         vec![Effect::Changed, remove.clone()]
     );
-    assert_eq!(m.removal_error, None);
+    assert!(m.unconfirmed.is_empty());
     assert_eq!(m.step(Event::Lost, false), vec![Effect::Changed]);
-    assert_eq!(m.removal_error.as_deref(), Some(LOST_REMOVAL));
+    assert_eq!(m.unconfirmed, vec![other.clone()]);
     assert!(m.step(Event::Lost, false).is_empty());
 
     m.step(Event::Answer(decode("deviceList")), true);
@@ -283,9 +356,48 @@ fn removing_another_device_across_a_disconnect_is_reported_and_retryable() {
     };
     list.devices.as_mut().unwrap().retain(|d| d.id != other);
     m.step(Event::Answer(Envelope::DeviceList(list)), true);
-    assert_eq!(m.removing, None);
+    assert!(m.removing.is_empty());
     assert!(m.step(Event::Lost, false).is_empty());
-    assert_eq!(m.view(false).removal_error, None);
+    assert!(m.view(false).unconfirmed.is_empty());
+}
+
+#[test]
+fn unconfirmed_removals_are_tracked_per_device_until_a_roster_confirms() {
+    let Envelope::DeviceList(mut list) = decode("deviceList") else {
+        panic!("not a device list")
+    };
+    let mut third = list.devices.as_ref().unwrap()[0].clone();
+    third.id = "D".repeat(43);
+    list.devices.as_mut().unwrap().push(third);
+    let roster = |keep: &dyn Fn(&str) -> bool| {
+        let mut l = list.clone();
+        l.devices.as_mut().unwrap().retain(|d| keep(&d.id));
+        Event::Answer(Envelope::DeviceList(l))
+    };
+    let mut m = capable();
+    m.step(roster(&|_| true), true);
+    let a = "A".repeat(43);
+    let b = "D".repeat(43);
+
+    m.step(Event::Remove(a.clone()), false);
+    m.step(roster(&|_| true), true);
+    m.step(Event::Remove(b.clone()), true);
+    assert_eq!(m.unconfirmed, vec![a.clone()]);
+    assert_eq!(m.removing, vec![a.clone(), b.clone()]);
+
+    m.step(Event::Answer(decode("deviceListError")), true);
+    assert_eq!(m.unconfirmed, vec![a.clone()]);
+    assert_eq!(m.removing.len(), 2);
+
+    m.step(Event::Lost, false);
+    assert_eq!(m.unconfirmed, vec![a.clone(), b.clone()]);
+
+    m.step(roster(&|id| id != b), true);
+    assert_eq!(m.view(true).unconfirmed, vec![a.clone()]);
+    m.step(Event::Answer(decode("deviceListError")), true);
+    assert_eq!(m.view(true).unconfirmed, vec![a.clone()]);
+    m.step(roster(&|id| id != a && id != b), true);
+    assert!(m.view(true).unconfirmed.is_empty() && m.removing.is_empty());
 }
 
 #[test]
@@ -309,7 +421,7 @@ fn roster_counts_fresh_lists_and_probe_events_hide_invite_links() {
     assert_eq!(m.view(true).roster, 1);
     m.step(Event::Answer(decode("deviceList")), true);
     assert_eq!(m.view(true).roster, 2);
-    m.step(Event::RequestInvite, true);
+    m.step(Event::RequestInvite(1), true);
     m.step(Event::Answer(decode("pairInvite")), true);
     let event = m.redacted();
     let text = event.to_string();
@@ -322,14 +434,15 @@ fn roster_counts_fresh_lists_and_probe_events_hide_invite_links() {
 #[test]
 fn invite_answers_replace_the_pending_code_and_ignore_browser_ones() {
     let mut m = capable();
-    assert_eq!(m.step(Event::RequestInvite, false), vec![Effect::Changed]);
+    assert_eq!(
+        m.step(Event::RequestInvite(1), false),
+        vec![Effect::Changed]
+    );
     assert_eq!(
         m.invite.as_ref().unwrap().error.as_deref(),
         Some(LOST_INVITE)
     );
-    let request = Effect::Send(Envelope::PairInvite(PairInvite::default()));
-    let effects = m.step(Event::RequestInvite, true);
-    assert_eq!(effects, vec![Effect::Changed, request]);
+    assert_eq!(m.step(Event::RequestInvite(2), true), request(2));
     assert!(m
         .step(Event::Answer(decode("pairInviteRequest")), true)
         .is_empty());
@@ -345,7 +458,7 @@ fn invite_answers_replace_the_pending_code_and_ignore_browser_ones() {
     );
     assert_eq!(view["invite"]["expiresAt"], 1764461400000i64);
     assert_eq!(view["inviteAvailable"], true);
-    m.step(Event::RequestInvite, true);
+    m.step(Event::RequestInvite(3), true);
     m.step(Event::Answer(decode("pairInviteError")), true);
     assert_eq!(
         m.invite.as_ref().unwrap().error.as_deref(),

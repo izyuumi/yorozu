@@ -1,4 +1,4 @@
-import type { DeviceInfo } from "../api";
+import type { DeviceInfo, DevicesView, Invite } from "../api";
 
 export type Baseline = { since: number; known: ReadonlySet<string> | null; answered: number };
 
@@ -12,3 +12,6 @@ export function observe(baseline: Baseline, roster: number, devices: DeviceInfo[
 
 export const rosterError = (baseline: Baseline, answered: number, error: string | null) =>
   !baseline.known && answered > baseline.answered ? error : null;
+
+export const freshInvite = (issued: number | null, view: Pick<DevicesView, "invite" | "invitePending" | "inviteAsked">): Invite | null =>
+  issued !== null && view.inviteAsked > issued && !view.invitePending ? view.invite : null;

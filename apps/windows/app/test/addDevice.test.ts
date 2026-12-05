@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { awaitRoster, observe, rosterError } from "../src/screens/addDevice.ts";
+import { awaitRoster, freshInvite, observe, rosterError } from "../src/screens/addDevice.ts";
 
 const device = (id: string, current = false) => ({ id, pairedAt: 1, push: true, current });
 
@@ -37,4 +37,16 @@ test("a roster error shows in the sheet and a fresh roster recovers from it", ()
   assert.equal(rosterError(step.baseline, 9, "later error"), null);
   step = observe(step.baseline, 4, [device("me", true), device("earlier"), device("new")]);
   assert.equal(step.added?.id, "new");
+});
+
+test("Add Another hides the spent code until the snapshot for the new request arrives", () => {
+  const spent = { webLink: "https://example.invalid/pair#spent", expiresAt: 2 };
+  const next = { webLink: "https://example.invalid/pair#next", expiresAt: 3 };
+  assert.equal(freshInvite(null, { invite: spent, invitePending: false, inviteAsked: 1 }), null);
+  const issued = 1;
+  assert.equal(freshInvite(issued, { invite: spent, invitePending: false, inviteAsked: 1 }), null);
+  assert.equal(freshInvite(issued, { invite: null, invitePending: true, inviteAsked: 2 }), null);
+  assert.equal(freshInvite(issued, { invite: next, invitePending: false, inviteAsked: 2 }), next);
+  const lost = { error: "Lost the connection to the host before it made a code." };
+  assert.equal(freshInvite(issued, { invite: lost, invitePending: false, inviteAsked: 2 }), lost);
 });

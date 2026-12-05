@@ -113,16 +113,17 @@ pub struct Invite {
 }
 
 pub const LOST_INVITE: &str = "Lost the connection to the host before it made a code.";
-pub const LOST_REMOVAL: &str =
-    "Lost the connection before the host confirmed the removal. The device may still have access.";
+pub const SILENT_INVITE: &str = "The host didn’t answer with a code.";
+pub const INVITE_WAIT: u64 = 20;
+pub const REVOKE_WAIT: u64 = 10;
 
-fn lost_invite() -> Invite {
+fn failed_invite(error: &str) -> Invite {
     Invite {
         link: None,
         web_link: None,
         fingerprint: None,
         expires_at: None,
-        error: Some(LOST_INVITE.into()),
+        error: Some(error.into()),
     }
 }
 
@@ -151,8 +152,9 @@ pub struct View {
     pub error: Option<String>,
     pub invite: Option<Invite>,
     pub invite_pending: bool,
+    pub invite_asked: u64,
     pub revoke: Option<RevokeView>,
-    pub removal_error: Option<String>,
+    pub unconfirmed: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -162,7 +164,8 @@ pub enum Event {
     Refresh,
     SetPush { id: String, push: bool },
     Remove(String),
-    RequestInvite,
+    RequestInvite(u64),
+    InviteTimeout(u64),
     RevokeSelf(u64),
     RevokeTimeout(u64),
     Lost,
@@ -172,7 +175,7 @@ pub enum Event {
 pub enum Effect {
     Send(Envelope),
     Changed,
-    AwaitRevoke(u64),
+    After(u64, Event),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -183,10 +186,12 @@ pub struct Machine {
     pub devices: Option<Vec<DeviceInfo>>,
     pub error: Option<String>,
     pub invite: Option<Invite>,
-    pub invite_pending: bool,
+    pub invite_wait: Option<u64>,
+    pub invite_outstanding: u32,
+    pub invite_asked: u64,
     pub revoke: Option<Revoke>,
-    pub removing: Option<String>,
-    pub removal_error: Option<String>,
+    pub removing: Vec<String>,
+    pub unconfirmed: Vec<String>,
 }
 
 impl Machine {
@@ -213,15 +218,10 @@ impl Machine {
                     return effects;
                 }
                 self.answered = self.answered.wrapping_add(1);
-                let gone = |id: &String| match &list.devices {
-                    Some(devices) => !devices.iter().any(|d| &d.id == id),
-                    None => true,
-                };
-                if self.removing.as_ref().is_some_and(gone) {
-                    self.removing = None;
-                    self.removal_error = None;
-                }
                 if let Some(devices) = list.devices {
+                    let listed = |id: &String| devices.iter().any(|d| &d.id == id);
+                    self.removing.retain(listed);
+                    self.unconfirmed.retain(listed);
                     self.devices = Some(devices);
                     self.roster = self.roster.wrapping_add(1);
                 }
@@ -229,13 +229,20 @@ impl Machine {
                 effects.push(Effect::Changed);
             }
             Event::Answer(Envelope::PairInvite(answer)) => {
-                if !self.invite_pending
-                    || answer.target.is_some()
-                    || (answer.link.is_none() && answer.error.is_none())
-                {
+                if answer.target.is_some() || (answer.link.is_none() && answer.error.is_none()) {
                     return effects;
                 }
-                self.invite_pending = false;
+                self.invite_outstanding = self.invite_outstanding.saturating_sub(1);
+                let waiting = self.invite_wait.is_some();
+                let accept = if answer.link.is_some() {
+                    waiting || self.invite.as_ref().is_some_and(|i| i.error.is_some())
+                } else {
+                    waiting && self.invite_outstanding == 0
+                };
+                if !accept {
+                    return effects;
+                }
+                self.invite_wait = None;
                 self.invite = Some(Invite {
                     link: answer.link,
                     web_link: answer.web_link,
@@ -268,9 +275,13 @@ impl Machine {
                 if !(self.available() && other && valid_id(&id)) {
                     return effects;
                 }
+                if !self.removing.contains(&id) {
+                    self.removing.push(id.clone());
+                }
                 if open {
-                    self.removing = Some(id.clone());
-                    if self.removal_error.take().is_some() {
+                    let before = self.unconfirmed.len();
+                    self.unconfirmed.retain(|u| u != &id);
+                    if self.unconfirmed.len() != before {
                         effects.push(Effect::Changed);
                     }
                     effects.push(Effect::Send(Envelope::DevicePatch(DevicePatch {
@@ -279,23 +290,34 @@ impl Machine {
                         removed: Some(true),
                     })));
                 } else {
-                    self.removing = Some(id);
-                    self.removal_error = Some(LOST_REMOVAL.into());
+                    if !self.unconfirmed.contains(&id) {
+                        self.unconfirmed.push(id);
+                    }
                     effects.push(Effect::Changed);
                 }
             }
-            Event::RequestInvite => {
-                if open && self.invite_pending {
+            Event::RequestInvite(generation) => {
+                if !self.invite_available() {
                     return effects;
                 }
-                if open && self.invite_available() {
+                self.invite_asked = self.invite_asked.wrapping_add(1);
+                effects.push(Effect::Changed);
+                if !open {
+                    self.invite_wait = None;
+                    self.invite = Some(failed_invite(LOST_INVITE));
+                } else if self.invite_wait.is_none() {
                     self.invite = None;
-                    self.invite_pending = true;
-                    effects.push(Effect::Changed);
+                    self.invite_wait = Some(generation);
+                    self.invite_outstanding = self.invite_outstanding.saturating_add(1);
                     effects.push(Effect::Send(Envelope::PairInvite(PairInvite::default())));
-                } else if self.invite_available() {
-                    self.invite_pending = false;
-                    self.invite = Some(lost_invite());
+                    effects.push(Effect::After(INVITE_WAIT, Event::InviteTimeout(generation)));
+                }
+            }
+            Event::InviteTimeout(generation) => {
+                if self.invite_wait == Some(generation) {
+                    self.invite_wait = None;
+                    self.invite_outstanding = 0;
+                    self.invite = Some(failed_invite(SILENT_INVITE));
                     effects.push(Effect::Changed);
                 }
             }
@@ -313,7 +335,7 @@ impl Machine {
                             push: None,
                             removed: Some(true),
                         })));
-                        effects.push(Effect::AwaitRevoke(generation));
+                        effects.push(Effect::After(REVOKE_WAIT, Event::RevokeTimeout(generation)));
                     }
                     None => {
                         self.revoke = Some(Revoke::Failed);
@@ -328,17 +350,21 @@ impl Machine {
                 }
             }
             Event::Lost => {
-                if self.removing.is_some() && self.removal_error.is_none() {
-                    self.removal_error = Some(LOST_REMOVAL.into());
+                let before = self.unconfirmed.len();
+                for id in &self.removing {
+                    if !self.unconfirmed.contains(id) {
+                        self.unconfirmed.push(id.clone());
+                    }
+                }
+                if self.unconfirmed.len() != before {
                     effects.push(Effect::Changed);
                 }
                 if matches!(self.revoke, Some(Revoke::Pending(_))) {
                     self.revoke = Some(Revoke::Failed);
                     effects.push(Effect::Changed);
                 }
-                if self.invite_pending {
-                    self.invite_pending = false;
-                    self.invite = Some(lost_invite());
+                if self.invite_wait.take().is_some() {
+                    self.invite = Some(failed_invite(LOST_INVITE));
                     effects.push(Effect::Changed);
                 }
             }
@@ -358,12 +384,13 @@ impl Machine {
             devices: self.devices.clone(),
             error: self.error.clone(),
             invite: self.invite.clone(),
-            invite_pending: self.invite_pending,
+            invite_pending: self.invite_wait.is_some(),
+            invite_asked: self.invite_asked,
             revoke: self.revoke.map(|r| match r {
                 Revoke::Pending(_) => RevokeView::Pending,
                 Revoke::Failed => RevokeView::Failed,
             }),
-            removal_error: self.removal_error.clone(),
+            unconfirmed: self.unconfirmed.clone(),
         }
     }
     pub fn redacted(&self) -> serde_json::Value {
@@ -380,8 +407,9 @@ impl Machine {
                 "error": i.error,
             })),
             "invitePending": view.invite_pending,
+            "inviteAsked": view.invite_asked,
             "revoke": view.revoke,
-            "removalError": view.removal_error,
+            "unconfirmed": view.unconfirmed,
         })
     }
 }

@@ -31,6 +31,7 @@ export async function fakeHost() {
   const devices = new Map<string, string>();
   const paired = new Map<string, { pairedAt: number; push: boolean }>();
   const held = new Set<string>();
+  const parked: (() => Promise<boolean>)[] = [];
   const invites: { link: string; webLink: string }[] = [];
   const messages: Message[] = [];
   const store = new Map<string,{title?:string;updatedAt:number;items:HistoryItem[]}>();
@@ -51,8 +52,9 @@ export async function fakeHost() {
       row.items.push({kind:"user",id:message.messageId,seq,ts,text:message.text},{kind:"agent",id:reply.messageId,seq:seq+1,ts,text:reply.text});row.updatedAt=ts;store.set(message.convId,row);
       hub.broadcast([{kind:"run_started",data:message},{kind:"reply",data:reply}]);
     },
-    dispatch: async ({ deviceKey, event, reply }) => {
-      if (held.has(event.kind)) return true;
+    dispatch: async function answer(request): Promise<boolean> {
+      const { deviceKey, event, reply } = request;
+      if (held.has(event.kind)) { parked.push(() => answer(request)); return true; }
       const deviceList = (): Event => ({ kind: "device_list", data: { devices: [...paired].map(([id, d]) => ({ id, pairedAt: d.pairedAt, push: d.push, current: id === deviceKey })) } });
       if (event.kind === "device_list") { reply([deviceList()]); return true; }
       if (event.kind === "device_patch") {
@@ -120,6 +122,7 @@ export async function fakeHost() {
       hub.broadcast([{kind:"conv_update",data}]);
     },
     held, invites,
+    async release() { held.clear(); for (const run of parked.splice(0)) await run(); },
     async link() { return "yorozu://pair?" + await inviteQuery(); },
     async close() { const closed = mac.closed; mac.ws.close(); await closed; },
     async stop() { await relay.close(); },

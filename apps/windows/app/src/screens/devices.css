@@ -8,6 +8,7 @@
 .devices-list li > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .device-badge { font-size: .78rem; padding: .1rem .45rem; border-radius: 999px; color: var(--yorozu-subtle); background: var(--yorozu-muted-fill); }
 .devices-error { color: var(--yorozu-accent); }
+.devices-list .devices-error { margin: .2rem 0 0; }
 .devices-confirm { width: min(calc(100% - 2rem), 22rem); }
 .add-device { width: min(calc(100% - 2rem), 26rem); }
 .add-device-body { display: grid; gap: var(--yorozu-stack, 12px); justify-items: center; text-align: center; padding-top: var(--yorozu-stack, 12px); }
