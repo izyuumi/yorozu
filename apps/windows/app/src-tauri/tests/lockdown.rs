@@ -45,7 +45,11 @@ fn permissions_are_exact() {
     ];
     assert_eq!(capability["permissions"], json!(want));
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
-    assert_eq!(fs::read_dir(dir).unwrap().count(), 1, "one capability file");
+    assert_eq!(
+        fs::read_dir(dir).unwrap().count(),
+        1,
+        "one capability file, so the settings window gets no commands and no snapshot"
+    );
 }
 
 #[test]
