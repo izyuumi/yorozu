@@ -94,7 +94,7 @@ export function dispatchTurn(message: Message, ledger: Ledger | undefined, attem
     dispatchReturned(deferred: "steer" | "followup" | undefined, kind: TurnEnd) {
       returned = true;
       followup = deferred === "followup";
-      if (followup || deferred === "steer") {
+      if (kind !== "retrying") {
         const entry = live ?? turns.get(convId)?.get(messageId);
         if (entry && !entry.route) {
           removeTurn(message, entry);

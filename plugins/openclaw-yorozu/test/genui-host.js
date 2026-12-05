@@ -8,6 +8,7 @@ export const host = {
   cap: undefined,
   run: undefined,
   queued: false,
+  dispatched: true,
   stage: undefined,
   register: undefined,
   entries: undefined,
@@ -102,6 +103,7 @@ export const toInboundMediaFactsWithMetadata = async () => [];
 export const getAgentScopedMediaLocalRoots = () => [];
 export const createTypingCallbacks = ({ start, stop }) => ({ onReplyStart: start, onIdle: stop, onCleanup: stop });
 export const runChannelInboundEvent = async ({ adapter }) => {
+  if (!host.dispatched) return { dispatched: false };
   const turn = adapter.resolveTurn();
   host.calls?.push({ kind: "dispatch", messageId: turn.ctxPayload.messageId });
   const options = turn.replyOptions ?? {};

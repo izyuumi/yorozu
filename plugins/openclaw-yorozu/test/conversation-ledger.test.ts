@@ -38,6 +38,7 @@ beforeEach(() => {
   host.sent.length = 0;
   host.register = undefined;
   host.queued = false;
+  host.dispatched = true;
   host.run = undefined;
   host.mediaError = undefined;
   host.runStart = undefined;
@@ -272,8 +273,8 @@ type DispatchTurn = {
   };
 };
 
-for (const mode of ["steer", "followup"] as const) {
-  test(`a parked retry deferred as ${mode} leaves no live turn after the owner ends`, async () => {
+for (const mode of ["steer", "followup", "failed", "undispatched"] as const) {
+  test(`a parked retry (${mode}) leaves no live turn after the owner ends`, async () => {
     const h = await open();
     const input = message();
     host.run = () => { throw new Error("503 overloaded"); };
@@ -288,17 +289,23 @@ for (const mode of ["steer", "followup"] as const) {
     await entered.promise;
     try {
       host.queued = true;
-      host.run = () => ({ deferredToActiveRun: mode });
-      assert.equal(await h.rerun(input), "handed");
+      host.dispatched = mode !== "undispatched";
+      host.run = () => {
+        if (mode === "failed") throw new Error("invalid input");
+        return { deferredToActiveRun: mode };
+      };
+      assert.equal(await h.rerun(input), mode === "steer" || mode === "followup" ? "handed" : "settled");
       assert.equal(runningTurn(input.convId)?.messageId, owner.messageId);
     } finally {
       release.resolve();
       await done;
     }
     assert.equal(liveTurn(input.convId), undefined);
-    assert.equal(await h.state(input), mode === "steer" ? "settled" : "handed");
+    assert.equal(await h.state(input), mode === "followup" ? "handed" : "settled");
   });
+}
 
+for (const mode of ["steer", "followup"] as const) {
   test(`a ${mode} deferred to an unknown owner clears its typing at return`, async () => {
     const h = await open();
     host.queued = true;
