@@ -59,7 +59,7 @@ export function App() {
             <List conversations={snapshot.list} activeId={snapshot.open?.convId} act={act} />
           </aside>
           <div className="chat-content">
-            {snapshot.open && memory ? <Conversation key={snapshot.open.convId} conversation={snapshot.open} memory={memory} act={act} actions={actions} status={status} navigation={navigation} /> :
+            {snapshot.open && memory ? <Conversation key={snapshot.open.convId} conversation={snapshot.open} canReact={!!snapshot.reactions} memory={memory} act={act} actions={actions} status={status} navigation={navigation} /> :
               <section className="conversation">
                 <ChatHeader title="Chats" navigation={navigation} status={status} actions={actions} />
                 <div className="empty-chat"><h2>Start a chat</h2><p>Pick a recent conversation or start a new one.</p>

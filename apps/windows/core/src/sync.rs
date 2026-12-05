@@ -21,6 +21,16 @@ pub struct Open {
     pub typing_until: Option<u64>,
     pub fresh: bool,
 }
+impl Open {
+    pub fn message_mut(&mut self, conv_id: &str, id: &str) -> Option<&mut Item> {
+        if self.conv_id != conv_id {
+            return None;
+        }
+        self.items
+            .iter_mut()
+            .find(|i| matches!(i.kind.as_str(), "user" | "agent") && i.id == id)
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Request {
     List,
@@ -56,6 +66,11 @@ pub enum Effect {
         more: bool,
         newest: bool,
         opened: bool,
+    },
+    Reacted {
+        conv_id: String,
+        message_id: String,
+        reactions: crate::reactions::Reactions,
     },
 }
 impl Machine {
@@ -329,6 +344,20 @@ impl Machine {
                                 let mut item = Item::live("tools", &t.message_id, "", now as i64);
                                 item.tools.push(t.call);
                                 self.add(&t.conv_id, item);
+                            }
+                        }
+                    }
+                    Envelope::Reaction(r) => {
+                        let open = self.open.as_mut();
+                        if let Some(item) =
+                            open.and_then(|o| o.message_mut(&r.conv_id, &r.message_id))
+                        {
+                            if crate::reactions::apply(&mut item.reactions, &r) {
+                                effects.push(Effect::Reacted {
+                                    conv_id: r.conv_id,
+                                    message_id: r.message_id,
+                                    reactions: item.reactions.clone().unwrap_or_default(),
+                                });
                             }
                         }
                     }

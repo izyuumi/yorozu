@@ -20,6 +20,7 @@
     "allow-new-conversation",
     "allow-load-older",
     "allow-send-message",
-    "allow-retry-message"
+    "allow-retry-message",
+    "allow-react"
   ]
 }
