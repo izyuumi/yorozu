@@ -28,6 +28,13 @@ EOF
 cat >"$tmp/bin/codesign" <<EOF
 #!/usr/bin/env bash
 echo "codesign \$*" >>"$calls"
+case "\$1" in
+  --force)
+    mkdir "$tmp/signing" 2>/dev/null || echo "overlap" >>"$calls"
+    sleep 0.3
+    ;;
+  -dr) rmdir "$tmp/signing" 2>/dev/null || echo "overlap" >>"$calls" ;;
+esac
 EOF
 chmod +x "$tmp/bin/security" "$tmp/bin/codesign"
 
@@ -38,7 +45,9 @@ make_app() {
 }
 
 run() {
-  env -u YOROZU_DEV_IDENTITY PATH="$tmp/bin:$PATH" HOME="$tmp/home" TMPDIR="$tmp/tmpdir" bash "$script" "$@"
+  local dir
+  dir=$(mktemp -d "$tmp/tmpdir/run.XXXXXX")
+  env -u YOROZU_DEV_IDENTITY -u YOROZU_DEV_SIGN_LOCK PATH="$tmp/bin:$PATH" HOME="$tmp/home" TMPDIR="$dir" bash "$script" "$@"
 }
 
 failed=0
@@ -63,7 +72,18 @@ imports=$(grep -c '^security import' "$calls" || true)
 [[ $(wc -l <"$state") -eq 1 ]] || fail "identities: $(cat "$state")"
 signs=$(grep -c '^codesign --force' "$calls" || true)
 [[ $signs == 2 ]] || fail "expected 2 signing calls, got $signs"
-[[ ! -e "$tmp/tmpdir/yorozu-dev-sign-$(id -u).lock" ]] || fail "lock left behind"
+
+run "$tmp/Yorozu.app" >"$tmp/out3" 2>&1 &
+p3=$!
+run "$tmp/Yorozu.app" >"$tmp/out4" 2>&1 &
+p4=$!
+wait $p3 || fail "third concurrent run: $(cat "$tmp/out3")"
+wait $p4 || fail "fourth concurrent run: $(cat "$tmp/out4")"
+imports=$(grep -c '^security import' "$calls" || true)
+[[ $imports == 1 ]] || fail "runs with an existing identity imported again ($imports imports)"
+signs=$(grep -c '^codesign --force' "$calls" || true)
+[[ $signs == 4 ]] || fail "expected 4 signing calls, got $signs"
+! grep -q '^overlap' "$calls" || fail "signing runs overlapped on one bundle"
 
 [[ $failed == 0 ]] && echo "macos-dev-sign tests passed"
 exit $failed

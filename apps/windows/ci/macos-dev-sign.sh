@@ -14,6 +14,16 @@ bundle_id="to.yumi.yorozu.desktop"
 found_id="$(/usr/bin/plutil -extract CFBundleIdentifier raw -o - "$app/Contents/Info.plist")"
 [[ "$found_id" == "$bundle_id" ]] || { echo "$app has bundle id \"$found_id\", not $bundle_id; refusing to sign it" >&2; exit 1; }
 
+lock_dir="$HOME/Library/Caches"
+lock="$lock_dir/to.yumi.yorozu.desktop.dev-sign.lock"
+if [[ "${YOROZU_DEV_SIGN_LOCK:-}" != "$lock" ]]; then
+  mkdir -p "$lock_dir"
+  code=0
+  YOROZU_DEV_SIGN_LOCK="$lock" /usr/bin/lockf -k -t 120 "$lock" "$BASH" "$root/ci/$(basename "$0")" "$app" || code=$?
+  [[ $code != 75 ]] || echo "another signing run held $lock for 120 seconds; try again when it finishes" >&2
+  exit "$code"
+fi
+
 pattern='^[[:space:]]*[0-9]+\)[[:space:]]+([0-9A-F]{40})[[:space:]]+"(.*)"'
 fingerprints=""
 find_identity() {
@@ -28,36 +38,10 @@ find_identity() {
   done <<<"$out"
 }
 
-lock="${TMPDIR:-/tmp}/yorozu-dev-sign-$(id -u).lock"
 tmp=""
-locked=0
-cleanup() {
-  [[ -z "$tmp" ]] || rm -rf "$tmp"
-  [[ $locked == 0 ]] || rm -rf "$lock"
-}
-trap cleanup EXIT
-
-acquire_lock() {
-  local owner tries=0
-  until mkdir "$lock" 2>/dev/null; do
-    owner="$(cat "$lock/pid" 2>/dev/null || true)"
-    if [[ -n "$owner" ]] && ! kill -0 "$owner" 2>/dev/null; then
-      rm -rf "$lock"
-      continue
-    fi
-    tries=$((tries + 1))
-    ((tries < 600)) || { echo "another run holds $lock; delete it if no signing run is active" >&2; exit 1; }
-    sleep 0.1
-  done
-  locked=1
-  echo $$ >"$lock/pid"
-}
+trap '[[ -z "$tmp" ]] || rm -rf "$tmp"' EXIT
 
 find_identity
-if [[ -z "$fingerprints" ]]; then
-  acquire_lock
-  find_identity
-fi
 if [[ -z "$fingerprints" ]]; then
   tmp="$(mktemp -d)"
   cat >"$tmp/cert.cnf" <<EOF
@@ -80,10 +64,6 @@ EOF
   security import "$tmp/id.p12" -k "$keychain" -P "$pass" -T /usr/bin/codesign
   echo "created code-signing identity \"$name\" in the login keychain"
   find_identity
-fi
-if [[ $locked == 1 ]]; then
-  rm -rf "$lock"
-  locked=0
 fi
 
 case "$fingerprints" in
