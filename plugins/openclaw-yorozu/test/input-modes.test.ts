@@ -1,19 +1,20 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { beforeEach, test } from "node:test";
 import type { Event, InputMode, Message } from "../src/envelope.ts";
 import type { RunRecord } from "../src/ledger.ts";
 import "./genui-hooks.ts";
-import { host } from "./genui-host.js";
+import { host, offerCommandAuthorization } from "./genui-host.js";
 
 const { openLedger } = await import("../src/runs.ts");
 const { createLedger } = await import("../src/ledger.ts");
-const { commandsAllowed, handleMessage } = await import("../src/conversation.ts");
+const { commandsAllowed, handleMessage, hostModes, loadInputStates } = await import("../src/conversation.ts");
 const { stopTurn } = await import("../src/turns.ts");
 const { INPUT_MODES, inputModes, PEER_INFO } = await import("../src/envelope.ts");
 const hub = await import("./hub-host.ts");
 
-type Payload = { text?: string; isStatusNotice?: boolean; isError?: boolean };
+type Payload = { text?: string; isStatusNotice?: boolean; isError?: boolean; mediaUrls?: string[] };
 type Deliver = (payload: Payload, info: { kind: "tool" | "block" | "final" }) => Promise<void>;
 type Turn = {
   ctxPayload: { messageId: string; message: Record<string, string>; command?: unknown; media: unknown[] };
@@ -51,8 +52,10 @@ async function send(m: Message, context = ctx) {
   await ledger.idle();
 }
 
-async function redispatchedAfterRestart() {
-  const rows = host.stores.get("runs") as Map<string, RunRecord>;
+const runRows = () => host.stores.get("runs") as Map<string, RunRecord>;
+const ticks = async () => { for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve)); };
+
+async function redispatchedAfterRestart(rows = runRows()) {
   const requeued: string[] = [];
   const next = createLedger({
     runs: () => ({
@@ -76,6 +79,7 @@ beforeEach(() => {
   host.dispatched = true;
   host.run = undefined;
   host.files = undefined;
+  host.register = undefined;
   host.stores.get("runs")?.clear();
 });
 
@@ -111,7 +115,7 @@ for (const [mode, command] of [["steer", "/steer"], ["queue", "/followup"]] as c
     assert.deepEqual(seen.ctxPayload.message, { body: text, bodyForAgent: text, rawBody: text, commandBody: body });
     assert.deepEqual(seen.ctxPayload.command, { kind: "text-slash", body });
     assert.ok(seen.replyOptions.abortSignal instanceof AbortSignal);
-    assert.equal("queueModeOverride" in seen.replyOptions, false, "the command alone carries the mode");
+    assert.equal(seen.replyOptions.queueModeOverride, command.slice(1), "the override rides with the command, for a host whose command adds none");
     assert.equal("turnAdoptionLifecycle" in seen.replyOptions, false, "no adoption callback is handed over to report from");
   });
 
@@ -166,6 +170,75 @@ test("an attachment-only queue message keeps its file, is queued by override, an
   assert.deepEqual(sent().filter((event) => event.kind === "error"), []);
   release.resolve();
   await ownerDone;
+});
+
+test("a steer for a run that is still preparing carries the steer override, so an interrupt host does not interrupt it", async (t) => {
+  const interrupt = { ...(ctx as object), cfg: { messages: { queue: { mode: "interrupt" } } } } as never;
+  const preparing = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  t.after(() => release.resolve());
+  const incumbent = new AbortController();
+  host.queued = true;
+  run(async () => { preparing.resolve(); await release.promise; });
+  const owner = message("work");
+  const ownerDone = send(owner, interrupt);
+  await preparing.promise;
+
+  let seen!: Turn;
+  run((_deliver, _start, _ctx, turn) => {
+    seen = turn;
+    const effective = turn.replyOptions.queueModeOverride ?? "interrupt";
+    if (effective === "interrupt") incumbent.abort();
+    return { deferredToActiveRun: "followup" };
+  });
+  const nudge = message("use the other file", "steer", owner.convId);
+  await send(nudge, interrupt);
+  assert.deepEqual(seen.ctxPayload.command, { kind: "text-slash", body: "/steer use the other file" });
+  assert.equal(seen.replyOptions.queueModeOverride, "steer", "OpenClaw's /steer adds its own override only for an owner it can inject into");
+  assert.equal(incumbent.signal.aborted, false, "the preparing owner survives");
+  assert.deepEqual(states(), [state(nudge, "queued")]);
+  release.resolve();
+  await ownerDone;
+});
+
+test("a host without resolveCommandAuthorizationAsync still loads and takes mode-less sends; it offers steer only and wraps nothing", async (t) => {
+  offerCommandAuthorization(false);
+  t.after(() => offerCommandAuthorization(true));
+  assert.deepEqual(await hostModes({} as never, "default"), ["steer"]);
+  assert.equal(await commandsAllowed({} as never, "default"), false);
+
+  let seen!: Turn;
+  run((_deliver, _start, _ctx, turn) => { seen = turn; });
+  await send(message("hello"));
+  assert.deepEqual(kinds(), ["run_started"], "a mode-less send is untouched");
+  assert.equal(seen.ctxPayload.message.commandBody, "hello");
+
+  await send(message("later please", "queue"));
+  assert.equal("command" in seen.ctxPayload, false, "no command on a host that cannot say whether it is allowed");
+  assert.equal(seen.replyOptions.queueModeOverride, "followup");
+  assert.doesNotMatch(
+    readFileSync(new URL("../src/conversation.ts", import.meta.url), "utf8"), /import\s*\{[^}]*resolveCommandAuthorizationAsync/,
+    "an optional export is read from the namespace: a static named import would fail to link on a host without it",
+  );
+});
+
+test("a host without the followup command has no per-message queue override: Queue is not offered and not wrapped", async (t) => {
+  t.after(() => { host.chatCommands = undefined; host.claimThrows = false; });
+  assert.deepEqual(await hostModes({} as never, "default"), ["steer", "queue"]);
+  assert.deepEqual(await hostModes({ commands: { allowFrom: { yorozu: [] } } } as never, "default"), []);
+  host.claimThrows = true;
+  assert.deepEqual(await hostModes({} as never, "default"), ["steer"], "a command list that cannot be read offers no Queue");
+  host.claimThrows = false;
+  host.chatCommands = [{ key: "steer", textAliases: ["/steer", "/tell"] }];
+  assert.deepEqual(await hostModes({} as never, "default"), ["steer"]);
+  assert.deepEqual(inputModes(await hostModes({} as never, "default"), true), { openclaw: ["steer"], hermes: ["steer"] });
+
+  let seen!: Turn;
+  run((_deliver, _start, _ctx, turn) => { seen = turn; });
+  await send(message("later please", "queue"));
+  assert.equal("command" in seen.ctxPayload, false, "no /followup for a host that has no such command");
+  await send(message("this way", "steer"));
+  assert.deepEqual(seen.ctxPayload.command, { kind: "text-slash", body: "/steer this way" });
 });
 
 test("a host whose commands.allowFrom denies the channel generates no command and offers no modes", async () => {
@@ -267,8 +340,10 @@ for (const timing of ["before", "after"] as const) {
       assert.deepEqual(states(), [state(m, "queued")]);
       seen.replyOptions.onFollowupQueueDisposition?.("queue-cap-old");
       await ledger.idle();
+      await ticks();
+      assert.deepEqual(states(), [state(m, "queued"), state(m, "dropped", { reason: "queue-evicted" })], "the device is told it no longer waits");
     } else assert.deepEqual(states(), [state(m, "dropped", { reason: "queue-full" })]);
-    assert.equal((host.stores.get("runs") as Map<string, RunRecord>).get(m.messageId)?.state, "settled");
+    assert.equal(runRows().get(m.messageId)?.state, "settled");
     assert.deepEqual(await redispatchedAfterRestart(), [], "the restart sweep does not run a message OpenClaw dropped");
     assert.equal(kinds().includes("run_started"), false);
   });
@@ -294,9 +369,83 @@ for (const disposition of ["queue-cap", "queue-cap-new"]) {
     const m = message("one too many", "queue");
     await send(m);
     assert.deepEqual(states(), [state(m, "dropped", { reason: "queue-full" })]);
-    assert.deepEqual(kinds(), ["typing", "input_state", "typing"], "no run_started before or after the dropped event, and no reply");
+    assert.deepEqual(kinds(), ["typing", "typing", "input_state"], "no run_started before or after the dropped event, and no reply");
   });
 }
+
+test("a full queue is reported dropped only once the settling write is durable; a crash before it shows no dropped and runs the message once", async (t) => {
+  host.queued = true;
+  const writing = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  t.after(() => gate.resolve());
+  host.register = async (namespace: string, _key: string, value: RunRecord) => {
+    if (namespace !== "runs" || value.state !== "settled") return;
+    writing.resolve();
+    await gate.promise;
+  };
+  run((_deliver, _start, _ctx, turn) => { turn.replyOptions.onFollowupQueueDisposition?.("queue-cap-new"); });
+  const m = message("one too many", "queue");
+  await ledger.claim(m, "device");
+  await handleMessage(ctx, m);
+  await writing.promise;
+  await ticks();
+  assert.deepEqual(states(), [], "nothing is reported while the settling write is open");
+  assert.equal(runRows().get(m.messageId)?.state, "handed", "the last committed record");
+  assert.deepEqual(await redispatchedAfterRestart(new Map(structuredClone([...runRows()]))), [m.messageId], "a crash here hands it over once more: it was never called dropped");
+
+  gate.resolve();
+  await ledger.idle();
+  await ticks();
+  assert.deepEqual(states(), [state(m, "dropped", { reason: "queue-full" })]);
+  assert.deepEqual(await redispatchedAfterRestart(), [], "once it is called dropped, no restart runs it");
+});
+
+test("a full queue whose settling write fails is not reported dropped, and a restart runs the message once", async () => {
+  host.queued = true;
+  host.register = async (namespace: string, _key: string, value: RunRecord) => {
+    if (namespace === "runs" && value.state === "settled") throw new Error("store down");
+  };
+  run((_deliver, _start, _ctx, turn) => { turn.replyOptions.onFollowupQueueDisposition?.("queue-cap-new"); });
+  const m = message("one too many", "queue");
+  await send(m);
+  await ticks();
+  assert.deepEqual(states(), [state(m, "accepted")], "the drop is not on record, so it is not claimed");
+  assert.equal(runRows().get(m.messageId)?.state, "handed");
+  assert.deepEqual(await redispatchedAfterRestart(), [m.messageId]);
+
+  host.sent.length = 0;
+  let seen!: Turn;
+  run((_deliver, _start, _ctx, turn) => { seen = turn; return { deferredToActiveRun: "followup" }; });
+  const waiting = message("pushed out", "queue");
+  await send(waiting);
+  seen.replyOptions.onFollowupQueueDisposition?.("queue-cap-old");
+  await ledger.idle();
+  await ticks();
+  assert.deepEqual(states(), [state(waiting, "queued")], "an eviction that is not on record is not reported either");
+});
+
+test("a repeated outcome is the first outcome, in this process and after a restart", async () => {
+  host.queued = true;
+  run(() => ({ deferredToActiveRun: "followup" }));
+  const m = message("wait for me", "queue");
+  await send(m);
+  host.queued = false;
+  run(() => undefined);
+  await handleMessage(ctx, m, 1);
+  await ledger.idle();
+  assert.deepEqual(states(), [state(m, "queued"), state(m, "queued")], "the recovery hand-over ran it at once, and still repeats queued");
+  assert.equal(kinds().filter((kind) => kind === "run_started").length, 1, "run_started is the signal that it runs");
+  await ticks();
+  const kept = host.stores.get("input-states") as Map<string, object>;
+  assert.deepEqual(kept.get(m.messageId), { state: "queued" });
+
+  host.sent.length = 0;
+  const earlier = message("from before the restart", "queue");
+  kept.set(earlier.messageId, { state: "queued" });
+  await loadInputStates();
+  await send(earlier);
+  assert.deepEqual(states(), [state(earlier, "queued")], "a new process repeats what the last one sent");
+});
 
 test("OpenClaw's follow-up notices stay out of the conversation; input_state replaces them", async () => {
   host.queued = true;
@@ -322,7 +471,30 @@ test("OpenClaw's follow-up notices stay out of the conversation; input_state rep
   assert.deepEqual(states(), [state(idle, "started")]);
 });
 
-test("queue notices are matched whatever the wrapping and timing; other status notices stay", async () => {
+test("a reply is never taken for a queue notice by its text: it arrives with its file, and only marked notices are filtered", async (t) => {
+  t.after(() => { host.stage = undefined; });
+  const file = { id: randomUUID(), name: "report.pdf", mime: "application/pdf", size: 3 };
+  host.stage = (urls: string[]) => ({ attachments: urls.length ? [file] : [], failures: [] });
+  run(async (deliver) => {
+    await deliver({ text: "Your followup has started.", isStatusNotice: true }, { kind: "block" });
+    await deliver({ text: "Your followup has started.", mediaUrls: ["/tmp/report.pdf"] }, { kind: "final" });
+  });
+  await send(message("say the start line and attach the report", "queue"));
+  const delivered = sent().flatMap((event) => event.kind === "reply" ? [event.data] : []);
+  assert.deepEqual(delivered.map((reply) => [reply.text, reply.attachments]), [["Your followup has started.", [file]]], "the model's own words and file arrive; OpenClaw's marked notice does not");
+
+  host.sent.length = 0;
+  host.queued = true;
+  run(async (deliver) => {
+    await deliver({ text: QUEUED_NOTICE, isStatusNotice: true }, { kind: "final" });
+    for (const text of [QUEUED_NOTICE, ...QUEUE_FULL_NOTICES]) await deliver({ text }, { kind: "final" });
+    return { deferredToActiveRun: "followup" };
+  });
+  await send(message("later", "queue"));
+  assert.deepEqual(replies(), [QUEUED_NOTICE, ...QUEUE_FULL_NOTICES], "the same words with no marker and no queue disposition are a reply");
+});
+
+test("queue notices are matched by their marker whatever the wrapping and timing; other status notices stay", async () => {
   host.queued = true;
   run(async (deliver) => {
     await deliver({ text: QUEUED_NOTICE, isStatusNotice: true }, { kind: "final" });
@@ -336,7 +508,6 @@ test("queue notices are matched whatever the wrapping and timing; other status n
   run(async (deliver, start) => {
     start();
     await deliver({ text: QUEUED_NOTICE, isStatusNotice: true }, { kind: "final" });
-    for (const text of QUEUE_FULL_NOTICES) await deliver({ text: `${text} Please send it again after the current response finishes.` }, { kind: "final" });
     await deliver({ text: "the answer" }, { kind: "final" });
   });
   await send(message("later", "queue"));
@@ -470,8 +641,8 @@ test("a message with a mode is persisted with it before the handoff", async () =
 
 test("the host lists input-modes-1; OpenClaw offers steer and queue, Hermes no queue", () => {
   assert.ok(PEER_INFO.capabilities.includes(INPUT_MODES));
-  assert.deepEqual(inputModes(false), { openclaw: ["steer", "queue"] });
-  assert.deepEqual(inputModes(true), { openclaw: ["steer", "queue"], hermes: ["steer"] });
+  assert.deepEqual(inputModes(["steer", "queue"], false), { openclaw: ["steer", "queue"] });
+  assert.deepEqual(inputModes(["steer", "queue"], true), { openclaw: ["steer", "queue"], hermes: ["steer"] });
 });
 
 test("the hub ignores a mode from a device that does not list input-modes-1, and sends input_state only to one that does", async () => {

@@ -19,10 +19,11 @@ import { officialAuthSource, prepareAuthHealth, type OfficialAuthSdk } from "./a
 import { hermesKeys, hermesSection, openHermesState, resolveHermesBackend, warnBackendClaims } from "./backends.js";
 import { channelCard, MESSAGE_TOOL_HINTS, PRESENTATION_CAPABILITIES, renderedPayload } from "./cards.js";
 import {
-  commandsAllowed,
   DEFAULT_CHUNK_LIMIT,
   handleMessage,
+  hostModes,
   liveTurn,
+  loadInputStates,
   mediaUrls,
   replyTarget,
   resolveOwnerRoute,
@@ -118,6 +119,7 @@ async function startAccount(ctx: ChannelGatewayContext<YorozuAccount>): Promise<
   await loadAttachmentIndex().catch((error: unknown) => ctx.log?.warn?.(`yorozu: attachment index failed: ${String(error)}`));
   await loadMessageTimes().catch((error: unknown) => ctx.log?.warn?.(`yorozu: message times failed: ${String(error)}`));
   await loadReplies().catch((error: unknown) => ctx.log?.warn?.(`yorozu: replies failed: ${String(error)}`));
+  await loadInputStates().catch((error: unknown) => ctx.log?.warn?.(`yorozu: input states failed: ${String(error)}`));
   await loadReactions().catch((error: unknown) => ctx.log?.warn?.(`yorozu: reactions failed: ${String(error)}`));
   const { claim, report, reported } = await openLedger({ cfg: ctx.cfg, agent, log: ctx.log });
   const maxBytes = mediaMaxBytes(ctx.cfg, account.accountId);
@@ -148,6 +150,7 @@ async function startAccount(ctx: ChannelGatewayContext<YorozuAccount>): Promise<
     source: (sdk) => officialAuthSource(sdk, () => (runtime.config?.current?.() as OpenClawConfig | undefined) ?? ctx.cfg, agent),
   });
   if (!authHealth) ctx.log?.info?.("yorozu: sign-in health unavailable on this OpenClaw");
+  const modes = await hostModes(ctx.cfg, account.accountId);
   try {
     await runRelayHost({
       relayUrl: account.relayUrl,
@@ -174,7 +177,7 @@ async function startAccount(ctx: ChannelGatewayContext<YorozuAccount>): Promise<
         void signInIsRunning(turn, message.convId).then((running) => running ? native() : routeMessage(deps, message));
       },
       liveTurn,
-      ...((await commandsAllowed(ctx.cfg, account.accountId)) && { inputModes: inputModes(!!deps) }),
+      ...(modes.length > 0 && { inputModes: inputModes(modes, !!deps) }),
       onStop: stopTurn,
       onReaction: (reaction) => {
         const { sessionKey } = resolveThreadSessionKeys({ baseSessionKey: route.sessionKey, threadId: reaction.convId });

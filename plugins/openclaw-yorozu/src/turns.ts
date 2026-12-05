@@ -57,8 +57,8 @@ export function dispatchTurn(message: Message, ledger: Ledger | undefined, attem
   let evicted = false;
   const settle = () => ledger?.turnEnded(messageId, convId, { parked: false, queued: false });
 
-  function finish(kind: TurnEnd) {
-    if (finished) return;
+  function finish(kind: TurnEnd): Promise<boolean> | undefined {
+    if (finished) return undefined;
     finished = true;
     const current = runOwner(convId);
     const ownsActivity = current ? current === live : !followup;
@@ -71,7 +71,7 @@ export function dispatchTurn(message: Message, ledger: Ledger | undefined, attem
       delete live.steered;
     }
     if (ownsActivity) end(kind);
-    ledger?.turnEnded(messageId, convId, { parked, queued: false });
+    return ledger?.turnEnded(messageId, convId, { parked, queued: false }) ?? Promise.resolve(true);
   }
 
   function finishFollowup() {
@@ -91,10 +91,10 @@ export function dispatchTurn(message: Message, ledger: Ledger | undefined, attem
       live.stop = stop;
       ledger?.runStarted(messageId, attempt, returned);
     },
-    dropped() {
-      if (finished || live?.route) return;
+    dropped(): Promise<boolean> | undefined {
+      if (finished || live?.route) return undefined;
       evicted = true;
-      if (returned) finish("gone");
+      return returned ? finish("gone") : undefined;
     },
     terminal(result: Outcome) {
       if (followupEnd !== "failed") followupEnd = result === "completed" ? "done" : "failed";
@@ -105,7 +105,7 @@ export function dispatchTurn(message: Message, ledger: Ledger | undefined, attem
       followupEnd ??= "gone";
       finishFollowup();
     },
-    dispatchReturned(deferred: "steer" | "followup" | undefined, kind: TurnEnd) {
+    dispatchReturned(deferred: "steer" | "followup" | undefined, kind: TurnEnd): Promise<boolean> | undefined {
       returned = true;
       followup = deferred === "followup" && !evicted;
       if (kind !== "retrying") {
@@ -123,8 +123,9 @@ export function dispatchTurn(message: Message, ledger: Ledger | undefined, attem
         if (owner) (owner.steered ??= []).push(settle);
         else settle();
       } else {
-        finish(kind);
+        return finish(kind);
       }
+      return undefined;
     },
   };
 }

@@ -7,14 +7,14 @@ import {
   runChannelInboundEvent,
   toInboundMediaFactsWithMetadata,
 } from "openclaw/plugin-sdk/channel-inbound";
-import { resolveCommandAuthorizationAsync } from "openclaw/plugin-sdk/command-auth-native";
+import * as commandAuth from "openclaw/plugin-sdk/command-auth-native";
 import { getAgentScopedMediaLocalRoots } from "openclaw/plugin-sdk/media-local-roots";
 import { createTypingCallbacks } from "openclaw/plugin-sdk/channel-outbound";
 import { chunkMarkdownText, chunkMarkdownTextWithMode, resolveChunkMode, resolveTextChunkLimit } from "openclaw/plugin-sdk/reply-runtime";
 import { resolveAgentRoute, resolveThreadSessionKeys } from "openclaw/plugin-sdk/routing";
 import { stageOutbound, uploadedFiles, type MediaAccess } from "./attachments.js";
 import { CARD_GUIDANCE, cardFor, cardKey, DROPPED, errorTag, mediaCards, replyChunks, turnCardKey, withCard } from "./cards.js";
-import { isId, type Attachment, type Event, type Message, type ReplyTo, type ToolStatus } from "./envelope.js";
+import { isId, type Attachment, type Event, type InputMode, type InputState, type Message, type ReplyTo, type ToolStatus } from "./envelope.js";
 import { DEFAULT_CHUNK_LIMIT, itemText, liveReplyIds, liveSessionId } from "./history.js";
 import { isSignIn } from "./ledger.js";
 import type { Presentation, PresentationSdk } from "./presentation.js";
@@ -37,12 +37,15 @@ const CHANNEL_ID = "yorozu";
 export { DEFAULT_CHUNK_LIMIT };
 const TYPING_KEEPALIVE_MS = 8_000;
 const TYPING_MAX_MS = 30 * 60 * 1000;
-const QUEUE_NOTICE = /^(?:Your message is queued for a new turn after the current turn finishes\.|Your queued message was dropped because the session queue is full\.|This message was not queued because the session queue is full\.|Your followup has started\.$)/;
 const NATIVE_MODE = { steer: "steer", queue: "followup" } as const;
+const EXPLICIT_FOLLOWUP = /^\s*\/followup(?:\s|$)/i;
+const sdk: Partial<typeof commandAuth> = commandAuth;
 
 export async function commandsAllowed(cfg: OpenClawConfig, accountId?: string | null): Promise<boolean> {
   try {
-    const { isAuthorizedSender } = await resolveCommandAuthorizationAsync({
+    const authorize = sdk.resolveCommandAuthorizationAsync;
+    if (!authorize) return false;
+    const { isAuthorizedSender } = await authorize({
       ctx: {
         Provider: CHANNEL_ID, Surface: CHANNEL_ID, AccountId: accountId ?? undefined, ChatType: "direct",
         From: `${CHANNEL_ID}:${PEER}`, SenderId: PEER, To: PEER, CommandAuthorized: true,
@@ -56,7 +59,44 @@ export async function commandsAllowed(cfg: OpenClawConfig, accountId?: string | 
   }
 }
 
+function queueOverride(): boolean {
+  try {
+    return !!sdk.listChatCommands?.().some((command) => command.key === "followup");
+  } catch {
+    return false;
+  }
+}
+
+export async function hostModes(cfg: OpenClawConfig, accountId?: string | null): Promise<InputMode[]> {
+  if (!sdk.resolveCommandAuthorizationAsync) return ["steer"];
+  if (!(await commandsAllowed(cfg, accountId))) return [];
+  return queueOverride() ? ["steer", "queue"] : ["steer"];
+}
+
 const survivesCommand = (text: string) => !!text && text === text.trim() && !/^[/!:]/.test(text) && !text.includes("\\n");
+
+type Outcome = Pick<InputState, "state" | "reason">;
+const outcomeStore = () => yorozuRuntime.getRuntime().state.openKeyedStore<Outcome>({
+  namespace: "input-states", maxEntries: 10_000, overflowPolicy: "evict-oldest",
+});
+const outcomes = new Map<string, Outcome>();
+
+export async function loadInputStates(): Promise<void> {
+  for (const { key, value } of await outcomeStore().entries()) outcomes.set(key, value);
+}
+
+export function reportInput(message: Message, state: InputState["state"], extra: Pick<InputState, "reason" | "backend"> = {}): void {
+  const { convId, messageId, mode } = message;
+  if (!mode) return;
+  const earlier = outcomes.get(messageId);
+  const open = earlier?.state === "queued" || earlier?.state === "accepted";
+  const outcome = earlier && !(open && state === "dropped") ? earlier : { state, ...(extra.reason && { reason: extra.reason }) };
+  if (outcome !== earlier) {
+    outcomes.set(messageId, outcome);
+    void Promise.resolve().then(() => outcomeStore().register(messageId, outcome)).catch(() => {});
+  }
+  broadcast([{ kind: "input_state", data: { convId, messageId, mode, ...outcome, ...(extra.backend && { backend: extra.backend }) } }]);
+}
 
 export function resolveOwnerRoute(cfg: OpenClawConfig, agentId: string, accountId?: string | null) {
   return resolveAgentRoute({
@@ -168,6 +208,7 @@ export async function handleMessage(
   });
   let ended: TurnEnd = "settled";
   let deferred: "followup" | "steer" | undefined;
+  let full = false;
   let firstReply: { messageId: string; text: string } | undefined;
   const signInState = login || isSignInStop(message.text) ? signInsByChannel.get(ctx) ?? signIns(signInStore, ctx.log) : undefined;
   if (signInState) signInsByChannel.set(ctx, signInState);
@@ -181,9 +222,21 @@ export async function handleMessage(
     const { text, mode } = message;
     const control = /^\s*[/!]/.test(text);
     const native = mode && !control ? NATIVE_MODE[mode] : undefined;
-    const wrapped = native && survivesCommand(text) && (await commandsAllowed(cfg, accountId)) ? `/${native} ${text}` : undefined;
+    const wrapped = native && survivesCommand(text) && (native === "steer" || queueOverride()) && (await commandsAllowed(cfg, accountId))
+      ? `/${native} ${text}` : undefined;
+    const explicitFollowup = native === "followup" ? !!wrapped : !!mode && EXPLICIT_FOLLOWUP.test(text);
     const stop = new AbortController();
     let dropped = false as boolean;
+    let startNoticed = false;
+    const queueNotice = (payload: { isStatusNotice?: boolean; isError?: boolean }, kind: "block" | "final"): boolean => {
+      if (!mode) return false;
+      if (dropped && !turn.started) return true;
+      if (!explicitFollowup || !payload.isStatusNotice || payload.isError) return false;
+      if (kind === "final") return !startNoticed;
+      if (!turn.started || startNoticed) return false;
+      startNoticed = true;
+      return true;
+    };
     if (signInState) {
       if (login) {
         const result = await signInState.begin(convId, () => !!runningTurn(convId));
@@ -316,7 +369,7 @@ export async function handleMessage(
               deliver: async (payload, info) => {
                 const urls = mediaUrls(payload.mediaUrl, ...(payload.mediaUrls ?? []));
                 if (info.kind === "tool") return;
-                if (mode && QUEUE_NOTICE.test(payload.text ?? "")) return;
+                if (queueNotice(payload, info.kind)) return;
                 const heading = login ? loginHeading(payload, headingSent) : undefined;
                 if (heading && headingSent === heading) return;
                 if (heading) headingSent = heading;
@@ -366,10 +419,12 @@ export async function handleMessage(
               ...(mode && {
                 onFollowupQueueDisposition: () => {
                   dropped = true;
-                  turn.dropped();
+                  void turn.dropped()?.then((durable) => {
+                    if (durable) reportInput(message, "dropped", { reason: "queue-evicted" });
+                  });
                 },
               }),
-              ...(native && !wrapped && { queueModeOverride: native }),
+              ...(native && { queueModeOverride: native }),
               onToolStart: ({ toolCallId, name, phase }) => {
                 if (!phase || phase === "start") tool(toolCallId, name, "running");
               },
@@ -383,11 +438,8 @@ export async function handleMessage(
       deferred = result?.dispatched ? result.dispatchResult?.deferredToActiveRun : undefined;
       ledger?.dispatchReturned(messageId, deferred, turn.started);
       ended = "gone";
-      if (mode) {
-        const full = dropped && !turn.started;
-        const state = full ? "dropped" : deferred === "steer" ? "steered" : turn.started ? "started" : deferred === "followup" ? "queued" : "accepted";
-        send({ kind: "input_state", data: { convId, messageId, mode, state, ...(full && { reason: "queue-full" as const }) } });
-      }
+      full = dropped && !turn.started;
+      if (!full) reportInput(message, deferred === "steer" ? "steered" : turn.started ? "started" : deferred === "followup" ? "queued" : "accepted");
     } catch (error) {
       const stopped = stop.signal.aborted;
       const retrying = !stopped && !login && !firstReply && !toolRan && isTemporary(error) && (await park(message, attempt).catch(() => false));
@@ -404,7 +456,11 @@ export async function handleMessage(
     send(runFailed(login ? detail : error, detail.slice(0, 500), convId, messageId));
   } finally {
     if (deferred && !runningTurn(convId)) setTyping(false);
-    turn.dispatchReturned(deferred, firstReply ? "done" : ended);
+    const settled = turn.dispatchReturned(deferred, firstReply ? "done" : ended);
+    if (full) {
+      void (settled ?? Promise.resolve(true)).then((durable) =>
+        durable ? reportInput(message, "dropped", { reason: "queue-full" }) : reportInput(message, "accepted"));
+    }
     if (firstReply && !login) {
       await notifyReply(convId, firstReply.messageId, firstReply.text).catch((error: unknown) =>
         ctx.log?.warn(`yorozu: notify failed: ${String(error)}`),
@@ -460,7 +516,7 @@ export function externalTurn(_ctx: ConversationContext, message: Message, attemp
       started = true;
       if (stop) owner.stop = stop;
       send({ kind: "run_started", data: { convId, messageId } });
-      if (message.mode) send({ kind: "input_state", data: { convId, messageId, mode: message.mode, state: "started", backend: "hermes" } });
+      reportInput(message, "started", { backend: "hermes" });
       typing = true;
       send({ kind: "typing", data: { convId, active: true } });
       keepalive = setInterval(() => send({ kind: "typing", data: { convId, active: true } }), TYPING_KEEPALIVE_MS);

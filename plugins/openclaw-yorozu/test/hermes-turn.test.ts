@@ -2035,6 +2035,18 @@ test("input modes: a Hermes turn ignores the mode and reports its own run with b
   assert.equal(JSON.parse((await h.server.request(1)).body.toString()).input, "What is the weather?");
 });
 
+test("input modes: a /backend hermes that carried a mode is answered by the plugin and reported handled", async (t) => {
+  const { convId } = conversation();
+  const optIn = message(convId, "/backend hermes", { mode: "steer" });
+  const h = await setup(t, []);
+  await h.route(optIn);
+  assert.equal(h.state.routedToHermes(convId), true);
+  assert.deepEqual((host.sent as Sent[]).filter((event) => event.kind === "input_state").map((event) => event.data), [
+    { convId, messageId: optIn.messageId, mode: "steer", state: "handled" },
+  ]);
+  assert.equal(await h.entry(optIn), "settled");
+});
+
 test("22. no log line or device event from these tests contains the API key", () => {
   assert.ok(allLines.length > 100, "expected the earlier tests' log lines");
   assert.deepEqual(allLines.filter((line) => line.includes(KEY)), []);

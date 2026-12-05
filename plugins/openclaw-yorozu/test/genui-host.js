@@ -100,10 +100,14 @@ export const prepareSessionEntryPatch = ({ prepare, ...params }) => patchSession
 export const deleteSessionEntry = async ({ sessionKey }) => void host.sessions.delete(sessionKey);
 export const generateConversationLabel = async () => null;
 export const buildChannelInboundEventContext = (context) => context;
-export const resolveCommandAuthorizationAsync = async ({ ctx, cfg }) => {
+const authorizeCommands = async ({ ctx, cfg }) => {
   const lists = cfg.commands?.allowFrom;
   const list = lists?.[ctx.Provider] ?? lists?.["*"];
   return { isAuthorizedSender: !Array.isArray(list) || list.includes("*") || list.includes(ctx.SenderId) };
+};
+export let resolveCommandAuthorizationAsync = authorizeCommands;
+export const offerCommandAuthorization = (offered) => {
+  resolveCommandAuthorizationAsync = offered ? authorizeCommands : undefined;
 };
 export const toInboundMediaFactsWithMetadata = async (files) => (host.files ? files : []);
 export const getAgentScopedMediaLocalRoots = () => [];
@@ -181,7 +185,7 @@ export const offerPrepareSkillCommands = (offered) => {
 export const listChatCommands = ({ skillCommands = [] } = {}) => {
   claimCheck();
   return [
-    ...(host.chatCommands ?? []),
+    ...(host.chatCommands ?? [{ key: "steer", textAliases: ["/steer", "/tell"] }, { key: "followup", textAliases: ["/followup"] }]),
     ...skillCommands.map((spec) => ({ key: `skill:${spec.skillName}`, nativeName: spec.name, textAliases: [`/${spec.name}`] })),
   ];
 };

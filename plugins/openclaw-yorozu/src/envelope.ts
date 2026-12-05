@@ -47,15 +47,15 @@ export type Attachment = { id: string; name: string; mime: string; size: number 
 export type ReplyTo = { messageId: string; text?: string };
 export type InputMode = "steer" | "queue";
 export const isInputMode = (value: unknown): value is InputMode => value === "steer" || value === "queue";
-export const inputModes = (hermes: boolean): Record<string, InputMode[]> =>
-  ({ openclaw: ["steer", "queue"], ...(hermes && { hermes: ["steer"] }) });
+export const inputModes = (openclaw: InputMode[], hermes: boolean): Record<string, InputMode[]> =>
+  ({ openclaw, ...(hermes && { hermes: ["steer"] }) });
 export type Message = { convId: string; messageId: string; text: string; attachments?: Attachment[]; replyTo?: ReplyTo; mode?: InputMode };
 export type InputState = {
   convId: string;
   messageId: string;
   mode: InputMode;
-  state: "steered" | "queued" | "accepted" | "started" | "dropped";
-  reason?: "queue-full";
+  state: "steered" | "queued" | "accepted" | "started" | "dropped" | "handled";
+  reason?: "queue-full" | "queue-evicted";
   backend?: "hermes";
 };
 export type InputStop = { convId: string; ok?: boolean };
