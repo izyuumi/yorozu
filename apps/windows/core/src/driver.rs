@@ -4,13 +4,13 @@ use crate::{
     events::{Envelope, PeerInfo},
     events::{Message as ChatMessage, ReadCursor},
     frame::{b64, Frame},
-    model::valid_id,
+    model::{valid_id, Attachment},
     outbox,
     pairing::{self, Effect as PairEffect, Event as PairEvent},
     platform::Platform,
     reads,
     store::{FileStore, Loaded, Pairing, Protector, Standing},
-    sync,
+    sync, transfer,
     wire::{
         self,
         pq::{PqError, PqHandshake},
@@ -55,6 +55,12 @@ pub enum Command {
         conv_id: String,
         message_id: String,
     },
+    SendAttachments {
+        conv_id: String,
+        text: String,
+        files: Vec<transfer::OutgoingFile>,
+    },
+    FetchAttachment(Attachment),
     Focus(bool),
 }
 #[derive(Clone, Debug)]
@@ -90,6 +96,23 @@ impl Handle {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+    pub fn send_file_bytes(
+        &self,
+        conv_id: String,
+        text: String,
+        name: String,
+        mime: String,
+        bytes: Vec<u8>,
+    ) -> Result<(), String> {
+        self.command(Command::SendAttachments {
+            conv_id,
+            text,
+            files: vec![transfer::OutgoingFile { name, mime, bytes }],
+        })
+    }
+    pub fn fetch_attachment(&self, attachment: Attachment) -> Result<(), String> {
+        self.command(Command::FetchAttachment(attachment))
     }
 }
 #[derive(Clone, Copy, Default)]
@@ -140,9 +163,11 @@ pub struct Driver {
     timers: HashMap<Timer, JoinHandle<()>>,
     handshake: Option<PendingHandshake>,
     session: Option<Session>,
+    host_peer: Option<PeerInfo>,
     chat: sync::Machine,
     outbox: outbox::Machine,
     reads: reads::Machine,
+    transfers: transfer::Machine,
     drop_on_accepted: Option<String>,
 }
 impl Driver {
@@ -159,6 +184,7 @@ impl Driver {
             snapshot: Arc::new(RwLock::new(Snapshot::initial(crate::VERSION, build))),
         };
         let store = FileStore::new(platform.data_dir(), protector);
+        let transfers = transfer::Machine::new(platform.data_dir());
         let driver = Self {
             platform,
             store,
@@ -176,9 +202,11 @@ impl Driver {
             timers: HashMap::new(),
             handshake: None,
             session: None,
+            host_peer: None,
             chat: sync::Machine::default(),
             outbox: outbox::Machine::default(),
             reads: reads::Machine::default(),
+            transfers,
             drop_on_accepted: None,
         };
         (handle, driver)
@@ -204,8 +232,17 @@ impl Driver {
             let input = tokio::select! {
                 input = self.rx.recv() => match input { Some(input) => input, None => break },
                 _ = tick.tick() => {
-                    if self.chat.due(self.platform.now_ms()) {
+                    let now = self.platform.now_ms();
+                    let mut changed = false;
+                    if self.chat.due(now) {
                         self.sync_event(sync::Event::Tick);
+                        changed = true;
+                    }
+                    if self.transfers.due(now) {
+                        self.transfer_event(transfer::Event::Tick);
+                        changed = true;
+                    }
+                    if changed {
                         self.publish();
                     }
                     continue;
@@ -262,6 +299,7 @@ impl Driver {
                                 conv_id,
                                 message_id: id,
                                 text,
+                                attachments: None,
                             }));
                         }
                     }
@@ -274,6 +312,22 @@ impl Driver {
                             message_id,
                             new_id: uuid::Uuid::new_v4().to_string(),
                         });
+                    }
+                    Command::SendAttachments {
+                        conv_id,
+                        text,
+                        files,
+                    } => {
+                        let message_id = uuid::Uuid::new_v4().to_string();
+                        self.transfer_event(transfer::Event::SendFiles {
+                            conv_id,
+                            message_id,
+                            text,
+                            files,
+                        });
+                    }
+                    Command::FetchAttachment(attachment) => {
+                        self.transfer_event(transfer::Event::Fetch(attachment));
                     }
                     Command::Focus(focused) => self.read_event(reads::Event::Focus(focused)),
                     Command::Quit => unreachable!(),
@@ -383,11 +437,13 @@ impl Driver {
                         self.notice(pairing::S13);
                     }
                     self.record = None;
+                    self.host_peer = None;
                     self.conn.pq = false;
                     self.conn.pq_error = None;
                     self.chat = sync::Machine::default();
                     self.outbox = outbox::Machine::default();
                     self.reads.reset();
+                    self.transfers.wipe();
                     self.drop_on_accepted = None;
                 }
                 PairEffect::Notice(text) => self.notice(text),
@@ -445,6 +501,13 @@ impl Driver {
     }
     fn conn_event(&mut self, kind: EventKind, generation: Option<u64>) {
         let before = self.conn.state.clone();
+        let peer = match &kind {
+            EventKind::RelayFrame {
+                payload: Payload::Box(Envelope::PeerInfo(peer)),
+                ..
+            } => Some(peer.clone()),
+            _ => None,
+        };
         let (machine, effects) = connection::step(
             self.conn.clone(),
             Event {
@@ -454,6 +517,11 @@ impl Driver {
             },
         );
         self.conn = machine;
+        if before != State::Open && self.conn.state == State::Open {
+            if let Some(peer) = peer {
+                self.host_peer = Some(peer);
+            }
+        }
         if self.conn.state != before {
             (self.notify)(Notification::Connection(self.conn.state.name()));
         }
@@ -468,6 +536,7 @@ impl Driver {
             self.outbox_event(outbox::Event::SessionLost);
             self.read_event(reads::Event::SessionLost);
             self.sync_event(sync::Event::SessionLost);
+            self.transfer_event(transfer::Event::SessionLost);
         }
         for effect in effects {
             self.execute(effect);
@@ -593,6 +662,23 @@ impl Driver {
                 self.outbox_event(outbox::Event::SessionOpened);
                 self.read_event(reads::Event::SessionOpened);
                 self.sync_event(sync::Event::SessionOpened);
+                let (attachments, resumable, media_max_bytes) = self.host_peer.as_ref().map_or(
+                    (true, false, transfer::DEFAULT_MAX_BYTES),
+                    |peer| {
+                        (
+                            peer.capabilities.iter().any(|c| c == transfer::CAPABILITY),
+                            peer.capabilities
+                                .iter()
+                                .any(|c| c == transfer::RESUME_CAPABILITY),
+                            peer.media_max_bytes.unwrap_or(transfer::DEFAULT_MAX_BYTES),
+                        )
+                    },
+                );
+                self.transfer_event(transfer::Event::SessionOpened {
+                    attachments,
+                    resumable,
+                    media_max_bytes,
+                });
             }
             Effect::Terminal(terminal) => self.pair_event(PairEvent::Terminal(terminal)),
             Effect::SessionLost => {
@@ -612,30 +698,42 @@ impl Driver {
                     self.conn_event(EventKind::Error, None);
                 }
             }
-            Effect::Chat(event) => {
-                match &event {
-                    Envelope::Delivered(r) => {
-                        self.outbox_event(outbox::Event::Delivered(r.clone()))
-                    }
-                    Envelope::RunStarted(r) => self.outbox_event(outbox::Event::Read(r.clone())),
-                    Envelope::MessageError(e) => self.outbox_event(outbox::Event::Error(e.clone())),
-                    Envelope::ReadCursor(c) => self.read_event(reads::Event::Answer(c.clone())),
-                    Envelope::Reply(r) => {
-                        use sha2::{Digest, Sha256};
-                        (self.notify)(Notification::Chat(
-                            json!({"ev":"reply","convId":r.conv_id,"messageId":r.message_id,"length":r.text.encode_utf16().count(),"sha256":format!("{:x}",Sha256::digest(r.text.as_bytes()))}),
-                        ));
-                    }
-                    _ => {}
+            Effect::Chat(event) => match event {
+                Envelope::UploadAck(ack) => self.transfer_event(transfer::Event::UploadAck(ack)),
+                Envelope::UploadState(state) => {
+                    self.transfer_event(transfer::Event::UploadState(state))
                 }
-                let reply = matches!(&event, Envelope::Reply(r) if self.chat.open.as_ref().is_some_and(|o|o.conv_id==r.conv_id));
-                self.sync_event(sync::Event::Live(event));
-                if reply {
-                    if let Some(cursor) = self.newest_cursor() {
-                        self.read_event(reads::Event::Reply(cursor));
+                Envelope::Chunk(chunk) => self.transfer_event(transfer::Event::Chunk(chunk)),
+                Envelope::TransferError(err) => self.transfer_event(transfer::Event::Error(err)),
+                event => {
+                    match &event {
+                        Envelope::Delivered(r) => {
+                            self.outbox_event(outbox::Event::Delivered(r.clone()))
+                        }
+                        Envelope::RunStarted(r) => {
+                            self.outbox_event(outbox::Event::Read(r.clone()))
+                        }
+                        Envelope::MessageError(e) => {
+                            self.outbox_event(outbox::Event::Error(e.clone()))
+                        }
+                        Envelope::ReadCursor(c) => self.read_event(reads::Event::Answer(c.clone())),
+                        Envelope::Reply(r) => {
+                            use sha2::{Digest, Sha256};
+                            (self.notify)(Notification::Chat(
+                                json!({"ev":"reply","convId":r.conv_id,"messageId":r.message_id,"length":r.text.encode_utf16().count(),"sha256":format!("{:x}",Sha256::digest(r.text.as_bytes()))}),
+                            ));
+                        }
+                        _ => {}
+                    }
+                    let reply = matches!(&event, Envelope::Reply(r) if self.chat.open.as_ref().is_some_and(|o|o.conv_id==r.conv_id));
+                    self.sync_event(sync::Event::Live(event));
+                    if reply {
+                        if let Some(cursor) = self.newest_cursor() {
+                            self.read_event(reads::Event::Reply(cursor));
+                        }
                     }
                 }
-            }
+            },
         }
     }
     fn outbox_event(&mut self, event: outbox::Event) {
@@ -749,6 +847,40 @@ impl Driver {
                             self.read_event(reads::Event::Opened(cursor));
                         }
                     }
+                }
+            }
+        }
+    }
+    fn transfer_event(&mut self, event: transfer::Event) {
+        let now = self.platform.now_ms();
+        for effect in self.transfers.step(event, now) {
+            match effect {
+                transfer::Effect::Send(envelope) => self.send_envelope(&envelope),
+                transfer::Effect::SendMessage(message) => {
+                    self.outbox_event(outbox::Event::Send(message));
+                }
+                transfer::Effect::Notice(text) => self.notice(&text),
+                transfer::Effect::Completed {
+                    attachment_id,
+                    direction,
+                    local_path,
+                } => {
+                    (self.notify)(Notification::Chat(json!({
+                        "ev": "transfer_done",
+                        "attachmentId": attachment_id,
+                        "direction": direction,
+                        "path": local_path.to_string_lossy(),
+                    })));
+                }
+                transfer::Effect::Failed {
+                    attachment_id,
+                    error,
+                } => {
+                    (self.notify)(Notification::Chat(json!({
+                        "ev": "transfer_failed",
+                        "attachmentId": attachment_id,
+                        "error": error.to_string(),
+                    })));
                 }
             }
         }
@@ -953,6 +1085,7 @@ impl Driver {
                     kind: i.kind.clone(),
                     text: i.display_text(),
                     tools: i.tools.clone(),
+                    attachments: i.attachments.clone(),
                     mark: self
                         .outbox
                         .rows
@@ -975,6 +1108,14 @@ impl Driver {
             older_more: o.older_more,
             typing: o.typing_until.is_some(),
         });
+        snapshot.transfers = self.transfers.views();
+        if self.pairing == pairing::State::Paired {
+            snapshot.attachments_available = Some(self.transfers.attachments_available());
+            snapshot.media_max_bytes = Some(self.transfers.media_max_bytes());
+        } else {
+            snapshot.attachments_available = None;
+            snapshot.media_max_bytes = None;
+        }
         snapshot.device_code = self.receiver.as_ref().map(|receiver| receiver.view.clone());
         snapshot.pairing = match &self.pairing {
             pairing::State::Unpaired => PairingView::Unpaired,
@@ -1081,3 +1222,7 @@ mod device_code_tests {
 #[cfg(all(test, feature = "insecure-plaintext-store"))]
 #[path = "../tests/pq/negotiation.rs"]
 mod pq_tests;
+
+#[cfg(test)]
+#[path = "../tests/transfer_driver/mod.rs"]
+mod transfer_driver_tests;

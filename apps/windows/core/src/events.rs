@@ -7,6 +7,8 @@ pub struct PeerInfo {
     pub app: String,
     pub name: Option<String>,
     pub capabilities: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_max_bytes: Option<u64>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErrorInfo {
@@ -20,6 +22,8 @@ pub enum Envelope {
     Error(ErrorInfo),
     #[serde(rename = "error")]
     MessageError(ChatError),
+    #[serde(rename = "error")]
+    TransferError(crate::transfer::AttachmentError),
     Message(Message),
     Reply(Reply),
     Delivered(MessageRef),
@@ -30,6 +34,12 @@ pub enum Envelope {
     History(History),
     ConvUpdate(crate::model::Conversation),
     ReadCursor(ReadCursor),
+    Upload(crate::transfer::Upload),
+    UploadAck(crate::transfer::UploadAck),
+    UploadStatus(crate::transfer::UploadStatus),
+    UploadState(crate::transfer::UploadState),
+    Download(crate::transfer::Download),
+    Chunk(crate::transfer::Chunk),
     #[serde(other)]
     Unknown,
 }
@@ -44,7 +54,12 @@ impl PeerInfo {
             } else {
                 name.chars().take(64).collect()
             }),
-            capabilities: vec!["unversioned-wire".into()],
+            capabilities: vec![
+                "unversioned-wire".into(),
+                crate::transfer::CAPABILITY.into(),
+                crate::transfer::RESUME_CAPABILITY.into(),
+            ],
+            media_max_bytes: None,
         }
     }
     pub fn compatible(&self) -> bool {
@@ -74,7 +89,8 @@ impl Envelope {
                 | "history"
                 | "conv_update"
                 | "read_cursor"
-        ) {
+        ) && !crate::transfer::is_transfer_kind(kind)
+        {
             return Some(Self::Unknown);
         }
         let data = object.get("data")?.as_object()?;
@@ -105,11 +121,17 @@ impl Envelope {
                 Some(Self::MessageError(
                     serde_json::from_value(object.get("data")?.clone()).ok()?,
                 ))
+            } else if data.contains_key("attachmentId") {
+                Some(Self::TransferError(
+                    serde_json::from_value(object.get("data")?.clone()).ok()?,
+                ))
             } else {
                 Some(Self::Error(
                     serde_json::from_value(object.get("data")?.clone()).ok()?,
                 ))
             }
+        } else if crate::transfer::is_transfer_kind(kind) {
+            crate::transfer::decode_envelope(kind, object.get("data")?.clone())
         } else {
             for key in ["convId", "messageId"] {
                 if let Some(v) = data.get(key) {
@@ -130,8 +152,22 @@ impl Envelope {
             }
             let d = object.get("data")?.clone();
             match kind {
-                "message" => serde_json::from_value(d).ok().map(Self::Message),
-                "reply" => serde_json::from_value(d).ok().map(Self::Reply),
+                "message" => {
+                    let message: Message = serde_json::from_value(d).ok()?;
+                    message
+                        .attachments
+                        .as_deref()
+                        .is_none_or(crate::transfer::valid_attachments)
+                        .then_some(Self::Message(message))
+                }
+                "reply" => {
+                    let reply: Reply = serde_json::from_value(d).ok()?;
+                    reply
+                        .attachments
+                        .as_deref()
+                        .is_none_or(crate::transfer::valid_attachments)
+                        .then_some(Self::Reply(reply))
+                }
                 "delivered" => serde_json::from_value(d).ok().map(Self::Delivered),
                 "run_started" => serde_json::from_value(d).ok().map(Self::RunStarted),
                 "typing" => serde_json::from_value(d).ok().map(Self::Typing),
@@ -163,7 +199,7 @@ mod tests {
         let value = serde_json::to_value(&peer).unwrap();
         assert_eq!(
             value,
-            json!({"kind":"peer_info","data":{"protocolMin":3,"protocolMax":3,"app":crate::VERSION,"name":"語".repeat(64),"capabilities":["unversioned-wire"]}})
+            json!({"kind":"peer_info","data":{"protocolMin":3,"protocolMax":3,"app":crate::VERSION,"name":"語".repeat(64),"capabilities":["unversioned-wire","attachments","resume"]}})
         );
         assert_eq!(
             Envelope::decode(&serde_json::to_vec(&value).unwrap()),
@@ -208,6 +244,8 @@ pub struct Message {
     pub conv_id: String,
     pub message_id: String,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<crate::model::Attachment>>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -216,6 +254,8 @@ pub struct Reply {
     pub message_id: String,
     pub text: String,
     pub ts: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<crate::model::Attachment>>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -289,6 +329,7 @@ fn history_items<'de, D: serde::Deserializer<'de>>(
                         .seq
                         .is_none_or(|n| n.unsigned_abs() > crate::frame::MAX_COUNTER)
                     || item.ts.unsigned_abs() > crate::frame::MAX_COUNTER
+                    || !crate::transfer::valid_attachments(&item.attachments)
                 {
                     return None;
                 }

@@ -21,6 +21,7 @@ pub mod model;
 pub mod outbox;
 pub mod reads;
 pub mod sync;
+pub mod transfer;
 
 #[cfg(test)]
 #[path = "../tests/pq/platform.rs"]
