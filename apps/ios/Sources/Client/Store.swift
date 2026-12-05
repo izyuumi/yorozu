@@ -66,9 +66,9 @@ struct Conversation: Codable, Identifiable, Equatable {
         return plain.map { String($0.characters) } ?? text
     }
 
-    mutating func merge(_ incoming: [ChatItem]) {
+    mutating func merge(_ incoming: [ChatItem], replacing: Bool = true) {
         let seqs = incoming.compactMap(\.seq)
-        if let low = seqs.min(), let high = seqs.max() {
+        if replacing, let low = seqs.min(), let high = seqs.max() {
             let ids = Set(incoming.map(\.id))
             items.removeAll { item in item.seq.map { (low...high).contains($0) } == true && !ids.contains(item.id) }
         }
