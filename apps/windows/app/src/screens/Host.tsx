@@ -41,7 +41,7 @@ export function SignInBanner({ snapshot, act }: { snapshot: Snapshot; act: (task
       <p>{sentence(providers)}</p>
       <button className="icon-button" aria-label="Dismiss for 24 hours" title="Dismiss for 24 hours" onClick={() => act(run("dismiss_sign_in", { ids: providers.map(name) }))}>×</button>
     </div>
-    <div className="sign-in-banner-list">{providers.map(p => <ProviderRow key={p.id} provider={p} />)}</div>
+    {providers.map(p => <ProviderRow key={p.id} provider={p} />)}
   </div>;
 }
 

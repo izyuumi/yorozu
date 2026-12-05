@@ -290,7 +290,6 @@ impl Driver {
                         if saved.is_err() {
                             self.notice(host::SAVE_FAILED);
                         }
-                        self.publish();
                     }
                     Command::Quit => unreachable!(),
                 },

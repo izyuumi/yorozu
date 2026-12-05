@@ -72,6 +72,7 @@ export function App() {
         </div>
         <dialog ref={mobileChats} id="win-mobile-chats" aria-labelledby="windows-chats">
           <header><h2 id="windows-chats">Chats</h2><form method="dialog"><button aria-label="Close chats" className="icon-button">×</button></form></header>
+          <SignInBanner snapshot={snapshot} act={act} />
           <List conversations={snapshot.list} activeId={snapshot.open?.convId} act={task => { mobileChats.current?.close(); act(task); }} />
         </dialog>
         <dialog ref={settings} className="settings-dialog" aria-labelledby="windows-settings">

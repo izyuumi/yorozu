@@ -40,8 +40,26 @@ test("eight providers at the minimum window height leave the chat most of the wi
   assert.match(banner, /flex: none;/);
   const vh = Number(banner.match(/max-height: (\d+)vh;/)?.[1]);
   assert.ok(vh > 0 && (minHeight * vh) / 100 <= minHeight / 3, `banner may take ${vh}vh of ${minHeight}px`);
-  assert.match(rule(".sign-in-banner-list"), /min-height: 0;.*overflow-y: auto;/);
-  assert.doesNotMatch(rule(".sign-in-banner-head"), /overflow/);
+  assert.match(banner, /overflow-y: auto;/);
+  assert.doesNotMatch(css, /\.sign-in-banner-list/);
+  assert.doesNotMatch(rule(".sign-in-banner-head"), /overflow|max-height/);
+  assert.match(rule(".sign-in-banner-head p"), /min-width: 0;.*overflow-wrap: anywhere;/);
+  const tsx = readFileSync(new URL("./Host.tsx", import.meta.url), "utf8");
+  const start = tsx.indexOf('<div className="sign-in-banner"');
+  const markup = tsx.slice(start, tsx.indexOf("</div>;\n}", start));
+  assert.match(markup, /providers\.map\(p => <ProviderRow/);
+  assert.doesNotMatch(markup, /className="[^"]*(list|scroll)/);
+});
+
+test("eight long provider ids stay reachable with the chats list open", () => {
+  const app = readFileSync(new URL("../App.tsx", import.meta.url), "utf8");
+  const dialog = app.slice(app.indexOf('id="win-mobile-chats"'), app.indexOf("</dialog>", app.indexOf('id="win-mobile-chats"')));
+  assert.match(dialog, /<SignInBanner snapshot=\{snapshot\} act=\{act\} \/>/);
+  const main = app.slice(app.indexOf("<main>"), app.indexOf('<div className="chat">'));
+  assert.match(main, /<SignInBanner snapshot=\{snapshot\} act=\{act\} \/>/);
+  const ids = Array.from({ length: 8 }, (_, i) => `${String(i)}${"p".repeat(63)}`);
+  const signIn = ids.map(id => ({ id, status: "expired" as const }));
+  assert.deepEqual(bannerProviders(host({ signIn }), 0).map(p => p.id), ids);
 });
 
 test("a rejected clipboard write reports failure", async () => {

@@ -9,7 +9,7 @@
 .sign-in-copy-wrap p { margin: 0; color: var(--yorozu-text); }
 .sign-in-copy code.sign-in-copy-failed { white-space: normal; overflow-wrap: anywhere; user-select: all; }
 .link-button { flex: none; background: transparent; border-color: transparent; color: var(--yorozu-accent); }
-.sign-in-banner { flex: none; max-height: 30vh; display: flex; flex-direction: column; gap: var(--yorozu-tight); padding: var(--yorozu-inner) var(--yorozu-gutter); font-size: .86rem; color: var(--yorozu-subtle); border-bottom: 1px solid var(--yorozu-border); background: var(--yorozu-panel); }
-.sign-in-banner-head { display: flex; align-items: center; gap: var(--yorozu-inner); }
-.sign-in-banner-head p { flex: 1; margin: 0; }
-.sign-in-banner-list { min-height: 0; overflow-y: auto; }
+.sign-in-banner { flex: none; max-height: 30vh; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: var(--yorozu-tight); padding: var(--yorozu-inner) var(--yorozu-gutter); font-size: .86rem; color: var(--yorozu-subtle); border-bottom: 1px solid var(--yorozu-border); background: var(--yorozu-panel); }
+.sign-in-banner-head { display: flex; align-items: flex-start; gap: var(--yorozu-inner); }
+.sign-in-banner-head p { flex: 1; min-width: 0; margin: 0; overflow-wrap: anywhere; }
+#win-mobile-chats .sign-in-banner { margin-block: var(--yorozu-tight); border: 1px solid var(--yorozu-border); border-radius: .65rem; }

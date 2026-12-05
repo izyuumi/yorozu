@@ -1,4 +1,5 @@
 use yorozu_core::{
+    connection,
     events::Envelope,
     frame::b64,
     host::{
@@ -6,7 +7,7 @@ use yorozu_core::{
         DISMISS_FILE, DISMISS_FOR_MS, DISMISS_TMP,
     },
     link::Link,
-    store::Pairing,
+    store::{Pairing, Standing},
 };
 
 fn providers(json: &str) -> Vec<Provider> {
@@ -400,8 +401,9 @@ fn a_non_string_agent_or_host_version_rejects_the_whole_peer_info() {
     for (key, bad) in [
         ("agent", "7"),
         ("hostVersion", "2026"),
-        ("agent", "null"),
+        ("agent", "[]"),
         ("hostVersion", "[]"),
+        ("hostVersion", "{}"),
     ] {
         let bytes = format!(
             r#"{{"kind":"peer_info","data":{{"protocolMin":3,"protocolMax":3,"app":"0.1.0","capabilities":[],"{key}":{bad}}}}}"#
@@ -421,6 +423,42 @@ fn a_non_string_agent_or_host_version_rejects_the_whole_peer_info() {
         event,
         Some(Event::Peer(HostInfo { agent: Some(_), .. }))
     ));
+}
+
+#[test]
+fn null_agent_and_host_version_read_as_absent_and_complete_the_handshake() {
+    for data in [
+        r#""agent":null"#,
+        r#""hostVersion":null"#,
+        r#""agent":null,"hostVersion":null"#,
+    ] {
+        let bytes = format!(
+            r#"{{"kind":"peer_info","data":{{"protocolMin":3,"protocolMax":3,"app":"0.1.0","name":"studio","capabilities":["auth-health"],{data}}}}}"#
+        );
+        let (envelope, event) = open(bytes.as_bytes()).unwrap();
+        assert!(matches!(
+            event,
+            Some(Event::Peer(HostInfo {
+                agent: None,
+                host_version: None,
+                ..
+            }))
+        ));
+        let mut conn = connection::Machine::new(Standing::Known);
+        conn.state = connection::State::Handshaking { keys: true };
+        let (conn, effects) = connection::step(
+            conn,
+            connection::Event::command(
+                connection::EventKind::RelayFrame {
+                    flow_bytes: None,
+                    payload: connection::Payload::Box(envelope),
+                },
+                1,
+            ),
+        );
+        assert_eq!(conn.state, connection::State::Open);
+        assert!(effects.contains(&connection::Effect::SessionOpened));
+    }
 }
 
 #[test]

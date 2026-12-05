@@ -87,9 +87,11 @@ impl Envelope {
                     return None;
                 }
             }
-            if ["name", "agent", "hostVersion"]
-                .iter()
-                .any(|key| data.get(*key).is_some_and(|v| !v.is_string()))
+            if data.get("name").is_some_and(|v| !v.is_string())
+                || ["agent", "hostVersion"].iter().any(|key| {
+                    data.get(*key)
+                        .is_some_and(|v| !v.is_string() && !v.is_null())
+                })
                 || data
                     .get("mediaMaxBytes")
                     .is_some_and(|v| v.as_u64().is_none_or(|n| n > crate::frame::MAX_COUNTER))
