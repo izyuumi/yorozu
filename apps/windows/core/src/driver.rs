@@ -56,6 +56,11 @@ pub enum Command {
         message_id: String,
     },
     Focus(bool),
+    React {
+        conv_id: String,
+        message_id: String,
+        emoji: String,
+    },
 }
 #[derive(Clone, Debug)]
 pub enum Notification {
@@ -144,6 +149,7 @@ pub struct Driver {
     outbox: outbox::Machine,
     reads: reads::Machine,
     drop_on_accepted: Option<String>,
+    host_reactions: bool,
 }
 impl Driver {
     pub fn new(
@@ -180,6 +186,7 @@ impl Driver {
             outbox: outbox::Machine::default(),
             reads: reads::Machine::default(),
             drop_on_accepted: None,
+            host_reactions: false,
         };
         (handle, driver)
     }
@@ -276,6 +283,11 @@ impl Driver {
                         });
                     }
                     Command::Focus(focused) => self.read_event(reads::Event::Focus(focused)),
+                    Command::React {
+                        conv_id,
+                        message_id,
+                        emoji,
+                    } => self.react(conv_id, message_id, emoji),
                     Command::Quit => unreachable!(),
                 },
                 Input::DeviceCode(generation, result) => {
@@ -492,6 +504,7 @@ impl Driver {
     fn start_handshake(&mut self) {
         self.session = None;
         self.handshake = None;
+        self.host_reactions = false;
         let Some(record) = &self.record else { return };
         let Some((ed, x, host)) = record.keys() else {
             return;
@@ -721,6 +734,31 @@ impl Driver {
             unread: false,
         })
     }
+    fn react(&mut self, conv_id: String, message_id: String, emoji: String) {
+        if !self.host_reactions
+            || self.conn.state != State::Open
+            || !valid_id(&conv_id)
+            || !valid_id(&message_id)
+            || !crate::reactions::emoji_fits(&emoji)
+        {
+            return;
+        }
+        let open = self.chat.open.as_mut();
+        let Some(item) = open.and_then(|o| o.message_mut(&conv_id, &message_id)) else {
+            return;
+        };
+        let current = item.reactions.as_ref().and_then(|r| r.user.clone());
+        let mut reaction = crate::reactions::Reaction {
+            conv_id,
+            message_id,
+            remove: (current.as_deref() == Some(emoji.as_str())).then_some(true),
+            emoji,
+            by: None,
+        };
+        self.send_envelope(&Envelope::Reaction(reaction.clone()));
+        reaction.by = Some(crate::reactions::By::User);
+        self.sync_event(sync::Event::Live(Envelope::Reaction(reaction)));
+    }
     fn read_event(&mut self, event: reads::Event) {
         for cursor in self.reads.step(event) {
             self.send_envelope(&Envelope::ReadCursor(cursor));
@@ -733,6 +771,13 @@ impl Driver {
                 sync::Effect::Notice(text) => self.notice(text),
                 sync::Effect::Listed => (self.notify)(Notification::Chat(
                     json!({"ev":"list","convIds":self.chat.list.iter().map(|c|&c.conv_id).collect::<Vec<_>>()}),
+                )),
+                sync::Effect::Reacted {
+                    conv_id,
+                    message_id,
+                    reactions,
+                } => (self.notify)(Notification::Chat(
+                    json!({"ev":"reaction","convId":conv_id,"messageId":message_id,"reactions":reactions}),
                 )),
                 sync::Effect::Page {
                     conv_id,
@@ -834,6 +879,14 @@ impl Driver {
                         .as_mut()
                         .and_then(|s| s.open(frame))
                         .and_then(|bytes| Envelope::decode(&bytes))
+                        .inspect(|envelope| {
+                            if let Envelope::PeerInfo(peer) = envelope {
+                                self.host_reactions = peer
+                                    .capabilities
+                                    .iter()
+                                    .any(|c| c == crate::reactions::CAPABILITY);
+                            }
+                        })
                         .map(Payload::Box)
                         .unwrap_or(Payload::Ignored),
                     _ => Payload::Ignored,
@@ -970,11 +1023,13 @@ impl Driver {
                                 && r.message.message_id == i.id
                                 && r.run_failed
                         }),
+                    reactions: i.reactions.clone(),
                 })
                 .collect(),
             older_more: o.older_more,
             typing: o.typing_until.is_some(),
         });
+        snapshot.reactions = self.host_reactions && self.conn.state == State::Open;
         snapshot.device_code = self.receiver.as_ref().map(|receiver| receiver.view.clone());
         snapshot.pairing = match &self.pairing {
             pairing::State::Unpaired => PairingView::Unpaired,

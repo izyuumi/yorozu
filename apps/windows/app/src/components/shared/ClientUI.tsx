@@ -1,4 +1,4 @@
-import type { ChangeEvent, ClipboardEvent, FormEvent, ReactNode } from "react";
+import type { ChangeEvent, ClipboardEvent, FormEvent, MouseEventHandler, ReactNode } from "react";
 
 type PairBoxProps = {
   formId?: string; inputId: string; continuationId?: string; errorId?: string;
@@ -98,8 +98,8 @@ export function ComposerFields(props: ComposerProps) {
   </form>;
 }
 
-export function TextMessage({ kind, text, itemId, children }: { kind: "user" | "agent"; text: string; itemId?: string; children?: ReactNode }) {
-  return <li className={`message ${kind}`} data-message-anchor={itemId}>
+export function TextMessage({ kind, text, itemId, children, onContextMenu }: { kind: "user" | "agent"; text: string; itemId?: string; children?: ReactNode; onContextMenu?: MouseEventHandler }) {
+  return <li className={`message ${kind}`} data-message-anchor={itemId} onContextMenu={onContextMenu}>
     <span className="speaker">{kind === "user" ? "You" : "Yorozu"}</span>
     <p>{text}</p>
     {children}

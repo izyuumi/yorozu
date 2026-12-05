@@ -26,6 +26,22 @@ main:has(.chat) > .app-notice { align-self: center; margin: .4rem; }
 .message p { white-space: pre-wrap; margin: .15rem 0 0; }
 .speaker { font-weight: 610; font-size: .76rem; color: var(--yorozu-subtle); }
 .mark, .tools { font-size: .85rem; }
+.reaction-chips { display: flex; gap: var(--yorozu-tight); margin-top: var(--yorozu-tight); }
+.message.user .reaction-chips { justify-content: end; }
+.reaction-chip { font-size: .9rem; line-height: 1.4; padding: var(--yorozu-hair) var(--yorozu-inner); min-height: 0; border: 0; border-radius: 999px; background: var(--yorozu-muted-fill); }
+.reaction-chip.mine { background: color-mix(in srgb, var(--yorozu-accent) 20%, transparent); cursor: pointer; }
+.reaction-chip.mine:disabled { cursor: default; opacity: 1; }
+.message { position: relative; }
+.message-actions { opacity: 0; }
+.message:hover .message-actions, .message-actions:focus-within, .message-actions.shown { opacity: 1; }
+.message-actions .icon-button { min-height: 24px; min-width: 24px; font-size: 1.1rem; color: var(--yorozu-subtle); }
+.reaction-menu { position: absolute; z-index: 2; inset-block-start: 100%; display: flex; gap: var(--yorozu-hair); padding: var(--yorozu-tight); border: 1px solid var(--yorozu-border); border-radius: var(--yorozu-bubble-radius); background: var(--yorozu-page); box-shadow: 0 3px 12px #0002; }
+.message.agent .reaction-menu { inset-inline-start: 0; }
+.message.user .reaction-menu { inset-inline-end: 0; }
+.reaction-menu button { min-height: 32px; min-width: 32px; padding: 0 var(--yorozu-tight); font-size: 1.1rem; border-color: transparent; background: transparent; }
+.reaction-menu button.current { background: var(--yorozu-muted-fill); }
+.reaction-menu button.more { font-size: .85rem; white-space: nowrap; }
+.emoji-dialog input { width: 100%; font-size: 2rem; text-align: center; margin-top: var(--yorozu-stack); }
 .tools { padding: .5rem 1rem; overflow-wrap: anywhere; }
 .session-divider { text-align: center; margin-block: .6rem; border-block: 1px solid var(--yorozu-border); padding: .5rem; }
 .empty-chat { margin: auto; padding: 2rem 1rem; text-align: center; color: var(--yorozu-subtle); }

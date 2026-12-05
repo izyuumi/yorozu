@@ -8,8 +8,8 @@ import { strings } from "../strings";
 type ReadingPosition = { id?: string; offset: number; top: number; follows: boolean };
 export type ConversationMemory = { draft: string; draftListeners?: Set<() => void>; scroll?: ReadingPosition };
 
-export function Conversation({ conversation: c, memory, act, actions, status, navigation }: {
-  conversation: OpenConv; memory: ConversationMemory; act: (task: Promise<void>) => void; actions: ReactNode; status: ReactNode; navigation: ReactNode;
+export function Conversation({ conversation: c, canReact, memory, act, actions, status, navigation }: {
+  conversation: OpenConv; canReact: boolean; memory: ConversationMemory; act: (task: Promise<void>) => void; actions: ReactNode; status: ReactNode; navigation: ReactNode;
 }) {
   const scroll = useRef<HTMLDivElement>(null);
   const opened = useRef(false);
@@ -70,6 +70,7 @@ export function Conversation({ conversation: c, memory, act, actions, status, na
     setShowLatest(distance >= 140);
     storeReadingPosition(node);
   }, [c.items, c.olderMore]);
+  const lastAgent = [...c.items].reverse().find(item => item.kind === "agent");
   return <section className="conversation" aria-label={c.title}>
     <ChatHeader title={c.title || "New chat"} status={status} actions={actions} navigation={navigation} />
     <div className="transcript" ref={scroll} tabIndex={0} role="region" aria-label="Message history" onScroll={e => {
@@ -85,7 +86,7 @@ export function Conversation({ conversation: c, memory, act, actions, status, na
       <div className="reading-column">
         {c.olderMore && <div className="history-control"><button disabled={loading} onClick={loadEarlier}>{loading ? "Loading earlier messages…" : "Load earlier messages"}</button></div>}
         {c.items.length === 0 && <div className="empty-chat"><h2>Start a chat</h2><p>Write a message to your Yorozu assistant.</p></div>}
-        <ol aria-label="Messages">{c.items.map(item => <Message key={`${item.kind}:${item.id}`} item={item} convId={c.convId} act={act} />)}</ol>
+        <ol aria-label="Messages">{c.items.map(item => <Message key={`${item.kind}:${item.id}`} item={item} convId={c.convId} act={act} canReact={canReact} latest={item === lastAgent} />)}</ol>
         {c.typing && <p role="status">{strings.typing}</p>}
       </div>
     </div>

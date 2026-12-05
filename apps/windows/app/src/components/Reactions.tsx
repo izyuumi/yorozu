@@ -1,0 +1,55 @@
+import { useEffect, useRef, useState } from "react";
+import type { Reactions } from "../api";
+
+const quick = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+function firstEmoji(text: string) {
+  for (const { segment } of graphemes.segment(text)) {
+    const scalars = [...segment];
+    if (segment.length <= 32 && (/\p{Emoji_Presentation}/u.test(scalars[0]) || (/\p{Emoji}/u.test(scalars[0]) && scalars.length > 1))) return segment;
+  }
+  return undefined;
+}
+
+export function ReactionChips({ reactions, onReact }: { reactions?: Reactions; onReact?: (emoji: string) => void }) {
+  const { agent, user } = reactions ?? {};
+  if (!agent && !user) return null;
+  return <div className="reaction-chips">
+    {agent && <span className="reaction-chip" role="img" aria-label={`Agent reacted ${agent}`}>{agent}</span>}
+    {user && <button type="button" className="reaction-chip mine" disabled={!onReact} title="Remove Reaction" aria-label={`You reacted ${user}`} onClick={() => onReact?.(user)}>{user}</button>}
+  </div>;
+}
+
+export function ReactionMenu({ current, onReact, onClose }: { current?: string; onReact: (emoji: string) => void; onClose: () => void }) {
+  const [choosing, setChoosing] = useState(false);
+  const choosingRef = useRef(false);
+  const menu = useRef<HTMLDivElement>(null);
+  useEffect(() => { menu.current?.querySelector("button")?.focus(); }, []);
+  const pick = (emoji: string) => { onReact(emoji); onClose(); };
+  if (choosing) return <EmojiDialog onPick={pick} onCancel={onClose} />;
+  const choices = current && !quick.includes(current) ? [current, ...quick] : quick;
+  return <div role="menu" aria-label="React" className="reaction-menu" ref={menu}
+    onKeyDown={e => {
+      if (e.key === "Escape") { e.stopPropagation(); onClose(); }
+      if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+        const items = Array.from(e.currentTarget.querySelectorAll("button"));
+        const at = items.indexOf(document.activeElement as HTMLButtonElement);
+        items[(at + (e.key === "ArrowRight" ? 1 : items.length - 1)) % items.length]?.focus();
+      }
+    }}
+    onBlur={e => { if (!choosingRef.current && !e.currentTarget.contains(e.relatedTarget)) onClose(); }}>
+    {choices.map(emoji => <button key={emoji} type="button" role="menuitemradio" aria-checked={emoji === current} className={emoji === current ? "current" : undefined} onClick={() => pick(emoji)}>{emoji}</button>)}
+    <button type="button" role="menuitem" className="more" onClick={() => { choosingRef.current = true; setChoosing(true); }}>More…</button>
+  </div>;
+}
+
+function EmojiDialog({ onPick, onCancel }: { onPick: (emoji: string) => void; onCancel: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const field = useRef<HTMLInputElement>(null);
+  useEffect(() => { dialog.current?.showModal(); field.current?.focus(); }, []);
+  return <dialog ref={dialog} className="settings-dialog emoji-dialog" aria-labelledby="emoji-dialog-title" onCancel={e => { e.preventDefault(); onCancel(); }}>
+    <header><h2 id="emoji-dialog-title">Choose an Emoji</h2><button type="button" onClick={onCancel}>Cancel</button></header>
+    <input ref={field} aria-label="Emoji" placeholder="Emoji" onChange={e => { const emoji = firstEmoji(e.currentTarget.value); if (emoji) onPick(emoji); }} />
+  </dialog>;
+}

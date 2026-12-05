@@ -22,7 +22,7 @@ const { startRelay } = await import("../../../relay/src/index.ts");
 const { connectMac, mintToken } = await import("../../../relay/src/testing.ts");
 const { createPrivateKey } = await import("node:crypto");
 
-export async function fakeHost() {
+export async function fakeHost(capabilities: string[] = []) {
   const relay = await startRelay(0);
   const signing = ed25519Keypair();
   const identity = { pub: b64u(signing.publicKey), priv: createPrivateKey({ key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), signing.privateKey]), format: "der", type: "pkcs8" }) };
@@ -37,7 +37,7 @@ export async function fakeHost() {
   const announce = () => mac.send({ type: "devices", devices: [...devices.keys()] });
   const pair = pairer({ pending, put: async d => { devices.set(d.signingPub, d.staticPub); announce(); return []; }, forget: () => {}, allowlist: async () => [...devices.keys()], relaySend: () => null });
   const hub = new Hub({
-    keys, peerInfo: () => ({ app: "conformance", protocolMin: 3, protocolMax: 3, capabilities: ["devices", "unversioned-wire"] }),
+    keys, peerInfo: () => ({ app: "conformance", protocolMin: 3, protocolMax: 3, capabilities: ["devices", "unversioned-wire", ...capabilities] }),
     staticKeyOf: async key => devices.get(key), pair,
     refused: pubkey => mac.send({ type: "revoke", pubkey }),
     onMessage: message => {
@@ -59,6 +59,12 @@ export async function fakeHost() {
       if (event.kind === "read_cursor") {
         const old=cursors.get(event.data.convId);const data={...event.data,ts:Math.max(old?.ts ?? 0,event.data.ts)};
         cursors.set(data.convId,data);reply([{kind:"read_cursor",data}]);return true;
+      }
+      if (event.kind === "reaction" && capabilities.includes("reactions")) {
+        const {convId,messageId,emoji,remove}=event.data;
+        const item=store.get(convId)?.items.find(i=>i.id===messageId && (i.kind==="user" || i.kind==="agent"));
+        if (item && "text" in item) item.reactions=remove ? (item.reactions?.user===emoji ? {...item.reactions,user:undefined} : item.reactions) : {...item.reactions,user:emoji};
+        hub.broadcast([{kind:"reaction",data:{convId,messageId,emoji,...(remove ? {remove:true}:{}),by:"user"}}]);return true;
       }
       return false;
     },
