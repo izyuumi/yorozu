@@ -38,6 +38,19 @@ cd .. && cargo test -p yorozu-windows
 
 The UI has to be built first: the shell embeds `app/dist` at compile time.
 
+## macOS
+
+The same app builds for macOS 15 or later. `app/src-tauri/tauri.macos.conf.json` gives it its own bundle id, `to.yumi.yorozu.desktop`, so it never shares data, Keychain items or updates with the Swift Mac app; `app/src-tauri/Info.plist` adds the Local Network, Bonjour (`_yorozu._tcp`) and microphone descriptions. There is no URL scheme and no updater.
+
+```sh
+cd apps/windows/app && pnpm install --frozen-lockfile && pnpm tauri build --bundles app
+bash ../ci/macos-dev-sign.sh
+```
+
+The build lands in `apps/windows/target/release/bundle/macos/Yorozu.app`; run it from there. Its pairing lives in `~/Library/Application Support/to.yumi.yorozu.desktop`, encrypted with a key stored in the login keychain as a generic password, service `to.yumi.yorozu.desktop`, account `pairing-key-v1`. Tests use the service `to.yumi.yorozu.desktop.test.<uuid>` and delete their items. Nothing here reads or writes the Swift app's data or Keychain items.
+
+The login keychain ties that key to the app's code signature. An ad-hoc-signed build gets a new signature on every rebuild, so macOS asks for the keychain password each time. `ci/macos-dev-sign.sh` re-signs the build with a stable self-signed identity, "Yorozu Desktop Dev" (override with `YOROZU_DEV_IDENTITY`), so "Always Allow" survives rebuilds. On first run it creates that certificate and key in the login keychain; it only adds them and never changes or deletes other items. Pass another app path as its first argument. To remove the identity, delete "Yorozu Desktop Dev" in Keychain Access. The identity is for local builds only.
+
 ## Version
 
 The app's version is the same as the Mac and iOS apps'. It lives in four places: `app/package.json`, `app/src-tauri/tauri.conf.json`, `Cargo.toml` and `Cargo.lock`; `ci/version.sh` reads, writes and checks them. The installer job stamps the output of `scripts/version.sh` into all four at build time, as the Mac and iOS scripts pass it to xcodebuild, so an installer built from a commit carries the version a Mac beta of the same commit would get. Between releases that is the next version, for example 0.15.1 after v0.15.0.
