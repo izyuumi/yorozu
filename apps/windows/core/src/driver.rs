@@ -1,6 +1,7 @@
 use crate::{
     connection::{self, Effect, Event, EventKind, Machine, Payload, State, Timer},
     device_code,
+    direct::{self, DirectConfig, DirectEvent, DirectHints, DirectRoute, DriverDirect},
     events::{Envelope, PeerInfo},
     events::{Message as ChatMessage, ReadCursor},
     frame::{b64, Frame},
@@ -56,6 +57,8 @@ pub enum Command {
         message_id: String,
     },
     Focus(bool),
+    ConnectDirect(Option<String>),
+    ConnectRelay,
 }
 #[derive(Clone, Debug)]
 pub enum Notification {
@@ -78,6 +81,8 @@ pub enum Notification {
 pub struct Handle {
     tx: mpsc::UnboundedSender<Input>,
     snapshot: Arc<RwLock<Snapshot>>,
+    direct_route: Arc<RwLock<DirectRoute>>,
+    direct_hints: Arc<RwLock<Option<DirectHints>>>,
 }
 impl Handle {
     pub fn command(&self, cmd: Command) -> Result<(), String> {
@@ -91,6 +96,15 @@ impl Handle {
             .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
+    pub fn direct_route(&self) -> DirectRoute {
+        *self.direct_route.read().unwrap_or_else(|e| e.into_inner())
+    }
+    pub fn direct_hints(&self) -> Option<DirectHints> {
+        self.direct_hints
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
 }
 #[derive(Clone, Copy, Default)]
 pub struct Options {
@@ -99,6 +113,7 @@ pub struct Options {
 enum Input {
     Command(Command),
     Socket(u64, SocketEvent),
+    Direct(DirectEvent),
     DeviceCode(u64, device_code::Outcome),
     Timer(Timer, u64),
 }
@@ -144,6 +159,7 @@ pub struct Driver {
     outbox: outbox::Machine,
     reads: reads::Machine,
     drop_on_accepted: Option<String>,
+    direct: DriverDirect,
 }
 impl Driver {
     pub fn new(
@@ -157,8 +173,11 @@ impl Driver {
         let handle = Handle {
             tx,
             snapshot: Arc::new(RwLock::new(Snapshot::initial(crate::VERSION, build))),
+            direct_route: Arc::new(RwLock::new(DirectRoute::Relay)),
+            direct_hints: Arc::new(RwLock::new(None)),
         };
-        let store = FileStore::new(platform.data_dir(), protector);
+        let dir = platform.data_dir();
+        let store = FileStore::new(dir.clone(), protector);
         let driver = Self {
             platform,
             store,
@@ -180,6 +199,7 @@ impl Driver {
             outbox: outbox::Machine::default(),
             reads: reads::Machine::default(),
             drop_on_accepted: None,
+            direct: DriverDirect::new(dir),
         };
         (handle, driver)
     }
@@ -188,6 +208,7 @@ impl Driver {
         let loaded = self.store.load();
         if let Loaded::Pairing(record) = &loaded {
             self.record = Some(record.clone());
+            self.direct.load_hints(&record.room);
             self.conn = Machine {
                 pq: record.pq,
                 ..Machine::new(record.standing)
@@ -232,7 +253,13 @@ impl Driver {
                             self.conn_event(EventKind::Start, None);
                         }
                     }
-                    Command::Drop => self.conn_event(EventKind::Error, None),
+                    Command::Drop => {
+                        if self.direct.is_open() {
+                            self.drop_direct();
+                        } else {
+                            self.conn_event(EventKind::Error, None);
+                        }
+                    }
                     Command::NewConversation => {
                         let id = uuid::Uuid::new_v4().to_string();
                         self.sync_event(sync::Event::New(id.clone()));
@@ -276,8 +303,11 @@ impl Driver {
                         });
                     }
                     Command::Focus(focused) => self.read_event(reads::Event::Focus(focused)),
+                    Command::ConnectDirect(url) => self.connect_direct(url),
+                    Command::ConnectRelay => self.connect_relay(),
                     Command::Quit => unreachable!(),
                 },
+                Input::Direct(event) => self.handle_direct_event(event),
                 Input::DeviceCode(generation, result) => {
                     self.device_code_finished(generation, result)
                 }
@@ -303,6 +333,7 @@ impl Driver {
             }
             self.publish();
         }
+        self.direct.stop();
         self.close();
         for (_, task) in self.timers.drain() {
             task.abort();
@@ -377,8 +408,13 @@ impl Driver {
                     self.conn_event(EventKind::Start, None);
                 }
                 PairEffect::Start => self.conn_event(EventKind::Start, None),
-                PairEffect::Stop => self.conn_event(EventKind::Stop, None),
+                PairEffect::Stop => {
+                    self.direct.stop();
+                    self.conn_event(EventKind::Stop, None);
+                }
                 PairEffect::Wipe => {
+                    let room = self.record.as_ref().map(|r| r.room.clone());
+                    self.direct.wipe(room.as_deref());
                     if self.store.wipe().is_err() {
                         self.notice(pairing::S13);
                     }
@@ -599,42 +635,214 @@ impl Driver {
                 self.handshake = None;
                 self.session = None;
             }
-            Effect::Accepted(sig) => {
-                let drop = self.drop_on_accepted.as_ref().is_some_and(|id| {
-                    self.outbox
-                        .rows
-                        .iter()
-                        .any(|r| r.message.message_id == *id && r.sig.as_ref() == Some(&sig))
-                });
-                self.outbox_event(outbox::Event::Accepted(sig));
-                if drop {
-                    self.drop_on_accepted = None;
-                    self.conn_event(EventKind::Error, None);
+            Effect::Accepted(sig) => self.handle_accepted(sig),
+            Effect::Chat(event) => self.handle_chat_envelope(event),
+        }
+    }
+    fn on_session_lost(&mut self) {
+        self.outbox_event(outbox::Event::SessionLost);
+        self.read_event(reads::Event::SessionLost);
+        self.sync_event(sync::Event::SessionLost);
+    }
+    fn handle_accepted(&mut self, sig: String) {
+        let drop = self.drop_on_accepted.as_ref().is_some_and(|id| {
+            self.outbox
+                .rows
+                .iter()
+                .any(|r| r.message.message_id == *id && r.sig.as_ref() == Some(&sig))
+        });
+        self.outbox_event(outbox::Event::Accepted(sig));
+        if drop {
+            self.drop_on_accepted = None;
+            if self.direct.is_open() {
+                self.drop_direct();
+            } else {
+                self.conn_event(EventKind::Error, None);
+            }
+        }
+    }
+    fn handle_chat_envelope(&mut self, event: Envelope) {
+        match &event {
+            Envelope::Delivered(r) => self.outbox_event(outbox::Event::Delivered(r.clone())),
+            Envelope::RunStarted(r) => self.outbox_event(outbox::Event::Read(r.clone())),
+            Envelope::MessageError(e) => self.outbox_event(outbox::Event::Error(e.clone())),
+            Envelope::ReadCursor(c) => self.read_event(reads::Event::Answer(c.clone())),
+            Envelope::DirectHints(hints) => {
+                if let Some(record) = &self.record {
+                    self.direct.save_hints(&record.room, hints.clone());
                 }
             }
-            Effect::Chat(event) => {
-                match &event {
-                    Envelope::Delivered(r) => {
-                        self.outbox_event(outbox::Event::Delivered(r.clone()))
-                    }
-                    Envelope::RunStarted(r) => self.outbox_event(outbox::Event::Read(r.clone())),
-                    Envelope::MessageError(e) => self.outbox_event(outbox::Event::Error(e.clone())),
-                    Envelope::ReadCursor(c) => self.read_event(reads::Event::Answer(c.clone())),
-                    Envelope::Reply(r) => {
-                        use sha2::{Digest, Sha256};
-                        (self.notify)(Notification::Chat(
-                            json!({"ev":"reply","convId":r.conv_id,"messageId":r.message_id,"length":r.text.encode_utf16().count(),"sha256":format!("{:x}",Sha256::digest(r.text.as_bytes()))}),
-                        ));
-                    }
-                    _ => {}
+            Envelope::Reply(r) => {
+                use sha2::{Digest, Sha256};
+                (self.notify)(Notification::Chat(
+                    json!({"ev":"reply","convId":r.conv_id,"messageId":r.message_id,"length":r.text.encode_utf16().count(),"sha256":format!("{:x}",Sha256::digest(r.text.as_bytes()))}),
+                ));
+            }
+            _ => {}
+        }
+        let reply = matches!(&event, Envelope::Reply(r) if self.chat.open.as_ref().is_some_and(|o|o.conv_id==r.conv_id));
+        self.sync_event(sync::Event::Live(event));
+        if reply {
+            if let Some(cursor) = self.newest_cursor() {
+                self.read_event(reads::Event::Reply(cursor));
+            }
+        }
+    }
+    fn connect_direct(&mut self, explicit: Option<String>) {
+        if self.record.is_none() {
+            return;
+        }
+        let Some(url) = self.direct.select_candidate(explicit, false) else {
+            return;
+        };
+        self.start_direct(url);
+    }
+    fn start_direct(&mut self, url: String) {
+        let Some((room, ed, x, host, secret, record_pq)) = self.record.as_ref().and_then(|r| {
+            let (ed, x, host) = r.keys()?;
+            Some((r.room.clone(), ed, x, host, r.secret.clone(), r.pq))
+        }) else {
+            return;
+        };
+        if self.direct.stop() {
+            self.on_session_lost();
+        }
+        let generation = self.direct.next_generation();
+        let mut config = DirectConfig::new(
+            url.clone(),
+            room,
+            host,
+            ed,
+            x,
+            secret,
+            self.conn.pq || record_pq,
+            PeerInfo::client(&self.platform.computer_name()),
+        );
+        if self.options.fast {
+            config.connect_timeout = Duration::from_secs(2);
+            config.handshake_timeout = Duration::from_secs(2);
+        }
+        let tx = self.handle.tx.clone();
+        let (outgoing, task) =
+            direct::spawn_direct(generation, config, self.platform.clone(), move |event| {
+                let _ = tx.send(Input::Direct(event));
+            });
+        self.direct.attach(url, outgoing, task);
+    }
+    fn connect_relay(&mut self) {
+        let was_open = self.direct.stop();
+        if was_open {
+            self.on_session_lost();
+        }
+        if matches!(
+            self.pairing,
+            pairing::State::Pairing | pairing::State::Paired
+        ) && !self.conn.state.socket()
+        {
+            self.conn_event(EventKind::Start, None);
+        }
+    }
+    fn drop_direct(&mut self) {
+        if self.direct.stop() {
+            self.on_session_lost();
+        }
+        if matches!(
+            self.pairing,
+            pairing::State::Pairing | pairing::State::Paired
+        ) && self.conn.state == State::Idle(None)
+        {
+            self.conn_event(EventKind::Start, None);
+        }
+    }
+    fn handle_direct_event(&mut self, event: DirectEvent) {
+        if event.generation() != self.direct.generation() {
+            return;
+        }
+        match event {
+            DirectEvent::Opened { url, .. } => {
+                self.conn_event(EventKind::Stop, None);
+                self.direct.mark_open(url);
+                (self.notify)(Notification::Connection("Open"));
+                self.pair_event(PairEvent::SessionOpened(self.platform.now_ms()));
+                self.outbox_event(outbox::Event::SessionOpened);
+                self.read_event(reads::Event::SessionOpened);
+                self.sync_event(sync::Event::SessionOpened);
+            }
+            DirectEvent::Envelope { envelope, .. } => {
+                if !self.direct.is_open() {
+                    return;
                 }
-                let reply = matches!(&event, Envelope::Reply(r) if self.chat.open.as_ref().is_some_and(|o|o.conv_id==r.conv_id));
-                self.sync_event(sync::Event::Live(event));
-                if reply {
-                    if let Some(cursor) = self.newest_cursor() {
-                        self.read_event(reads::Event::Reply(cursor));
+                if matches!(&envelope, Envelope::Error(e) if e.code == "update_required")
+                    || matches!(&envelope, Envelope::MessageError(e) if e.code == "update_required")
+                {
+                    if self.direct.stop() {
+                        self.on_session_lost();
                     }
+                    self.conn_event(EventKind::Stop, None);
+                    self.conn.state = State::Idle(Some(connection::Terminal::UpdateRequired));
+                    (self.notify)(Notification::Connection(self.conn.state.name()));
+                    self.pair_event(PairEvent::Terminal(connection::Terminal::UpdateRequired));
+                    return;
                 }
+                self.handle_chat_envelope(envelope);
+            }
+            DirectEvent::Accepted { sig, .. } => {
+                if self.direct.is_open() {
+                    self.handle_accepted(sig);
+                }
+            }
+            DirectEvent::FrameSent {
+                message_id, sig, ..
+            } => {
+                if self.direct.is_open() {
+                    self.outbox.step(outbox::Event::Frame { message_id, sig });
+                }
+            }
+            DirectEvent::FrameRefused { message_id, .. } => {
+                if self.direct.is_open() {
+                    self.outbox_event(outbox::Event::RefusedFrame(message_id));
+                }
+            }
+            DirectEvent::PqUpgradeRequired { .. } => {
+                let url = self.direct.active_url().map(str::to_owned);
+                let was_open = self.direct.stop();
+                if was_open {
+                    self.on_session_lost();
+                }
+                self.conn.pq = true;
+                if self.persist_pq() {
+                    if let Some(url) = url {
+                        self.start_direct(url);
+                    } else if matches!(
+                        self.pairing,
+                        pairing::State::Pairing | pairing::State::Paired
+                    ) && !self.conn.state.socket()
+                    {
+                        self.conn_event(EventKind::Start, None);
+                    }
+                } else if matches!(
+                    self.pairing,
+                    pairing::State::Pairing | pairing::State::Paired
+                ) && !self.conn.state.socket()
+                {
+                    self.conn_event(EventKind::Start, None);
+                }
+            }
+            DirectEvent::PqFailed { .. } | DirectEvent::Failed { .. } => {
+                self.drop_direct();
+            }
+            DirectEvent::UpdateRequired { .. } => {
+                if self.direct.stop() {
+                    self.on_session_lost();
+                }
+                self.conn_event(EventKind::Stop, None);
+                self.conn.state = State::Idle(Some(connection::Terminal::UpdateRequired));
+                (self.notify)(Notification::Connection(self.conn.state.name()));
+                self.pair_event(PairEvent::Terminal(connection::Terminal::UpdateRequired));
+            }
+            DirectEvent::Closed { code, reason, .. } => {
+                (self.notify)(Notification::Close(code, reason));
+                self.drop_direct();
             }
         }
     }
@@ -685,6 +893,12 @@ impl Driver {
                     ));
                 }
                 outbox::Effect::Send(message) => {
+                    if self.direct.is_open() {
+                        let _ = self
+                            .direct
+                            .send_message(message.message_id.clone(), Envelope::Message(message));
+                        continue;
+                    }
                     if self.conn.state != State::Open {
                         continue;
                     }
@@ -754,6 +968,10 @@ impl Driver {
         }
     }
     fn send_envelope(&mut self, envelope: &Envelope) {
+        if self.direct.is_open() {
+            let _ = self.direct.send_envelope(envelope);
+            return;
+        }
         if let Some(frame) = serde_json::to_vec(envelope)
             .ok()
             .and_then(|bytes| self.session.as_mut().and_then(|s| s.seal(&bytes)))
@@ -992,11 +1210,27 @@ impl Driver {
                 .into(),
             },
         };
-        snapshot.status = crate::status::text(&self.conn);
-        snapshot.last_close = crate::status::last_close(&self.conn);
-        snapshot.update_required =
-            self.conn.state == State::Idle(Some(connection::Terminal::UpdateRequired));
+        if self.direct.is_open() {
+            snapshot.status = None;
+            snapshot.last_close = None;
+            snapshot.update_required = false;
+        } else {
+            snapshot.status = crate::status::text(&self.conn);
+            snapshot.last_close = crate::status::last_close(&self.conn);
+            snapshot.update_required =
+                self.conn.state == State::Idle(Some(connection::Terminal::UpdateRequired));
+        }
         drop(snapshot);
+        *self
+            .handle
+            .direct_route
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = self.direct.route();
+        *self
+            .handle
+            .direct_hints
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = self.direct.hints().cloned();
         (self.notify)(Notification::Changed("pairing"));
         (self.notify)(Notification::Changed("status"));
         (self.notify)(Notification::Changed("chat"));
