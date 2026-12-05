@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { command, type CronJob, type CronSchedule, type Crons as CronsView } from "../api";
 import { ChatHeader } from "../components/shared/ClientUI";
+import { runCaption } from "./automation";
 import "./crons.css";
 
 type IconName = "clock" | "check" | "skip" | "failed" | "warning" | "bubble" | "edit" | "refresh";
@@ -42,22 +43,15 @@ export function scheduleText(job: CronJob): string {
   return job.schedule.timeZone ? `${words} (${job.schedule.timeZone})` : words;
 }
 
-const steps: [Intl.RelativeTimeFormatUnit, number][] = [["year", 31_536_000_000], ["month", 2_592_000_000], ["week", 604_800_000], ["day", 86_400_000], ["hour", 3_600_000], ["minute", 60_000], ["second", 1000]];
-export function relative(ms: number, now = Date.now()): string {
-  const delta = ms - now;
-  const [unit, size] = steps.find(([, size]) => Math.abs(delta) >= size) ?? steps[steps.length - 1];
-  return new Intl.RelativeTimeFormat(undefined, { numeric: "auto" }).format(Math.round(delta / size), unit);
-}
-
-function CronRow({ job }: { job: CronJob }) {
+function CronRow({ job, now }: { job: CronJob; now: number }) {
+  const caption = runCaption(job, now);
   return <span className="cron-row-copy">
     <span className="cron-name"><strong>{job.name}</strong>
       {job.lastStatus === "ok" && <span className="cron-ok" role="img" aria-label="Last run succeeded" title="Last run succeeded"><CronIcon name="check" /></span>}
       {job.lastStatus === "skipped" && <span className="cron-skipped" role="img" aria-label="Last run skipped" title="Last run skipped"><CronIcon name="skip" /></span>}
     </span>
     <span className="cron-schedule">{scheduleText(job)}</span>
-    {!job.enabled ? <span className="cron-caption">Disabled</span> :
-      job.nextRunAt !== null && <span className="cron-caption">Next run {relative(job.nextRunAt)}</span>}
+    {caption && <span className="cron-caption">{caption}</span>}
     {job.convId && <span className="cron-caption cron-delivers"><CronIcon name="bubble" />Delivers to a conversation</span>}
   </span>;
 }
@@ -79,6 +73,11 @@ export function Crons({ crons, ready, offline, open, edit, act, header }: {
   const refresh = () => act(command("refresh_crons"));
   useEffect(() => { if (ready) refresh(); }, [ready]);
   useEffect(() => { if (failure) dialog.current?.showModal(); }, [failure]);
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
   const jobs = crons.jobs ?? [];
   const actions = <>{ready && <button className="icon-button" aria-label="Refresh" title="Refresh" onClick={refresh}><CronIcon name="refresh" /></button>}{header.actions}</>;
   return <section className="conversation crons" aria-labelledby="crons-title">
@@ -88,7 +87,7 @@ export function Crons({ crons, ready, offline, open, edit, act, header }: {
       {crons.error && <p className="cron-error" role="alert"><CronIcon name="warning" />Couldn’t read the automations: {crons.error}</p>}
       {jobs.length > 0 ? <>
         <ul className="cron-list">{jobs.map(job => <li key={job.id} className={job.enabled ? undefined : "cron-disabled"}>
-          {job.convId ? <button className="cron-open" onClick={() => open(job.convId!)}><CronRow job={job} /></button> : <div className="cron-open"><CronRow job={job} /></div>}
+          {job.convId ? <button className="cron-open" onClick={() => open(job.convId!)}><CronRow job={job} now={now} /></button> : <div className="cron-open"><CronRow job={job} now={now} /></div>}
           {job.lastStatus === "error" && <button className="icon-button cron-failed" aria-label="Last run failed. Show the error"
             title="Last run failed. Show the error" onClick={() => setFailure(job)}><CronIcon name="failed" /></button>}
           <button className="icon-button" aria-label="Edit in Chat" title="Edit in Chat" onClick={() => edit(job)}><CronIcon name="edit" /></button>

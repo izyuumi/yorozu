@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { MESSAGE_LIMIT, automationMessage, outgoing, startAutomationChat, submitDraft, type Draft } from "../src/screens/automation.ts";
+import { MESSAGE_LIMIT, automationMessage, outgoing, runCaption, startAutomationChat, submitDraft, subscribeDraft, updateDraft, type Draft } from "../src/screens/automation.ts";
 
 const job = {
   id: "11111111-1111-4111-8111-111111111111", name: "Morning brief", enabled: true, schedule: null, scheduleText: "0 8 * * *",
@@ -26,23 +26,67 @@ test("a job alone is sendable, empty text alone is not", () => {
 
 test("sends the exact checked message at the limit and clears", async () => {
   const draft: Draft = { draft: "a".repeat(MESSAGE_LIMIT - prefix), automation: job };
+  const text = draft.draft;
   const sent: string[] = [];
-  const cleared: Draft[] = [];
-  await submitDraft(draft, async message => { sent.push(message); }, value => cleared.push(value));
-  assert.deepEqual(sent, [automationMessage(draft.draft, job)]);
+  await submitDraft(draft, async message => { sent.push(message); });
+  assert.deepEqual(sent, [automationMessage(text, job)]);
   assert.equal(sent[0].length, MESSAGE_LIMIT);
-  assert.equal(cleared.length, 1);
+  assert.equal(draft.draft, "");
+  assert.equal(draft.automation, undefined);
 });
 
 test("one unit over sends nothing and keeps the draft and job", () => {
   const draft: Draft = { draft: "a".repeat(MESSAGE_LIMIT - prefix + 1), automation: job };
   const before = { ...draft };
   let sends = 0;
-  let clears = 0;
-  assert.equal(submitDraft(draft, async () => { sends++; }, () => { clears++; }), undefined);
+  assert.equal(submitDraft(draft, async () => { sends++; }), undefined);
   assert.equal(sends, 0);
-  assert.equal(clears, 0);
   assert.deepEqual(draft, before);
+});
+
+test("a chat reopened during a slow send drops the sent job chip and sends what it shows", async () => {
+  const memory: Draft = { draft: "first", automation: job };
+  const sent: string[] = [];
+  let finish!: () => void;
+  const task = submitDraft(memory, message => { sent.push(message); return new Promise<void>(resolve => { finish = resolve; }); });
+  const leave = subscribeDraft(memory, () => {});
+  leave();
+  const view = { draft: memory.draft, automation: memory.automation };
+  subscribeDraft(memory, () => { view.draft = memory.draft; view.automation = memory.automation; });
+  assert.equal(view.automation, job);
+  finish();
+  await task;
+  assert.equal(view.automation, undefined);
+  assert.equal(view.draft, "");
+  updateDraft(memory, { draft: "second" });
+  assert.equal(view.draft, "second");
+  await submitDraft(memory, async message => { sent.push(message); });
+  assert.deepEqual(sent, [automationMessage("first", job), automationMessage("second", view.automation)]);
+  assert.equal(sent[1], "second");
+});
+
+test("a job attached while the send is pending stays attached", async () => {
+  const other = { ...job, id: "55555555-5555-4555-8555-555555555555" };
+  const memory: Draft = { draft: "first", automation: job };
+  let finish!: () => void;
+  const task = submitDraft(memory, () => new Promise<void>(resolve => { finish = resolve; }));
+  updateDraft(memory, { automation: other });
+  finish();
+  await task;
+  assert.equal(memory.automation, other);
+  assert.equal(memory.draft, "");
+});
+
+test("the next-run caption follows the clock with the same snapshot", () => {
+  const start = Date.UTC(2026, 0, 1, 8, 0, 0);
+  const scheduled = { ...job, nextRunAt: start + 60_000 };
+  const before = runCaption(scheduled, start);
+  const after = runCaption(scheduled, start + 120_000);
+  assert.equal(before, `Next run ${new Intl.RelativeTimeFormat(undefined, { numeric: "auto" }).format(1, "minute")}`);
+  assert.equal(after, `Next run ${new Intl.RelativeTimeFormat(undefined, { numeric: "auto" }).format(-1, "minute")}`);
+  assert.notEqual(before, after);
+  assert.equal(runCaption({ ...scheduled, enabled: false }, start), "Disabled");
+  assert.equal(runCaption(job, start), undefined);
 });
 
 test("edit in chat binds the job to the new conversation only", async () => {
