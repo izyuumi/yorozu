@@ -1,5 +1,5 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { command, type SearchResults, type Snapshot } from "../api";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import { command, SEARCH_MAX, type SearchHit, type SearchResults, type Snapshot } from "../api";
 import "../components/conversations.css";
 
 type Conv = Snapshot["list"][number];
@@ -17,11 +17,15 @@ export function useConversationSearch(act: Act): SearchField {
   return { query, setQuery };
 }
 
-const escape = (term: string) => term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-function highlight(text: string, terms: string[]) {
-  if (!terms.length) return text;
-  const pattern = new RegExp(`(${[...terms].sort((a, b) => b.length - a.length).map(escape).join("|")})`, "giu");
-  return text.split(pattern).map((part, i) => i % 2 ? <mark key={i}>{part}</mark> : part);
+function highlight({ snippet, highlights }: SearchHit) {
+  const parts: ReactNode[] = [];
+  let at = 0;
+  for (const [start, end] of highlights) {
+    parts.push(snippet.slice(at, start), <mark key={start}>{snippet.slice(start, end)}</mark>);
+    at = end;
+  }
+  parts.push(snippet.slice(at));
+  return parts;
 }
 function time(ms: number) {
   const date = new Date(ms);
@@ -62,8 +66,9 @@ function Menu({ conv, x, y, canPatch, close, rename, archive, remove }: {
   </div>;
 }
 
-export function List({ conversations, activeId, act, canPatch = false, search, field }: {
+export function List({ conversations, activeId, act, canPatch = false, search, field, reveal }: {
   conversations: Snapshot["list"]; activeId?: string; act: Act; canPatch?: boolean; search?: SearchResults; field?: SearchField;
+  reveal?: (convId: string, messageId: string) => void;
 }) {
   const id = useId();
   const [showArchived, setShowArchived] = useState(false);
@@ -97,14 +102,15 @@ export function List({ conversations, activeId, act, canPatch = false, search, f
   return <nav className="conversations" aria-label="Conversations">
     <div className="client-brand"><span aria-hidden="true" />Yorozu</div>
     {field && <input type="search" className="conv-search" placeholder="Search Conversations" aria-label="Search Conversations" value={field.query}
-      onChange={e => field.setQuery(e.target.value)} onKeyDown={e => { if (e.key === "Escape" && field.query) { e.preventDefault(); field.setQuery(""); } }} />}
+      maxLength={SEARCH_MAX} onChange={e => field.setQuery(e.target.value)} onKeyDown={e => { if (e.key === "Escape" && field.query) { e.preventDefault(); field.setQuery(""); } }} />}
     {found ? <div className="search-results" role="region" aria-label="Search results">
       {found.groups.length === 0 ? <div className="search-empty"><h2>No Results for “{found.query.trim()}”</h2><p>Check the spelling or try a new search.</p></div>
         : found.groups.map(group => <section key={group.convId} aria-label={group.title}>
           <h2><span>{group.title}</span>{group.archived && <small>Archived</small>}</h2>
           <ul>{group.hits.map(hit => <li key={hit.messageId ?? hit.convId}>
-            <button className="search-hit" aria-current={activeId === hit.convId ? "true" : undefined} onClick={() => open(hit.convId)}>
-              <span>{highlight(hit.snippet, found.terms)}</span><time>{time(hit.ts)}</time>
+            <button className="search-hit" aria-current={activeId === hit.convId && !hit.messageId ? "true" : undefined}
+              onClick={() => { if (hit.messageId && reveal) reveal(hit.convId, hit.messageId); open(hit.convId); }}>
+              <span>{highlight(hit)}</span><time>{time(hit.ts)}</time>
             </button>
           </li>)}</ul>
         </section>)}

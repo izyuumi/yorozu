@@ -20,6 +20,8 @@ export function App() {
   const [settingsSession, setSettingsSession] = useState(0);
   const act = (task: Promise<void>) => { void task.catch(e => setError(String(e))); };
   const search = useConversationSearch(act);
+  const [target, setTarget] = useState<{ convId: string; messageId: string; nonce: number } | null>(null);
+  const reveal = (convId: string, messageId: string) => setTarget({ convId, messageId, nonce: Date.now() });
   useEffect(() => {
     let active = true;
     let request = 0;
@@ -57,10 +59,11 @@ export function App() {
       {snapshot.pairing.state === "removed" ? <Removed reason={snapshot.pairing.reason} act={act} /> : snapshot.pairing.state === "paired" ? <>
         <div className="chat">
           <aside id="win-sidebar">
-            <List conversations={snapshot.list} activeId={snapshot.open?.convId} act={act} canPatch={snapshot.canPatch} search={snapshot.search} field={search} />
+            <List conversations={snapshot.list} activeId={snapshot.open?.convId} act={act} canPatch={snapshot.canPatch} search={snapshot.search} field={search} reveal={reveal} />
           </aside>
           <div className="chat-content">
-            {snapshot.open && memory ? <Conversation key={snapshot.open.convId} conversation={snapshot.open} memory={memory} act={act} actions={actions} status={status} navigation={navigation} /> :
+            {snapshot.open && memory ? <Conversation key={snapshot.open.convId} conversation={snapshot.open} memory={memory} act={act} actions={actions} status={status} navigation={navigation}
+              target={target?.convId === snapshot.open.convId ? target : undefined} reached={() => setTarget(null)} /> :
               <section className="conversation">
                 <ChatHeader title="Chats" navigation={navigation} status={status} actions={actions} />
                 <div className="empty-chat"><h2>Start a chat</h2><p>Pick a recent conversation or start a new one.</p>
@@ -71,7 +74,7 @@ export function App() {
         </div>
         <dialog ref={mobileChats} id="win-mobile-chats" aria-labelledby="windows-chats">
           <header><h2 id="windows-chats">Chats</h2><form method="dialog"><button aria-label="Close chats" className="icon-button">×</button></form></header>
-          <List conversations={snapshot.list} activeId={snapshot.open?.convId} act={task => { mobileChats.current?.close(); act(task); }} canPatch={snapshot.canPatch} search={snapshot.search} field={search} />
+          <List conversations={snapshot.list} activeId={snapshot.open?.convId} act={task => { mobileChats.current?.close(); act(task); }} canPatch={snapshot.canPatch} search={snapshot.search} field={search} reveal={reveal} />
         </dialog>
         <dialog ref={settings} className="settings-dialog" aria-labelledby="windows-settings">
           <header><h2 id="windows-settings">Settings</h2><form method="dialog"><button aria-label="Close" className="icon-button">×</button></form></header>

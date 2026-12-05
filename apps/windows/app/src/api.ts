@@ -8,7 +8,8 @@ export type PairingView =
 export type Mark = { state: "queued" | "sent" | "delivered" | "read" } | { state: "failed"; reason: string };
 export type Item = { id: string; kind: "user" | "agent" | "tools" | "reset"; text: string; tools: {callId:string;name:string;status:string}[]; mark: Mark | null; runFailed: boolean };
 export type OpenConv = { convId: string; title: string; items: Item[]; olderMore: boolean; typing: boolean };
-export type SearchHit = { convId: string; messageId: string | null; ts: number; snippet: string };
+export type SearchHit = { convId: string; messageId: string | null; ts: number; snippet: string; highlights: [number, number][] };
+export const SEARCH_MAX = 200;
 export type SearchResults = { query: string; terms: string[]; truncated: boolean; groups: { convId: string; title: string; archived: boolean; hits: SearchHit[] }[] };
 export type Snapshot = {
   pairing: PairingView;

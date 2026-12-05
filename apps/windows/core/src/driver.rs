@@ -147,6 +147,7 @@ pub struct Driver {
     reads: reads::Machine,
     drop_on_accepted: Option<String>,
     search: String,
+    found: Option<(String, u64, Option<crate::search::Results>)>,
 }
 impl Driver {
     pub fn new(
@@ -184,6 +185,7 @@ impl Driver {
             reads: reads::Machine::default(),
             drop_on_accepted: None,
             search: String::new(),
+            found: None,
         };
         (handle, driver)
     }
@@ -285,7 +287,7 @@ impl Driver {
                             self.sync_event(sync::Event::Patch(patch));
                         }
                     }
-                    Command::Search(query) => self.search = query.chars().take(200).collect(),
+                    Command::Search(query) => self.search = query,
                     Command::Quit => unreachable!(),
                 },
                 Input::DeviceCode(generation, result) => {
@@ -741,6 +743,7 @@ impl Driver {
             match effect {
                 sync::Effect::Send(e) => self.send_envelope(&e),
                 sync::Effect::Notice(text) => self.notice(text),
+                sync::Effect::Failed(text) => self.notice(&text),
                 sync::Effect::Listed => (self.notify)(Notification::Chat(
                     json!({"ev":"list","convIds":self.chat.list.iter().map(|c|&c.conv_id).collect::<Vec<_>>(),"archived":self.chat.list.iter().filter(|c|c.archived).map(|c|&c.conv_id).collect::<Vec<_>>()}),
                 )),
@@ -932,7 +935,17 @@ impl Driver {
             let _ = tx.send(Input::Socket(generation, SocketEvent::Error));
         }));
     }
-    fn publish(&self) {
+    fn publish(&mut self) {
+        let revision = self.chat.revision();
+        if self
+            .found
+            .as_ref()
+            .is_none_or(|(q, r, _)| *q != self.search || *r != revision)
+        {
+            let results = crate::search::run(&self.chat, &self.search);
+            self.found = Some((self.search.clone(), revision, results));
+        }
+        let found = self.found.as_ref().and_then(|(_, _, r)| r.clone());
         let mut snapshot = self
             .handle
             .snapshot
@@ -950,7 +963,7 @@ impl Driver {
             })
             .collect();
         snapshot.can_patch = self.conn.state == State::Open && self.session.is_some();
-        snapshot.search = crate::search::run(&self.chat, &self.search);
+        snapshot.search = found;
         snapshot.open = self.chat.open.as_ref().map(|o| crate::OpenConv {
             conv_id: o.conv_id.clone(),
             title: self

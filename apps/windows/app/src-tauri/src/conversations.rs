@@ -1,6 +1,6 @@
 use crate::commands::Core;
 use tauri::State;
-use yorozu_core::{driver::Command, patch::ConvPatch};
+use yorozu_core::{driver::Command, patch::ConvPatch, search::MAX_QUERY};
 
 fn send(core: State<'_, Core>, cmd: Command) -> Result<(), String> {
     core.0
@@ -29,5 +29,8 @@ pub fn patch_conversation(
 }
 #[tauri::command]
 pub fn search_conversations(core: State<'_, Core>, query: String) -> Result<(), String> {
+    if query.chars().count() > MAX_QUERY {
+        return Err(format!("Search is limited to {MAX_QUERY} characters."));
+    }
     send(core, Command::Search(query))
 }

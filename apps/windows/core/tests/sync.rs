@@ -303,7 +303,16 @@ fn open_keeps_pending_rows_and_live_run_fetches_after_current_page() {
     assert_eq!(open.items.iter().filter(|i| i.id == "pending").count(), 2);
     m.step(Event::Open(None), &o, 30_006);
     m.step(Event::Open(Some("c".into())), &o, 30_007);
-    assert_eq!(m.open.as_ref().unwrap().items.len(), 1);
+    let kinds: Vec<_> = m
+        .open
+        .as_ref()
+        .unwrap()
+        .items
+        .iter()
+        .map(|i| (i.kind.as_str(), i.id.as_str()))
+        .collect();
+    assert_eq!(kinds.len(), 2);
+    assert!(kinds.contains(&("user", "pending")) && kinds.contains(&("tools", "pending")));
 }
 fn span(from: i64, to: i64) -> Vec<Item> {
     (from..=to)
