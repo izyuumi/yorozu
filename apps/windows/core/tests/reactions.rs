@@ -58,6 +58,16 @@ fn unknown_author_reads_as_absent_and_known_fields_decode() {
         reaction(json!({"convId":CONV,"messageId":MSG,"emoji":"👍","by":"user","remove":null})),
         Some(Envelope::Reaction(null_remove))
     );
+    for other_kinds in [
+        json!({"convId":CONV,"messageId":MSG,"emoji":"👍","before":null}),
+        json!({"convId":CONV,"messageId":MSG,"emoji":"👍","ts":"x","after":{}}),
+    ] {
+        assert_eq!(
+            reaction(other_kinds.clone()),
+            Some(Envelope::Reaction(plain("👍"))),
+            "{other_kinds}"
+        );
+    }
     for bad in [
         json!({"convId":"x","messageId":MSG,"emoji":"👍"}),
         json!({"convId":CONV,"emoji":"👍"}),

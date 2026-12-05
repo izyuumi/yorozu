@@ -83,6 +83,9 @@ impl Envelope {
             return Some(Self::Unknown);
         }
         let data = object.get("data")?.as_object()?;
+        if kind == "reaction" {
+            return crate::reactions::Reaction::decode(object.get("data")?).map(Self::Reaction);
+        }
         if kind == "peer_info" {
             for key in ["protocolMin", "protocolMax"] {
                 let n = data.get(key)?.as_i64()?;
@@ -152,7 +155,6 @@ impl Envelope {
                 "history" => serde_json::from_value(d).ok().map(Self::History),
                 "conv_update" => serde_json::from_value(d).ok().map(Self::ConvUpdate),
                 "read_cursor" => serde_json::from_value(d).ok().map(Self::ReadCursor),
-                "reaction" => crate::reactions::Reaction::decode(&d).map(Self::Reaction),
                 _ => None,
             }
         }

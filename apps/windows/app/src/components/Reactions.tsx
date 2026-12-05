@@ -33,13 +33,15 @@ export function ReactionMenu({ current, onReact, onClose }: { current?: string; 
   const [choosing, setChoosing] = useState(false);
   const choosingRef = useRef(false);
   const menu = useRef<HTMLDivElement>(null);
+  const [opener] = useState(() => document.activeElement instanceof HTMLElement ? document.activeElement : null);
   useEffect(() => { menu.current?.querySelector("button")?.focus(); }, []);
-  const pick = (emoji: string) => { onReact(emoji); onClose(); };
-  if (choosing) return <EmojiDialog onPick={pick} onCancel={onClose} />;
+  const dismiss = () => { onClose(); if (opener?.isConnected) opener.focus(); };
+  const pick = (emoji: string) => { onReact(emoji); dismiss(); };
+  if (choosing) return <EmojiDialog onPick={pick} onCancel={dismiss} />;
   const choices = current && !quick.includes(current) ? [current, ...quick] : quick;
   return <div role="menu" aria-label="React" className="reaction-menu" ref={menu}
     onKeyDown={e => {
-      if (e.key === "Escape") { e.stopPropagation(); onClose(); }
+      if (e.key === "Escape") { e.stopPropagation(); dismiss(); }
       if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
         const items = Array.from(e.currentTarget.querySelectorAll("button"));
         const at = items.indexOf(document.activeElement as HTMLButtonElement);

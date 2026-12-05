@@ -150,7 +150,7 @@ pub struct Driver {
     reads: reads::Machine,
     drop_on_accepted: Option<String>,
     host_reactions: bool,
-    reactions_pending: Vec<(String, String)>,
+    reactions_pending: Vec<crate::reactions::Reaction>,
 }
 impl Driver {
     pub fn new(
@@ -649,6 +649,17 @@ impl Driver {
                             json!({"ev":"reply","convId":r.conv_id,"messageId":r.message_id,"length":r.text.encode_utf16().count(),"sha256":format!("{:x}",Sha256::digest(r.text.as_bytes()))}),
                         ));
                     }
+                    Envelope::Reaction(r) if r.by == Some(crate::reactions::By::User) => {
+                        let echoed = |p: &crate::reactions::Reaction| {
+                            p.conv_id == r.conv_id
+                                && p.message_id == r.message_id
+                                && p.emoji == r.emoji
+                                && p.remove.unwrap_or(false) == r.remove.unwrap_or(false)
+                        };
+                        if let Some(at) = self.reactions_pending.iter().position(echoed) {
+                            self.reactions_pending.remove(at);
+                        }
+                    }
                     _ => {}
                 }
                 let reply = matches!(&event, Envelope::Reply(r) if self.chat.open.as_ref().is_some_and(|o|o.conv_id==r.conv_id));
@@ -745,12 +756,14 @@ impl Driver {
         })
     }
     fn react(&mut self, conv_id: String, message_id: String, emoji: String) {
-        if !self.host_reactions
-            || self.conn.state != State::Open
-            || !valid_id(&conv_id)
-            || !valid_id(&message_id)
-            || !crate::reactions::emoji_fits(&emoji)
-        {
+        if !valid_id(&conv_id) || !valid_id(&message_id) || !crate::reactions::emoji_fits(&emoji) {
+            return;
+        }
+        if self.conn.state != State::Open {
+            self.notice(crate::reactions::NOT_SENT);
+            return;
+        }
+        if !self.host_reactions {
             return;
         }
         let open = self.chat.open.as_mut();
@@ -759,14 +772,14 @@ impl Driver {
         };
         let current = item.reactions.as_ref().and_then(|r| r.user.clone());
         let reaction = crate::reactions::Reaction {
-            conv_id: conv_id.clone(),
-            message_id: message_id.clone(),
+            conv_id,
+            message_id,
             remove: (current.as_deref() == Some(emoji.as_str())).then_some(true),
             emoji,
             by: None,
         };
-        if self.send_envelope(&Envelope::Reaction(reaction)) {
-            self.reactions_pending.push((conv_id, message_id));
+        if self.send_envelope(&Envelope::Reaction(reaction.clone())) {
+            self.reactions_pending.push(reaction);
         } else {
             self.notice(crate::reactions::NOT_SENT);
         }
@@ -791,8 +804,6 @@ impl Driver {
                     message_id,
                     reactions,
                 } => {
-                    self.reactions_pending
-                        .retain(|(c, m)| *c != conv_id || *m != message_id);
                     (self.notify)(Notification::Chat(
                         json!({"ev":"reaction","convId":conv_id,"messageId":message_id,"reactions":reactions}),
                     ));
@@ -1145,6 +1156,129 @@ mod device_code_tests {
         assert!(snapshot.device_code.is_none());
         assert!(driver.record.is_none());
         assert!(driver.socket.is_none());
+    }
+}
+
+#[cfg(test)]
+mod reaction_tests {
+    use super::*;
+    use crate::{
+        link::Link,
+        model::Item,
+        platform::SystemPlatform,
+        reactions::{By, Reaction, NOT_SENT},
+    };
+
+    const CONV: &str = "00000000-0000-4000-8000-000000000001";
+    const OTHER: &str = "00000000-0000-4000-8000-000000000003";
+    const MSG: &str = "00000000-0000-4000-8000-000000000002";
+
+    struct NoStore;
+    impl Protector for NoStore {
+        fn protect(&self, _: &[u8]) -> std::io::Result<Vec<u8>> {
+            panic!("reactions must not touch the store")
+        }
+        fn unprotect(&self, _: &[u8]) -> std::io::Result<Vec<u8>> {
+            panic!("reactions must not touch the store")
+        }
+    }
+
+    fn open() -> (Handle, Driver, mpsc::UnboundedReceiver<Value>) {
+        let (handle, mut driver) = Driver::new(
+            Arc::new(SystemPlatform {
+                dir: std::env::temp_dir(),
+            }),
+            Box::new(NoStore),
+            Options::default(),
+            "test",
+            |_| {},
+        );
+        let link = Link::parse(&format!(
+            "yorozu://pair?v=3&relay=wss%3A%2F%2Frelay.example.invalid&key={}&token=AAAA&room={}&secret=AAAA",
+            b64([0x44; 32]),
+            b64([0x55; 32]),
+        ))
+        .unwrap();
+        driver.record = Some(Pairing::new(&link, [3; 32], [4; 32]));
+        driver.session = Some(Session::new([1; 8], [2; 32], [3; 32]));
+        let (tx, rx) = mpsc::unbounded_channel();
+        driver.outgoing = Some(tx);
+        driver.conn.state = State::Open;
+        driver.host_reactions = true;
+        driver.chat.open = Some(sync::Open {
+            conv_id: CONV.into(),
+            items: vec![Item::live("agent", MSG, "hi", 1)],
+            older_more: false,
+            typing_until: None,
+            fresh: false,
+        });
+        (handle, driver, rx)
+    }
+
+    fn pick(driver: &mut Driver, emoji: &str) {
+        driver.react(CONV.into(), MSG.into(), emoji.into());
+    }
+
+    fn echo(driver: &mut Driver, emoji: &str, by: By) {
+        driver.execute(Effect::Chat(Envelope::Reaction(Reaction {
+            conv_id: CONV.into(),
+            message_id: MSG.into(),
+            emoji: emoji.into(),
+            remove: None,
+            by: Some(by),
+        })));
+    }
+
+    fn notices(handle: &Handle) -> u64 {
+        handle.snapshot().notice.map_or(0, |n| n.seq)
+    }
+
+    #[tokio::test]
+    async fn echoed_picks_never_report_failure_and_echoes_update_chips() {
+        let (handle, mut driver, mut rx) = open();
+        pick(&mut driver, "👍");
+        pick(&mut driver, "❤️");
+        assert_eq!(rx.try_recv().unwrap()["type"], "frame");
+        assert_eq!(rx.try_recv().unwrap()["type"], "frame");
+        echo(&mut driver, "🎉", By::Agent);
+        echo(&mut driver, "👍", By::User);
+        let chips = |d: &Driver| d.chat.open.as_ref().unwrap().items[0].reactions.clone();
+        let got = chips(&driver).unwrap();
+        assert_eq!(
+            (got.user.as_deref(), got.agent.as_deref()),
+            (Some("👍"), Some("🎉"))
+        );
+        echo(&mut driver, "❤️", By::User);
+        driver.sync_event(sync::Event::Open(Some(OTHER.into())));
+        driver.conn_event(EventKind::Stop, None);
+        assert_ne!(driver.conn.state, State::Open);
+        assert_eq!(notices(&handle), 0);
+    }
+
+    #[tokio::test]
+    async fn a_drop_before_the_echo_reports_failure_despite_unrelated_echoes() {
+        let (handle, mut driver, _rx) = open();
+        pick(&mut driver, "👍");
+        echo(&mut driver, "👍", By::Agent);
+        echo(&mut driver, "❤️", By::User);
+        driver.conn_event(EventKind::Stop, None);
+        assert_eq!(notices(&handle), 1);
+        assert_eq!(handle.snapshot().notice.unwrap().text, NOT_SENT);
+    }
+
+    #[tokio::test]
+    async fn picks_that_cannot_be_written_report_failure() {
+        let (handle, mut driver, _rx) = open();
+        driver.outgoing = None;
+        pick(&mut driver, "👍");
+        assert_eq!(notices(&handle), 1);
+        let (handle, mut driver, _rx) = open();
+        driver.conn_event(EventKind::Stop, None);
+        pick(&mut driver, "👍");
+        assert_eq!(notices(&handle), 1);
+        assert_eq!(handle.snapshot().notice.unwrap().text, NOT_SENT);
+        driver.react("x".into(), MSG.into(), "👍".into());
+        assert_eq!(notices(&handle), 1);
     }
 }
 
