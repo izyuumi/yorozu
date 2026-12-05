@@ -295,7 +295,7 @@ export async function handleMessage(
             delivery: {
               deliver: async (payload, info) => {
                 const urls = mediaUrls(payload.mediaUrl, ...(payload.mediaUrls ?? []));
-                if (info.kind === "tool" || (dispatch?.mode && isQueueNotice(payload))) return;
+                if (info.kind === "tool" || dispatch?.refused() || (dispatch?.mode && isQueueNotice(payload))) return;
                 const heading = login ? loginHeading(payload, headingSent) : undefined;
                 if (heading && headingSent === heading) return;
                 if (heading) headingSent = heading;

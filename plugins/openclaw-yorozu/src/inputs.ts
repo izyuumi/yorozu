@@ -9,6 +9,7 @@ const LIMIT = 10;
 const QUERY_MAX = 50;
 const CONTENT_MAX = 16 * 1024;
 const SESSION_MAX = 64 * 1024;
+const RETRY_MS = 5_000;
 const WAITS: RunState[] = ["accepted", "handed", "parked"];
 const NOTICES = ["Your followup has started.", "Your message is queued for a new turn"];
 
@@ -21,12 +22,14 @@ export type Dispatch = {
   mode?: InputMode;
   lifecycle?: {
     onAdopted(): void;
+    onDeferred?(): boolean;
     onAbandoned(): void;
     onDropped(): void;
     onSettled(): void;
     onCancellationRetired(): void;
   };
   begin(): Promise<boolean>;
+  refused(): boolean;
   dropped(): void;
   started(): void;
   returned(result: Returned, wrapped: boolean): void;
@@ -45,6 +48,8 @@ type Item = {
   pending?: true;
   abandoned?: true;
   returned?: true;
+  refused?: true;
+  backoff?: ReturnType<typeof setTimeout>;
   over?: true;
 };
 type Conv = {
@@ -113,6 +118,7 @@ function openGate(c: Conv, item: Item): void {
 }
 
 function leave(c: Conv, item: Item): void {
+  clearTimeout(item.backoff);
   c.items.delete(item.message.messageId);
   c.held = c.held.filter((held) => held !== item);
   c.gated = c.gated.filter((waiter) => waiter.item !== item);
@@ -149,7 +155,7 @@ async function finish(
 function pump(convId: string): void {
   const c = convs.get(convId);
   const head = c?.held[0];
-  if (!c || !head || !quiet(c, convId)) return;
+  if (!c || !head || head.backoff || !quiet(c, convId)) return;
   if (!head.message.text.trim() && !head.external && outside.get(convId)?.size) return;
   c.held.shift();
   c.gate = head;
@@ -168,6 +174,29 @@ function check(convId: string): void {
 }
 
 onIdle(check);
+
+function hold(c: Conv, item: Item): void {
+  const later = c.held.findIndex((held) => held.at > item.at);
+  c.held.splice(later < 0 ? c.held.length : later, 0, item);
+}
+
+function rehold(c: Conv, item: Item): void {
+  const { convId, messageId } = item.message;
+  const reason = item.mode === "steer" ? "steering-unavailable" : undefined;
+  item.phase = "held";
+  item.sent = item.refused = item.abandoned = item.returned = undefined;
+  item.backoff = setTimeout(() => {
+    item.backoff = undefined;
+    pump(convId);
+  }, RETRY_MS);
+  item.backoff.unref();
+  hold(c, item);
+  void currentLedger()?.setInput(messageId, convId, { mode: item.mode, disposition: "waiting", ...(reason && { reason }) }, "accepted", { body: item.message });
+  openGate(c, item);
+  if (told.has(messageId)) announce(convId);
+  else announce(convId, messageId);
+  check(convId);
+}
 
 function gated(c: Conv, item: Item | undefined, go: () => void): void {
   if (!c.gate) return go();
@@ -198,10 +227,11 @@ function dispatchOf(c: Conv, message: Message, controller: AbortController, item
   const { convId, messageId } = message;
   const ended = () => {
     c.controllers.delete(messageId);
+    if (item?.refused && item.phase !== "started" && !item.over) return item.pending ? void finish(c, item, "cancelled") : rehold(c, item);
     if (item && !item.pending) leave(c, item);
     check(convId);
   };
-  if (!item) return { signal: controller.signal, begin: async () => true, dropped() {}, started() {}, returned() {}, ended };
+  if (!item) return { signal: controller.signal, begin: async () => true, refused: () => false, dropped() {}, started() {}, returned() {}, ended };
   const { mode } = item;
   const dropped = () => void finish(c, item, "dropped", "queue-full");
   return {
@@ -209,10 +239,11 @@ function dispatchOf(c: Conv, message: Message, controller: AbortController, item
     mode,
     lifecycle: {
       onAdopted() {},
+      ...(!message.text.trim() && !item.external && { onDeferred() { item.refused = true; return false; } }),
       onAbandoned() { item.abandoned = true; },
       onDropped: dropped,
       onSettled() {
-        if (!item.abandoned || item.phase === "started") return;
+        if (!item.abandoned || item.phase === "started" || (item.refused && !item.pending)) return;
         void finish(c, item, item.pending ? "cancelled" : "dropped", item.pending ? undefined : "refused");
       },
       onCancellationRetired() {},
@@ -222,11 +253,12 @@ function dispatchOf(c: Conv, message: Message, controller: AbortController, item
       item.sent = true;
       return true;
     },
+    refused: () => item.refused === true,
     dropped,
     started: () => began(c, item),
     returned({ deferred, refused, replied, failed, parked }, wrapped) {
       item.returned = true;
-      if (item.over || item.phase === "started") return;
+      if (item.over || item.phase === "started" || item.refused) return;
       if (deferred === "steer") return void finish(c, item, "steered");
       if (deferred === "followup") {
         item.phase = "waiting";
@@ -262,8 +294,7 @@ export function admit(message: Message, run: Run, options: { external?: boolean 
   c.items.set(messageId, item);
   const free = quiet(c, convId) && !outside.get(convId)?.size;
   if (mode === "steer" && !item.external && (message.text.trim() || free)) return gated(c, item, () => fly(c, message, run, item));
-  const later = c.held.findIndex((held) => held.at > item.at);
-  c.held.splice(later < 0 ? c.held.length : later, 0, item);
+  hold(c, item);
   pump(convId);
   if (item.phase !== "held") return;
   if (mode === "steer") void ledger.setInput(messageId, convId, { mode, disposition: "waiting", reason: "steering-unavailable" });
@@ -391,5 +422,10 @@ export function agentEvent(event: { runId: string; stream: string; data: Record<
   if (event.data.phase !== "end" && event.data.phase !== "error") return;
   runs.delete(event.runId);
   if (!runs.size) outside.delete(convId);
+  const head = convs.get(convId)?.held[0];
+  if (head?.backoff) {
+    clearTimeout(head.backoff);
+    head.backoff = undefined;
+  }
   pump(convId);
 }
