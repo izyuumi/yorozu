@@ -13,6 +13,7 @@ pub struct Machine {
     queue: VecDeque<Request>,
     flight: Option<Flight>,
     arrival: u64,
+    cards: Vec<(String, Item)>,
 }
 pub struct Open {
     pub conv_id: String,
@@ -231,13 +232,9 @@ impl Machine {
                                     o.items.retain(|i| {
                                         (i.kind=="user" && outbox.pending(&conv_id,Some(&i.id)))
                                         || (i.seq.is_none() && i.arrival>flight.arrival && !items.iter().any(|p|p.same_key(i)))
-                                        || live_card(i, &items)
                                     });
                                 }
                                 for item in &items {
-                                    if o.items.iter().any(|i| i.same_key(item) && live_card(i, &items)) {
-                                        continue;
-                                    }
                                     o.items.retain(|i|!i.same_key(item));
                                     let mut item = item.clone();
                                     if item.kind != "agent" {
@@ -299,6 +296,13 @@ impl Machine {
                         }
                         let mut item = Item::live("agent", &r.message_id, &r.text, r.ts);
                         item.presentation = r.presentation;
+                        if item.presentation.is_some() {
+                            self.arrival += 1;
+                            item.arrival = self.arrival;
+                            self.cards
+                                .retain(|(c, i)| *c != r.conv_id || !i.same_key(&item));
+                            self.cards.push((r.conv_id.clone(), item.clone()));
+                        }
                         self.add(&r.conv_id, item);
                     }
                     Envelope::RunStarted(r) => {
@@ -344,6 +348,23 @@ impl Machine {
             }
         }
         if let Some(o) = &mut self.open {
+            for (_, card) in self.cards.iter().filter(|(c, _)| *c == o.conv_id) {
+                if o.items
+                    .iter()
+                    .any(|i| i.same_key(card) && i.presentation == card.presentation)
+                {
+                    continue;
+                }
+                if let Some(i) = o
+                    .items
+                    .iter_mut()
+                    .find(|i| i.same_key(card) && i.presentation.is_none())
+                {
+                    i.presentation.clone_from(&card.presentation);
+                } else {
+                    o.items.push(card.clone());
+                }
+            }
             o.items
                 .sort_by_key(|i| (i.seq.is_none(), i.seq.unwrap_or(0), i.arrival));
         }
@@ -401,12 +422,4 @@ impl Machine {
             o.items.push(item);
         }
     }
-}
-fn live_card(i: &Item, history: &[Item]) -> bool {
-    i.seq.is_none()
-        && i.kind == "agent"
-        && i.presentation.is_some()
-        && !history
-            .iter()
-            .any(|p| p.same_key(i) && p.presentation.is_some())
 }

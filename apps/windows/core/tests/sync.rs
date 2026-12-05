@@ -1,6 +1,6 @@
 use yorozu_core::{
     events::{ChatError, ConvList, Envelope, History, Message, Reply},
-    model::{Conversation, Item},
+    model::{Attachment, Conversation, Item},
     outbox,
     presentation::Presentation,
     sync::{Effect, Event, Machine},
@@ -188,10 +188,13 @@ fn opened_machine() -> (Machine, outbox::Machine) {
     (m, o)
 }
 fn reply(m: &mut Machine, o: &outbox::Machine, id: &str, text: &str, card: &str) {
+    reply_to(m, o, "c", id, text, card);
+}
+fn reply_to(m: &mut Machine, o: &outbox::Machine, c: &str, id: &str, text: &str, card: &str) {
     live(
         m,
         Envelope::Reply(Reply {
-            conv_id: "c".into(),
+            conv_id: c.into(),
             message_id: id.into(),
             text: text.into(),
             ts: 77,
@@ -287,17 +290,66 @@ fn a_card_only_reply_survives_an_empty_page_and_is_retired_by_its_carded_row() {
     assert_eq!(row(&m, "live-id")[0].seq, Some(4));
 }
 #[test]
-fn only_a_same_id_history_row_with_a_card_retires_the_live_card() {
+fn a_same_id_history_row_without_a_card_keeps_the_live_card() {
     let (mut m, o) = opened_machine();
     reply(&mut m, &o, "live-id", "Done", "card");
-    refresh(&mut m, &o, vec![agent("live-id", 5, "Done", None)]);
-    live_card_kept(&m);
-    assert_eq!(row(&m, "live-id")[0].seq, None);
-    refresh(&mut m, &o, vec![agent("live-id", 5, "Done", None)]);
-    live_card_kept(&m);
+    let mut plain = agent("live-id", 5, "Done", None);
+    plain.attachments.push(Attachment {
+        name: "report.pdf".into(),
+    });
+    for _ in 0..2 {
+        refresh(&mut m, &o, vec![plain.clone()]);
+        live_card_kept(&m);
+        let row = row(&m, "live-id")[0];
+        assert_eq!(row.seq, Some(5));
+        assert!(row.view().0.contains("report.pdf"));
+    }
     refresh(&mut m, &o, vec![agent("live-id", 5, "Done", Some("card"))]);
     live_card_kept(&m);
     assert_eq!(row(&m, "live-id")[0].seq, Some(5));
+}
+#[test]
+fn a_confirmed_card_survives_a_later_plain_same_id_row() {
+    let (mut m, o) = opened_machine();
+    reply(&mut m, &o, "live-id", "Done", "card");
+    refresh(&mut m, &o, vec![agent("live-id", 5, "Done", Some("card"))]);
+    live_card_kept(&m);
+    refresh(&mut m, &o, vec![agent("live-id", 5, "Done", None)]);
+    live_card_kept(&m);
+    refresh(&mut m, &o, vec![]);
+    live_card_kept(&m);
+}
+#[test]
+fn a_different_same_id_history_card_keeps_both_cards() {
+    let (mut m, o) = opened_machine();
+    reply(&mut m, &o, "live-id", "Done", "card");
+    for _ in 0..2 {
+        refresh(&mut m, &o, vec![agent("live-id", 5, "Done", Some("other"))]);
+        assert_eq!(copies(&m, "card"), 1);
+        assert_eq!(copies(&m, "other"), 1);
+    }
+    let mut empty = agent("live-id", 5, "Done", None);
+    empty.presentation = Presentation::from_value(&serde_json::json!({"blocks":[]}));
+    assert!(empty.presentation.is_some());
+    refresh(&mut m, &o, vec![empty]);
+    assert_eq!(copies(&m, "card"), 1);
+}
+#[test]
+fn switching_conversations_keeps_live_cards_including_background_replies() {
+    let (mut m, o) = opened_machine();
+    reply(&mut m, &o, "live-id", "Done", "card");
+    m.step(Event::Open(Some("b".into())), &o, 4);
+    reply_to(&mut m, &o, "c", "bg-id", "Later", "bg");
+    assert_eq!(copies(&m, "card"), 0);
+    assert_eq!(copies(&m, "bg"), 0);
+    m.step(Event::Open(Some("c".into())), &o, 5);
+    assert_eq!(copies(&m, "card"), 1);
+    assert_eq!(copies(&m, "bg"), 1);
+    refresh(&mut m, &o, vec![]);
+    live_card_kept(&m);
+    assert_eq!(copies(&m, "bg"), 1);
+    m.step(Event::Open(Some("b".into())), &o, 6);
+    assert_eq!(copies(&m, "card"), 0);
 }
 #[test]
 fn a_live_card_arriving_during_a_request_survives_later_refreshes() {
