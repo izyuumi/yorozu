@@ -1,6 +1,6 @@
 use crate::{
     connection::{self, Effect, Event, EventKind, Machine, Payload, State, Timer},
-    device_code,
+    device_code, devices,
     events::{Envelope, PeerInfo},
     events::{Message as ChatMessage, ReadCursor},
     frame::{b64, Frame},
@@ -56,6 +56,14 @@ pub enum Command {
         message_id: String,
     },
     Focus(bool),
+    RefreshDevices,
+    SetDevicePush {
+        id: String,
+        push: bool,
+    },
+    RemoveDevice(String),
+    RequestInvite,
+    RevokeThisDevice,
 }
 #[derive(Clone, Debug)]
 pub enum Notification {
@@ -101,6 +109,7 @@ enum Input {
     Socket(u64, SocketEvent),
     DeviceCode(u64, device_code::Outcome),
     Timer(Timer, u64),
+    Revoked,
 }
 enum SocketEvent {
     Open,
@@ -144,6 +153,7 @@ pub struct Driver {
     outbox: outbox::Machine,
     reads: reads::Machine,
     drop_on_accepted: Option<String>,
+    devices: devices::Machine,
 }
 impl Driver {
     pub fn new(
@@ -180,6 +190,7 @@ impl Driver {
             outbox: outbox::Machine::default(),
             reads: reads::Machine::default(),
             drop_on_accepted: None,
+            devices: devices::Machine::default(),
         };
         (handle, driver)
     }
@@ -276,11 +287,19 @@ impl Driver {
                         });
                     }
                     Command::Focus(focused) => self.read_event(reads::Event::Focus(focused)),
+                    Command::RefreshDevices => self.devices_event(devices::Event::Refresh),
+                    Command::SetDevicePush { id, push } => {
+                        self.devices_event(devices::Event::SetPush { id, push })
+                    }
+                    Command::RemoveDevice(id) => self.devices_event(devices::Event::Remove(id)),
+                    Command::RequestInvite => self.devices_event(devices::Event::RequestInvite),
+                    Command::RevokeThisDevice => self.devices_event(devices::Event::RevokeSelf),
                     Command::Quit => unreachable!(),
                 },
                 Input::DeviceCode(generation, result) => {
                     self.device_code_finished(generation, result)
                 }
+                Input::Revoked => self.revoked(),
                 Input::Timer(timer, generation) => {
                     self.conn_event(EventKind::Timer(timer), Some(generation))
                 }
@@ -389,6 +408,7 @@ impl Driver {
                     self.outbox = outbox::Machine::default();
                     self.reads.reset();
                     self.drop_on_accepted = None;
+                    self.devices = devices::Machine::default();
                 }
                 PairEffect::Notice(text) => self.notice(text),
                 PairEffect::PersistKnown => {
@@ -612,6 +632,9 @@ impl Driver {
                     self.conn_event(EventKind::Error, None);
                 }
             }
+            Effect::Chat(event) if devices::answer(&event) => {
+                self.devices_event(devices::Event::Answer(event))
+            }
             Effect::Chat(event) => {
                 match &event {
                     Envelope::Delivered(r) => {
@@ -720,6 +743,37 @@ impl Driver {
             ts: i.ts,
             unread: false,
         })
+    }
+    fn devices_event(&mut self, event: devices::Event) {
+        let open = self.conn.state == State::Open && self.pairing == pairing::State::Paired;
+        let mut sent = false;
+        for effect in self.devices.step(event, open) {
+            match effect {
+                devices::Effect::Send(envelope) => {
+                    self.send_envelope(&envelope);
+                    sent = true;
+                }
+                devices::Effect::Changed => (self.notify)(Notification::Chat(
+                    json!({"ev":"devices","devices":self.devices.devices,"error":self.devices.error,"invite":self.devices.invite}),
+                )),
+                devices::Effect::Forget if sent => {
+                    let tx = self.handle.tx.clone();
+                    let platform = self.platform.clone();
+                    tokio::spawn(async move {
+                        platform.sleep(Duration::from_millis(1000)).await;
+                        let _ = tx.send(Input::Revoked);
+                    });
+                }
+                devices::Effect::Forget => self.revoked(),
+            }
+        }
+    }
+    fn revoked(&mut self) {
+        match self.pairing {
+            pairing::State::Removed(_) => self.pair_event(PairEvent::PairAgain),
+            pairing::State::Paired => self.pair_event(PairEvent::Forget),
+            _ => {}
+        }
     }
     fn read_event(&mut self, event: reads::Event) {
         for cursor in self.reads.step(event) {
@@ -838,6 +892,10 @@ impl Driver {
                         .unwrap_or(Payload::Ignored),
                     _ => Payload::Ignored,
                 };
+                if let Payload::Box(Envelope::PeerInfo(peer)) = &payload {
+                    let capabilities = peer.capabilities.clone();
+                    self.devices_event(devices::Event::Peer(capabilities));
+                }
                 if payload == Payload::Ignored {
                     None
                 } else {
@@ -976,6 +1034,8 @@ impl Driver {
             typing: o.typing_until.is_some(),
         });
         snapshot.device_code = self.receiver.as_ref().map(|receiver| receiver.view.clone());
+        let paired = self.pairing == pairing::State::Paired;
+        snapshot.devices = paired.then(|| self.devices.view(self.conn.state == State::Open));
         snapshot.pairing = match &self.pairing {
             pairing::State::Unpaired => PairingView::Unpaired,
             pairing::State::Confirming(link) => PairingView::Confirming {

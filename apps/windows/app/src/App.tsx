@@ -4,6 +4,7 @@ import { Pairing } from "./screens/Pairing";
 import { Status } from "./screens/Status";
 import { Removed } from "./screens/Removed";
 import { List } from "./screens/List";
+import { Devices } from "./screens/Devices";
 import { Conversation, type ConversationMemory } from "./screens/Conversation";
 import { ChatHeader, ClientIcon } from "./components/shared/ClientUI";
 import "./components/chat.css";
@@ -76,6 +77,7 @@ export function App() {
           <header><h2 id="windows-settings">Settings</h2><form method="dialog"><button aria-label="Close" className="icon-button">×</button></form></header>
           <h3>Connection</h3>
           <Status key={settingsSession} snapshot={snapshot} act={act} />
+          {snapshot.devices && <Devices key={`devices-${settingsSession}`} view={snapshot.devices} act={act} />}
           <p className="note">{strings.appName} {snapshot.version} ({snapshot.build})</p>
         </dialog>
       </> : <>
