@@ -73,11 +73,11 @@ struct Conversation: Codable, Identifiable, Equatable {
             items.removeAll { item in item.seq.map { (low...high).contains($0) } == true && !ids.contains(item.id) }
         }
         for var item in incoming {
-            guard let seq = item.seq else { continue }
+            guard let seq = item.seq, replacing || !items.contains(where: { $0.id == item.id }) else { continue }
             let text = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
             func lowerBound() -> Int { items.lastIndex { ($0.seq ?? .max) < seq }.map { $0 + 1 } ?? 0 }
             let from = lowerBound()
-            if let i = items.firstIndex(where: { $0.id == item.id }) ?? (item.kind == .agent ? items[from...].firstIndex(where: {
+            if replacing, let i = items.firstIndex(where: { $0.id == item.id }) ?? (item.kind == .agent ? items[from...].firstIndex(where: {
                 $0.seq == nil && $0.kind == .agent && $0.text.trimmingCharacters(in: .whitespacesAndNewlines) == text
             }) : nil) {
                 let old = items.remove(at: i)

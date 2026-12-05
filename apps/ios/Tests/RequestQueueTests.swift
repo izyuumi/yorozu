@@ -105,6 +105,17 @@ import YorozuWire
         #expect(queue.pending == [next])
     }
 
+    @Test func droppingAPendingRequestLeavesTheOneInFlight() {
+        var queue = loadingOlderInFlight()
+
+        queue.dropPending(older)
+        #expect(queue.inFlight == older)
+        #expect(queue.pending == [next])
+        queue.dropPending(next)
+        #expect(queue.pending.isEmpty)
+        #expect(queue.catchingUp.isEmpty)
+    }
+
     @Test func aLateHistoryAnswerDoesNotFinishTheNextRequest() {
         var queue = loadingOlderInFlight()
         let third = WireEvent.historyRequest(HistoryRequest(convId: "conv-c"))

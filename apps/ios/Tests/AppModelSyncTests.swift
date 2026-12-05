@@ -65,7 +65,13 @@ import YorozuWire
         HistoryItem(kind: .agent, id: id, seq: seq, ts: Int64(seq), text: "Reply \(seq)")
     }
 
-    private func listed(_ held: Conversation, rev: Int) async throws -> (AppModel, ScriptedTransport) {
+    private func held(_ ids: [String], seqs: [Int]) -> Conversation {
+        Conversation(id: harness.convId, createdAt: 1, updatedAt: 9,
+            items: zip(seqs, ids).map { ChatItem(item($0, $1)) },
+            oldestSeq: seqs.min(), newestSeq: seqs.max(), complete: true, rev: 1)
+    }
+
+    private func opened(_ held: Conversation) async throws -> (AppModel, ScriptedTransport) {
         harness.seed([held])
         let transport = ScriptedTransport()
         await transport.setSendResult(true)
@@ -75,20 +81,25 @@ import YorozuWire
         await transport.emit(.sessionOpen(PeerInfo(app: "test")))
         let model = harness.makeModel()
         try #require(await sent(.convList(ConvList()), over: transport))
-        await list(rev: rev, over: transport)
+        try await list("Listed", to: model, over: transport)
+        model.open(harness.convId)
         return (model, transport)
     }
 
-    private func list(rev: Int, title: String? = nil, over transport: ScriptedTransport) async {
+    private func list(_ title: String, to model: AppModel, over transport: ScriptedTransport) async throws {
         await transport.emit(.event(.convList(ConvList(conversations: [
-            ConvSummary(convId: harness.convId, updatedAt: 9, rev: rev, title: title),
+            ConvSummary(convId: harness.convId, updatedAt: 9, rev: 1, title: title),
         ]))))
+        try #require(await harness.settled { model.conversations[self.harness.convId]?.title == title })
     }
 
-    private func held(_ ids: [String], seqs: [Int]) -> Conversation {
-        Conversation(id: harness.convId, createdAt: 1, updatedAt: 9,
-            items: zip(seqs, ids).map { ChatItem(item($0, $1)) },
-            oldestSeq: seqs.min(), newestSeq: seqs.max(), complete: true, rev: 1)
+    private func answer(_ items: [HistoryItem] = [], after: Int? = nil, more: Bool = false, rev: Int = 1,
+        over transport: ScriptedTransport) async {
+        await transport.emit(.event(.history(History(convId: harness.convId, after: after, items: items, more: more, rev: rev))))
+    }
+
+    private func forget(over transport: ScriptedTransport) async {
+        await transport.emit(.event(.convUpdate(ConvUpdate(convId: harness.convId, deleted: true))))
     }
 
     private func asked(_ count: Int, over transport: ScriptedTransport) async -> [WireEvent] {
@@ -99,115 +110,183 @@ import YorozuWire
         return await historyRequests(transport)
     }
 
+    private func idle(_ model: AppModel) async -> Bool {
+        await harness.settled { !model.catchingUp.contains(self.harness.convId) }
+    }
+
     private func newest() -> WireEvent { .historyRequest(HistoryRequest(convId: harness.convId)) }
 
     private func cursor(_ after: Int) -> WireEvent { .historyRequest(HistoryRequest(convId: harness.convId, after: after)) }
 
-    @Test func aHeldConversationIsAskedForItsNewestPageOncePerLaunch() async throws {
+    @Test func openingAConversationAsksForItsNewestPageOncePerLaunch() async throws {
         let ids = (0..<2).map { _ in WireEvent.newId() }
-        let (model, transport) = try await listed(held(ids, seqs: [4, 5]), rev: 1)
+        let (model, transport) = try await opened(held(ids, seqs: [4, 5]))
         defer { model.unpair() }
 
-        #expect(await asked(1, over: transport) == [newest()])
-        await transport.emit(.event(.history(History(convId: harness.convId, items: [item(4, ids[0]), item(5, ids[1])], more: false, rev: 1))))
-        await list(rev: 1, title: "Again", over: transport)
-        try #require(await harness.settled { model.conversations[self.harness.convId]?.title == "Again" })
+        #expect(await asked(1, over: transport) == [cursor(5)])
+        await answer(after: 5, over: transport)
+        #expect(await asked(2, over: transport) == [cursor(5), newest()])
+        await answer([item(4, ids[0]), item(5, ids[1])], over: transport)
+        try #require(await idle(model))
+
         model.open(harness.convId)
-        #expect(await asked(2, over: transport) == [newest(), cursor(5)])
+        #expect(await asked(3, over: transport) == [cursor(5), newest(), cursor(5)])
+        await answer(after: 5, over: transport)
+        try #require(await idle(model))
+        #expect(await historyRequests(transport) == [cursor(5), newest(), cursor(5)])
         #expect(model.conversations[harness.convId]?.items.map(\.id) == ids)
     }
 
-    @Test func aFirstNewestPageIsNotAskedForAgain() async throws {
+    @Test func openingAConversationWithNoCursorAsksForItsNewestPageOnly() async throws {
         let ids = (0..<2).map { _ in WireEvent.newId() }
-        let (model, transport) = try await listed(Conversation(id: harness.convId, createdAt: 1, updatedAt: 9, rev: 1), rev: 2)
+        let (model, transport) = try await opened(Conversation(id: harness.convId, createdAt: 1, updatedAt: 9, rev: 1))
         defer { model.unpair() }
 
         #expect(await asked(1, over: transport) == [newest()])
-        await transport.emit(.event(.history(History(convId: harness.convId, items: [item(1, ids[0]), item(2, ids[1])], more: false, rev: 2))))
-        await list(rev: 2, title: "Again", over: transport)
-        try #require(await harness.settled { model.conversations[self.harness.convId]?.title == "Again" })
-        model.open(harness.convId)
-        #expect(await asked(2, over: transport) == [newest(), cursor(2)])
-        #expect(model.conversations[harness.convId]?.items.map(\.id) == ids)
-    }
+        await answer([item(1, ids[0]), item(2, ids[1])], over: transport)
+        try #require(await idle(model))
 
-    @Test func openingAConversationAsksAgainForANewestPageThatFailed() async throws {
-        let ids = (0..<2).map { _ in WireEvent.newId() }
-        let (model, transport) = try await listed(held(ids, seqs: [4, 5]), rev: 1)
-        defer { model.unpair() }
-
-        #expect(await asked(1, over: transport) == [newest()])
-        await transport.emit(.event(.error(ErrorInfo(code: "internal", message: "History unavailable"))))
-        try #require(await harness.settled { !model.catchingUp.contains(self.harness.convId) })
-        model.open(harness.convId)
-        #expect(await asked(2, over: transport) == [newest(), cursor(5)])
-        await transport.emit(.event(.history(History(convId: harness.convId, after: 5, items: [], more: false, rev: 1))))
-        #expect(await asked(3, over: transport) == [newest(), cursor(5), newest()])
-    }
-
-    @Test func aNewSessionAsksAgainForAnUnansweredNewestPage() async throws {
-        let ids = (0..<2).map { _ in WireEvent.newId() }
-        let (model, transport) = try await listed(held(ids, seqs: [4, 5]), rev: 1)
-        defer { model.unpair() }
-
-        #expect(await asked(1, over: transport) == [newest()])
-        await transport.emit(.sessionOpen(PeerInfo(app: "test")))
-        await list(rev: 1, over: transport)
-        #expect(await asked(2, over: transport) == [newest(), newest()])
+        #expect(await historyRequests(transport) == [newest()])
+        let conversation = try #require(model.conversations[harness.convId])
+        #expect(conversation.items.map(\.id) == ids)
+        #expect(conversation.oldestSeq == 1)
+        #expect(conversation.newestSeq == 2)
+        #expect(conversation.complete == true)
     }
 
     @Test func theNewestPageBringsBackAReplyBelowTheCursor() async throws {
         let ids = (0..<6).map { _ in WireEvent.newId() }
-        let (model, transport) = try await listed(held([ids[0], ids[1], ids[3], ids[4]], seqs: [1, 2, 4, 5]), rev: 2)
+        let (model, transport) = try await opened(held([ids[0], ids[1], ids[3], ids[4]], seqs: [1, 2, 4, 5]))
         defer { model.unpair() }
 
         #expect(await asked(1, over: transport) == [cursor(5)])
-        await transport.emit(.event(.history(History(convId: harness.convId, after: 5, items: [], more: false, rev: 2))))
+        await answer(after: 5, over: transport)
         #expect(await asked(2, over: transport) == [cursor(5), newest()])
-        await transport.emit(.event(.history(History(convId: harness.convId,
-            items: ids.enumerated().map { item($0.offset + 1, $0.element) }, more: true, rev: 3))))
+        await answer(ids.enumerated().map { item($0.offset + 1, $0.element) }, more: true, rev: 3, over: transport)
+        try #require(await idle(model))
 
-        try #require(await harness.settled { model.conversations[self.harness.convId]?.items.count == 5 })
         let conversation = try #require(model.conversations[harness.convId])
         #expect(conversation.items.map(\.id) == Array(ids.prefix(5)))
         #expect(conversation.items.map(\.seq) == [1, 2, 3, 4, 5])
-        #expect(conversation.newestSeq == 5)
         #expect(conversation.oldestSeq == 1)
-        #expect(conversation.rev == 2)
+        #expect(conversation.newestSeq == 5)
         #expect(conversation.complete == true)
+        #expect(conversation.rev == 1)
     }
 
     @Test func theNewestPageKeepsACachedReplyItLacks() async throws {
         let ids = (0..<4).map { _ in WireEvent.newId() }
         var cached = held(Array(ids.suffix(3)), seqs: [4, 5, 6])
         cached.items[1].presentation = Presentation(blocks: [.text("Card")])
-        let (model, transport) = try await listed(cached, rev: 1)
+        let (model, transport) = try await opened(cached)
         defer { model.unpair() }
 
-        #expect(await asked(1, over: transport) == [newest()])
-        await transport.emit(.event(.history(History(convId: harness.convId,
-            items: [item(3, ids[0]), item(4, ids[1]), item(6, ids[3])], more: false, rev: 1))))
+        #expect(await asked(1, over: transport) == [cursor(6)])
+        await answer(after: 6, over: transport)
+        #expect(await asked(2, over: transport) == [cursor(6), newest()])
+        await answer([item(3, ids[0]), item(4, ids[1]), item(6, ids[3])], over: transport)
+        try #require(await idle(model))
 
-        try #require(await harness.settled { model.conversations[self.harness.convId]?.items.count == 4 })
-        #expect(model.conversations[harness.convId]?.items.map(\.id) == ids)
+        let conversation = try #require(model.conversations[harness.convId])
+        #expect(conversation.items.map(\.id) == ids)
+        #expect(conversation.oldestSeq == 4)
     }
 
-    @Test func aCursorAnswerWithoutItsCursorIsNotAskedAgain() async throws {
+    @Test func theNewestPageKeepsALiveReplyWithTheSameTextUnderAnotherId() async throws {
+        let ids = (0..<4).map { _ in WireEvent.newId() }
+        var cached = held([ids[0], ids[2]], seqs: [1, 3])
+        cached.items.append(ChatItem(id: ids[3], kind: .agent, text: "Reply 2", ts: 9))
+        let (model, transport) = try await opened(cached)
+        defer { model.unpair() }
+
+        #expect(await asked(1, over: transport) == [cursor(3)])
+        await answer(after: 3, over: transport)
+        #expect(await asked(2, over: transport) == [cursor(3), newest()])
+        await answer((0..<3).map { item($0 + 1, ids[$0]) }, over: transport)
+        try #require(await idle(model))
+
+        let conversation = try #require(model.conversations[harness.convId])
+        #expect(conversation.items.map(\.id) == ids)
+        #expect(conversation.items.map(\.seq) == [1, 2, 3, nil])
+    }
+
+    @Test func aHostThatOmitsTheCursorInItsAnswerIsNotAskedInALoop() async throws {
         let ids = (0..<3).map { _ in WireEvent.newId() }
-        let (model, transport) = try await listed(held(Array(ids.prefix(2)), seqs: [4, 5]), rev: 2)
+        let (model, transport) = try await opened(held(Array(ids.prefix(2)), seqs: [4, 5]))
         defer { model.unpair() }
 
         #expect(await asked(1, over: transport) == [cursor(5)])
-        await transport.emit(.event(.history(History(convId: harness.convId, items: [item(6, ids[2])], more: false, rev: 2))))
+        await answer([item(6, ids[2])], over: transport)
         #expect(await asked(2, over: transport) == [cursor(5), newest()])
-        await transport.emit(.event(.history(History(convId: harness.convId,
-            items: ids.enumerated().map { item($0.offset + 4, $0.element) }, more: false, rev: 2))))
-        try #require(await harness.settled { !model.catchingUp.contains(self.harness.convId) })
+        await answer(ids.enumerated().map { item($0.offset + 4, $0.element) }, over: transport)
+        try #require(await idle(model))
+
         model.open(harness.convId)
         #expect(await asked(3, over: transport) == [cursor(5), newest(), cursor(6)])
+        await answer(over: transport)
+        try #require(await idle(model))
+        #expect(await historyRequests(transport) == [cursor(5), newest(), cursor(6)])
         let conversation = try #require(model.conversations[harness.convId])
         #expect(conversation.items.map(\.id) == ids)
         #expect(conversation.newestSeq == 6)
-        #expect(conversation.rev == 2)
+    }
+
+    @Test(arguments: [true, false])
+    func anUnansweredNewestPageIsAskedAgainOnlyInANewSession(failed: Bool) async throws {
+        let ids = (0..<2).map { _ in WireEvent.newId() }
+        let (model, transport) = try await opened(held(ids, seqs: [4, 5]))
+        defer { model.unpair() }
+
+        var expected = [cursor(5), newest()]
+        #expect(await asked(1, over: transport) == [cursor(5)])
+        await answer(after: 5, over: transport)
+        #expect(await asked(2, over: transport) == expected)
+        if failed {
+            await transport.emit(.event(.error(ErrorInfo(code: "internal", message: "History unavailable"))))
+            try #require(await idle(model))
+            model.open(harness.convId)
+            expected.append(cursor(5))
+            #expect(await asked(3, over: transport) == expected)
+            await answer(after: 5, over: transport)
+            try #require(await idle(model))
+            #expect(await historyRequests(transport) == expected)
+        }
+
+        await transport.emit(.sessionOpen(PeerInfo(app: "test")))
+        try await list("Again", to: model, over: transport)
+        model.open(harness.convId)
+        expected.append(cursor(5))
+        #expect(await asked(expected.count, over: transport) == expected)
+        await answer(after: 5, over: transport)
+        expected.append(newest())
+        #expect(await asked(expected.count, over: transport) == expected)
+    }
+
+    @Test func forgettingAConversationDropsItsWaitingNewestPageRequest() async throws {
+        let ids = (0..<2).map { _ in WireEvent.newId() }
+        let (model, transport) = try await opened(held(ids, seqs: [4, 5]))
+        defer { model.unpair() }
+
+        #expect(await asked(1, over: transport) == [cursor(5)])
+        await forget(over: transport)
+        await transport.emit(.event(.error(ErrorInfo(code: "internal", message: "History unavailable"))))
+        try #require(await idle(model))
+        #expect(await historyRequests(transport) == [cursor(5)])
+        #expect(model.conversations[harness.convId] == nil)
+    }
+
+    @Test func aNewestPageForAForgottenConversationDoesNotRestoreIt() async throws {
+        let ids = (0..<2).map { _ in WireEvent.newId() }
+        let (model, transport) = try await opened(held(ids, seqs: [4, 5]))
+        defer { model.unpair() }
+
+        #expect(await asked(1, over: transport) == [cursor(5)])
+        await answer(after: 5, over: transport)
+        #expect(await asked(2, over: transport) == [cursor(5), newest()])
+        await forget(over: transport)
+        await answer([item(4, ids[0]), item(5, ids[1])], over: transport)
+        try #require(await idle(model))
+        #expect(await historyRequests(transport) == [cursor(5), newest()])
+        #expect(model.conversations[harness.convId] == nil)
     }
 }
