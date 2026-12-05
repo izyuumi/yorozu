@@ -226,6 +226,7 @@ impl Machine {
                             let newest = before.is_none();
                             if let Some(o) = self.open.as_mut().filter(|o|o.conv_id==conv_id) {
                                 let opened = newest && std::mem::take(&mut o.fresh);
+                                let cards: Vec<Item> = o.items.iter().filter(|i| i.presentation.is_some()).cloned().collect();
                                 if newest {
                                     self.queue.retain(|r| !matches!(r, Request::History {conv_id:id,before:Some(_)} if *id==conv_id));
                                     o.items.retain(|i| {
@@ -235,7 +236,11 @@ impl Machine {
                                 }
                                 for item in &items {
                                     o.items.retain(|i|!i.same_key(item));
-                                    o.items.push(item.clone());
+                                    let mut item = item.clone();
+                                    if item.presentation.is_none() {
+                                        item.presentation = cards.iter().find(|c| c.same_key(&item)).and_then(|c| c.presentation.clone());
+                                    }
+                                    o.items.push(item);
                                 }
                                 o.older_more=more;
                                 effects.push(Effect::Page {conv_id,items:items.len(),more,newest,opened});

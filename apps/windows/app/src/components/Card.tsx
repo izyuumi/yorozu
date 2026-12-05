@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import "./card.css";
+import { axis, chartTable, fractions, markdown, position, tickLabel, type Inline, type MdBlock } from "./cardModel";
 
 type Cell = number | string;
 type Table = { caption?: string; headers: string[]; rows: Cell[][]; rowHeaderColumnIndex?: number };
@@ -38,13 +39,39 @@ export function Card({ card }: { card: Presentation }) {
 
 function CardBlock({ block }: { block: Block }) {
   switch (block.type) {
-    case "text": return <p className="card-text">{block.text}</p>;
+    case "text": return <div className="card-text"><Markdown blocks={markdown(block.text)} /></div>;
     case "context": return <p className="card-context">{block.text}</p>;
     case "divider": return <hr className="card-divider" />;
     case "table": return <CardTable table={block} />;
     case "chart": return <CardChart chart={block} alt={block.alt} />;
     default: return block.alt ? <p className="card-text">{block.alt}</p> : null;
   }
+}
+
+function Inlines({ parts }: { parts: Inline[] }) {
+  return <>{parts.map((part, i) => part.kind === "strong" ? <strong key={i}>{part.text}</strong>
+    : part.kind === "em" ? <em key={i}>{part.text}</em>
+    : part.kind === "code" ? <code key={i}>{part.text}</code>
+    : part.kind === "del" ? <del key={i}>{part.text}</del>
+    : part.text)}</>;
+}
+
+function Markdown({ blocks }: { blocks: MdBlock[] }) {
+  return <>{blocks.map((block, i) => {
+    switch (block.kind) {
+      case "paragraph": return <p key={i}><Inlines parts={block.text} /></p>;
+      case "heading": return <p key={i} role="heading" aria-level={block.level} className={`md-heading md-h${Math.min(block.level, 3)}`}><Inlines parts={block.text} /></p>;
+      case "list": return <ul key={i} className="md-list">{block.items.map((item, n) => <li key={n}>
+        <span className="md-marker" aria-hidden="true">{item.marker}</span><div><Markdown blocks={item.blocks} /></div>
+      </li>)}</ul>;
+      case "quote": return <blockquote key={i} className="md-quote"><Markdown blocks={block.blocks} /></blockquote>;
+      case "code": return <figure key={i} className="md-code">
+        {block.language && <figcaption>{block.language}</figcaption>}
+        <pre tabIndex={0}><code>{block.code}</code></pre>
+      </figure>;
+      case "rule": return <hr key={i} className="card-divider" />;
+    }
+  })}</>;
 }
 
 function CardTable({ table }: { table: Table }) {
@@ -76,28 +103,26 @@ function useWidth() {
   return [ref, width] as const;
 }
 
-function ticks(low: number, high: number) {
-  const span = high - low || Math.abs(high) || 1;
-  const raw = span / 4, power = 10 ** Math.floor(Math.log10(raw));
-  const step = [1, 2, 5, 10].map(f => f * power).find(s => s >= raw) ?? power * 10;
-  const out: number[] = [];
-  for (let v = Math.floor(low / step) * step; v <= high + step / 2; v += step) out.push(Number(v.toPrecision(12)));
-  return out.length > 1 ? out : [out[0] ?? 0, (out[0] ?? 0) + step];
-}
-
 function CardChart({ chart, alt }: { chart: Chart; alt?: string }) {
   const [ref, width] = useWidth();
   const pie = chart.chartType === "pie";
   const series = chart.series ?? [];
   const names = pie ? (chart.segments ?? []).map(s => s.label) : series.map(s => s.name);
   const legend = pie || series.length > 1;
+  const data = chartTable(chart);
   return <div className="card-section">
     {chart.title && <h4>{chart.title}</h4>}
-    <div ref={ref} className="card-chart">
-      {width > 0 && <svg role="img" aria-label={alt ?? chart.title ?? ""} width={width} height={chartHeight} viewBox={`0 0 ${width} ${chartHeight}`}>
+    <div ref={ref} className="card-chart" aria-hidden="true">
+      {width > 0 && <svg width={width} height={chartHeight} viewBox={`0 0 ${width} ${chartHeight}`}>
         {pie ? <Pie chart={chart} width={width} /> : <Plot chart={chart} width={width} />}
       </svg>}
     </div>
+    <table className="visually-hidden">
+      <caption>{alt ?? chart.title ?? ""}</caption>
+      <thead><tr>{data.headers.map((header, i) => <th key={i} scope="col">{header}</th>)}</tr></thead>
+      <tbody>{data.rows.map((row, r) => <tr key={r}>{row.map((cell, i) => i === 0
+        ? <th key={i} scope="row">{cell}</th> : <td key={i}>{cell}</td>)}</tr>)}</tbody>
+    </table>
     {legend && <ul className="card-legend" aria-hidden="true">{names.map((name, i) => <li key={i}>
       <svg width="8" height="8" viewBox="0 0 8 8"><circle cx="4" cy="4" r="4" fill={palette[i % palette.length]} /></svg>{name}
     </li>)}</ul>}
@@ -106,11 +131,12 @@ function CardChart({ chart, alt }: { chart: Chart; alt?: string }) {
 
 function Pie({ chart, width }: { chart: Chart; width: number }) {
   const segments = chart.segments ?? [];
-  const total = segments.reduce((sum, s) => sum + s.value, 0);
+  const shares = fractions(segments.map(s => s.value));
   const r = chartHeight / 2 - 4, cx = width / 2, cy = chartHeight / 2;
   let angle = -Math.PI / 2;
-  return <g>{segments.map((s, i) => {
-    const sweep = (s.value / total) * Math.PI * 2, start = angle;
+  return <g>{shares.map((share, i) => {
+    const sweep = share * Math.PI * 2, start = angle;
+    if (sweep <= 0) return null;
     angle += sweep;
     const fill = palette[i % palette.length];
     if (sweep >= Math.PI * 2 - 1e-9) return <circle key={i} cx={cx} cy={cy} r={r} fill={fill} />;
@@ -122,19 +148,19 @@ function Pie({ chart, width }: { chart: Chart; width: number }) {
 function Plot({ chart, width }: { chart: Chart; width: number }) {
   const categories = chart.categories ?? [], series = chart.series ?? [];
   const values = series.flatMap(s => s.values);
-  const axis = ticks(Math.min(0, ...values), Math.max(0, ...values));
-  const low = axis[0], high = axis[axis.length - 1];
+  const scale = axis(values);
   const left = 44 + (chart.yLabel ? 16 : 0), right = 8, top = 8, bottom = 22 + (chart.xLabel ? 16 : 0);
   const plotWidth = Math.max(1, width - left - right), plotHeight = chartHeight - top - bottom;
-  const y = (v: number) => top + plotHeight * (1 - (v - low) / (high - low));
+  const y = (v: number) => top + plotHeight * (1 - position(v, scale));
+  const tickY = (t: number) => top + plotHeight * (1 - (t - scale.low) / (scale.high - scale.low));
   const band = plotWidth / Math.max(1, categories.length);
   const x = (i: number) => left + band * (i + 0.5);
-  const format = (v: number) => v.toLocaleString();
   const line = (s: { values: number[] }) => s.values.map((v, i) => `${i ? "L" : "M"}${x(i)},${y(v)}`).join("");
+  const zero = y(0);
   return <g className="card-plot">
-    {axis.map(v => <g key={v}>
-      <line className="card-grid" x1={left} x2={left + plotWidth} y1={y(v)} y2={y(v)} />
-      <text className="card-axis" x={left - 6} y={y(v)} textAnchor="end" dominantBaseline="middle">{format(v)}</text>
+    {scale.ticks.map(t => <g key={t}>
+      <line className="card-grid" x1={left} x2={left + plotWidth} y1={tickY(t)} y2={tickY(t)} />
+      <text className="card-axis" x={left - 6} y={tickY(t)} textAnchor="end" dominantBaseline="middle">{tickLabel(t, scale)}</text>
     </g>)}
     {categories.map((c, i) => <text key={i} className="card-axis" x={x(i)} y={top + plotHeight + 14} textAnchor="middle">{c}</text>)}
     {chart.xLabel && <text className="card-axis" x={left + plotWidth / 2} y={chartHeight - 4} textAnchor="middle">{chart.xLabel}</text>}
@@ -142,13 +168,12 @@ function Plot({ chart, width }: { chart: Chart; width: number }) {
     {series.map((s, n) => {
       const color = palette[n % palette.length];
       if (chart.chartType === "bar") {
-        const bar = (band * 0.7) / series.length, zero = y(Math.max(low, Math.min(high, 0)));
+        const bar = (band * 0.7) / series.length;
         return <g key={n} fill={color}>{s.values.map((v, i) => <rect key={i}
           x={left + band * i + band * 0.15 + bar * n} width={Math.max(1, bar - 1)}
           y={Math.min(y(v), zero)} height={Math.abs(zero - y(v))} rx={2} />)}</g>;
       }
       if (chart.chartType === "area") {
-        const zero = y(Math.max(low, Math.min(high, 0)));
         return <path key={n} fill={color} opacity={0.5} d={`${line(s)}L${x(s.values.length - 1)},${zero}L${x(0)},${zero}Z`} />;
       }
       return <path key={n} fill="none" stroke={color} strokeWidth={2} d={line(s)} />;

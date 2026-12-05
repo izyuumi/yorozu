@@ -72,8 +72,17 @@ impl Item {
     pub fn same_key(&self, other: &Self) -> bool {
         self.kind == other.kind && self.id == other.id
     }
+    pub fn view(&self) -> (String, Option<crate::presentation::Presentation>) {
+        match self.card() {
+            Some((card, true)) => (self.compose(""), Some(card)),
+            card => (self.display_text(), card.map(|c| c.0)),
+        }
+    }
     pub fn display_text(&self) -> String {
-        let mut text = self.text.clone();
+        self.compose(&self.text)
+    }
+    fn compose(&self, body: &str) -> String {
+        let mut text = body.to_owned();
         for a in &self.attachments {
             if !text.is_empty() {
                 text.push_str("\n\n");

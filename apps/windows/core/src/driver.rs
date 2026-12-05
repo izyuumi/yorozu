@@ -948,12 +948,12 @@ impl Driver {
             items: o
                 .items
                 .iter()
-                .map(|i| crate::Item {
-                    presentation: i.card().map(|c| c.0),
-                    card_only: i.card().is_some_and(|c| c.1),
+                .map(|i| (i, i.view()))
+                .map(|(i, (text, presentation))| crate::Item {
+                    presentation,
                     id: i.id.clone(),
                     kind: i.kind.clone(),
-                    text: i.display_text(),
+                    text,
                     tools: i.tools.clone(),
                     mark: self
                         .outbox

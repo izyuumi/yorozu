@@ -1,8 +1,8 @@
 use serde_json::{json, Value};
 use yorozu_core::{
     events::{Envelope, PeerInfo},
-    model::Item,
-    presentation::{Block, Presentation, Tone, MAX_FALLBACK_BYTES},
+    model::{Attachment, Item},
+    presentation::{Block, Finite, Presentation, Tone, MAX_FALLBACK_BYTES},
 };
 
 fn fixture(name: &str) -> Vec<u8> {
@@ -194,6 +194,35 @@ fn fallback_text_is_cut_at_the_limit() {
     let text = card.fallback_text();
     assert!(text.ends_with("…(truncated)"));
     assert!(text.len() <= MAX_FALLBACK_BYTES);
+}
+
+#[test]
+fn card_only_row_keeps_its_attachment_notices() {
+    let card = reply("reply").presentation.unwrap();
+    let mut item = Item::live("agent", "a", &card.fallback_text(), 1);
+    item.presentation = Some(card.clone());
+    item.attachments = vec![Attachment {
+        name: "report.txt".into(),
+    }];
+    let (text, shown) = item.view();
+    assert_eq!(text, "(Attachment: report.txt; update Yorozu to open it.)");
+    assert_eq!(shown, Some(card));
+    item.text = "Here".into();
+    assert_eq!(
+        item.view().0,
+        "Here\n\n(Attachment: report.txt; update Yorozu to open it.)"
+    );
+}
+
+#[test]
+fn numbers_are_finite_on_every_path() {
+    assert!(Finite::try_from(f64::NAN).is_err());
+    assert!(Finite::try_from(f64::INFINITY).is_err());
+    assert_eq!(Finite::try_from(2.5).map(Finite::get), Ok(2.5));
+    assert!(serde_json::from_value::<Finite>(json!(1.0)).is_ok());
+    assert!(serde_json::from_value::<Finite>(json!(f64::NAN)).is_err());
+    let card = card(r#"{"type":"table","headers":["A"],"rows":[[1.5]],"alt":"alt"}"#);
+    assert_eq!(shape(&card)["blocks"][0]["rows"], json!([[1.5]]));
 }
 
 #[test]

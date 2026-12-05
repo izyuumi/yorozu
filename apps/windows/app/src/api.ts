@@ -7,7 +7,7 @@ export type PairingView =
   | { state: "confirming"; fingerprint: string; relayHost: string }
   | { state: "removed"; reason: "revoked" | "unreadable" };
 export type Mark = { state: "queued" | "sent" | "delivered" | "read" } | { state: "failed"; reason: string };
-export type Item = { id: string; kind: "user" | "agent" | "tools" | "reset"; text: string; tools: {callId:string;name:string;status:string}[]; mark: Mark | null; runFailed: boolean; presentation?: Presentation; cardOnly?: boolean };
+export type Item = { id: string; kind: "user" | "agent" | "tools" | "reset"; text: string; tools: {callId:string;name:string;status:string}[]; mark: Mark | null; runFailed: boolean; presentation?: Presentation };
 export type OpenConv = { convId: string; title: string; items: Item[]; olderMore: boolean; typing: boolean };
 export type Snapshot = {
   pairing: PairingView;

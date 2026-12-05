@@ -8,7 +8,19 @@
 .tone-danger { color: var(--tone-danger); }
 .message .card p { margin: 0; }
 .message > p:empty { display: none; }
-.card-text { white-space: pre-wrap; }
+.card-text { display: flex; flex-direction: column; gap: var(--yorozu-inner); min-width: 0; }
+.card-text code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .9em; }
+.md-heading { font-weight: 700; }
+.md-h1 { font-size: 1.3rem; }
+.md-h2 { font-size: 1.15rem; }
+.md-list { display: flex; flex-direction: column; gap: var(--yorozu-tight); margin: 0; padding: 0; list-style: none; }
+.md-list > li { display: flex; gap: var(--yorozu-tight); align-items: baseline; }
+.md-list > li > div { display: flex; flex-direction: column; gap: var(--yorozu-inner); min-width: 0; }
+.md-marker { flex: none; color: var(--yorozu-subtle); font-variant-numeric: tabular-nums; }
+.md-quote { display: flex; flex-direction: column; gap: var(--yorozu-inner); margin: 0; padding-left: 10px; border-left: 3px solid var(--yorozu-border); color: var(--yorozu-subtle); }
+.md-code { margin: 0; background: var(--yorozu-muted-fill); border: 1px solid var(--yorozu-border); border-radius: 9px; overflow: hidden; }
+.md-code figcaption { padding: 4px 10px; border-bottom: 1px solid var(--yorozu-border); font: .75rem ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--yorozu-subtle); }
+.md-code pre { margin: 0; padding: 10px; overflow-x: auto; }
 .card-context { white-space: pre-wrap; font-size: .8rem; color: var(--yorozu-subtle); }
 .card-divider { width: 100%; margin: 0; border: 0; border-top: 1px solid var(--yorozu-border); }
 .card-section { display: flex; flex-direction: column; gap: var(--yorozu-inner); min-width: 0; }

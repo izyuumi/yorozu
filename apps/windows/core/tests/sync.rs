@@ -165,6 +165,45 @@ fn newest_replaces_except_pending_and_late_seqless_then_older_pages_merge() {
     );
 }
 #[test]
+fn history_row_without_card_keeps_the_live_card() {
+    let mut m = Machine::default();
+    let o = outbox::Machine::default();
+    m.step(Event::Open(Some("c".into())), &o, 0);
+    m.step(Event::SessionOpened, &o, 0);
+    live(&mut m, list(&["c"]), &o, 1);
+    let card = yorozu_core::presentation::Presentation::from_value(
+        &serde_json::json!({"blocks":[{"type":"text","text":"card"}]}),
+    );
+    live(
+        &mut m,
+        Envelope::Reply(Reply {
+            conv_id: "c".into(),
+            message_id: "r".into(),
+            text: "text".into(),
+            ts: 1,
+            presentation: card.clone(),
+        }),
+        &o,
+        2,
+    );
+    live(
+        &mut m,
+        page(
+            "c",
+            None,
+            vec![item("r", Some(5)), item("x", Some(6))],
+            false,
+        ),
+        &o,
+        3,
+    );
+    let items = &m.open.as_ref().unwrap().items;
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].seq, Some(5));
+    assert_eq!(items[0].presentation, card);
+    assert_eq!(items[1].presentation, None);
+}
+#[test]
 fn conv_update_full_state_unarchives_and_closes_with_notice() {
     let mut m = Machine::default();
     let o = outbox::Machine::default();

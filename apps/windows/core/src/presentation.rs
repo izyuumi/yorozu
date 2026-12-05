@@ -14,20 +14,42 @@ pub enum Tone {
     Neutral,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum Cell {
-    Number(f64),
-    String(String),
-}
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(try_from = "f64", into = "f64")]
+pub struct Finite(f64);
 
-impl Cell {
-    fn finite(&self) -> bool {
-        !matches!(self, Self::Number(n) if !n.is_finite())
+impl Eq for Finite {}
+
+impl Finite {
+    pub fn get(self) -> f64 {
+        self.0
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+impl TryFrom<f64> for Finite {
+    type Error = &'static str;
+    fn try_from(value: f64) -> Result<Self, Self::Error> {
+        value
+            .is_finite()
+            .then_some(Self(value))
+            .ok_or("number is not finite")
+    }
+}
+
+impl From<Finite> for f64 {
+    fn from(value: Finite) -> Self {
+        value.0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Cell {
+    Number(Finite),
+    String(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Table {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -49,7 +71,7 @@ impl Table {
 
     fn valid(&self) -> bool {
         let width = self.headers.len();
-        let fits = |row: &Vec<Cell>| row.len() == width && row.iter().all(Cell::finite);
+        let fits = |row: &Vec<Cell>| row.len() == width;
         width > 0 && !self.rows.is_empty() && self.rows.iter().all(fits)
     }
 }
@@ -63,19 +85,19 @@ pub enum ChartKind {
     Area,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Segment {
     pub label: String,
-    pub value: f64,
+    pub value: Finite,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Series {
     pub name: String,
-    pub values: Vec<f64>,
+    pub values: Vec<Finite>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Chart {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -102,18 +124,17 @@ impl Chart {
     fn valid(&self) -> bool {
         if self.chart_type == ChartKind::Pie {
             let segments = self.segments.as_deref().unwrap_or_default();
-            let positive = |s: &Segment| s.value.is_finite() && s.value > 0.0;
-            return !segments.is_empty() && segments.iter().all(positive);
+            return !segments.is_empty() && segments.iter().all(|s| s.value.get() > 0.0);
         }
         let categories = self.categories.as_deref().unwrap_or_default();
         let series = self.series.as_deref().unwrap_or_default();
         let n = categories.len();
-        let fits = |s: &Series| s.values.len() == n && s.values.iter().all(|v| v.is_finite());
+        let fits = |s: &Series| s.values.len() == n;
         n > 0 && !series.is_empty() && series.iter().all(fits)
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Block {
     Text {
@@ -190,7 +211,7 @@ impl Block {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Presentation {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -198,8 +219,6 @@ pub struct Presentation {
     pub tone: Option<Tone>,
     pub blocks: Vec<Block>,
 }
-
-impl Eq for Presentation {}
 
 impl Presentation {
     pub fn from_value(value: &Value) -> Option<Self> {
@@ -219,7 +238,9 @@ impl Presentation {
     }
 
     pub fn renders(&self) -> bool {
-        self.drawn().iter().any(|b| *b != Block::Divider)
+        self.blocks
+            .iter()
+            .any(|b| b.shows() && *b != Block::Divider)
     }
 
     pub fn fallback_text(&self) -> String {
