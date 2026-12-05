@@ -1,8 +1,9 @@
 use yorozu_core::{
+    events::Envelope,
     frame::b64,
     host::{
-        decode, instance, Event, HostInfo, HostView, Machine, Provider, AUTH_HEALTH, DISMISS_FILE,
-        DISMISS_FOR_MS, DISMISS_TMP,
+        decode, instance, open, Event, HostInfo, HostView, Machine, Provider, AUTH_HEALTH,
+        DISMISS_FILE, DISMISS_FOR_MS, DISMISS_TMP,
     },
     link::Link,
     store::Pairing,
@@ -389,4 +390,140 @@ fn host_view_shows_the_hosts_details_and_connection() {
         HostView::new(&Machine::default(), &record(), false, 0).capabilities,
         None
     );
+}
+
+#[test]
+fn a_non_string_agent_or_host_version_rejects_the_whole_peer_info() {
+    let mut host = Machine::default();
+    host.step(peer(r#""devices","auth-health""#), true);
+    host.step(health(&["openai"]), true);
+    for (key, bad) in [
+        ("agent", "7"),
+        ("hostVersion", "2026"),
+        ("agent", "null"),
+        ("hostVersion", "[]"),
+    ] {
+        let bytes = format!(
+            r#"{{"kind":"peer_info","data":{{"protocolMin":3,"protocolMax":3,"app":"0.1.0","capabilities":[],"{key}":{bad}}}}}"#
+        );
+        assert_eq!(Envelope::decode(bytes.as_bytes()), None);
+        assert_eq!(open(bytes.as_bytes()), None);
+        assert_eq!(decode(bytes.as_bytes()), None);
+    }
+    assert_eq!(
+        host.info.as_ref().map(|i| i.capabilities.clone()),
+        Some(vec!["devices".into(), AUTH_HEALTH.into()])
+    );
+    assert_eq!(host.sign_in(true), Some(vec![Provider::plain("openai")]));
+    let (envelope, event) = open(br#"{"kind":"peer_info","data":{"protocolMin":3,"protocolMax":3,"app":"0.1.0","capabilities":[],"agent":"main"}}"#).unwrap();
+    assert!(matches!(envelope, Envelope::PeerInfo(_)));
+    assert!(matches!(
+        event,
+        Some(Event::Peer(HostInfo { agent: Some(_), .. }))
+    ));
+}
+
+#[test]
+fn a_failed_replacement_after_staging_keeps_the_warning_actionable() {
+    let dir = dir();
+    let mut host = shown(&dir, &["openai"]);
+    std::fs::create_dir_all(dir.join(DISMISS_FILE).join("x")).unwrap();
+    assert!(host.dismiss(1000, &ids(&["openai"]), A).is_err());
+    assert!(!dir.join(DISMISS_TMP).exists());
+    assert_eq!(host.hidden_until(1000, Some(A)), None);
+    assert_eq!(host.sign_in(true), Some(vec![Provider::plain("openai")]));
+
+    std::fs::remove_dir_all(dir.join(DISMISS_FILE)).unwrap();
+    host.dismiss(1000, &ids(&["openai"]), A).unwrap();
+    assert_eq!(
+        host.hidden_until(1000, Some(A)),
+        Some(1000 + DISMISS_FOR_MS)
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(feature = "insecure-plaintext-store")]
+mod driver {
+    use super::*;
+    use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
+    use yorozu_core::{
+        driver::{Command, Driver, Notification, Options},
+        host::FORGET_FAILED,
+        pairing::S7,
+        platform::Platform,
+        store::PlainProtector,
+    };
+    struct FakePlatform(std::path::PathBuf);
+    impl Platform for FakePlatform {
+        fn now_ms(&self) -> u64 {
+            1_700_000_000_000
+        }
+        fn random_bytes(&self, bytes: &mut [u8]) {
+            bytes.fill(7);
+        }
+        fn computer_name(&self) -> String {
+            "test PC".into()
+        }
+        fn data_dir(&self) -> std::path::PathBuf {
+            self.0.clone()
+        }
+        fn sleep(&self, _: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+            Box::pin(std::future::pending())
+        }
+    }
+    #[tokio::test]
+    async fn a_failed_dismissal_cleanup_survives_in_the_final_unpair_notice() {
+        let dir = dir();
+        std::fs::create_dir_all(dir.join(DISMISS_FILE).join("x")).unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (handle, driver) = Driver::new(
+            Arc::new(FakePlatform(dir.clone())),
+            Box::new(PlainProtector),
+            Options::default(),
+            "test",
+            move |n| {
+                let _ = tx.send(n);
+            },
+        );
+        let task = tokio::spawn(driver.run());
+        handle
+            .command(Command::SubmitLink(format!(
+                "yorozu://pair?relay=wss://relay.test&room={}&key={}&token=AQ&secret=Ag",
+                b64([1; 32]),
+                b64([2; 32])
+            )))
+            .unwrap();
+        handle.command(Command::Confirm).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while let Some(n) = rx.recv().await {
+                if matches!(n, Notification::File { .. }) {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        handle.command(Command::Cancel).unwrap();
+        let expected = format!("{S7} {FORGET_FAILED}");
+        let mut notices = vec![];
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while let Some(n) = rx.recv().await {
+                match n {
+                    Notification::Notice { text, .. } => notices.push(text),
+                    Notification::Changed(_) if !notices.is_empty() => break,
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap();
+        handle.command(Command::Quit).unwrap();
+        task.await.unwrap();
+        assert_eq!(notices, vec![expected.clone()]);
+        let snapshot = serde_json::to_value(handle.snapshot()).unwrap();
+        assert_eq!(snapshot["notice"]["text"], expected);
+        assert_eq!(snapshot["pairing"]["state"], "unpaired");
+        assert!(dir.join(DISMISS_FILE).exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

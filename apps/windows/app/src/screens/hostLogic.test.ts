@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import type { HostView } from "../api.ts";
 import { bannerProviders, command, copy, routeLabel, statusLabel } from "./hostLogic.ts";
@@ -29,6 +30,18 @@ test("the banner follows the dismissal's expiry", () => {
 
 test("the copied command is the local one", () => {
   assert.equal(command(openai), "openclaw models auth login --provider openai");
+});
+
+test("eight providers at the minimum window height leave the chat most of the window", () => {
+  const css = readFileSync(new URL("./host.css", import.meta.url), "utf8");
+  const rule = (selector: string) => css.match(new RegExp(`^${selector.replace(".", "\\.")} \\{([^}]*)\\}`, "m"))?.[1] ?? "";
+  const minHeight = JSON.parse(readFileSync(new URL("../../src-tauri/tauri.conf.json", import.meta.url), "utf8")).app.windows[0].minHeight;
+  const banner = rule(".sign-in-banner");
+  assert.match(banner, /flex: none;/);
+  const vh = Number(banner.match(/max-height: (\d+)vh;/)?.[1]);
+  assert.ok(vh > 0 && (minHeight * vh) / 100 <= minHeight / 3, `banner may take ${vh}vh of ${minHeight}px`);
+  assert.match(rule(".sign-in-banner-list"), /min-height: 0;.*overflow-y: auto;/);
+  assert.doesNotMatch(rule(".sign-in-banner-head"), /overflow/);
 });
 
 test("a rejected clipboard write reports failure", async () => {

@@ -9,6 +9,7 @@
 .sign-in-copy-wrap p { margin: 0; color: var(--yorozu-text); }
 .sign-in-copy code.sign-in-copy-failed { white-space: normal; overflow-wrap: anywhere; user-select: all; }
 .link-button { flex: none; background: transparent; border-color: transparent; color: var(--yorozu-accent); }
-.sign-in-banner { display: flex; flex-direction: column; gap: var(--yorozu-tight); padding: var(--yorozu-inner) var(--yorozu-gutter); font-size: .86rem; color: var(--yorozu-subtle); border-bottom: 1px solid var(--yorozu-border); background: var(--yorozu-panel); }
+.sign-in-banner { flex: none; max-height: 30vh; display: flex; flex-direction: column; gap: var(--yorozu-tight); padding: var(--yorozu-inner) var(--yorozu-gutter); font-size: .86rem; color: var(--yorozu-subtle); border-bottom: 1px solid var(--yorozu-border); background: var(--yorozu-panel); }
 .sign-in-banner-head { display: flex; align-items: center; gap: var(--yorozu-inner); }
 .sign-in-banner-head p { flex: 1; margin: 0; }
+.sign-in-banner-list { min-height: 0; overflow-y: auto; }

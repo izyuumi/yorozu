@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -40,6 +40,55 @@ test("host details and auth_health reach the Host view from a capable host", asy
   health = { providers: [] };
   fake.broadcast([{ kind: "auth_health", data: health }]);
   assert.deepEqual((await host(p, h => h?.signIn?.length === 0)).signIn, []);
+});
+
+test("a peer_info with a numeric agent never opens the session", async t => {
+  const fake = await fakeHost({ peer: { agent: 7 as unknown as string, capabilities: ["devices", "unversioned-wire", "auth-health"] } });
+  t.after(() => fake.stop());
+  const dir = await mkdtemp(join(tmpdir(), "yorozu-host-bad-")); t.after(() => rm(dir, { recursive: true, force: true }));
+  const p = probe(dir); t.after(() => p.quit()); p.send({ cmd: "pair", link: await fake.link() });
+  await p.wait(e => e.ev === "conn" && e.state === "Handshaking");
+  await new Promise(resolve => setTimeout(resolve, 1500));
+  assert.equal(p.events.some(e => e.ev === "conn" && e.state === "Open"), false);
+  const from = p.events.length;
+  p.send({ cmd: "host" });
+  assert.equal((await p.wait(e => e.ev === "host", from)).host, null);
+});
+
+test("a malformed repeat peer_info keeps the last valid capabilities", async t => {
+  const peer = { name: "conformance-host", agent: "main", hostVersion: "2026.11.10", capabilities: ["devices", "unversioned-wire", "auth-health"] };
+  const fake = await fakeHost({ peer, authHealth: () => ({ providers: [] }) });
+  t.after(() => fake.stop());
+  const dir = await mkdtemp(join(tmpdir(), "yorozu-host-repeat-")); t.after(() => rm(dir, { recursive: true, force: true }));
+  const p = probe(dir); t.after(() => p.quit()); p.send({ cmd: "pair", link: await fake.link() });
+  await p.wait(e => e.ev === "conn" && e.state === "Open");
+  await host(p, h => h?.signIn?.length === 0);
+  fake.broadcast([
+    { kind: "peer_info", data: { app: "conformance", protocolMin: 3, protocolMax: 3, capabilities: [], hostVersion: 2026 as unknown as string } },
+    { kind: "auth_health", data: { providers: [{ id: "openai", status: "expired" }] } },
+  ]);
+  const after = await host(p, h => h?.signIn?.length === 1);
+  assert.deepEqual(after.capabilities, peer.capabilities);
+  assert.equal(after.agent, "main");
+  assert.equal(after.hostVersion, "2026.11.10");
+});
+
+test("a failed dismissal cleanup on Forget stays in the published notice", async t => {
+  const fake = await fakeHost({ peer: { capabilities: ["devices", "unversioned-wire", "auth-health"] }, authHealth: () => ({ providers: [] }) });
+  t.after(() => fake.stop());
+  const dir = await mkdtemp(join(tmpdir(), "yorozu-host-forget-")); t.after(() => rm(dir, { recursive: true, force: true }));
+  const p = probe(dir); t.after(() => p.quit()); p.send({ cmd: "pair", link: await fake.link() });
+  await p.wait(e => e.ev === "conn" && e.state === "Open");
+  await mkdir(join(dir, "sign-in-dismiss.json", "x"), { recursive: true });
+  const from = p.events.length;
+  p.send({ cmd: "forget" });
+  const notice = (await p.wait(e => e.ev === "pairing" && e.notice, from)).notice;
+  assert.match(notice, /^This PC is still listed on your host\..* Couldn't remove the sign-in warning's dismissal from this PC\.$/);
+  const at = p.events.length;
+  p.send({ cmd: "host" });
+  const published = await p.wait(e => e.ev === "host", at);
+  assert.equal(published.notice.text, notice);
+  assert.equal(published.host, null);
 });
 
 test("an old host without auth-health leaves sign-in out of the Host view", async t => {

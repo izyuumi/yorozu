@@ -370,6 +370,7 @@ impl Driver {
         if self.pairing != before {
             (self.notify)(Notification::Pairing(self.pairing.name()));
         }
+        let mut cleanup = None;
         for effect in effects {
             match effect {
                 PairEffect::Create(link) => {
@@ -405,11 +406,14 @@ impl Driver {
                     self.outbox = outbox::Machine::default();
                     self.reads.reset();
                     if self.host.forget().is_err() {
-                        self.notice(host::SAVE_FAILED);
+                        cleanup = Some(host::FORGET_FAILED);
                     }
                     self.drop_on_accepted = None;
                 }
-                PairEffect::Notice(text) => self.notice(text),
+                PairEffect::Notice(text) => match cleanup.take() {
+                    Some(failed) => self.notice(&format!("{text} {failed}")),
+                    None => self.notice(text),
+                },
                 PairEffect::PersistKnown => {
                     if let Some(record) = &mut self.record {
                         record.standing = Standing::Known;
@@ -425,6 +429,9 @@ impl Driver {
                     self.persist();
                 }
             }
+        }
+        if let Some(failed) = cleanup {
+            self.notice(failed);
         }
     }
     fn notice(&mut self, text: &str) {
@@ -855,8 +862,8 @@ impl Driver {
                         .as_mut()
                         .and_then(|s| s.open(frame))
                         .and_then(|bytes| {
-                            let envelope = Envelope::decode(&bytes)?;
-                            host_event = host::event(&envelope, &bytes);
+                            let (envelope, event) = host::open(&bytes)?;
+                            host_event = event;
                             Some(envelope)
                         })
                         .map(Payload::Box)

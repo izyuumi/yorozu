@@ -57,7 +57,9 @@ impl PeerInfo {
 
 impl Envelope {
     pub fn decode(bytes: &[u8]) -> Option<Self> {
-        let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+        Self::from_value(&serde_json::from_slice(bytes).ok()?)
+    }
+    pub fn from_value(value: &serde_json::Value) -> Option<Self> {
         let object = value.as_object()?;
         let kind = object.get("kind")?.as_str()?;
         if !matches!(
@@ -85,7 +87,9 @@ impl Envelope {
                     return None;
                 }
             }
-            if data.get("name").is_some_and(|v| !v.is_string())
+            if ["name", "agent", "hostVersion"]
+                .iter()
+                .any(|key| data.get(*key).is_some_and(|v| !v.is_string()))
                 || data
                     .get("mediaMaxBytes")
                     .is_some_and(|v| v.as_u64().is_none_or(|n| n > crate::frame::MAX_COUNTER))

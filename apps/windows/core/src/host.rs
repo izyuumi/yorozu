@@ -13,6 +13,7 @@ pub const DISMISS_FOR_MS: u64 = 24 * 60 * 60 * 1000;
 pub const DISMISS_FILE: &str = "sign-in-dismiss.json";
 pub const DISMISS_TMP: &str = "sign-in-dismiss.json.tmp";
 pub const SAVE_FAILED: &str = "Couldn't save the sign-in warning's dismissal on this PC.";
+pub const FORGET_FAILED: &str = "Couldn't remove the sign-in warning's dismissal from this PC.";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -62,10 +63,9 @@ pub enum Event {
     AuthHealth(Vec<Provider>),
 }
 
-pub fn event(envelope: &Envelope, bytes: &[u8]) -> Option<Event> {
+pub fn event(envelope: &Envelope, value: &Value) -> Option<Event> {
     match envelope {
         Envelope::PeerInfo(peer) => {
-            let value: Value = serde_json::from_slice(bytes).ok()?;
             let text = |key| {
                 value
                     .get("data")?
@@ -82,7 +82,6 @@ pub fn event(envelope: &Envelope, bytes: &[u8]) -> Option<Event> {
             }))
         }
         Envelope::Unknown => {
-            let value: Value = serde_json::from_slice(bytes).ok()?;
             if value.get("kind")?.as_str()? != "auth_health" {
                 return None;
             }
@@ -100,8 +99,15 @@ pub fn event(envelope: &Envelope, bytes: &[u8]) -> Option<Event> {
     }
 }
 
+pub fn open(bytes: &[u8]) -> Option<(Envelope, Option<Event>)> {
+    let value: Value = serde_json::from_slice(bytes).ok()?;
+    let envelope = Envelope::from_value(&value)?;
+    let event = event(&envelope, &value);
+    Some((envelope, event))
+}
+
 pub fn decode(bytes: &[u8]) -> Option<Event> {
-    event(&Envelope::decode(bytes)?, bytes)
+    open(bytes)?.1
 }
 
 pub fn instance(record: &crate::store::Pairing) -> Option<String> {
@@ -166,11 +172,15 @@ impl Machine {
         (open && self.capable()).then(|| self.providers.clone().unwrap_or_default())
     }
     pub fn hidden_until(&self, now: u64, pairing: Option<&str>) -> Option<u64> {
+        self.hidden_for(now, || pairing.map(str::to_owned))
+    }
+    fn hidden_for(&self, now: u64, pairing: impl FnOnce() -> Option<String>) -> Option<u64> {
         let providers = self.providers.as_ref().filter(|p| !p.is_empty())?;
-        self.dismissed
+        let dismissed = self
+            .dismissed
             .as_ref()
-            .filter(|d| Some(d.pairing.as_str()) == pairing && &d.set == providers && d.until > now)
-            .map(|d| d.until)
+            .filter(|d| &d.set == providers && d.until > now)?;
+        (pairing().as_deref() == Some(dismissed.pairing.as_str())).then_some(dismissed.until)
     }
     pub fn dismiss(&mut self, now: u64, shown: &[String], pairing: &str) -> io::Result<()> {
         let Some(set) = self
@@ -269,7 +279,7 @@ impl HostView {
             paired_at: record.paired_at,
             sign_in_hidden_until: sign_in
                 .as_ref()
-                .and(machine.hidden_until(now, instance(record).as_deref())),
+                .and_then(|_| machine.hidden_for(now, || instance(record))),
             sign_in,
         }
     }

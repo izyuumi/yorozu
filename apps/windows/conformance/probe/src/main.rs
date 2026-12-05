@@ -108,7 +108,11 @@ async fn main() {
                     _ => continue,
                 },
                 Some("host") => {
-                    println!("{}", json!({"ev":"host","host":reader.snapshot().host}));
+                    let snapshot = reader.snapshot();
+                    println!(
+                        "{}",
+                        json!({"ev":"host","host":snapshot.host,"notice":snapshot.notice})
+                    );
                     continue;
                 }
                 Some("dismiss") => Command::DismissSignIn(
