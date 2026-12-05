@@ -57,6 +57,7 @@ export type HubOptions = {
   refused?: (deviceKey: string) => void;
   directHints?: () => DirectHints | undefined;
   authHealth?: () => AuthHealth | undefined;
+  checkPluginUpdate?: (minimum: string) => Promise<void>;
   onPeer?: (request: Request) => Promise<void>;
   claim?: (message: Message, deviceKey: string) => Claim | Promise<Claim>;
   report?: (deviceKey: string) => Promise<Event[]>;
@@ -289,6 +290,9 @@ export class Hub {
     const request: Request = { deviceKey, event, reply, refuse };
     if (entry.phase === "awaitingPeer") {
       if (event.kind !== "peer_info") return refuse({ code: "bad_request", message: "the session must start with peer_info" });
+      if (!entry.browser && event.data.min_plugin_version) {
+        void this.opts.checkPluginUpdate?.(event.data.min_plugin_version).catch(() => log?.warn("yorozu: plugin update notice failed"));
+      }
       const hostPeer = this.opts.peerInfo();
       if (negotiate(hostPeer, event.data) === null) {
         entry.link.send([seal(entry.session, { kind: "error", data: { code: "update_required", message: "no common protocol version" } })]);

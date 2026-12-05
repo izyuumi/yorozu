@@ -130,10 +130,12 @@ test("a box before peer_info is refused and does not end the session", async () 
 
 test("an incompatible first peer_info ends the session and allows a fresh handshake", async () => {
   let peers = 0;
-  const h = host({ onPeer: async () => { peers++; } });
+  const requirements: string[] = [];
+  const h = host({ onPeer: async () => { peers++; }, checkPluginUpdate: async (v) => { requirements.push(v); } });
   const a = await h.connect();
   assert.equal(h.hub.served.get(h.deviceKey)?.phase, "awaitingPeer");
-  await a.send({ kind: "peer_info", data: { ...peer, protocolMin: 99, protocolMax: 99 } });
+  await a.send({ kind: "peer_info", data: { ...peer, protocolMin: 99, protocolMax: 99, min_plugin_version: "1.0.0" } });
+  assert.deepEqual(requirements, ["1.0.0"]);
   assert.deepEqual(a.drain(), [{ kind: "error", data: { code: "update_required", message: "no common protocol version" } }]);
   assert.equal(h.hub.served.has(h.deviceKey), false);
   const message: Event = { kind: "message", data: { convId, messageId, text: "ended session probe" } };
@@ -257,4 +259,32 @@ test("end() during an in-flight handle leaves no live entry", async (t) => {
   assert.deepEqual([...h.hub.watching(convId)], []);
   assert.equal(h.hub.broadcast([answer]), 0);
   assert.deepEqual(a.drain(), [], "an ended session receives neither late replies nor broadcasts");
+});
+
+test("paired session negotiates and serves messages while its plugin update is pending", { timeout: 3000 }, async () => {
+  const pending = Promise.withResolvers<void>();
+  const requested: string[] = [];
+  const h = host({ checkPluginUpdate: async (minimum) => { requested.push(minimum); await pending.promise; } });
+  try {
+    const device = await h.connect();
+    await device.send({ kind: "peer_info", data: { ...peer, min_plugin_version: "0.18.0" } });
+    await device.send(hello);
+    await device.send({ kind: "message", data: { convId, messageId, text: "during update" } });
+    assert.deepEqual(requested, ["0.18.0"]);
+    assert.equal(h.messages[0]?.text, "during update");
+    assert.deepEqual(device.closed, []);
+    assert.equal(h.hub.served.get(h.deviceKey)?.phase, "live");
+  } finally {
+    pending.resolve();
+  }
+});
+
+test("old and malformed minimum fields leave the authenticated session live", async () => {
+  const h = host({ checkPluginUpdate: () => assert.fail("unexpected update") });
+  for (const minimum of [undefined, false, 18, "0.18", "0.18.0-01", "../plugin.tgz"]) {
+    const device = await h.connect();
+    await device.send({ kind: "peer_info", data: { ...peer, min_plugin_version: minimum as string } });
+    assert.equal(h.hub.served.get(h.deviceKey)?.phase, "live");
+    assert.deepEqual(device.closed, []);
+  }
 });
