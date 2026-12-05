@@ -40,7 +40,7 @@ impl PeerInfo {
             protocol_max: 3,
             app: crate::VERSION.into(),
             name: Some(if name.is_empty() {
-                "Windows PC".into()
+                crate::platform::DEFAULT_NAME.into()
             } else {
                 name.chars().take(64).collect()
             }),
@@ -192,7 +192,10 @@ mod tests {
             Some(Envelope::Unknown)
         );
         assert_eq!(Envelope::decode(br#"{"kind":"error","data":{"code":"update_required","message":"update","extra":1}}"#),Some(Envelope::Error(ErrorInfo {code:"update_required".into(),message:"update".into()})));
-        assert_eq!(PeerInfo::client("").name.as_deref(), Some("Windows PC"));
+        assert_eq!(
+            PeerInfo::client("").name.as_deref(),
+            Some(crate::platform::DEFAULT_NAME)
+        );
     }
 }
 
