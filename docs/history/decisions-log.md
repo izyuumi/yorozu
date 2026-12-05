@@ -1257,8 +1257,4 @@ The owner's request: "Can we make it so that the user can login to chatgpt and c
 
 ## 2026-11-30 — Parallel Tauri Mac beta (updated 2026-12-06)
 
-The owner picked "Start the parallel Tauri Mac beta" (2026-11-30). The Tauri app in `apps/windows` becomes a second Mac client next to the SwiftUI Mac app: bundle id `to.yumi.yorozu.desktop`, its own Keychain service `to.yumi.yorozu.desktop` and data directory, no Sparkle, no `yorozu://` registration. It never touches the SwiftUI app's Keychain items or data. No switch-over until the owner's separate go; plan PRs 29–31 are not started. The "Not used: … Tauri" line gains the Mac beta next to the Windows exception of 2026-11-11.
-
-On 2026-12-06 the owner added: "Let's get rid of the browser completely. No need to think about the Windows or browser UI sharing, but Windows UI should be similar to what it is on the Mac." and "Make sure that the reviews are done by Fable or Astra."
-
-Proposed the same day and awaiting the owner: voice input through a bundled Swift helper, Shortcuts staying in the SwiftUI app during the parallel phase, and a stable self-signed identity for development builds. One decision is open: import the SwiftUI app's pairing from the Keychain, or pair the Tauri app as a separate device. Details are in [OWNER_DECISIONS.md](../../OWNER_DECISIONS.md#tauri-desktop-beta).
+The owner picked "Start the parallel Tauri Mac beta" (2026-11-30): the Tauri app in `apps/windows` becomes a second Mac client next to the SwiftUI Mac app, with no switch-over until the owner's separate go. On 2026-12-06 the owner dropped the browser client and had Fable or Astra review the rewrite. The full entry, with the proposals awaiting the owner and the open pairing decision: [OWNER_DECISIONS.md](../../OWNER_DECISIONS.md#tauri-desktop-beta).
