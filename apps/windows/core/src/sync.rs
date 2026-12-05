@@ -368,6 +368,18 @@ impl Machine {
                             Some(Request::History { conv_id, .. }) if ours(conv_id) => {
                                 self.flight = None
                             }
+                            Some(Request::List) if e.conv_id.is_some() => {
+                                let id = e.conv_id.clone().unwrap_or_default();
+                                if let Some(k) = self.stale.iter().position(|p| p.conv_id == id) {
+                                    self.stale.remove(k);
+                                    self.reconcile(&id);
+                                    effects.push(Effect::Failed(format!(
+                                        "The host couldn’t change this conversation: {}",
+                                        e.message
+                                    )));
+                                    effects.push(Effect::Listed);
+                                }
+                            }
                             Some(Request::List) => {
                                 self.flight = None;
                                 if !self.stale.is_empty() {
@@ -399,19 +411,11 @@ impl Machine {
                     }
                     Envelope::ConvUpdate(mut c) => {
                         let id = c.conv_id.clone();
-                        let before = self
-                            .pending
-                            .get(&id)
-                            .or(self.list.iter().find(|old| old.conv_id == id))
-                            .and_then(|old| old.title.clone());
                         let confirms = |p: &ConvPatch| {
                             c.deleted
                                 || (p.deleted != Some(true)
                                     && p.archived.is_none_or(|a| a == c.archived)
-                                    && p.title.as_ref().is_none_or(|t| match t.as_str() {
-                                        "" => c.title.is_none() || c.title != before,
-                                        t => c.title.as_deref() == Some(t),
-                                    }))
+                                    && p.title.as_ref().is_none_or(|t| c.title.as_ref() == Some(t)))
                         };
                         if matches!(self.flight.as_ref().map(|f| &f.request), Some(Request::Patch(p)) if p.conv_id == id && confirms(p))
                         {
@@ -508,18 +512,35 @@ impl Machine {
             }
         }
         if self.online && self.flight.is_none() {
-            while let Some(request) = self.queue.pop_front() {
+            while let Some(mut request) = self.queue.pop_front() {
                 if let Request::Patch(p) = &request {
-                    if p.deleted == Some(true)
-                        && !self.pending.get(&p.conv_id).is_some_and(|b| b.archived)
-                    {
+                    let base = self.pending.get(&p.conv_id);
+                    let refused = p.deleted == Some(true) && !base.is_some_and(|b| b.archived);
+                    let redundant = base.is_some_and(|b| {
+                        p.deleted != Some(true)
+                            && p.pinned.is_none()
+                            && p.archived.is_none_or(|a| a == b.archived)
+                            && p.title
+                                .as_ref()
+                                .is_none_or(|t| !t.is_empty() && b.title.as_ref() == Some(t))
+                    });
+                    if refused || redundant {
                         let id = p.conv_id.clone();
                         self.reconcile(&id);
-                        effects.push(Effect::Failed(
-                            "This conversation wasn’t deleted because it isn’t archived.".into(),
-                        ));
+                        if refused {
+                            effects.push(Effect::Failed(
+                                "This conversation wasn’t deleted because it isn’t archived."
+                                    .into(),
+                            ));
+                        }
                         effects.push(Effect::Listed);
                         continue;
+                    }
+                    if p.title.as_ref().is_some_and(String::is_empty) {
+                        effects.push(Effect::Send(Envelope::ConvPatch(p.clone())));
+                        self.stale.push(p.clone());
+                        self.queue.retain(|r| *r != Request::List);
+                        request = Request::List;
                     }
                 }
                 let envelope = match &request {
@@ -624,8 +645,8 @@ impl Machine {
         let empty = ops.is_empty();
         let mut gone = row.deleted;
         for p in ops {
-            if let Some(title) = p.title.as_ref().filter(|t| !t.is_empty()) {
-                row.title = Some(title.clone());
+            if let Some(title) = &p.title {
+                row.title = (!title.is_empty()).then(|| title.clone());
             }
             if let Some(archived) = p.archived {
                 row.archived = archived;

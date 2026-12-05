@@ -71,6 +71,8 @@ pub struct OpenConv {
     pub older_more: bool,
     pub title: String,
     pub typing: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub fresh: bool,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -136,6 +138,7 @@ mod tests {
             older_more: true,
             title: "t".into(),
             typing: false,
+            fresh: false,
         });
         let got = serde_json::to_string(&snapshot).unwrap();
         assert!(got.contains(r#""notice":{"seq":1,"text":"n"}"#), "{got}");

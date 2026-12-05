@@ -42,6 +42,18 @@ fn sent(effects: Vec<Effect>) -> Vec<Value> {
     }
     out
 }
+fn list(rows: Vec<Conversation>) -> Event {
+    let raw = rows.len();
+    Event::Live(Envelope::ConvList(ConvList {
+        conversations: Some(rows),
+        raw,
+    }))
+}
+fn listed_sent(effects: &[Effect]) -> bool {
+    effects
+        .iter()
+        .any(|e| matches!(e, Effect::Send(Envelope::ConvList(_))))
+}
 fn decode(value: &Value) -> Option<Envelope> {
     Envelope::decode(&serde_json::to_vec(value).unwrap())
 }
@@ -113,11 +125,13 @@ fn patches_apply_locally_only_when_sent() {
     assert_eq!(m.list[0].title.as_deref(), Some("Trip"));
     let effects = m.step(Event::Patch(ConvPatch::rename(A, "")), &o, 2);
     assert!(sent(effects).is_empty());
-    assert_eq!(m.list[0].title.as_deref(), Some("Trip"));
+    assert_eq!(m.list[0].title, None);
     let effects = m.step(update(A, Some("Trip"), false), &o, 3);
+    assert!(listed_sent(&effects));
     assert_eq!(sent(effects), vec![wire(json!({"convId": A, "title": ""}))]);
-    assert_eq!(m.list[0].title.as_deref(), Some("Trip"));
+    assert_eq!(m.list[0].title, None);
     m.step(update(A, None, false), &o, 3);
+    m.step(list(vec![conv(A, false), conv(B, true)]), &o, 3);
     assert_eq!(m.list[0].title, None);
 
     let effects = m.step(Event::Patch(ConvPatch::delete(A)), &o, 3);
@@ -201,10 +215,15 @@ fn a_rejected_title_clear_is_reported_and_leaves_another_load_alone() {
     assert_eq!(sent(effects), vec![wire(json!({"convId": A, "title": ""}))]);
     let effects = m.step(Event::Open(Some(B.into())), &o, 2);
     assert!(!history_sent(&effects, B));
+    assert_eq!(title(&m, A), Some((None, false)));
     let effects = m.step(Event::Live(error(A)), &o, 3);
     assert!(failed(&effects));
-    assert!(history_sent(&effects, B));
+    assert!(!history_sent(&effects, B));
     assert_eq!(title(&m, A), Some((Some("Manual".into()), false)));
+    let mut manual = conv(A, false);
+    manual.title = Some("Manual".into());
+    let effects = m.step(list(vec![manual, conv(B, false)]), &o, 3);
+    assert!(history_sent(&effects, B));
     let effects = m.step(page(B, None, vec![], false), &o, 4);
     assert!(effects
         .iter()
@@ -416,18 +435,115 @@ fn search_terms_and_snippets() {
 }
 
 #[test]
-fn search_folds_case_diacritics_and_width_like_swift() {
-    let (s, marks) = search::snippet("🙂 Café ＡＢＣ résumé", &["cafe".into(), "abc".into()]);
+fn search_matches_case_and_canonical_equivalence_only() {
+    let (s, marks) = search::snippet("🙂 CAFÉ résumé", &["café".into(), "RÉSUMÉ".into()]);
     let units: Vec<u16> = s.encode_utf16().collect();
     let marked: Vec<String> = marks
         .iter()
         .map(|[a, b]| String::from_utf16(&units[*a..*b]).unwrap())
         .collect();
-    assert_eq!(marked, vec!["Café", "ＡＢＣ"]);
-    let (_, marks) = search::snippet("がっこう", &["かっこう".into()]);
-    assert_eq!(marks, vec![[0, 4]]);
-    let (_, marks) = search::snippet("한국어", &["하".into()]);
+    assert_eq!(marked, vec!["CAFÉ", "résumé"]);
+    let (_, marks) = search::snippet("Cafe\u{301}", &["CAFÉ".into()]);
+    assert_eq!(marks, vec![[0, 5]]);
+    for (text, term) in [
+        ("がっこう", "かっこう"),
+        ("かっこう", "がっこう"),
+        ("ぱん", "はん"),
+        ("Café", "cafe"),
+        ("ＡＢＣ", "abc"),
+        ("㍍", "メートル"),
+        ("한국어", "하"),
+    ] {
+        let (_, marks) = search::snippet(text, &[term.into()]);
+        assert!(marks.is_empty(), "{term} in {text}");
+    }
+    let (_, marks) = search::snippet("がっこう", &["が".into()]);
+    assert_eq!(marks, vec![[0, 1]]);
+    let (_, marks) = search::snippet("か\u{3099}っこう", &["がっこう".into()]);
+    assert_eq!(marks, vec![[0, 5]]);
+    let (_, marks) = search::snippet("x\u{1161}", &["x".into()]);
+    assert_eq!(marks, vec![[0, 1]]);
+    let (_, marks) = search::snippet("\u{1112}\u{1161}", &["\u{1112}".into()]);
     assert!(marks.is_empty());
+    let (mut m, o) = online(vec![conv(A, false)]);
+    m.step(Event::Open(Some(A.into())), &o, 1);
+    m.step(page(A, None, vec![seq(A, 1, "がっこう")], false), &o, 2);
+    assert!(search::run(&m, "かっこう").unwrap().groups.is_empty());
+    assert_eq!(search::run(&m, "がっこう").unwrap().groups.len(), 1);
+}
+
+#[test]
+fn search_strips_only_valid_inline_link_destinations() {
+    assert_eq!(
+        search::plain("See [docs](two words)"),
+        "See [docs](two words)"
+    );
+    assert_eq!(search::plain("[a](<b c>)"), "a");
+    assert_eq!(search::plain(r#"[a](https://x.test "Title")"#), "a");
+    assert_eq!(search::plain("[a](u (t))"), "a");
+    assert_eq!(search::plain("[a]()"), "a");
+    assert_eq!(search::plain("[a](<b)"), "[a](<b)");
+    assert_eq!(search::plain("[a](u t)"), "[a](u t)");
+    let (mut m, o) = online(vec![conv(A, false)]);
+    m.step(Event::Open(Some(A.into())), &o, 1);
+    m.step(
+        page(A, None, vec![seq(A, 1, "See [docs](two words)")], false),
+        &o,
+        2,
+    );
+    assert_eq!(search::run(&m, "\"two words\"").unwrap().groups.len(), 1);
+}
+
+#[test]
+fn search_breaks_equal_timestamps_by_ascending_conversation_id() {
+    let id = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
+    let mut rows: Vec<Conversation> = (1..=3).map(|n| conv(&id(n), false)).collect();
+    rows.reverse();
+    let (mut m, o) = online(rows);
+    for n in [3, 1, 2] {
+        m.step(
+            Event::Live(Envelope::Reply(Reply {
+                conv_id: id(n),
+                message_id: id(100 + n),
+                text: "tied".into(),
+                ts: 7,
+            })),
+            &o,
+            1,
+        );
+    }
+    let order: Vec<String> = search::run(&m, "tied")
+        .unwrap()
+        .groups
+        .into_iter()
+        .map(|g| g.conv_id)
+        .collect();
+    assert_eq!(order, vec![id(1), id(2), id(3)]);
+
+    let ids: Vec<String> = (1..=11).map(id).collect();
+    let (mut m, o) = online(ids.iter().map(|i| conv(i, false)).collect());
+    for (k, conv_id) in ids.iter().enumerate().rev() {
+        for j in 0..20 {
+            m.step(
+                Event::Live(Envelope::Reply(Reply {
+                    conv_id: conv_id.clone(),
+                    message_id: id(1000 + 100 * k as u32 + j),
+                    text: "tied".into(),
+                    ts: 7,
+                })),
+                &o,
+                1,
+            );
+        }
+    }
+    let r = search::run(&m, "tied").unwrap();
+    assert!(r.truncated);
+    let kept: Vec<&str> = r.groups.iter().map(|g| g.conv_id.as_str()).collect();
+    assert_eq!(
+        kept,
+        ids[..10].iter().map(String::as_str).collect::<Vec<_>>()
+    );
+    assert_eq!(r.groups.iter().map(|g| g.hits.len()).sum::<usize>(), 200);
 }
 
 #[test]
@@ -532,17 +648,35 @@ impl DedupingHost {
     fn new(rows: Vec<Conversation>) -> Self {
         Self { last: vec![], rows }
     }
+    fn quiet(rows: Vec<Conversation>) -> Self {
+        Self {
+            last: rows.clone(),
+            rows,
+        }
+    }
     fn answer(&mut self, effects: &[Effect]) -> Vec<Envelope> {
         let mut out = vec![];
         for effect in effects {
-            let Effect::Send(Envelope::ConvPatch(p)) = effect else {
-                continue;
+            let p = match effect {
+                Effect::Send(Envelope::ConvPatch(p)) => p,
+                Effect::Send(Envelope::ConvList(_)) => {
+                    out.push(Envelope::ConvList(ConvList {
+                        conversations: Some(self.rows.clone()),
+                        raw: self.rows.len(),
+                    }));
+                    continue;
+                }
+                _ => continue,
             };
             let Some(row) = self.rows.iter_mut().find(|r| r.conv_id == p.conv_id) else {
                 continue;
             };
             if let Some(t) = &p.title {
-                row.title = (!t.is_empty()).then(|| t.clone());
+                row.title = Some(if t.is_empty() {
+                    "Auto".into()
+                } else {
+                    t.clone()
+                });
             }
             if let Some(a) = p.archived {
                 row.archived = a;
@@ -589,6 +723,112 @@ fn a_repeated_rename_never_holds_up_the_next_load() {
     }
     let effects = m.step(Event::Open(Some(B.into())), &o, 4);
     assert!(history_sent(&effects, B));
+}
+
+fn titled(id: &str, t: &str) -> Conversation {
+    let mut c = conv(id, false);
+    c.title = Some(t.into());
+    c
+}
+fn feed(m: &mut Machine, o: &outbox::Machine, answers: Vec<Envelope>, now: u64) -> Vec<Effect> {
+    let mut out = vec![];
+    for e in answers {
+        out.extend(m.step(Event::Live(e), o, now));
+    }
+    out
+}
+
+#[test]
+fn restoring_a_cleared_title_reaches_a_deduplicating_host() {
+    let rows = vec![titled(A, "X"), conv(B, false)];
+    let (mut m, o) = online(rows.clone());
+    let mut host = DedupingHost::quiet(rows);
+    let clear = m.step(Event::Patch(ConvPatch::rename(A, "")), &o, 1);
+    assert!(listed_sent(&clear));
+    assert_eq!(title(&m, A), Some((None, false)));
+    let again = m.step(Event::Patch(ConvPatch::rename(A, "X")), &o, 2);
+    assert!(sent(again).is_empty());
+    assert_eq!(title(&m, A), Some((Some("X".into()), false)));
+    let answers = host.answer(&clear);
+    let effects = feed(&mut m, &o, answers, 3);
+    let restore = sent(effects);
+    assert_eq!(restore, vec![wire(json!({"convId": A, "title": "X"}))]);
+    let answers = host.answer(&[Effect::Send(decode(&restore[0]).unwrap())]);
+    feed(&mut m, &o, answers, 4);
+    assert_eq!(title(&m, A), Some((Some("X".into()), false)));
+    let effects = m.step(Event::Open(Some(B.into())), &o, 5);
+    assert!(history_sent(&effects, B));
+}
+
+#[test]
+fn a_queued_rename_back_to_the_confirmed_title_is_dropped_after_a_failure() {
+    let rows = vec![titled(A, "X"), conv(B, false)];
+    let (mut m, o) = online(rows);
+    let effects = m.step(Event::Patch(ConvPatch::rename(A, "Y")), &o, 1);
+    assert_eq!(sent(effects).len(), 1);
+    let effects = m.step(Event::Patch(ConvPatch::rename(A, "X")), &o, 2);
+    assert!(sent(effects).is_empty());
+    assert_eq!(title(&m, A), Some((Some("X".into()), false)));
+    let effects = m.step(Event::Live(error(A)), &o, 3);
+    assert!(failed(&effects));
+    assert!(sent(effects).is_empty());
+    assert_eq!(title(&m, A), Some((Some("X".into()), false)));
+    let effects = m.step(Event::Open(Some(B.into())), &o, 4);
+    assert!(history_sent(&effects, B));
+}
+
+#[test]
+fn clearing_an_automatic_title_resolves_through_the_list() {
+    let rows = vec![titled(A, "Auto"), conv(B, false)];
+    let (mut m, o) = online(rows.clone());
+    let mut host = DedupingHost::quiet(rows);
+    let clear = m.step(Event::Patch(ConvPatch::rename(A, "")), &o, 1);
+    assert!(clear
+        .iter()
+        .any(|e| matches!(e, Effect::Send(Envelope::ConvPatch(_)))));
+    let effects = m.step(Event::Open(Some(B.into())), &o, 2);
+    assert!(!history_sent(&effects, B));
+    let answers = host.answer(&clear);
+    assert!(answers.iter().all(|e| matches!(e, Envelope::ConvList(_))));
+    let effects = feed(&mut m, &o, answers, 3);
+    assert!(history_sent(&effects, B));
+    assert!(!failed(&effects));
+    assert_eq!(title(&m, A), Some((Some("Auto".into()), false)));
+}
+
+#[test]
+fn another_devices_rename_does_not_resolve_a_clear() {
+    let (mut m, o) = online(vec![titled(A, "Manual"), conv(B, false)]);
+    m.step(Event::Patch(ConvPatch::rename(A, "")), &o, 1);
+    m.step(Event::Open(Some(B.into())), &o, 2);
+    let effects = m.step(update(A, Some("Remote"), false), &o, 3);
+    assert!(!history_sent(&effects, B));
+    let effects = m.step(Event::Live(error(A)), &o, 4);
+    assert!(failed(&effects));
+    assert!(!history_sent(&effects, B));
+    assert_eq!(title(&m, A), Some((Some("Remote".into()), false)));
+    let effects = m.step(list(vec![titled(A, "Remote"), conv(B, false)]), &o, 5);
+    assert!(history_sent(&effects, B));
+    assert_eq!(title(&m, A), Some((Some("Remote".into()), false)));
+}
+
+#[test]
+fn a_late_patch_error_leaves_the_recovery_list_in_flight() {
+    let (mut m, o) = online(vec![conv(A, false), conv(B, false)]);
+    m.step(Event::Patch(ConvPatch::archive(A, true)), &o, 1);
+    let effects = m.step(Event::Tick, &o, 30_001);
+    assert!(listed_sent(&effects));
+    let effects = m.step(Event::Live(error(A)), &o, 30_002);
+    assert!(effects
+        .iter()
+        .any(|e| matches!(e, Effect::Failed(t) if t.contains("change this conversation"))));
+    assert!(!effects
+        .iter()
+        .any(|e| matches!(e, Effect::Failed(t) if t.contains("refresh"))));
+    assert_eq!(title(&m, A), Some((None, false)));
+    m.step(list(vec![conv(A, true), conv(B, false)]), &o, 30_003);
+    assert_eq!(title(&m, A), Some((None, true)));
+    assert!(!m.due(90_000));
 }
 
 #[test]
@@ -894,6 +1134,25 @@ fn search_cache_survives_reopen_older_pages_and_background_replies() {
     m.step(page(B, None, vec![], false), &o, 17);
     m.step(page(A, None, vec![seq(&id(30), 30, "gap")], true), &o, 18);
     assert_eq!(ids(&m), vec![id(30)]);
+}
+
+#[test]
+fn a_cached_search_hit_stays_fresh_until_the_newest_page_replaces_it() {
+    let id = |n: u8| format!("00000000-0000-4000-8000-0000000000{n:02}");
+    let (mut m, o) = online(vec![conv(A, false), conv(B, false)]);
+    m.step(Event::Open(Some(A.into())), &o, 1);
+    m.step(page(A, None, vec![seq(&id(1), 1, "needle")], true), &o, 2);
+    m.step(Event::Open(Some(B.into())), &o, 3);
+    m.step(page(B, None, vec![], false), &o, 4);
+    let hit = search::run(&m, "needle").unwrap().groups[0].hits[0].clone();
+    assert_eq!(hit.message_id, Some(id(1)));
+    m.step(Event::Open(Some(A.into())), &o, 5);
+    assert!(m.open.as_ref().unwrap().fresh);
+    assert_eq!(ids(&m), vec![id(1)]);
+    m.step(page(A, None, vec![seq(&id(40), 40, "later")], true), &o, 6);
+    let open = m.open.as_ref().unwrap();
+    assert!(!open.fresh && open.older_more);
+    assert_eq!(ids(&m), vec![id(40)]);
 }
 
 #[test]

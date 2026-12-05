@@ -82,33 +82,53 @@ struct Folded {
     next: Vec<usize>,
 }
 
-fn joins(c: char, ccc: &CanonicalCombiningClassMapBorrowed) -> bool {
+fn leading(c: char) -> bool {
+    ('\u{1100}'..='\u{115F}').contains(&c) || ('\u{A960}'..='\u{A97F}').contains(&c)
+}
+
+fn vowel(c: char) -> bool {
+    ('\u{1160}'..='\u{11A7}').contains(&c) || ('\u{D7B0}'..='\u{D7C6}').contains(&c)
+}
+
+fn trailing(c: char) -> bool {
+    ('\u{11A8}'..='\u{11FF}').contains(&c) || ('\u{D7CB}'..='\u{D7FB}').contains(&c)
+}
+
+fn syllable(c: char) -> Option<bool> {
+    let n = (c as u32).checked_sub(0xAC00).filter(|&n| n < 11_172)?;
+    Some(n % 28 == 0)
+}
+
+fn joins(prev: Option<char>, c: char, ccc: &CanonicalCombiningClassMapBorrowed) -> bool {
+    let Some(p) = prev else {
+        return false;
+    };
     ccc.get_u8(c) != 0
-        || ('\u{1160}'..='\u{11FF}').contains(&c)
-        || ('\u{D7B0}'..='\u{D7FF}').contains(&c)
+        || (vowel(c) && (leading(p) || vowel(p) || syllable(p) == Some(true)))
+        || (trailing(c) && (vowel(p) || trailing(p) || syllable(p).is_some()))
 }
 
 fn fold(chars: &[char]) -> Folded {
-    let nfkd = DecomposingNormalizerBorrowed::new_nfkd();
+    let nfd = DecomposingNormalizerBorrowed::new_nfd();
     let ccc = CanonicalCombiningClassMapBorrowed::new();
     let mut text = String::with_capacity(chars.len());
     let mut starts = Vec::with_capacity(chars.len() + 1);
     let mut bounds = Vec::with_capacity(chars.len() + 1);
     let mut buf = [0u8; 4];
+    let mut prev = None;
     for &c in chars {
         starts.push(text.len());
-        bounds.push(!joins(c, &ccc));
+        bounds.push(!joins(prev, c, &ccc));
+        prev = Some(c);
         if c.is_ascii() {
             text.push(c.to_ascii_lowercase());
         } else {
-            for d in nfkd.normalize(c.encode_utf8(&mut buf)).chars() {
-                if ccc.get_u8(d) == 0 {
-                    for l in d.to_lowercase() {
-                        match l {
-                            'ß' => text.push_str("ss"),
-                            'ς' => text.push('σ'),
-                            _ => text.push(l),
-                        }
+            for d in nfd.normalize(c.encode_utf8(&mut buf)).chars() {
+                for l in d.to_lowercase() {
+                    match l {
+                        'ß' => text.push_str("ss"),
+                        'ς' => text.push('σ'),
+                        _ => text.push(l),
                     }
                 }
             }
@@ -395,6 +415,44 @@ impl Parser {
     }
 }
 
+fn destination(inner: &[char]) -> bool {
+    let start = inner.iter().take_while(|c| c.is_whitespace()).count();
+    let inner = &inner[start..];
+    let rest = if inner.first() == Some(&'<') {
+        let mut i = 1;
+        loop {
+            match inner.get(i).copied() {
+                None | Some('<' | '\n') => return false,
+                Some('\\') => i += 2,
+                Some('>') => break &inner[i + 1..],
+                _ => i += 1,
+            }
+        }
+    } else {
+        let end = inner
+            .iter()
+            .position(|c| c.is_whitespace())
+            .unwrap_or(inner.len());
+        if inner[..end].iter().any(|c| c.is_control()) {
+            return false;
+        }
+        &inner[end..]
+    };
+    let title: String = rest.iter().collect();
+    let title = title.trim();
+    if title.is_empty() {
+        return true;
+    }
+    if !rest.first().is_some_and(|c| c.is_whitespace()) {
+        return false;
+    }
+    let mut ends = title.chars();
+    matches!(
+        (ends.next(), ends.next_back()),
+        (Some('"'), Some('"')) | (Some('\''), Some('\'')) | (Some('('), Some(')'))
+    )
+}
+
 fn entity(name: &str) -> Option<char> {
     match name {
         "amp" => Some('&'),
@@ -487,6 +545,7 @@ impl Parser {
                     let link = match label.filter(|&close| chars.get(close + 1) == Some(&'(')) {
                         Some(close) => self
                             .closing(chars, close + 1, ('(', ')'))
+                            .filter(|&end| destination(&chars[close + 2..end]))
                             .map(|end| (close, end)),
                         None => None,
                     };
@@ -599,7 +658,7 @@ pub fn run(chat: &Machine, query: &str) -> Option<Results> {
             hits,
         });
     }
-    groups.sort_by(|a, b| (b.hits[0].ts, &b.conv_id).cmp(&(a.hits[0].ts, &a.conv_id)));
+    groups.sort_by(|a, b| (b.hits[0].ts, &a.conv_id).cmp(&(a.hits[0].ts, &b.conv_id)));
     let mut remaining = 200;
     for g in &mut groups {
         if g.hits.len() > remaining {

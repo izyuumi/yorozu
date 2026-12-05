@@ -1005,6 +1005,7 @@ impl Driver {
                 .collect(),
             older_more: o.older_more,
             typing: o.typing_until.is_some(),
+            fresh: o.fresh,
         });
         snapshot.device_code = self.receiver.as_ref().map(|receiver| receiver.view.clone());
         snapshot.pairing = match &self.pairing {

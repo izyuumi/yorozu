@@ -74,18 +74,21 @@ export function Conversation({ conversation: c, memory, act, actions, status, na
   }, [c.items, c.olderMore]);
   useLayoutEffect(() => {
     const node = scroll.current;
-    if (!target || !node || !c.items.length) return;
+    if (!target || !node) return;
     const row = Array.from(node.querySelectorAll<HTMLElement>("[data-message-anchor]")).find(el => el.dataset.messageAnchor === target.messageId);
-    const first = `${target.nonce}:${c.items[0].id}`;
-    if (row) {
+    const first = `${target.nonce}:${c.items[0]?.id}`;
+    if (!c.items.length) {
+      if (!c.fresh) reached?.();
+    } else if (row) {
       row.scrollIntoView({ block: "center" });
-      reached?.();
-    } else if (!c.olderMore || (!loading && seekFrom.current === first)) reached?.();
+      if (!c.fresh) reached?.();
+    } else if (c.fresh) return;
+    else if (!c.olderMore || (!loading && seekFrom.current === first)) reached?.();
     else if (!loading) {
       seekFrom.current = first;
       loadEarlier();
     }
-  }, [target, c.items, c.olderMore, loading]);
+  }, [target, c.items, c.olderMore, c.fresh, loading]);
   return <section className="conversation" aria-label={c.title}>
     <ChatHeader title={c.title || "New chat"} status={status} actions={actions} navigation={navigation} />
     <div className="transcript" ref={scroll} tabIndex={0} role="region" aria-label="Message history" onScroll={e => {
