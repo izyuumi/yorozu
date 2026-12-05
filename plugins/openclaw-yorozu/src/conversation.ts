@@ -28,6 +28,9 @@ import { yorozuRuntime } from "./runtime.js";
 import { maybeTitle } from "./sessions.js";
 import { isSignInStop, loginHeading, redactLoginCompletion, rewriteLoginHeading, SIGN_IN_BUSY, signIns, type SignInAnswer, type SignInClaim, type SignInRecord } from "./signin.js";
 import { PEER } from "./target.js";
+import { dispatchTurn, registerTurn, removeTurn, runningTurn, type TurnEnd } from "./turns.js";
+
+export { liveTurn } from "./turns.js";
 
 const CHANNEL_ID = "yorozu";
 export { DEFAULT_CHUNK_LIMIT };
@@ -82,7 +85,6 @@ function payloadCard(payload: { text?: string; presentation?: unknown }, sdk: Pr
 }
 
 const NOT_KEPT = "yorozu: a card went out without being stored; history will not show it";
-const runningTurns = new Map<string, { messageId: string; agentId: string; sessionKey: string }>();
 
 export async function replyTarget(
   cfg: OpenClawConfig,
@@ -123,41 +125,29 @@ export async function signInIsRunning(ctx: ConversationContext, convId: string):
   }
 }
 
-type LiveTurn = { steps: number; startedAt: number };
-const liveTurns = new Map<string, Map<string, LiveTurn>>();
-
-function registerTurn(message: Message): LiveTurn {
-  let runs = liveTurns.get(message.convId);
-  if (!runs) liveTurns.set(message.convId, runs = new Map());
-  let run = runs.get(message.messageId);
-  if (!run) runs.set(message.messageId, run = { steps: 0, startedAt: Date.now() });
-  return run;
-}
-
-function removeTurn(message: Message, owner: LiveTurn): void {
-  const runs = liveTurns.get(message.convId);
-  if (runs?.get(message.messageId) !== owner) return;
-  runs?.delete(message.messageId);
-  if (!runs?.size) liveTurns.delete(message.convId);
-}
-
-export function liveTurn(convId: string): Readonly<LiveTurn> | undefined {
-  const runs = liveTurns.get(convId);
-  const newest = runs && [...runs.values()].at(-1);
-  return newest ? { ...newest } : undefined;
-}
-
 export async function handleMessage(
   ctx: ConversationContext, message: Message, attempt = 0, answer: (events: Event[]) => void = broadcast,
 ): Promise<void> {
   const login = isSignIn(message.text);
   const ledger = login ? undefined : currentLedger();
-  const owner = registerTurn(message);
-  let ended: "failed" | "retrying" | undefined;
-  let queued = false;
-  let terminalEmitted = false;
   const { convId, messageId } = message;
   const send = (...events: Event[]) => void broadcast(events);
+  let typing = false;
+  let typingAt = 0;
+  const setTyping = (active: boolean) => {
+    if (!active && !typing) return;
+    if (active && typing && Date.now() - typingAt < TYPING_KEEPALIVE_MS / 2) return;
+    typing = active;
+    typingAt = Date.now();
+    send({ kind: "typing", data: { convId, active } });
+  };
+  const turn = dispatchTurn(message, ledger, attempt, (kind) => {
+    setTyping(false);
+    if (kind !== "retrying") activityTurn(convId, { kind });
+  });
+  let ended: TurnEnd = "settled";
+  let deferred: "followup" | "steer" | undefined;
+  let firstReply: { messageId: string; text: string } | undefined;
   const signInState = login || isSignInStop(message.text) ? signInsByChannel.get(ctx) ?? signIns(signInStore, ctx.log) : undefined;
   if (signInState) signInsByChannel.set(ctx, signInState);
   let signInClaim: SignInClaim | undefined;
@@ -170,7 +160,7 @@ export async function handleMessage(
     const { text } = message;
     if (signInState) {
       if (login) {
-        const result = await signInState.begin(convId, () => runningTurns.has(convId));
+        const result = await signInState.begin(convId, () => !!runningTurn(convId));
         if (!("record" in result)) return answerLogin(result);
         signInClaim = result;
       } else void signInState.clear(convId);
@@ -196,7 +186,6 @@ export async function handleMessage(
     if (!login) await noteFirstMessage(convId, text).catch((error: unknown) => log?.warn(`yorozu: push title failed: ${String(error)}`));
     const quote = message.replyTo;
     if (quote) noteReply(messageId, quote);
-    let firstReply: { messageId: string; text: string } | undefined;
 
     const usedReplies = new Set<string>();
     let toolRan = false;
@@ -206,21 +195,18 @@ export async function handleMessage(
       started = true;
       send({ kind: "run_started", data: { convId, messageId } });
     };
-    let typing = false;
-    let typingAt = 0;
-    const setTyping = (active: boolean) => {
-      if (!active && !typing) return;
-      if (active && typing && Date.now() - typingAt < TYPING_KEEPALIVE_MS / 2) return;
-      typing = active;
-      typingAt = Date.now();
-      send({ kind: "typing", data: { convId, active } });
-    };
+    let wantsTyping = false;
     const typingCallbacks = createTypingCallbacks({
       start: async () => {
+        wantsTyping = true;
+        if (!turn.canType()) return;
         runStarted();
         setTyping(true);
       },
-      stop: async () => setTyping(false),
+      stop: async () => {
+        wantsTyping = false;
+        if (turn.started && turn.canType()) setTyping(false);
+      },
       onStartError: (error) => log?.warn(`yorozu: typing failed: ${errorMessage(error)}`),
       keepaliveIntervalMs: TYPING_KEEPALIVE_MS,
       maxDurationMs: TYPING_MAX_MS,
@@ -233,7 +219,7 @@ export async function handleMessage(
       send({ kind: "tool", data: { convId, messageId, callId: callId.slice(0, 128), name: n.slice(0, 128), status } });
       if (calls.has(callId)) return;
       calls.add(callId);
-      owner.steps = calls.size;
+      turn.step(calls.size);
       activityTurn(convId, { kind: "step", steps: calls.size });
     };
 
@@ -263,24 +249,20 @@ export async function handleMessage(
       access: { commands: { authorized: true } },
     });
 
-    const turn = { messageId, agentId: route.agentId, sessionKey };
-    let ownStart = false;
-    let afterReturn = false;
     let headingSent: string | undefined;
     const onRunStart = () => {
-      if (!ownStart) {
-        ownStart = true;
-        ledger?.runStarted(messageId, attempt, afterReturn);
+      turn.start({ messageId, agentId: route.agentId, sessionKey });
+      if (turn.started) {
+        runStarted();
+        if (wantsTyping && turn.canType()) setTyping(true);
       }
-      runningTurns.set(convId, turn);
-      runStarted();
       return undefined;
     };
     try {
       if (ledger) await ledger.handing(messageId, convId);
       if (signInClaim && signInState) {
         if (!signInState.owns(convId, signInClaim)) return;
-        if (runningTurns.has(convId)) {
+        if (runningTurn(convId)) {
           return answerLogin({ text: SIGN_IN_BUSY });
         }
         signInDispatched = true;
@@ -347,6 +329,8 @@ export async function handleMessage(
               suppressDefaultToolProgressMessages: true,
               onPreparedAgentRunStart: onRunStart,
               onAgentRunStart: onRunStart,
+              onAgentRunTerminalOutcome: turn.terminal,
+              onQueuedFollowupSettled: turn.queuedFollowupSettled,
               onToolStart: ({ toolCallId, name, phase }) => {
                 if (!phase || phase === "start") tool(toolCallId, name, "running");
               },
@@ -357,45 +341,32 @@ export async function handleMessage(
           }),
         },
       });
-      afterReturn = true;
-      const deferred = result?.dispatched ? result.dispatchResult?.deferredToActiveRun : undefined;
-      queued = deferred === "followup" && !ownStart;
-      ledger?.dispatchReturned(messageId, deferred, ownStart);
+      deferred = result?.dispatched ? result.dispatchResult?.deferredToActiveRun : undefined;
+      ledger?.dispatchReturned(messageId, deferred, turn.started);
+      ended = "gone";
     } catch (error) {
       const retrying = !login && !firstReply && !toolRan && isTemporary(error) && (await park(message, attempt).catch(() => false));
       const detail = errorMessage(error);
       log?.warn(`yorozu: run failed${retrying ? ` (retry ${attempt + 1} queued)` : ""}: ${detail}`);
       if (!retrying) send(runFailed(login ? detail : error, detail.slice(0, 500), convId, messageId));
       ended = retrying ? "retrying" : "failed";
-    } finally {
-      if (runningTurns.get(convId) === turn) runningTurns.delete(convId);
-      setTyping(false);
-      if (ended !== "retrying") {
-        removeTurn(message, owner);
-        activityTurn(convId, { kind: firstReply ? "done" : (ended ?? "gone") });
-        terminalEmitted = true;
-      }
-      if (firstReply && !login) {
-        await notifyReply(convId, firstReply.messageId, firstReply.text).catch((error: unknown) =>
-          log?.warn(`yorozu: notify failed: ${String(error)}`),
-        );
-      }
     }
     if (!login) void maybeTitle(cfg, route.agentId, convId, log);
   } catch (error) {
     const detail = errorMessage(error);
     ctx.log?.warn(`yorozu: run failed before start: ${detail}`);
-    if (terminalEmitted) return;
     ended = "failed";
     send(runFailed(login ? detail : error, detail.slice(0, 500), convId, messageId));
   } finally {
+    if (deferred && !runningTurn(convId)) setTyping(false);
+    turn.dispatchReturned(deferred, firstReply ? "done" : ended);
+    if (firstReply && !login) {
+      await notifyReply(convId, firstReply.messageId, firstReply.text).catch((error: unknown) =>
+        ctx.log?.warn(`yorozu: notify failed: ${String(error)}`),
+      );
+    }
     if (signInDispatched) ctx.checkAuthHealth?.();
     if (signInClaim) await signInState?.clear(convId, signInClaim);
-    ledger?.turnEnded(messageId, convId, { parked: ended === "retrying", queued });
-    if (ended !== "retrying") {
-      removeTurn(message, owner);
-      if (!terminalEmitted) activityTurn(convId, { kind: ended === "failed" ? "failed" : "settled" });
-    }
   }
 }
 
@@ -501,7 +472,7 @@ async function deliveryKey(
   params: Delivery,
   convId: string,
   messageId: string,
-  turn: ReturnType<typeof runningTurns.get>,
+  turn: ReturnType<typeof runningTurn>,
   outsideTurn: boolean,
 ): Promise<string | undefined> {
   if (turn) {
@@ -521,7 +492,7 @@ export async function sendConversationText(params: Delivery & { threadId?: strin
   const reply: Event = { kind: "reply", data: { convId, messageId, text: params.text, ts: Date.now(), ...quoted(messageId, params.replyTo) } };
   broadcast([reply]);
   try {
-    const key = await deliveryKey(params, convId, messageId, runningTurns.get(convId), true);
+    const key = await deliveryKey(params, convId, messageId, runningTurn(convId), true);
     if (key) await storeCard(convId, key, { reply: replyChunks([reply]), mirrorText: params.text });
   } catch (error) {
     params.log?.warn(`yorozu: a text reply was not stored (${errorTag(error)}); history will not show it`);
@@ -568,7 +539,7 @@ export async function sendConversationMedia(params: {
   log?: ChannelGatewayContext["log"];
 }): Promise<string> {
   const convId = deliveryConv(params.threadId);
-  const turn = runningTurns.get(convId);
+  const turn = runningTurn(convId);
   const urls = mediaUrls(params.mediaUrl);
   const mirror = mediaMirror(params.text, urls);
   const { attachments, failures } = await stageOutbound(urls, params.maxBytes, params.access);
@@ -622,11 +593,11 @@ export async function sendConversationPayload(params: {
     }
     return sent[0] ?? "";
   }
+  const turn = runningTurn(convId);
   const { attachments, failures } = await stageOutbound(params.mediaUrls, params.maxBytes, params.access);
   const text = [card.text, ...failures].filter((line) => line.trim()).join("\n\n");
   const replies = replyEvents(params.cfg, convId, text, params.accountId, undefined, attachments, replyTo, card.presentation);
   broadcast(replies);
-  const turn = runningTurns.get(convId);
   const sessionId = turn && (await liveSessionId(turn.agentId, turn.sessionKey));
   const carrier = replies.at(-1);
   if (turn && sessionId && carrier?.kind === "reply") {
