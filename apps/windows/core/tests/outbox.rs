@@ -7,6 +7,7 @@ fn message(id: &str, text: &str) -> Message {
         conv_id: "c".into(),
         message_id: id.into(),
         text: text.into(),
+        attachments: None,
     }
 }
 #[test]

@@ -14,6 +14,12 @@ pub struct Snapshot {
     pub notice: Option<Notice>,
     pub list: Vec<ConvSummary>,
     pub open: Option<OpenConv>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub transfers: Vec<crate::transfer::TransferView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachments_available: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub media_max_bytes: Option<u64>,
     pub version: String,
     pub build: String,
 }
@@ -72,6 +78,8 @@ pub struct Item {
     pub text: String,
     pub kind: String,
     pub tools: Vec<crate::model::ToolCall>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<crate::model::Attachment>,
     pub mark: Option<crate::outbox::Mark>,
     pub run_failed: bool,
 }
@@ -87,6 +95,9 @@ impl Snapshot {
             notice: None,
             list: Vec::new(),
             open: None,
+            transfers: Vec::new(),
+            attachments_available: None,
+            media_max_bytes: None,
             version: version.to_owned(),
             build: build.to_owned(),
         }

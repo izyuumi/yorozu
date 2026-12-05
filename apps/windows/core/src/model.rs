@@ -25,7 +25,15 @@ impl ToolCall {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attachment {
+    pub id: String,
     pub name: String,
+    pub mime: String,
+    pub size: u64,
+}
+fn opt_attachments<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<Attachment>, D::Error> {
+    Ok(Option::<Vec<Attachment>>::deserialize(deserializer)?.unwrap_or_default())
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -38,7 +46,7 @@ pub struct Item {
     pub text: String,
     #[serde(default)]
     pub tools: Vec<ToolCall>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "opt_attachments")]
     pub attachments: Vec<Attachment>,
     #[serde(skip)]
     pub arrival: u64,
