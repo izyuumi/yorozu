@@ -95,3 +95,7 @@ pub fn retry_message(
         },
     )
 }
+#[tauri::command]
+pub fn dismiss_sign_in(core: State<'_, Core>) -> Result<(), String> {
+    send(core, Command::DismissSignIn)
+}

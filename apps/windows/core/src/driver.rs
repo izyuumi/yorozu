@@ -57,6 +57,7 @@ pub enum Command {
         message_id: String,
     },
     Focus(bool),
+    DismissSignIn,
 }
 #[derive(Clone, Debug)]
 pub enum Notification {
@@ -161,6 +162,7 @@ impl Driver {
             snapshot: Arc::new(RwLock::new(Snapshot::initial(crate::VERSION, build))),
         };
         let store = FileStore::new(platform.data_dir(), protector);
+        let host = host::Machine::load(&platform.data_dir());
         let driver = Self {
             platform,
             store,
@@ -181,7 +183,7 @@ impl Driver {
             chat: sync::Machine::default(),
             outbox: outbox::Machine::default(),
             reads: reads::Machine::default(),
-            host: host::Machine::default(),
+            host,
             drop_on_accepted: None,
         };
         (handle, driver)
@@ -279,6 +281,12 @@ impl Driver {
                         });
                     }
                     Command::Focus(focused) => self.read_event(reads::Event::Focus(focused)),
+                    Command::DismissSignIn => {
+                        if self.host.dismiss(self.platform.now_ms()).is_err() {
+                            self.notice(host::SAVE_FAILED);
+                        }
+                        self.publish();
+                    }
                     Command::Quit => unreachable!(),
                 },
                 Input::DeviceCode(generation, result) => {
@@ -391,7 +399,9 @@ impl Driver {
                     self.chat = sync::Machine::default();
                     self.outbox = outbox::Machine::default();
                     self.reads.reset();
-                    self.host = host::Machine::default();
+                    if self.host.forget().is_err() {
+                        self.notice(host::SAVE_FAILED);
+                    }
                     self.drop_on_accepted = None;
                 }
                 PairEffect::Notice(text) => self.notice(text),
@@ -839,10 +849,11 @@ impl Driver {
                         .as_mut()
                         .and_then(|s| s.open(frame))
                         .and_then(|bytes| {
-                            if let Some(event) = host::decode(&bytes) {
+                            let envelope = Envelope::decode(&bytes)?;
+                            if let Some(event) = host::event(&envelope, &bytes) {
                                 self.host.step(event);
                             }
-                            Envelope::decode(&bytes)
+                            Some(envelope)
                         })
                         .map(Payload::Box)
                         .unwrap_or(Payload::Ignored),
@@ -1010,7 +1021,14 @@ impl Driver {
             .record
             .as_ref()
             .filter(|_| self.pairing == pairing::State::Paired)
-            .map(|record| host::HostView::new(&self.host, record, self.conn.state == State::Open));
+            .map(|record| {
+                host::HostView::new(
+                    &self.host,
+                    record,
+                    self.conn.state == State::Open,
+                    self.platform.now_ms(),
+                )
+            });
         drop(snapshot);
         (self.notify)(Notification::Changed("pairing"));
         (self.notify)(Notification::Changed("status"));

@@ -6,6 +6,8 @@
 .sign-in-provider p { margin: 0; }
 .sign-in-copy { display: flex; align-items: center; gap: var(--yorozu-inner); min-width: 0; }
 .sign-in-copy code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .82rem; user-select: text; }
+.sign-in-copy-wrap p { margin: 0; color: var(--yorozu-text); }
+.sign-in-copy code.sign-in-copy-failed { white-space: normal; overflow-wrap: anywhere; user-select: all; }
 .link-button { flex: none; background: transparent; border-color: transparent; color: var(--yorozu-accent); }
 .sign-in-banner { display: flex; flex-direction: column; gap: var(--yorozu-tight); padding: var(--yorozu-inner) var(--yorozu-gutter); font-size: .86rem; color: var(--yorozu-subtle); border-bottom: 1px solid var(--yorozu-border); background: var(--yorozu-panel); }
 .sign-in-banner-head { display: flex; align-items: center; gap: var(--yorozu-inner); }

@@ -1,58 +1,45 @@
 import { useEffect, useState } from "react";
-import type { HostView, SignInProvider, Snapshot } from "../api";
+import { command as run, type HostView, type SignInProvider, type Snapshot } from "../api";
+import { bannerProviders, command, copy, routeLabel, statusLabel } from "./hostLogic";
 import "./host.css";
 
-let dismissed: { set: string; until: number } | null = null;
-const dismissFor = 24 * 60 * 60 * 1000;
-const setKey = (providers: SignInProvider[]) => JSON.stringify(providers.map(p => JSON.stringify(p)).sort());
-const name = (p: SignInProvider) => p.label ?? p.id;
+const name = (p: SignInProvider) => p.id;
 const sentence = (providers: SignInProvider[]) =>
   `The host can’t sign in to ${new Intl.ListFormat(undefined, { type: "conjunction" }).format(providers.map(name))}. Some replies or titles may be slow or fail.`;
 
-function hiddenUntil(providers: SignInProvider[]): number | null {
-  return dismissed && dismissed.set === setKey(providers) && dismissed.until > Date.now() ? dismissed.until : null;
-}
-
 function CopyLine({ text, label }: { text: string; label: string }) {
-  return <div className="sign-in-copy">
-    <code title={text}>{text}</code>
-    <button className="link-button" aria-label={label} onClick={() => void navigator.clipboard.writeText(text)}>Copy</button>
+  const [failed, setFailed] = useState(false);
+  const write = (t: string) => navigator.clipboard.writeText(t);
+  return <div className="sign-in-copy-wrap">
+    <div className="sign-in-copy">
+      <code title={text} className={failed ? "sign-in-copy-failed" : undefined}>{text}</code>
+      <button className="link-button" aria-label={label} onClick={() => void copy(text, write).then(ok => setFailed(!ok))}>Copy</button>
+    </div>
+    {failed && <p role="alert">Couldn’t copy. Select the command and copy it yourself.</p>}
   </div>;
 }
 
 function ProviderRow({ provider, named }: { provider: SignInProvider; named?: boolean }) {
-  const hint = provider.hostHint;
   return <div className="sign-in-provider">
     {named && <strong>{name(provider)}</strong>}
-    {provider.hostStep === "old-profile-first"
-      ? <p>Signed in. One step left on the host: in OpenClaw’s Models page, remove the old {name(provider)} sign-in or move the new one first.</p>
-      : hint ? <>
-        <CopyLine text={hint} label={`Copy the sign-in command for ${provider.id}`} />
-        {hint === "openclaw models auth login --provider anthropic" && <p>Run this on the host. If it asks how to sign in, choose an API key.</p>}
-      </> : <CopyLine text={`openclaw models auth login --provider ${provider.id}`} label={`Copy the sign-in command for ${provider.id}`} />}
+    <CopyLine text={command(provider)} label={`Copy the sign-in command for ${provider.id}`} />
   </div>;
 }
 
-export function SignInBanner({ snapshot }: { snapshot: Snapshot }) {
-  const providers = snapshot.host?.signIn ?? [];
+export function SignInBanner({ snapshot, act }: { snapshot: Snapshot; act: (task: Promise<void>) => void }) {
   const [, rerender] = useState(0);
-  const unpaired = snapshot.pairing.state === "unpaired" || snapshot.pairing.state === "removed";
-  useEffect(() => { if (unpaired) dismissed = null; }, [unpaired]);
-  const until = providers.length ? hiddenUntil(providers) : null;
+  const until = snapshot.host?.signInHiddenUntil;
   useEffect(() => {
-    if (until === null) return;
-    const timer = setTimeout(() => rerender(n => n + 1), Math.min(until - Date.now() + 50, 2 ** 31 - 1));
+    if (until === undefined) return;
+    const timer = setTimeout(() => rerender(n => n + 1), Math.min(Math.max(until - Date.now(), 0) + 50, 2 ** 31 - 1));
     return () => clearTimeout(timer);
   }, [until]);
-  if (!providers.length || until !== null) return null;
-  const dismiss = () => {
-    dismissed = { set: setKey(providers), until: Date.now() + dismissFor };
-    rerender(n => n + 1);
-  };
+  const providers = bannerProviders(snapshot.host, Date.now());
+  if (!providers.length) return null;
   return <div className="sign-in-banner" role="status">
     <div className="sign-in-banner-head">
       <p>{sentence(providers)}</p>
-      <button className="icon-button" aria-label="Dismiss for 24 hours" title="Dismiss for 24 hours" onClick={dismiss}>×</button>
+      <button className="icon-button" aria-label="Dismiss for 24 hours" title="Dismiss for 24 hours" onClick={() => act(run("dismiss_sign_in"))}>×</button>
     </div>
     {providers.map(p => <ProviderRow key={p.id} provider={p} />)}
   </div>;
@@ -63,6 +50,7 @@ function Row({ label, value }: { label: string; value: string }) {
 }
 
 export function Host({ host, status }: { host: HostView; status: string | null }) {
+  const route = routeLabel(host);
   return <>
     <h3>Host</h3>
     <dl className="host-list">
@@ -70,7 +58,9 @@ export function Host({ host, status }: { host: HostView; status: string | null }
       {host.agent && <Row label="Agent" value={host.agent} />}
       {host.hostVersion && <Row label="OpenClaw" value={host.hostVersion} />}
       {host.app && <Row label="Yorozu Plugin" value={host.app} />}
-      <Row label="Status" value={status ?? "Connecting…"} />
+      {host.capabilities && <Row label="Capabilities" value={host.capabilities.length ? host.capabilities.join(", ") : "None"} />}
+      <Row label="Status" value={statusLabel(host, status)} />
+      {route && <Row label="Connection" value={route} />}
       <Row label="Relay" value={host.relay} />
       <Row label="Host Fingerprint" value={host.fingerprint} />
       {host.pairedAt !== undefined && <Row label="Paired" value={new Date(host.pairedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })} />}

@@ -52,7 +52,7 @@ export function App() {
   }
   return <div className="app">
     <main>
-      <SignInBanner snapshot={snapshot} />
+      <SignInBanner snapshot={snapshot} act={act} />
       {snapshot.notice && snapshot.notice.seq > dismissed && <div className="app-notice"><p role="status">{snapshot.notice.text}</p><button aria-label="Dismiss status" onClick={() => setDismissed(snapshot.notice!.seq)}>×</button></div>}
       {error && <div className="app-notice"><p role="alert">{error}</p><button aria-label="Dismiss error" onClick={() => setError(null)}>×</button></div>}
       {snapshot.pairing.state === "removed" ? <Removed reason={snapshot.pairing.reason} act={act} /> : snapshot.pairing.state === "paired" ? <>
