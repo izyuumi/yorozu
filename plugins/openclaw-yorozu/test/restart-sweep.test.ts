@@ -288,18 +288,25 @@ test("a handed follow-up that never started is requeued, and a second restart re
   assert.deepEqual(device.drain(), [interrupted]);
 });
 
-test("restart before a deferred follow-up starts sends no Interrupted report", {
-  todo: "PR 3 persists deferral so the sweep can distinguish an OpenClaw-held input from an ordinary handed record",
-}, async () => {
-  const first = await claimed();
-  await first.ledger.handing(messageId, convId);
-  first.ledger.dispatchReturned(messageId, "followup", false);
-  await first.ledger.idle();
+test("restart before a deferred follow-up starts: a transcript hit is owed Interrupted, and a reply or a gone session settles it quietly", async () => {
+  for (const [status, report] of [["open", [interrupted]], ["replied", []], ["gone", []]] as const) {
+    storeHost.stores.clear();
+    const first = await claimed();
+    await first.ledger.handing(messageId, convId);
+    first.ledger.dispatchReturned(messageId, "followup", false);
+    first.ledger.turnEnded(messageId, convId, { parked: false, queued: true });
+    await first.ledger.idle();
 
-  const next = await restart("B", { seen: "found" });
-  const device = await next.connect(phone);
-  await device.send(capable);
-  assert.deepEqual(device.drain(), []);
+    const next = await restart("B", { seen: "found", status });
+    assert.deepEqual(retryRows(), [], `${status}: not run again`);
+    assert.equal(await state(), "interrupted", status);
+    const device = await next.connect(phone);
+    await device.send(capable);
+    assert.deepEqual(device.drain(), report, status);
+    assert.deepEqual(next.messages, [], status);
+    await next.ledger.idle();
+    assert.equal(await state(), "settled", status);
+  }
 });
 
 async function startedThenRestart(options?: Parameters<typeof boot>[1]) {

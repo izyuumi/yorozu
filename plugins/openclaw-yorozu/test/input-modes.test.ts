@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { registerHooks } from "node:module";
 import { beforeEach, test } from "node:test";
 import { setImmediate } from "node:timers/promises";
-import type { InputState, Message } from "../src/envelope.ts";
+import type { InputSnapshot, InputState, Message } from "../src/envelope.ts";
 import type { Dispatch } from "../src/inputs.ts";
 import type { RunRecord, Store } from "../src/ledger.ts";
 import "./genui-hooks.ts";
@@ -29,7 +29,7 @@ type Turn = {
     onAgentRunTerminalOutcome?(outcome: "completed" | "failed"): void;
   };
 };
-type Context = { message: { commandBody: string; body: string }; command?: { kind: string } };
+type Context = { messageId: string; message: { commandBody: string; body: string }; command?: { kind: string } };
 type Sent = { kind: string; data: InputState };
 
 const store = yorozuRuntime.getRuntime().state.openKeyedStore;
@@ -57,8 +57,8 @@ async function send(m: Message) {
   await settle();
 }
 
-function liveRun(convId: string) {
-  const owner = message(convId);
+function liveRun(convId: string, extra: Partial<Message> = {}) {
+  const owner = message(convId, extra);
   const entered = Promise.withResolvers<Turn>();
   const release = Promise.withResolvers<void>();
   host.queued = false;
@@ -266,6 +266,54 @@ test("Q6: a media-only queue release stays held while an external run is live, u
   }
 });
 
+test("Q6: a media-only release that OpenClaw would attach to a run it did not see is refused at admission and held again", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const mode of ["queue", "steer"] as const) {
+    const harm: string[] = [];
+    let live = true;
+    host.queued = true;
+    host.run = async (deliver: (payload: object, info: object) => Promise<void>, start: () => void, _ctx: unknown, turn: Turn) => {
+      const lifecycle = turn.replyOptions.turnAdoptionLifecycle;
+      if (!live) return void start();
+      if (lifecycle?.onDeferred?.() !== false) {
+        harm.push("attached to the other run");
+        return { deferredToActiveRun: "followup" };
+      }
+      lifecycle.onAbandoned();
+      lifecycle.onSettled();
+      await deliver({ text: "Your message may not have reached the agent.", isError: true }, { kind: "final" });
+      return {};
+    };
+    const media = message(undefined, { mode, text: "", attachments: [{ id: randomUUID(), name: "a.png", mime: "image/png", size: 1 }] });
+    const waits = mode === "steer" ? "waiting:steering-unavailable" : "waiting";
+    await send(media);
+    const held = await runs().lookup(media.messageId);
+    assert.deepEqual([dispatched(), states(media.messageId), harm], [[media.messageId], [waits], []], mode);
+    assert.deepEqual([held?.state, held?.body, held?.input?.disposition], ["accepted", media, "waiting"], "still the plugin's, with its body");
+    await settle();
+    assert.deepEqual(dispatched(), [media.messageId], "no retry before the backoff ends");
+    t.mock.timers.tick(5_000);
+    await settle();
+    assert.deepEqual([dispatched(), states(media.messageId)], [[media.messageId, media.messageId], [waits]], "refused again, no second event");
+    live = false;
+    t.mock.timers.tick(5_000);
+    await settle();
+    assert.deepEqual([dispatched().length, states(media.messageId), harm], [3, [waits, "started"], []], mode);
+
+    live = true;
+    const cancelled = message(undefined, { mode, text: "", attachments: media.attachments });
+    await send(cancelled);
+    await cancel(cancelled, reply);
+    await settle();
+    t.mock.timers.tick(5_000);
+    await settle();
+    assert.deepEqual([states(cancelled.messageId), dispatched().filter((id) => id === cancelled.messageId).length], [[waits, "cancelled"], 1], mode);
+    assert.deepEqual((host.sent as Sent[]).filter((event) => event.kind === "reply"), [], "OpenClaw's notice for a refused release stays out of the conversation");
+    host.calls = [];
+    host.sent.length = 0;
+  }
+});
+
 test("Q4: Stop withdraws a recovered message while the retry worker is paused right after its delete", async (t) => {
   t.mock.timers.enable({ apis: ["setInterval"] });
   for (const shutdown of [false, true]) {
@@ -296,39 +344,57 @@ test("Q4: Stop withdraws a recovered message while the retry worker is paused ri
   }
 });
 
-test("Q5: with the requeue marker and the cancel outcome both unwritten, nothing runs unconfirmed or twice", async () => {
+test("Q5: with the requeue marker and the cancel outcome both unwritten, the message does not run after a restart", async () => {
   const rows = () => store({ namespace: "q5" }) as Store<RunRecord>;
   const lines: string[] = [];
   const boot = (bootId: string) => createLedger({
     runs: rows, bootId, now: Date.now, inTranscript: () => "missing",
     log: { info: (line) => lines.push(line), warn: (line) => lines.push(line) },
   });
-  const m = message(undefined, { mode: "queue" });
-  const first = boot("A");
-  await first.load();
-  await first.claim(m, "device");
-  await first.idle();
+  const copies: Message[] = [];
+  const restart = async (bootId: string) => {
+    const next = boot(bootId);
+    await next.load();
+    await next.sweep(async (copy) => { copies.push(copy); });
+    await next.idle();
+    return next;
+  };
+  const claimed = async () => {
+    const m = message(undefined, { mode: "queue" });
+    const first = boot("A");
+    await first.load();
+    await first.claim(m, "device");
+    await first.idle();
+    return m;
+  };
 
-  const queuedCopies: Message[] = [];
-  const second = boot("B");
-  await second.load();
-  host.register = (namespace: string) => { if (namespace === "q5") throw new Error("store down"); };
-  await second.sweep(async (copy) => { queuedCopies.push(copy); });
-  assert.deepEqual(queuedCopies, [], "no retry copy exists without a confirmed marker");
+  const m = await claimed();
+  host.register = (namespace: string, _key: string, value: RunRecord) => {
+    if (namespace === "q5" && (value.requeued || value.input?.disposition === "cancelled")) throw new Error("store down");
+  };
+  const second = await restart("B");
+  assert.deepEqual(copies, [], "no retry copy exists without a confirmed marker");
+  assert.ok(lines.includes(`yorozu: turn interrupted ${m.messageId} requeue marker not written`));
   assert.equal(await second.setInput(m.messageId, m.convId, { mode: "queue", disposition: "cancelled" }, "settled"), false);
-  assert.deepEqual(second.get(m.messageId)?.input, { mode: "queue", disposition: "waiting" }, "memory matches the disk again");
+  assert.equal(second.get(m.messageId)?.state, "interrupted", "memory matches the disk again");
   host.register = undefined;
+  await restart("C");
+  await restart("D");
+  assert.deepEqual(copies, [], "the message does not run after a restart");
+  const closed = await rows().lookup(m.messageId);
+  assert.deepEqual([closed?.state, closed?.body, closed?.requeued], ["interrupted", undefined, undefined], "owed Interrupted, never requeued");
 
-  const third = boot("C");
-  await third.load();
-  await third.sweep(async (copy) => { queuedCopies.push(copy); });
-  await third.idle();
-  assert.deepEqual(queuedCopies, [m], "requeued once, after the marker landed");
-  assert.equal((await rows().lookup(m.messageId))?.requeued, true);
-  const fourth = boot("D");
-  await fourth.load();
-  await fourth.sweep(async (copy) => { queuedCopies.push(copy); });
-  assert.deepEqual(queuedCopies, [m], "never a second requeue");
+  const n = await claimed();
+  host.register = (namespace: string) => { if (namespace === "q5") throw new Error("store down"); };
+  const down = await restart("E");
+  assert.deepEqual(copies, [], "nothing runs on a boot that cannot write the marker");
+  assert.deepEqual(down.get(n.messageId), await rows().lookup(n.messageId), "memory is what the disk has");
+  host.register = undefined;
+  await restart("F");
+  assert.deepEqual(copies, [n], "a later boot requeues once, after its marker landed");
+  assert.equal((await rows().lookup(n.messageId))?.requeued, true);
+  await restart("G");
+  assert.deepEqual(copies, [n], "never a second requeue");
 });
 
 test("Q9: a waiting message's payload is in the ledger before the sweep, and the restart rows hold", async () => {
@@ -382,4 +448,240 @@ test("snapshots: waiting content per conversation, outcomes, and at most 50 quer
   assert.deepEqual((await runs().lookup(ids[0]!))?.input, { disposition: "unknown" }, "and the answer is recorded");
   await cancel(waiting, reply);
   await end();
+});
+
+test("snapshot bounds: over 100 entries, the 16 KiB content cap, 50 outcomes per conversation and 50 queried ids", async () => {
+  const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+  for (let conv = 0; conv < 11; conv++) {
+    const convId = randomUUID();
+    for (let i = 0; i < 10; i++) await ledger.claim(message(convId, { mode: "queue" }), "device");
+  }
+  const done = randomUUID();
+  const outcomes: string[] = [];
+  for (let i = 0; i < 105; i++) {
+    const messageId = randomUUID();
+    outcomes.push(messageId);
+    assert.equal(await ledger.setInput(messageId, done, { mode: "steer", disposition: "cancelled" }, "settled"), true);
+  }
+  await ledger.idle();
+
+  const open = snapshot().data as InputSnapshot;
+  assert.deepEqual([open.convId, open.inputs.length, open.ended.length, open.more], [undefined, 100, 100, true], "one frame, the rest left out");
+  assert.ok(bytes(open) <= 64 * 1024, `session open is ${bytes(open)} bytes`);
+  assert.ok([...open.inputs, ...open.ended].every((entry) => entry.text === undefined && entry.attachments === undefined && entry.replyTo === undefined));
+  assert.deepEqual(open.ended.slice(0, 3).map((entry) => entry.messageId), outcomes.slice(-3).reverse(), "newest outcome first");
+
+  const big = randomUUID();
+  const names = Array.from({ length: 32 }, () => ({ id: randomUUID(), name: "n".repeat(255), mime: "m".repeat(255), size: 1 }));
+  const shapes: Partial<Message>[] = [
+    { text: "x".repeat(40_000) },
+    { text: "あ".repeat(20_000) },
+    { text: "", attachments: names },
+    { text: "y".repeat(40_000), replyTo: { messageId: randomUUID(), text: "q".repeat(5_000) }, attachments: [names[0]!] },
+  ];
+  const waiting = Array.from({ length: 10 }, (_, i) => message(big, { mode: "queue", ...shapes[i % shapes.length] }));
+  for (const m of waiting) await ledger.claim(m, "device");
+  await ledger.idle();
+  const conversation = snapshot(big).data as InputSnapshot;
+  assert.deepEqual(conversation.inputs.map((entry) => [entry.messageId, entry.position, entry.truncated]),
+    waiting.map((m, i) => [m.messageId, i + 1, true]), "all ten are listed, each truncated");
+  assert.ok(bytes(waiting) > 192 * 1024 && bytes(conversation) < 192 * 1024, `one frame of ${bytes(conversation)} bytes`);
+  for (const { text, attachments, replyTo } of conversation.inputs) assert.ok(bytes({ text, attachments, replyTo }) <= 16 * 1024);
+  const [ascii, wide, files, quoted] = conversation.inputs;
+  assert.match(ascii!.text!, /^x{15000,}$/);
+  assert.match(wide!.text!, /^あ{5000,}$/, "cut at a character boundary");
+  assert.deepEqual([files!.text, files!.attachments], ["", undefined], "attachments are left out last");
+  assert.deepEqual([Buffer.byteLength(quoted!.replyTo!.text!), quoted!.attachments], [1024, [names[0]]], "the quote is cut to 1 KiB first");
+
+  const recent = snapshot(done).data as InputSnapshot;
+  assert.deepEqual([recent.inputs, recent.ended.length, recent.more], [[], 50, true]);
+  assert.deepEqual(recent.ended.map((entry) => entry.messageId), outcomes.slice(-50).reverse(), "the 50 newest outcomes");
+
+  const unknown = randomUUID();
+  const fill = Array.from({ length: 47 }, () => randomUUID());
+  const ids = [outcomes[0]!, unknown, outcomes[104]!, ...fill, outcomes[50]!];
+  const before = (await runs().entries()).length;
+  const answer = snapshot(done, ids).data as InputSnapshot;
+  assert.deepEqual(answer.queried, ids.slice(0, 50), "queried repeats the 50 ids the host read, in order");
+  assert.deepEqual([answer.ended.map((entry) => entry.messageId), answer.more, answer.inputs], [[outcomes[104], outcomes[0]], undefined, []],
+    "exactly the named messages with a record; the 51st id is not read and an unknown id is in neither list");
+  assert.deepEqual((snapshot(done, ids.slice(0, 50)).data as InputSnapshot).queried, ids.slice(0, 50));
+  assert.equal((await runs().entries()).length, before, "a query writes nothing");
+});
+
+test("content cap on the live path: a waiting input_state over 16 KiB is truncated like a snapshot entry", async () => {
+  const { owner, end } = liveRun(randomUUID());
+  const waiting = message(owner.convId, { mode: "queue", text: "x".repeat(40_000) });
+  await send(waiting);
+  const [live] = (host.sent as Sent[]).filter((event) => event.kind === "input_state").map((event) => event.data);
+  assert.deepEqual([live?.state, live?.truncated, live?.position], ["waiting", true, 1]);
+  assert.ok(Buffer.byteLength(JSON.stringify({ text: live?.text })) <= 16 * 1024);
+  assert.deepEqual((snapshot(owner.convId).data as InputSnapshot).inputs[0]?.text, live?.text);
+  await cancel(waiting, reply);
+  await end();
+});
+
+test("mixed senders across OpenClaw's cap of 20: ten Queue messages each get their own turn, in order, and none is folded", async () => {
+  const { owner, turn: entered, end } = liveRun(randomUUID());
+  await entered;
+  const backlog: { id: string; start: () => void; turn: Turn }[] = [];
+  const folded: string[] = [];
+  const own: string[] = [];
+  const queue: Message[] = [];
+  const plain: Message[] = [];
+  const isQueue = (id: string | undefined) => queue.some((m) => m.messageId === id);
+  let busy = true;
+  let inOpenClaw = 0;
+  let most = 0;
+  host.queued = true;
+  host.run = (_deliver: unknown, start: () => void, context: Context, turn: Turn) => {
+    const id = context.messageId;
+    if (isQueue(id)) most = Math.max(most, ++inOpenClaw);
+    if (busy || backlog.length) {
+      backlog.push({ id, start, turn });
+      if (backlog.length > 20) folded.push(backlog.shift()!.id);
+      return { deferredToActiveRun: "followup" };
+    }
+    own.push(`${id} ${context.message.commandBody}`);
+    start();
+    if (isQueue(id)) inOpenClaw--;
+    return {};
+  };
+  for (let i = 0; i < 31; i++) {
+    const m = i % 3 === 0 && i < 30 ? message(owner.convId, { mode: "queue", text: `q${i}` }) : message(owner.convId, { text: `p${i}` });
+    (m.mode ? queue : plain).push(m);
+    await send(m);
+  }
+  assert.deepEqual([queue.length, plain.length], [10, 21]);
+  assert.deepEqual(dispatched(), [owner.messageId, ...plain.map((m) => m.messageId)], "every mode-less message is handed over as today, no Queue message is");
+  assert.deepEqual(queue.map((m) => states(m.messageId).at(-1)), queue.map(() => "waiting"));
+  assert.deepEqual(plain.flatMap((m) => states(m.messageId)), [], "no input_state for a message without a mode");
+  assert.deepEqual(folded, [plain[0]!.messageId], "OpenClaw's own cap applies among the mode-less messages, as today");
+  const eleventh = message(owner.convId, { mode: "queue" });
+  await send(eleventh);
+  assert.deepEqual(states(eleventh.messageId), ["dropped:queue-full"]);
+
+  busy = false;
+  await end();
+  assert.deepEqual([backlog.at(-1)?.id, most], [queue[0]!.messageId, 1], "the head is released alone, behind the backlog OpenClaw already holds");
+  while (backlog.length) {
+    const next = backlog.shift()!;
+    next.start();
+    await settle();
+    if (isQueue(next.id)) inOpenClaw--;
+    next.turn.replyOptions.onAgentRunTerminalOutcome?.("completed");
+    await settle();
+  }
+  await settle();
+  const started = (host.sent as Sent[]).filter((event) => event.kind === "input_state" && event.data.state === "started").map((event) => event.data.messageId);
+  assert.deepEqual(started, queue.map((m) => m.messageId), "each Queue message starts its own turn, once, in arrival order");
+  assert.deepEqual(own, queue.slice(1).map((m) => `${m.messageId} /followup ${m.text}`), "the rest are released one at a time into an idle conversation");
+  assert.equal(most, 1, "OpenClaw never holds more than one Queue message");
+  assert.deepEqual(folded.filter(isQueue), [], "no Queue message is folded into another turn");
+  assert.deepEqual(queue.flatMap((m) => states(m.messageId).filter((state) => !state.startsWith("waiting") && state !== "started")), [], "and none is dropped");
+  assert.deepEqual(dispatched().filter(isQueue), queue.map((m) => m.messageId), "each is dispatched exactly once");
+});
+
+test("Stop on a mixed backlog withdraws every message that carries a mode and never touches one without", async () => {
+  for (const extra of [{}, { mode: "steer" }] as Partial<Message>[]) {
+    const label = `owner ${extra.mode ?? "without a mode"}`;
+    const { owner, turn, end } = liveRun(randomUUID(), extra);
+    await turn;
+    const [q1, q2] = [message(owner.convId, { mode: "queue" }), message(owner.convId, { mode: "queue" })];
+    const fell = message(owner.convId, { mode: "steer" });
+    const [p1, p2] = [message(owner.convId), message(owner.convId)];
+    const held = new Map<string, { start: () => void; turn: Turn; commandBody: string }>();
+    host.queued = true;
+    host.run = (_deliver: unknown, start: () => void, context: Context, t: Turn) => {
+      held.set(context.messageId, { start, turn: t, commandBody: context.message.commandBody });
+      return { deferredToActiveRun: "followup" };
+    };
+    for (const m of [q1!, p1!, fell, q2!, p2!]) await send(m);
+    assert.deepEqual(dispatched(), [owner.messageId, p1!.messageId, fell.messageId, p2!.messageId], label);
+    assert.deepEqual([q1!, q2!, fell].map((m) => states(m.messageId).at(-1)), ["waiting", "waiting", "waiting:steering-unavailable"], label);
+    const fallen = held.get(fell.messageId)!.turn.replyOptions;
+    fallen.abortSignal!.addEventListener("abort", () => {
+      fallen.turnAdoptionLifecycle!.onAbandoned();
+      fallen.turnAdoptionLifecycle!.onSettled();
+    });
+
+    await cancel({ convId: owner.convId }, reply);
+    await settle();
+    assert.deepEqual([q1!, q2!, fell].map((m) => states(m.messageId).at(-1)), ["cancelled", "cancelled", "cancelled"], label);
+    assert.equal((await turn).replyOptions.abortSignal?.aborted, true, `${label}: the run owner is stopped`);
+    for (const p of [p1!, p2!]) {
+      const options = held.get(p.messageId)!.turn.replyOptions;
+      assert.deepEqual([options.abortSignal?.aborted, options.turnAdoptionLifecycle], [false, undefined], `${label}: a mode-less message is not aborted`);
+    }
+    await end();
+    for (const p of [p1!, p2!]) {
+      held.get(p.messageId)!.start();
+      await settle();
+      held.get(p.messageId)!.turn.replyOptions.onAgentRunTerminalOutcome?.("completed");
+      await settle();
+    }
+    const ran = (host.sent as { kind: string; data: { messageId: string } }[]).filter((event) => event.kind === "run_started").map((event) => event.data.messageId);
+    assert.deepEqual(ran, [owner.messageId, p1!.messageId, p2!.messageId], `${label}: both mode-less messages run afterwards, in order`);
+    assert.deepEqual(dispatched(), [owner.messageId, p1!.messageId, fell.messageId, p2!.messageId], `${label}: nothing else is dispatched, and no /stop`);
+    assert.deepEqual([...held.values()].map((entry) => entry.commandBody), ["hi", "/steer hi", "hi"], label);
+    assert.deepEqual((host.sent as Sent[]).filter((event) => event.kind === "reply" || event.kind === "error"), [], `${label}: no acknowledgement reaches the conversation`);
+    const records = await Promise.all([q1!, q2!, fell, p1!, p2!].map((m) => runs().lookup(m.messageId)));
+    assert.deepEqual(records.map((record) => [record?.state, record?.input?.disposition]), [
+      ["settled", "cancelled"], ["settled", "cancelled"], ["settled", "cancelled"], ["settled", undefined], ["settled", undefined],
+    ], label);
+    host.calls = [];
+    host.sent.length = 0;
+  }
+});
+
+test("rollback: a message without a mode is byte-for-byte what the pre-change path produced", async () => {
+  type Deliver = (payload: object, info: object) => Promise<void>;
+  type Scenario = { queued: boolean; run: (deliver: Deliver) => unknown; late?: true };
+  const scenarios: Record<string, Scenario> = {
+    "own turn with a reply": { queued: false, run: async (deliver) => { await deliver({ text: "ok" }, { kind: "final" }); } },
+    "deferred steer": { queued: true, run: () => ({ deferredToActiveRun: "steer" }) },
+    "deferred follow-up that starts late": { queued: true, run: () => ({ deferredToActiveRun: "followup" }), late: true },
+    "dispatch failure": { queued: true, run: () => { throw new Error("boom"); } },
+  };
+  for (const [label, scenario] of Object.entries(scenarios)) {
+    const trace = async (via: "direct" | "admit") => {
+      host.calls = [];
+      host.sent.length = 0;
+      host.notifications.length = 0;
+      const m = message();
+      let context!: Context;
+      let captured!: Turn;
+      let begin!: () => void;
+      host.queued = scenario.queued;
+      host.run = (deliver: Deliver, start: () => void, seen: Context, turn: Turn) => {
+        context = seen;
+        captured = turn;
+        begin = start;
+        return scenario.run(deliver);
+      };
+      await ledger.claim(m, "device");
+      if (via === "direct") await handleMessage(ctx, m);
+      else admit(m, (dispatch) => handleMessage(ctx, m, 0, undefined, dispatch));
+      await settle();
+      if (scenario.late) {
+        begin();
+        await settle();
+        captured.replyOptions.onAgentRunTerminalOutcome?.("completed");
+        await settle();
+      }
+      const ids = new Map<string, string>();
+      const text = JSON.stringify({
+        context, sent: host.sent, calls: host.calls, notifications: host.notifications, record: await runs().lookup(m.messageId),
+      }, (key, value: unknown) => key === "at" || key === "ts" || key === "timestamp" ? 0 : value)
+        .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, (id) => ids.get(id) ?? ids.set(id, `#${ids.size}`).get(id)!);
+      return { text, options: Object.keys(captured.replyOptions).sort() };
+    };
+    const before = await trace("direct");
+    const after = await trace("admit");
+    assert.equal(after.text, before.text, label);
+    assert.deepEqual(after.options.filter((key) => !before.options.includes(key)), ["abortSignal", "onFollowupQueueDisposition"],
+      `${label}: the only additions are the Stop handle and the queue-cap observer`);
+    assert.deepEqual(before.options.filter((key) => !after.options.includes(key)), [], label);
+    assert.ok(before.text.includes('"kind":"dispatch"') && !after.text.includes('"input"'), label);
+  }
 });
