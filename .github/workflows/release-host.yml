@@ -96,7 +96,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
-          node-version: 26
+          node-version: 26.14.0
       - run: node --test 'plugins/openclaw-yorozu/test/*.test.ts'
       - name: Archive host plugin from the release commit
         run: |
@@ -170,34 +170,46 @@ jobs:
             return 1
           }
           list() { releases=$(api --paginate "repos/$REPO/releases?per_page=100" | jq -s 'add // []'); }
-          digest() {
-            jq -r --arg tag "$1" --arg name "$2" '
-              .[] | select(.tag_name == $tag and .draft == false) | .assets[] | select(.name == $name)
-              | .digest // "none"' <<<"$releases"
-          }
+          digest() { jq -r --arg name "$2" '.assets[] | select(.name == $name) | .digest // "none"' <<<"$1"; }
           built() { echo "sha256:$(sha256sum "$1" | cut -d ' ' -f 1)"; }
+          # The commit a tag names, read from the tag ref itself: a branch of the same name cannot answer.
+          tag_commit() {
+            local object
+            object=$(api "repos/$REPO/git/ref/tags/$1" --jq '.object | "\(.type) \(.sha)"') || return 1
+            while [ "${object%% *}" = tag ]; do
+              object=$(api "repos/$REPO/git/tags/${object#* }" --jq '.object | "\(.type) \(.sha)"') || return 1
+            done
+            echo "${object#* }"
+          }
+          # Reads release $1 by its ID. 0: still published as tag $2, which names commit $3. 1: could not be read. 2: moved.
+          same() {
+            release=$(api "repos/$REPO/releases/$1") || return 1
+            now=$(tag_commit "$2") || return 1
+            if [ "$now" != "$3" ] || [ "$(jq -r 'select(.draft == false) | .tag_name' <<<"$release")" != "$2" ]; then return 2; fi
+          }
           attach() {
             local kind=$1 tag=$2 commit=$4 file=openclaw-yorozu-$3.tgz
-            local name have want now='' upload=() flags=()
+            local id release='' now='' name have want asset status=0 upload=() replace=false
             (cd "$kind" && sha256sum --check --strict "$file.sha256")
-            if jq -e --arg tag "$tag" 'any(.[]; .tag_name == $tag and .draft == false)' <<<"$releases" >/dev/null; then
-              now=$(api "repos/$REPO/commits/$tag" --jq .sha)
-            fi
-            if [ "$now" != "$commit" ]; then
+            id=$(jq -r --arg tag "$tag" 'first(.[] | select(.tag_name == $tag and .draft == false) | .id) // empty' <<<"$releases")
+            # From here on every read and write names release $id, never whichever release the tag has now.
+            if [ -n "$id" ]; then same "$id" "$tag" "$commit" || status=$?; fi
+            if [ "$status" -eq 1 ]; then return 1; fi
+            if [ -z "$id" ] || [ "$status" -eq 2 ]; then
               note notice "$tag was deleted or moved from $commit after this run built its package, so nothing was attached to it. Release Mac and Promote do that, and the run that follows either one attaches the package of the release that replaced it."
               return 0
             fi
             for name in "$file" "$file.sha256"; do
-              have=$(digest "$tag" "$name")
+              have=$(digest "$release" "$name")
               want=$(built "$kind/$name")
               if [ -z "$have" ]; then
-                upload+=("$kind/$name")
+                upload+=("$name")
               elif [ "$have" != "$want" ] && [ "$kind" = stable ]; then
                 note error "$tag has $name with digest $have, and the build of $commit gives $want. A stable package is never replaced: compare the two and repair the release by hand."
                 return 1
               elif [ "$have" != "$want" ]; then
-                upload=("$kind/$file" "$kind/$file.sha256")
-                flags=(--clobber)
+                upload=("$file" "$file.sha256")
+                replace=true
                 break
               fi
             done
@@ -205,17 +217,33 @@ jobs:
               echo "$tag already has $file and its checksum file as built from $commit."
               return 0
             fi
-            gh release upload "$tag" "${upload[@]}" --repo "$REPO" "${flags[@]}"
-            list
+            if [ "$replace" = true ]; then
+              for asset in $(jq -r --arg file "$file" '.assets[] | select(.name == $file or .name == $file + ".sha256") | .id' <<<"$release"); do
+                api --method DELETE "repos/$REPO/releases/assets/$asset" >/dev/null
+              done
+            fi
+            for name in "${upload[@]}"; do
+              api --method POST -H 'Content-Type: application/octet-stream' --input "$kind/$name" \
+                "https://uploads.github.com/repos/$REPO/releases/$id/assets?name=$name" >/dev/null
+            done
+            same "$id" "$tag" "$commit" || status=$?
+            if [ "$status" -eq 1 ]; then
+              note error "Release $id ($tag) could not be read after the upload. If Release Mac or Promote replaced it, the release that took its place has no package from this run, and the run that follows attaches its own."
+              return 1
+            fi
+            if [ "$status" -eq 2 ]; then
+              note error "Release $id was $tag at $commit when this run uploaded to it. Now it is $(jq -r '.tag_name' <<<"$release"), and $tag names $now. It may hold the package of $commit: run the workflow again, which replaces a beta's files, and repair a stable release by hand."
+              return 1
+            fi
             for name in "$file" "$file.sha256"; do
-              have=$(digest "$tag" "$name")
+              have=$(digest "$release" "$name")
               want=$(built "$kind/$name")
               if [ "$have" != "$want" ]; then
-                note error "After the upload $tag has $name with digest ${have:-missing}, and the build of $commit gives $want."
+                note error "After the upload release $id ($tag) has $name with digest ${have:-missing}, and the build of $commit gives $want."
                 return 1
               fi
             done
-            echo "Attached ${upload[*]} to $tag."
+            echo "Attached ${upload[*]} to release $id ($tag at $commit)."
           }
 
           list

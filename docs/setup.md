@@ -25,7 +25,7 @@ openclaw channels status
 
 - The newest release on that page carries the newest plugin. A beta is named `v<version>-beta`, a stable release `v<version>`, and the files have the same names on both.
 - The install runs only when `shasum` answers `openclaw-yorozu-<version>.tgz: OK` (on Linux, `sha256sum -c` does the same).
-- A GitHub Release is not a ClawHub source, so OpenClaw shows the source and asks before it installs. In a script, where it cannot ask, add `--force`. `--accept-capabilities` gives the capability consent that the install otherwise stops to ask for.
+- A GitHub Release is not a ClawHub source, so OpenClaw shows the source and asks before it installs. In a script, where it cannot ask, add `--force`. `--accept-capabilities` gives the capability consent that the install otherwise stops to ask for. It also approves the read access to conversations that the plugin's manifest asks for (`contracts.conversationAccess: ["read"]`); without that approval OpenClaw drops the hook that adds the plugin's card instructions to the agent's prompt.
 - To update, download a newer release and install it the same way with `--force`, which replaces the installed version, then restart the Gateway.
 - No `channels.yorozu` entry is needed, because every key has a default ([Config](#2-config)).
 - On first start the plugin makes its host keys. The Gateway log shows `yorozu started (agent <agent>, room <room id>)`, then `yorozu: registered at relay, room <room id>`, and `openclaw channels status` shows the Yorozu channel connected.
@@ -42,44 +42,6 @@ openclaw gateway restart
 - `--force` accepts a source that is not on ClawHub without asking.
 - Keep the linked directory free of a `dist` folder: OpenClaw would load `dist/index.js` from it instead of `index.ts`. The package build writes outside the plugin directory for that reason ([plugin README](../plugins/openclaw-yorozu/README.md#package)).
 - The Mac app also carries a copy of the plugin's source at `Yorozu.app/Contents/Resources/openclaw-channel`. A Gateway linked there runs the plugin version of the installed app.
-
-### From a linked checkout to the package
-
-Paired devices stay paired. The host keys (`<stateDir>/credentials/yorozu/host-keys.json`) and the device allowlist (OpenClaw's state store, under the plugin id `yorozu`) are in OpenClaw's state directory, not in the plugin's directory ([Data on each side](architecture.md#data-on-each-side)), and the package has the same plugin id.
-
-Run these one at a time, in one terminal window, in the folder that holds the two downloaded files. Yorozu is offline from the `plugins disable` line until the restart.
-
-```sh
-VERSION=0.18.0
-shasum -a 256 -c "openclaw-yorozu-$VERSION.tgz.sha256"
-save() { openclaw config get "$1" --json > "yorozu-$2.json" || { cat "yorozu-$2.json"; rm "yorozu-$2.json"; }; }
-restore() { [ ! -f "yorozu-$2.json" ] || openclaw config set "$1" "$(cat "yorozu-$2.json")" --strict-json; }
-save channels.yorozu channel
-save plugins.allow allow
-save plugins.deny deny
-openclaw config get plugins.entries.yorozu.enabled > yorozu-enabled.txt
-openclaw plugins disable yorozu
-save plugins.entries.yorozu entry
-openclaw plugins uninstall yorozu
-openclaw plugins install "./openclaw-yorozu-$VERSION.tgz" --accept-capabilities --no-enable
-restore channels.yorozu channel
-restore plugins.allow allow
-restore plugins.deny deny
-restore plugins.entries.yorozu entry
-[ "$(cat yorozu-enabled.txt)" != true ] || openclaw plugins enable yorozu --accept-capabilities
-openclaw gateway restart
-openclaw yorozu devices
-```
-
-- Go on only when `shasum` answers `OK`.
-- The `save` lines keep what `uninstall` removes: the `channels.yorozu` config, the `plugins.allow` and `plugins.deny` lists, and the plugin's own entry (`plugins.entries.yorozu`). A line that saved a value prints nothing. A line that prints `{"ok": false, …}` saved nothing and removed its file: when the message says the path is not set, there was nothing to save, and the matching `restore` line does nothing. On any other message, run the line again before going on. Do not change `plugins.allow` or `plugins.deny` until they are restored: they go back whole, as saved.
-- `yorozu-enabled.txt` records whether the plugin was on (`true`). `plugins disable` then turns it off before its entry is saved, so the saved entry says `enabled: false` and putting it back cannot start the plugin.
-- Uninstall before installing: a linked path outranks an installed package, so the Gateway would keep loading the checkout. `uninstall` lists what it removes before it asks. Host keys and devices are not on the list.
-- `--no-enable` (OpenClaw 2026.12.1: "Preserve existing plugin enablement, allowlists, and denylists") installs the package without turning it on, adding it to `plugins.allow` or taking it off `plugins.deny`.
-- The `restore` lines run while the plugin is off, so it never starts with default settings in place of a custom `relayUrl` or `strictPq`, and never before your allow and deny lists are back. With `plugins.allow: ["other", "yorozu"]`, `uninstall` leaves `["other"]`, and OpenClaw refuses to enable a plugin that a restrictive allow list leaves out.
-- The `plugins enable` line runs only when the plugin was on before; one that was disabled or denied stays that way. If `yorozu-enabled.txt` is empty (no `enabled` value was set) and Yorozu was running, run `openclaw plugins enable yorozu --accept-capabilities` yourself. `--accept-capabilities` repeats the consent given on the install line.
-- Outside a terminal neither command can ask, so add `--force` to `plugins uninstall` (it skips the confirmation) and to `plugins install` (it confirms a source that is not on ClawHub).
-- `openclaw yorozu devices` then shows the same devices as before. The `yorozu-*.json` files and `yorozu-enabled.txt` can go.
 
 The `openclaw yorozu` commands reach the running plugin through Gateway methods, so the Gateway must be running with the channel connected. They accept the usual Gateway client options (`--url`, `--port`, `--token`, `--password`, `--timeout`).
 
@@ -239,7 +201,7 @@ Where each side keeps keys, state and cache: [architecture.md](architecture.md#d
 | `channels status` shows Yorozu `recovering` with `unable to get local issuer certificate` | Node cannot verify the relay's TLS certificate because its OpenSSL has no CA bundle. Restore that OpenSSL's CA bundle, then run `openclaw gateway restart`. |
 | `channels status` shows `recovering` with another error | The relay is unreachable. The plugin redials with backoff (up to 30 s) and registers again by itself. |
 | The channel stops with `yorozu host key file is malformed` | The host key file is damaged. Restore it from a backup. Deleting it makes a new room, and every device has to pair again. |
-| `Configured plugin load path is unavailable: …/plugins/openclaw-yorozu` | The linked directory is gone (for example, a removed worktree). Install again with `--link` from a checkout that exists, or install the release package ([Install the plugin](#1-install-the-plugin)). |
+| `Configured plugin load path is unavailable: …/plugins/openclaw-yorozu` | The linked directory is gone (for example, a removed worktree). Install again with `--link` from a checkout that exists. |
 | `plugins install` is refused with `requires compiled runtime output for TypeScript entry` | The source was installed as a package: a clone, a source archive, or a path without `--link`. Install the release package, or link the checkout with `--link` ([Install the plugin](#1-install-the-plugin)). |
 | `OpenClaw does not know the command "yorozu"` | The plugin is not installed in this profile, or the Gateway has not been restarted since the install. |
 | `openclaw yorozu pair` or `devices` cannot connect, or `pair` fails with `the yorozu channel reaches neither its relay nor its direct listener` | The Gateway is not running, or the channel reaches neither its relay nor its direct listener. Check `openclaw channels status`. With only the relay down, `pair` prints a code that pairs over the direct path only (same network, Tailscale or the Gateway's Mac). For a non-default port or a remote Gateway, pass `--port`, or `--url` with `--token`. |

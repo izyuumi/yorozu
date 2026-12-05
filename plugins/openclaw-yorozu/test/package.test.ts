@@ -51,7 +51,10 @@ test("the tarball is a public package with compiled entries, the manifest at its
   assert.equal(packaged.version, source.version);
   assert.deepEqual(packaged.peerDependencies, source.peerDependencies);
   assert.deepEqual(packaged.openclaw.channel, source.openclaw.channel);
-  assert.equal(JSON.parse(readFileSync(path.join(root, "openclaw.plugin.json"), "utf8")).id, "yorozu");
+  const manifest = readFileSync(path.join(root, "openclaw.plugin.json"), "utf8");
+  assert.equal(manifest, readFileSync(path.join(plugin, "openclaw.plugin.json"), "utf8"), "the manifest is copied unchanged");
+  assert.equal(JSON.parse(manifest).id, "yorozu");
+  assert.deepEqual(JSON.parse(manifest).contracts, { conversationAccess: ["read"] }, "the before_prompt_build hook needs conversation read access");
   assert.ok(existsSync(path.join(root, "LICENSE")) && existsSync(path.join(root, "README.md")));
 
   assert.deepEqual(packaged.openclaw.extensions, ["./dist/index.js"]);
@@ -99,6 +102,15 @@ test("a build replaces only the package/ it made and the two files of its versio
   assert.throws(() => run(unrelated), /this script did not make it/);
   assert.deepEqual(readdirSync(unrelated, { recursive: true }).sort(), ["package", path.join("package", "notes.txt")]);
   assert.equal(readFileSync(path.join(unrelated, "package", "notes.txt"), "utf8"), "not a build");
+});
+
+test("--out inside the plugin folder is refused before anything is written", () => {
+  for (const out of [plugin, path.join(plugin, "src", "package-out"), path.join(plugin, "package-out")]) {
+    assert.throws(() => run(out), /is inside the plugin folder/);
+  }
+  assert.ok(!existsSync(path.join(plugin, "package")));
+  assert.ok(!existsSync(path.join(plugin, "src", "package-out")));
+  assert.ok(!existsSync(path.join(plugin, "package-out")));
 });
 
 test("a package/ that replaced a moved build is refused: the marker travels with the folder the build made", (t) => {
