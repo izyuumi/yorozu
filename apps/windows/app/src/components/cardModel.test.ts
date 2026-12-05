@@ -1,0 +1,133 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { axis, chartTable, fractions, markdown, maxDepth, position, tickLabel, type MdBlock } from "./cardModel.ts";
+
+test("tiny all-negative data stays inside the axis domain with a visible extent", () => {
+  for (const values of [[-1e-315], [-5e-324, -1e-320], [-0.0002, -0.0001], [-1e-300, -3e-300]]) {
+    const a = axis(values);
+    for (const v of values) {
+      const p = position(v, a);
+      assert.ok(p >= 0 && p <= 1, `${values}: ${v} at ${p}`);
+    }
+    assert.equal(position(0, a), 1);
+    assert.ok(position(Math.min(...values), a) <= 0.5, `${values} has no height`);
+  }
+});
+
+const decimal = new Intl.NumberFormat().formatToParts(0.5).find(p => p.type === "decimal")!.value;
+const local = (s: string) => s.replace(".", decimal);
+
+test("fractional ticks and table cells keep their digits and units", () => {
+  const a = axis([0.0001, 0.0002]);
+  const labels = a.ticks.map(t => tickLabel(t, a));
+  assert.deepEqual(labels, ["0", "0.00005", "0.0001", "0.00015", "0.0002"].map(local));
+  assert.equal(new Set(labels).size, labels.length);
+  const b = axis([0.25, 1.75]);
+  assert.ok(b.ticks.map(t => tickLabel(t, b)).includes(local("0.5")));
+  const line = { chartType: "line", categories: ["Mon", "Tue"], series: [{ name: "Rate", values: [0.0001, 0.0002] }], yLabel: "mm/s" };
+  assert.deepEqual(chartTable(line), { headers: ["Category", "Rate (mm/s)"], rows: [["Mon", local("0.0001")], ["Tue", local("0.0002")]] });
+  const pie = { chartType: "pie", segments: [{ label: "A", value: 0.0001 }, { label: "B", value: 1e-9 }, { label: "C", value: 1234.5 }] };
+  assert.deepEqual(chartTable(pie).rows, [
+    ["A", local("0.0001")],
+    ["B", (1e-9).toLocaleString(undefined, { notation: "scientific" })],
+    ["C", (1234.5).toLocaleString()],
+  ]);
+  assert.ok(chartTable(pie).rows[2][1].endsWith(local(".5")));
+});
+
+test("text blocks keep safe link destinations and drop unsafe ones", () => {
+  const [p] = markdown("See [the report](https://example.com/r?id=1) or <https://example.com/x>, not [this](javascript:void).");
+  assert.deepEqual(p, { kind: "paragraph", text: [
+    { kind: "text", text: "See " }, { kind: "link", text: "the report", href: "https://example.com/r?id=1" },
+    { kind: "text", text: " or " }, { kind: "link", text: "https://example.com/x", href: "https://example.com/x" },
+    { kind: "text", text: ", not " }, { kind: "text", text: "this" }, { kind: "text", text: "." },
+  ] });
+});
+
+test("pipe tables keep rows, columns and alignment beside literal text", () => {
+  const blocks = markdown("Totals:\n| Name | Paid |\n|:---|---:|\n| A | **120** |\n| B \\| C | 80 |\n| D |\n\nAfter.");
+  assert.deepEqual(blocks.map(b => b.kind), ["paragraph", "table", "paragraph"]);
+  assert.deepEqual(blocks[1], { kind: "table",
+    header: [[{ kind: "text", text: "Name" }], [{ kind: "text", text: "Paid" }]], align: ["left", "right"],
+    rows: [
+      [[{ kind: "text", text: "A" }], [{ kind: "strong", text: "120" }]],
+      [[{ kind: "text", text: "B | C" }], [{ kind: "text", text: "80" }]],
+      [[{ kind: "text", text: "D" }]],
+    ] });
+  assert.equal(markdown("a | b\nplain")[0].kind, "paragraph");
+});
+
+test("sparse wide tables keep only the cells each row supplies", () => {
+  const width = 2000;
+  const source = `|${" h |".repeat(width)}\n|${"---|".repeat(width)}\n${"| x |\n".repeat(2000)}| a | b | c |`;
+  const [table] = markdown(source);
+  assert.ok(table.kind === "table");
+  assert.equal(table.header.length, width);
+  assert.equal(table.rows.length, 2001);
+  assert.equal(table.rows.reduce((sum, row) => sum + row.length, 0), 2003);
+  assert.deepEqual(markdown("| a | b |\n|---|---|\n| 1 | 2 | 3 |")[0], { kind: "table",
+    header: [[{ kind: "text", text: "a" }], [{ kind: "text", text: "b" }]], align: [undefined, undefined],
+    rows: [[[{ kind: "text", text: "1" }], [{ kind: "text", text: "2" }]]] });
+});
+
+test("deep quotes and lists stop nesting at the bound and keep the rest as literal text", () => {
+  for (const prefix of [">", "- "]) {
+    const blocks = markdown(`${prefix.repeat(100000)} bottom`);
+    let depth = 0, node: MdBlock | undefined = blocks[0];
+    while (node && (node.kind === "quote" || node.kind === "list")) {
+      node = node.kind === "quote" ? node.blocks[0] : node.items[0].blocks[0];
+      depth++;
+    }
+    assert.equal(depth, maxDepth, prefix);
+    assert.ok(node?.kind === "literal" && node.text.endsWith("bottom"), prefix);
+  }
+});
+
+test("axis ticks cover both extrema with a bounded count and finite positions", () => {
+  const cases = [[21], [120, 80], [-5, 3], [0], [], [0.003], [5e-324], [-Number.MAX_VALUE, Number.MAX_VALUE], [Number.MAX_VALUE], [1e-300, -7]];
+  for (const values of cases) {
+    const a = axis(values);
+    assert.ok(a.ticks.length >= 2 && a.ticks.length <= 8, `${values}: ${a.ticks}`);
+    assert.ok(a.ticks.every(Number.isFinite), `${values}`);
+    for (const v of [...values, 0]) {
+      const p = position(v, a);
+      assert.ok(Number.isFinite(p) && p >= -1e-9 && p <= 1 + 1e-9, `${values}: ${v} at ${p}`);
+    }
+    assert.ok(a.ticks.every(t => tickLabel(t, a) !== ""), `${values}`);
+  }
+  assert.ok(axis([21]).ticks.map(t => t * 10 ** axis([21]).exponent).at(-1)! >= 21);
+  assert.deepEqual(axis([120, 80]).ticks.map(t => tickLabel(t, axis([120, 80]))), ["0", "25", "50", "75", "100", "125"]);
+});
+
+test("pie fractions stay finite when the total overflows", () => {
+  assert.deepEqual(fractions([Number.MAX_VALUE, Number.MAX_VALUE]), [0.5, 0.5]);
+  assert.deepEqual(fractions([3, 1]), [0.75, 0.25]);
+});
+
+test("chart table pairs categories with each series value", () => {
+  const bar = { chartType: "bar", title: "Paid", categories: ["Traveler A", "Traveler B"], series: [{ name: "Paid", values: [120, 80] }] };
+  assert.deepEqual(chartTable(bar), { headers: ["Category", "Paid"], rows: [["Traveler A", "120"], ["Traveler B", "80"]] });
+  const pie = { chartType: "pie", segments: [{ label: "Rent", value: 2 }], xLabel: "Kind", yLabel: "Share" };
+  assert.deepEqual(chartTable(pie), { headers: ["Kind", "Share"], rows: [["Rent", "2"]] });
+});
+
+test("markdown keeps headings, lists, quotes and code structure", () => {
+  const blocks = markdown("# Plan\n\nSome **bold** and `code` and [link](https://example.com).\n\n- one\n- two\n  - nested\n\n1. first\n2. second\n\n> quoted\n\n```swift\nlet x = 1\n```\n\n---");
+  assert.deepEqual(blocks.map(b => b.kind), ["heading", "paragraph", "list", "list", "quote", "code", "rule"]);
+  assert.deepEqual(blocks[0], { kind: "heading", level: 1, text: [{ kind: "text", text: "Plan" }] });
+  assert.deepEqual(blocks[1], { kind: "paragraph", text: [
+    { kind: "text", text: "Some " }, { kind: "strong", text: "bold" }, { kind: "text", text: " and " },
+    { kind: "code", text: "code" }, { kind: "text", text: " and " }, { kind: "link", text: "link", href: "https://example.com/" }, { kind: "text", text: "." },
+  ] });
+  const list = blocks[2] as Extract<(typeof blocks)[number], { kind: "list" }>;
+  assert.deepEqual(list.items.map(i => i.marker), ["•", "•"]);
+  assert.equal(list.items[1].blocks[1].kind, "list");
+  assert.deepEqual((blocks[3] as typeof list).items.map(i => i.marker), ["1.", "2."]);
+  assert.deepEqual(blocks[5], { kind: "code", language: "swift", code: "let x = 1" });
+});
+
+test("markdown leaves plain text and snake_case alone", () => {
+  assert.deepEqual(markdown("As of today, snake_case_name and 2 * 3 * 4."), [
+    { kind: "paragraph", text: [{ kind: "text", text: "As of today, snake_case_name and 2 * 3 * 4." }] },
+  ]);
+});

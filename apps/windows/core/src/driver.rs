@@ -623,7 +623,7 @@ impl Driver {
                     Envelope::Reply(r) => {
                         use sha2::{Digest, Sha256};
                         (self.notify)(Notification::Chat(
-                            json!({"ev":"reply","convId":r.conv_id,"messageId":r.message_id,"length":r.text.encode_utf16().count(),"sha256":format!("{:x}",Sha256::digest(r.text.as_bytes()))}),
+                            json!({"ev":"reply","convId":r.conv_id,"messageId":r.message_id,"length":r.text.encode_utf16().count(),"sha256":format!("{:x}",Sha256::digest(r.text.as_bytes())),"card":r.presentation.as_ref().and_then(|p| p.shown(&r.text)).map(|(c, only)| json!({"blocks":c.blocks.iter().map(crate::presentation::Block::kind).collect::<Vec<_>>(),"cardOnly":only}))}),
                         ));
                     }
                     _ => {}
@@ -742,7 +742,7 @@ impl Driver {
                     ..
                 } => {
                     (self.notify)(Notification::Chat(
-                        json!({"ev":"history","convId":conv_id,"items":items,"more":more}),
+                        json!({"ev":"history","convId":conv_id,"items":items,"more":more,"cards":self.chat.open.as_ref().filter(|o| o.conv_id == conv_id).map_or(0, |o| o.items.iter().filter(|i| i.presentation.as_ref().is_some_and(|p| p.renders())).count())}),
                     ));
                     if opened {
                         if let Some(cursor) = self.newest_cursor() {
@@ -948,10 +948,12 @@ impl Driver {
             items: o
                 .items
                 .iter()
-                .map(|i| crate::Item {
+                .map(|i| (i, i.view()))
+                .map(|(i, (text, presentation))| crate::Item {
+                    presentation,
                     id: i.id.clone(),
                     kind: i.kind.clone(),
-                    text: i.display_text(),
+                    text,
                     tools: i.tools.clone(),
                     mark: self
                         .outbox
