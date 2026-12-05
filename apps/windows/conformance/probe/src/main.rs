@@ -107,6 +107,10 @@ async fn main() {
                     },
                     _ => continue,
                 },
+                Some("patch") => match serde_json::from_value(value.clone()) {
+                    Ok(patch) => Command::PatchConversation(patch),
+                    Err(_) => continue,
+                },
                 Some("forget") => Command::Forget,
                 Some("drop") => Command::Drop,
                 Some("quit") => Command::Quit,

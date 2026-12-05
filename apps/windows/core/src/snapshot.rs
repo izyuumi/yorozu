@@ -14,6 +14,10 @@ pub struct Snapshot {
     pub notice: Option<Notice>,
     pub list: Vec<ConvSummary>,
     pub open: Option<OpenConv>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub can_patch: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub search: Option<crate::search::Results>,
     pub version: String,
     pub build: String,
 }
@@ -53,6 +57,10 @@ pub struct Notice {
 pub struct ConvSummary {
     pub conv_id: String,
     pub title: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub named: bool,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -87,6 +95,8 @@ impl Snapshot {
             notice: None,
             list: Vec::new(),
             open: None,
+            can_patch: false,
+            search: None,
             version: version.to_owned(),
             build: build.to_owned(),
         }
@@ -117,6 +127,8 @@ mod tests {
         snapshot.list.push(ConvSummary {
             conv_id: "c".to_owned(),
             title: "t".to_owned(),
+            archived: false,
+            named: false,
         });
         snapshot.open = Some(OpenConv {
             conv_id: "c".to_owned(),
