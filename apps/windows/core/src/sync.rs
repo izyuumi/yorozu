@@ -234,7 +234,7 @@ impl Machine {
                                 }).collect();
                                 let mut by_text = vec![false; o.items.len()];
                                 for (p, m) in items.iter().zip(matched.iter_mut()) {
-                                    if m.is_none() && p.kind == "agent" {
+                                    if m.is_none() && newest && p.kind == "agent" {
                                         *m = o.items.iter().enumerate().position(|(k, i)| !used[k] && i.seq.is_none() && i.kind == "agent" && i.text.trim() == p.text.trim());
                                         if let Some(k) = *m { used[k] = true; by_text[k] = true; }
                                     }

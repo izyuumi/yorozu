@@ -156,8 +156,7 @@ export function markdown(source: string, depth = 0): MdBlock[] {
       const align = cells(lines[i + 1]).map(alignOf);
       const rows: Inline[][][] = [];
       for (i += 2; i < lines.length && lines[i].trim() && lines[i].includes("|") && !starts(lines[i]); i++) {
-        const row = cells(lines[i]);
-        rows.push(Array.from({ length: width }, (_, c) => inline(row[c] ?? "")));
+        rows.push(cells(lines[i]).slice(0, width).map(inline));
       }
       out.push({ kind: "table", header: header.map(inline), align, rows });
     } else if (quote.test(line)) {

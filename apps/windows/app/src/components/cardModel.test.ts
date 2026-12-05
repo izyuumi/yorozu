@@ -14,16 +14,25 @@ test("tiny all-negative data stays inside the axis domain with a visible extent"
   }
 });
 
+const decimal = new Intl.NumberFormat().formatToParts(0.5).find(p => p.type === "decimal")!.value;
+const local = (s: string) => s.replace(".", decimal);
+
 test("fractional ticks and table cells keep their digits and units", () => {
   const a = axis([0.0001, 0.0002]);
   const labels = a.ticks.map(t => tickLabel(t, a));
-  assert.deepEqual(labels, ["0", "0.00005", "0.0001", "0.00015", "0.0002"]);
+  assert.deepEqual(labels, ["0", "0.00005", "0.0001", "0.00015", "0.0002"].map(local));
+  assert.equal(new Set(labels).size, labels.length);
   const b = axis([0.25, 1.75]);
-  assert.ok(b.ticks.map(t => tickLabel(t, b)).includes("0.5"));
+  assert.ok(b.ticks.map(t => tickLabel(t, b)).includes(local("0.5")));
   const line = { chartType: "line", categories: ["Mon", "Tue"], series: [{ name: "Rate", values: [0.0001, 0.0002] }], yLabel: "mm/s" };
-  assert.deepEqual(chartTable(line), { headers: ["Category", "Rate (mm/s)"], rows: [["Mon", "0.0001"], ["Tue", "0.0002"]] });
+  assert.deepEqual(chartTable(line), { headers: ["Category", "Rate (mm/s)"], rows: [["Mon", local("0.0001")], ["Tue", local("0.0002")]] });
   const pie = { chartType: "pie", segments: [{ label: "A", value: 0.0001 }, { label: "B", value: 1e-9 }, { label: "C", value: 1234.5 }] };
-  assert.deepEqual(chartTable(pie).rows, [["A", "0.0001"], ["B", "1E-9"], ["C", "1,234.5"]]);
+  assert.deepEqual(chartTable(pie).rows, [
+    ["A", local("0.0001")],
+    ["B", (1e-9).toLocaleString(undefined, { notation: "scientific" })],
+    ["C", (1234.5).toLocaleString()],
+  ]);
+  assert.ok(chartTable(pie).rows[2][1].endsWith(local(".5")));
 });
 
 test("text blocks keep safe link destinations and drop unsafe ones", () => {
@@ -43,9 +52,22 @@ test("pipe tables keep rows, columns and alignment beside literal text", () => {
     rows: [
       [[{ kind: "text", text: "A" }], [{ kind: "strong", text: "120" }]],
       [[{ kind: "text", text: "B | C" }], [{ kind: "text", text: "80" }]],
-      [[{ kind: "text", text: "D" }], []],
+      [[{ kind: "text", text: "D" }]],
     ] });
   assert.equal(markdown("a | b\nplain")[0].kind, "paragraph");
+});
+
+test("sparse wide tables keep only the cells each row supplies", () => {
+  const width = 2000;
+  const source = `|${" h |".repeat(width)}\n|${"---|".repeat(width)}\n${"| x |\n".repeat(2000)}| a | b | c |`;
+  const [table] = markdown(source);
+  assert.ok(table.kind === "table");
+  assert.equal(table.header.length, width);
+  assert.equal(table.rows.length, 2001);
+  assert.equal(table.rows.reduce((sum, row) => sum + row.length, 0), 2003);
+  assert.deepEqual(markdown("| a | b |\n|---|---|\n| 1 | 2 | 3 |")[0], { kind: "table",
+    header: [[{ kind: "text", text: "a" }], [{ kind: "text", text: "b" }]], align: [undefined, undefined],
+    rows: [[[{ kind: "text", text: "1" }], [{ kind: "text", text: "2" }]]] });
 });
 
 test("deep quotes and lists stop nesting at the bound and keep the rest as literal text", () => {
