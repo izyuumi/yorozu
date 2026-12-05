@@ -46,6 +46,11 @@ export function formatValue(value: number) {
     : { maximumSignificantDigits: 15 });
 }
 
+export function labelStride(labels: string[], width: number, charWidth = 6.5, gap = 8) {
+  const widest = labels.reduce((m, l) => Math.max(m, l.length), 0) * charWidth + gap;
+  return Math.max(1, Math.ceil((labels.length * widest) / Math.max(1, width)));
+}
+
 export function fractions(values: number[]) {
   const clean = finite(values).map(v => Math.max(0, v));
   const peak = Math.max(0, ...clean);
@@ -141,8 +146,12 @@ export function markdown(source: string, depth = 0): MdBlock[] {
     let m: RegExpExecArray | null;
     if (!line.trim()) { i++; continue; }
     if ((m = fence.exec(line))) {
-      const close = m[1], body: string[] = [];
-      for (i++; i < lines.length && !lines[i].trimStart().startsWith(close); i++) body.push(lines[i]);
+      const open = m[1], body: string[] = [];
+      const closes = (l: string) => {
+        const c = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(l);
+        return !!c && c[1][0] === open[0] && c[1].length >= open.length;
+      };
+      for (i++; i < lines.length && !closes(lines[i]); i++) body.push(lines[i]);
       i++;
       out.push({ kind: "code", language: m[2] || undefined, code: body.join("\n") });
     } else if ((m = heading.exec(line))) {

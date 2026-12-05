@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import "./card.css";
-import { axis, chartTable, fractions, markdown, position, tickLabel, type Inline, type MdBlock } from "./cardModel";
+import { axis, chartTable, fractions, labelStride, markdown, position, tickLabel, type Inline, type MdBlock } from "./cardModel";
 
 type Cell = number | string;
 type Table = { caption?: string; headers: string[]; rows: Cell[][]; rowHeaderColumnIndex?: number };
@@ -162,6 +162,7 @@ function Plot({ chart, width }: { chart: Chart; width: number }) {
   const y = (v: number) => top + plotHeight * (1 - position(v, scale));
   const tickY = (t: number) => top + plotHeight * (1 - (t - scale.low) / (scale.high - scale.low));
   const band = plotWidth / Math.max(1, categories.length);
+  const stride = labelStride(categories, plotWidth);
   const x = (i: number) => left + band * (i + 0.5);
   const line = (s: { values: number[] }) => s.values.map((v, i) => `${i ? "L" : "M"}${x(i)},${y(v)}`).join("");
   const zero = y(0);
@@ -170,7 +171,7 @@ function Plot({ chart, width }: { chart: Chart; width: number }) {
       <line className="card-grid" x1={left} x2={left + plotWidth} y1={tickY(t)} y2={tickY(t)} />
       <text className="card-axis" x={left - 6} y={tickY(t)} textAnchor="end" dominantBaseline="middle">{tickLabel(t, scale)}</text>
     </g>)}
-    {categories.map((c, i) => <text key={i} className="card-axis" x={x(i)} y={top + plotHeight + 14} textAnchor="middle">{c}</text>)}
+    {categories.map((c, i) => i % stride !== 0 ? null : <text key={i} className="card-axis" x={x(i)} y={top + plotHeight + 14} textAnchor="middle">{c}</text>)}
     {chart.xLabel && <text className="card-axis" x={left + plotWidth / 2} y={chartHeight - 4} textAnchor="middle">{chart.xLabel}</text>}
     {chart.yLabel && <text className="card-axis" transform={`translate(12 ${top + plotHeight / 2}) rotate(-90)`} textAnchor="middle">{chart.yLabel}</text>}
     {series.map((s, n) => {

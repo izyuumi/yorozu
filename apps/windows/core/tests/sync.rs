@@ -208,8 +208,6 @@ fn history_rows_with_other_ids_take_live_cards_by_trimmed_text_in_order() {
     let mut m = Machine::default();
     let o = outbox::Machine::default();
     m.step(Event::Open(Some("c".into())), &o, 0);
-    m.step(Event::SessionOpened, &o, 0);
-    live(&mut m, list(&["c"]), &o, 1);
     let card = |t: &str| {
         yorozu_core::presentation::Presentation::from_value(
             &serde_json::json!({"blocks":[{"type":"text","text":t}]}),
@@ -233,6 +231,8 @@ fn history_rows_with_other_ids_take_live_cards_by_trimmed_text_in_order() {
             2,
         );
     }
+    m.step(Event::SessionOpened, &o, 2);
+    live(&mut m, list(&["c"]), &o, 2);
     live(
         &mut m,
         page(
@@ -251,6 +251,83 @@ fn history_rows_with_other_ids_take_live_cards_by_trimmed_text_in_order() {
             .map(|i| (i.id.as_str(), i.presentation.clone()))
             .collect::<Vec<_>>(),
         vec![("r", card("exact")), ("a", card("one")), ("b", card("two"))]
+    );
+}
+#[test]
+fn replies_arriving_during_a_newest_request_keep_their_rows_and_cards() {
+    let card = yorozu_core::presentation::Presentation::from_value(
+        &serde_json::json!({"blocks":[{"type":"text","text":"card"}]}),
+    );
+    for presentation in [None, card.clone()] {
+        let mut m = Machine::default();
+        let o = outbox::Machine::default();
+        m.step(Event::Open(Some("c".into())), &o, 0);
+        m.step(Event::SessionOpened, &o, 0);
+        live(&mut m, list(&["c"]), &o, 1);
+        live(
+            &mut m,
+            Envelope::Reply(Reply {
+                conv_id: "c".into(),
+                message_id: "live".into(),
+                text: "Done".into(),
+                ts: 9,
+                presentation: presentation.clone(),
+            }),
+            &o,
+            2,
+        );
+        let mut old = item("old", Some(3));
+        old.text = "Done".into();
+        old.ts = 9;
+        live(&mut m, page("c", None, vec![old], false), &o, 3);
+        let items = &m.open.as_ref().unwrap().items;
+        assert_eq!(
+            items
+                .iter()
+                .map(|i| (i.id.as_str(), i.presentation.clone()))
+                .collect::<Vec<_>>(),
+            vec![("old", None), ("live", presentation)]
+        );
+    }
+}
+#[test]
+fn cards_move_across_ids_only_when_the_timestamp_agrees() {
+    let mut m = Machine::default();
+    let o = outbox::Machine::default();
+    m.step(Event::Open(Some("c".into())), &o, 0);
+    let card = yorozu_core::presentation::Presentation::from_value(
+        &serde_json::json!({"blocks":[{"type":"text","text":"card"}]}),
+    );
+    for (id, ts) in [("a", 5), ("b", 7)] {
+        live(
+            &mut m,
+            Envelope::Reply(Reply {
+                conv_id: "c".into(),
+                message_id: id.into(),
+                text: "Done".into(),
+                ts,
+                presentation: card.clone(),
+            }),
+            &o,
+            1,
+        );
+    }
+    m.step(Event::SessionOpened, &o, 2);
+    live(&mut m, list(&["c"]), &o, 2);
+    let mut x = item("x", Some(1));
+    x.text = "Done".into();
+    x.ts = 6;
+    let mut y = item("y", Some(2));
+    y.text = "Done".into();
+    y.ts = 7;
+    live(&mut m, page("c", None, vec![x, y], false), &o, 3);
+    let items = &m.open.as_ref().unwrap().items;
+    assert_eq!(
+        items
+            .iter()
+            .map(|i| (i.id.as_str(), i.presentation.clone()))
+            .collect::<Vec<_>>(),
+        vec![("x", None), ("y", card)]
     );
 }
 #[test]

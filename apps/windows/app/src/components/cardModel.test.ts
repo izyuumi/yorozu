@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { axis, chartTable, fractions, markdown, maxDepth, position, tickLabel, type MdBlock } from "./cardModel.ts";
+import { axis, chartTable, fractions, labelStride, markdown, maxDepth, position, tickLabel, type MdBlock } from "./cardModel.ts";
 
 test("tiny all-negative data stays inside the axis domain with a visible extent", () => {
   for (const values of [[-1e-315], [-5e-324, -1e-320], [-0.0002, -0.0001], [-1e-300, -3e-300]]) {
@@ -15,7 +15,7 @@ test("tiny all-negative data stays inside the axis domain with a visible extent"
 });
 
 const decimal = new Intl.NumberFormat().formatToParts(0.5).find(p => p.type === "decimal")!.value;
-const local = (s: string) => s.replace(".", decimal);
+const local = (s: string) => s === "0" ? s : s.replace(/\d/g, d => Number(d).toLocaleString()).replace(".", decimal);
 
 test("fractional ticks and table cells keep their digits and units", () => {
   const a = axis([0.0001, 0.0002]);
@@ -32,7 +32,7 @@ test("fractional ticks and table cells keep their digits and units", () => {
     ["B", (1e-9).toLocaleString(undefined, { notation: "scientific" })],
     ["C", (1234.5).toLocaleString()],
   ]);
-  assert.ok(chartTable(pie).rows[2][1].endsWith(local(".5")));
+  assert.ok(chartTable(pie).rows[2][1].endsWith(local("4.5")));
 });
 
 test("text blocks keep safe link destinations and drop unsafe ones", () => {
@@ -96,7 +96,7 @@ test("axis ticks cover both extrema with a bounded count and finite positions", 
     assert.ok(a.ticks.every(t => tickLabel(t, a) !== ""), `${values}`);
   }
   assert.ok(axis([21]).ticks.map(t => t * 10 ** axis([21]).exponent).at(-1)! >= 21);
-  assert.deepEqual(axis([120, 80]).ticks.map(t => tickLabel(t, axis([120, 80]))), ["0", "25", "50", "75", "100", "125"]);
+  assert.deepEqual(axis([120, 80]).ticks.map(t => tickLabel(t, axis([120, 80]))), ["0", "25", "50", "75", "100", "125"].map(local));
 });
 
 test("pie fractions stay finite when the total overflows", () => {
@@ -106,9 +106,30 @@ test("pie fractions stay finite when the total overflows", () => {
 
 test("chart table pairs categories with each series value", () => {
   const bar = { chartType: "bar", title: "Paid", categories: ["Traveler A", "Traveler B"], series: [{ name: "Paid", values: [120, 80] }] };
-  assert.deepEqual(chartTable(bar), { headers: ["Category", "Paid"], rows: [["Traveler A", "120"], ["Traveler B", "80"]] });
+  assert.deepEqual(chartTable(bar), { headers: ["Category", "Paid"], rows: [["Traveler A", local("120")], ["Traveler B", local("80")]] });
   const pie = { chartType: "pie", segments: [{ label: "Rent", value: 2 }], xLabel: "Kind", yLabel: "Share" };
-  assert.deepEqual(chartTable(pie), { headers: ["Kind", "Share"], rows: [["Rent", "2"]] });
+  assert.deepEqual(chartTable(pie), { headers: ["Kind", "Share"], rows: [["Rent", local("2")]] });
+});
+
+test("dense category labels thin out to fit the plot width", () => {
+  const days = Array.from({ length: 30 }, (_, i) => `2026-11-${String(i + 1).padStart(2, "0")}`);
+  const stride = labelStride(days, 300);
+  assert.ok(stride > 1);
+  assert.ok(Math.ceil(days.length / stride) * (10 * 6.5 + 8) <= 300);
+  assert.equal(labelStride(["Mon", "Tue"], 300), 1);
+  assert.equal(labelStride([], 0), 1);
+  const line = { chartType: "line", categories: days, series: [{ name: "n", values: days.map((_, i) => i) }] };
+  assert.equal(chartTable(line).rows.length, 30);
+});
+
+test("a fenced block closes only on a bare fence of the same kind and length", () => {
+  const body = "Example:\n```swift\nlet x = 1\n  ```inner\n~~~\n``\n";
+  assert.deepEqual(markdown("````md\n" + body + "````\nAfter."), [
+    { kind: "code", language: "md", code: body.slice(0, -1) },
+    { kind: "paragraph", text: [{ kind: "text", text: "After." }] },
+  ]);
+  assert.deepEqual(markdown("```\na\n````  \nb")[0], { kind: "code", language: undefined, code: "a" });
+  assert.deepEqual(markdown("~~~\na\n```\n    ~~~\n~~~")[0], { kind: "code", language: undefined, code: "a\n```\n    ~~~" });
 });
 
 test("markdown keeps headings, lists, quotes and code structure", () => {
