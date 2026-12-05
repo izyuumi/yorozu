@@ -82,6 +82,22 @@ pub fn send_message(core: State<'_, Core>, conv_id: String, text: String) -> Res
     )
 }
 #[tauri::command]
+pub fn refresh_devices(core: State<'_, Core>) -> Result<(), String> {
+    send(core, Command::RefreshDevices)
+}
+#[tauri::command]
+pub fn remove_device(core: State<'_, Core>, id: String) -> Result<(), String> {
+    send(core, Command::RemoveDevice(id))
+}
+#[tauri::command]
+pub fn request_invite(core: State<'_, Core>) -> Result<(), String> {
+    send(core, Command::RequestInvite)
+}
+#[tauri::command]
+pub fn revoke_this_device(core: State<'_, Core>) -> Result<(), String> {
+    send(core, Command::RevokeThisDevice)
+}
+#[tauri::command]
 pub fn retry_message(
     core: State<'_, Core>,
     conv_id: String,

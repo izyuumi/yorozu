@@ -20,6 +20,10 @@
     "allow-new-conversation",
     "allow-load-older",
     "allow-send-message",
-    "allow-retry-message"
+    "allow-retry-message",
+    "allow-refresh-devices",
+    "allow-remove-device",
+    "allow-request-invite",
+    "allow-revoke-this-device"
   ]
 }
