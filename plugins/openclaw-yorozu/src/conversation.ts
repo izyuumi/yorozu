@@ -80,22 +80,42 @@ const outcomeStore = () => yorozuRuntime.getRuntime().state.openKeyedStore<Outco
   namespace: "input-states", maxEntries: 10_000, overflowPolicy: "evict-oldest",
 });
 const outcomes = new Map<string, Outcome>();
+const reporting = new Map<string, Promise<void>>();
 
 export async function loadInputStates(): Promise<void> {
-  for (const { key, value } of await outcomeStore().entries()) outcomes.set(key, value);
+  const saved = await outcomeStore().entries();
+  outcomes.clear();
+  for (const { key, value } of saved) outcomes.set(key, value);
 }
 
-export function reportInput(message: Message, state: InputState["state"], extra: Pick<InputState, "reason" | "backend"> = {}): void {
+type ReportExtra = Pick<InputState, "reason" | "backend">;
+
+/** Reports one message's outcome. Persist, then broadcast: a state the store did not take is logged and never sent. */
+export function reportInput(message: Message, state: InputState["state"], extra: ReportExtra = {}, log?: { warn(line: string): void }): Promise<void> {
+  const { messageId } = message;
+  if (!message.mode) return Promise.resolve();
+  const next = (reporting.get(messageId) ?? Promise.resolve()).then(() => report(message, state, extra, log));
+  reporting.set(messageId, next);
+  const forget = () => void (reporting.get(messageId) === next && reporting.delete(messageId));
+  void next.then(forget, forget);
+  return next;
+}
+
+async function report(message: Message, state: InputState["state"], extra: ReportExtra, log?: { warn(line: string): void }): Promise<void> {
   const { convId, messageId, mode } = message;
-  if (!mode) return;
   const earlier = outcomes.get(messageId);
   const open = earlier?.state === "queued" || earlier?.state === "accepted";
   const outcome = earlier && !(open && state === "dropped") ? earlier : { state, ...(extra.reason && { reason: extra.reason }) };
   if (outcome !== earlier) {
+    try {
+      await outcomeStore().register(messageId, outcome);
+    } catch (error) {
+      log?.warn(`yorozu: input state ${outcome.state} not saved (${errorTag(error)}); not sent`);
+      return;
+    }
     outcomes.set(messageId, outcome);
-    void Promise.resolve().then(() => outcomeStore().register(messageId, outcome)).catch(() => {});
   }
-  broadcast([{ kind: "input_state", data: { convId, messageId, mode, ...outcome, ...(extra.backend && { backend: extra.backend }) } }]);
+  broadcast([{ kind: "input_state", data: { convId, messageId, mode: mode!, ...outcome, ...(extra.backend && { backend: extra.backend }) } }]);
 }
 
 export function resolveOwnerRoute(cfg: OpenClawConfig, agentId: string, accountId?: string | null) {
@@ -419,8 +439,8 @@ export async function handleMessage(
               ...(mode && {
                 onFollowupQueueDisposition: () => {
                   dropped = true;
-                  void turn.dropped()?.then((durable) => {
-                    if (durable) reportInput(message, "dropped", { reason: "queue-evicted" });
+                  void turn.dropped()?.then(async (durable) => {
+                    if (durable) await reportInput(message, "dropped", { reason: "queue-evicted" }, ctx.log);
                   });
                 },
               }),
@@ -439,7 +459,7 @@ export async function handleMessage(
       ledger?.dispatchReturned(messageId, deferred, turn.started);
       ended = "gone";
       full = dropped && !turn.started;
-      if (!full) reportInput(message, deferred === "steer" ? "steered" : turn.started ? "started" : deferred === "followup" ? "queued" : "accepted");
+      if (!full) await reportInput(message, deferred === "steer" ? "steered" : turn.started ? "started" : deferred === "followup" ? "queued" : "accepted", {}, ctx.log);
     } catch (error) {
       const stopped = stop.signal.aborted;
       const retrying = !stopped && !login && !firstReply && !toolRan && isTemporary(error) && (await park(message, attempt).catch(() => false));
@@ -459,7 +479,7 @@ export async function handleMessage(
     const settled = turn.dispatchReturned(deferred, firstReply ? "done" : ended);
     if (full) {
       void (settled ?? Promise.resolve(true)).then((durable) =>
-        durable ? reportInput(message, "dropped", { reason: "queue-full" }) : reportInput(message, "accepted"));
+        durable ? reportInput(message, "dropped", { reason: "queue-full" }, ctx.log) : reportInput(message, "accepted", {}, ctx.log));
     }
     if (firstReply && !login) {
       await notifyReply(convId, firstReply.messageId, firstReply.text).catch((error: unknown) =>
@@ -480,7 +500,7 @@ export type ExternalTurn = {
   done(): boolean;
 };
 
-export function externalTurn(_ctx: ConversationContext, message: Message, attempt: number): ExternalTurn {
+export function externalTurn(ctx: ConversationContext, message: Message, attempt: number): ExternalTurn {
   const ledger = currentLedger();
   const owner = registerTurn(message);
   const { convId, messageId } = message;
@@ -516,7 +536,7 @@ export function externalTurn(_ctx: ConversationContext, message: Message, attemp
       started = true;
       if (stop) owner.stop = stop;
       send({ kind: "run_started", data: { convId, messageId } });
-      reportInput(message, "started", { backend: "hermes" });
+      void reportInput(message, "started", { backend: "hermes" }, ctx.log);
       typing = true;
       send({ kind: "typing", data: { convId, active: true } });
       keepalive = setInterval(() => send({ kind: "typing", data: { convId, active: true } }), TYPING_KEEPALIVE_MS);

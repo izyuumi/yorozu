@@ -447,6 +447,72 @@ test("a repeated outcome is the first outcome, in this process and after a resta
   assert.deepEqual(states(), [state(earlier, "queued")], "a new process repeats what the last one sent");
 });
 
+const savedOutcomes = () => host.stores.get("input-states") as Map<string, object>;
+
+async function restartFrom(snapshot: Map<string, object>) {
+  const kept = savedOutcomes();
+  kept.clear();
+  for (const [key, value] of snapshot) kept.set(key, value);
+  await loadInputStates();
+}
+
+test("a crash and replay never reports a message queued and then started", async (t) => {
+  host.queued = true;
+  const writing = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  t.after(() => gate.resolve());
+  host.register = async (namespace: string) => {
+    if (namespace !== "input-states") return;
+    writing.resolve();
+    await gate.promise;
+  };
+  run(() => ({ deferredToActiveRun: "followup" }));
+  const m = message("wait for me", "queue");
+  const done = send(m);
+  await writing.promise;
+  await ticks();
+  assert.equal(savedOutcomes().has(m.messageId), false, "the outcome write is still open");
+  assert.deepEqual(states(), [], "a crash here would lose queued, so it is not sent yet");
+
+  gate.resolve();
+  await done;
+  assert.deepEqual(states(), [state(m, "queued")]);
+  const snapshot = new Map(structuredClone([...savedOutcomes()]));
+  assert.deepEqual(snapshot.get(m.messageId), { state: "queued" }, "queued was on record before it was sent");
+
+  host.register = undefined;
+  await restartFrom(snapshot);
+  host.queued = false;
+  run((_deliver, start) => { start(); });
+  await handleMessage(ctx, m, 1);
+  await ledger.idle();
+  assert.deepEqual(states(), [state(m, "queued"), state(m, "queued")], "the replay after the crash repeats queued, never started");
+});
+
+test("an outcome whose save fails is logged and not sent, so a replay after a crash may start it fresh", async () => {
+  host.queued = true;
+  const warnings: string[] = [];
+  const logged = { ...(ctx as object), log: { info() {}, warn: (line: string) => warnings.push(line) } } as never;
+  host.register = async (namespace: string) => {
+    if (namespace === "input-states") throw new Error("store down");
+  };
+  run(() => ({ deferredToActiveRun: "followup" }));
+  const m = message("wait for me", "queue");
+  await send(m, logged);
+  assert.deepEqual(states(), [], "queued was not saved, so it is not sent");
+  assert.ok(warnings.some((line) => /input state queued not saved/.test(line)), "the failed save is logged");
+  assert.equal(savedOutcomes().has(m.messageId), false);
+
+  host.register = undefined;
+  await restartFrom(new Map(structuredClone([...savedOutcomes()])));
+  host.queued = false;
+  run((_deliver, start) => { start(); });
+  await handleMessage(ctx, m, 1);
+  await ledger.idle();
+  assert.deepEqual(states(), [state(m, "started")], "the device sees one outcome: no queued before it");
+  assert.deepEqual(savedOutcomes().get(m.messageId), { state: "started" });
+});
+
 test("OpenClaw's follow-up notices stay out of the conversation; input_state replaces them", async () => {
   host.queued = true;
   run(async (deliver) => {

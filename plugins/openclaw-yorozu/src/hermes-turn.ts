@@ -196,7 +196,7 @@ async function notice(deps: HermesDeps, message: Message, text: string, opts: { 
   }
   const status = await sendText(deps.turn, convId, text, entry);
   if (status !== "sent") deps.log?.warn(`yorozu: hermes notice not sent: ${status}`);
-  if (opts.user) reportInput(message, "handled");
+  if (opts.user) await reportInput(message, "handled", {}, deps.log);
   if (opts.ledger) currentLedger()?.turnEnded(messageId, convId, { parked: false, queued: false });
 }
 
