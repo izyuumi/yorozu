@@ -279,12 +279,26 @@ test("paired session negotiates and serves messages while its plugin update is p
   }
 });
 
+test("a synchronous plugin update error logs its reason and leaves the session live", async () => {
+  const warnings: string[] = [];
+  const h = host({
+    checkPluginUpdate: () => { throw new Error("update store unavailable"); },
+    log: { info() {}, warn: (line) => warnings.push(line) },
+  });
+  const device = await h.connect();
+  await device.send({ kind: "peer_info", data: { ...peer, min_plugin_version: "0.18.0" } });
+  assert.equal(h.hub.served.get(h.deviceKey)?.phase, "live");
+  assert.deepEqual(warnings, ["yorozu: plugin update check failed: update store unavailable"]);
+});
+
 test("old and malformed minimum fields leave the authenticated session live", async () => {
-  const h = host({ checkPluginUpdate: () => assert.fail("unexpected update") });
+  const requested: string[] = [];
+  const h = host({ checkPluginUpdate: async (minimum) => { requested.push(minimum); } });
   for (const minimum of [undefined, false, 18, "0.18", "0.18.0-01", "../plugin.tgz"]) {
     const device = await h.connect();
     await device.send({ kind: "peer_info", data: { ...peer, min_plugin_version: minimum as string } });
     assert.equal(h.hub.served.get(h.deviceKey)?.phase, "live");
     assert.deepEqual(device.closed, []);
   }
+  assert.deepEqual(requested, []);
 });

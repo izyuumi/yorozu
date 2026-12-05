@@ -291,7 +291,12 @@ export class Hub {
     if (entry.phase === "awaitingPeer") {
       if (event.kind !== "peer_info") return refuse({ code: "bad_request", message: "the session must start with peer_info" });
       if (!entry.browser && event.data.min_plugin_version) {
-        void this.opts.checkPluginUpdate?.(event.data.min_plugin_version).catch(() => log?.warn("yorozu: plugin update notice failed"));
+        const warn = (error: unknown) => log?.warn(`yorozu: plugin update check failed: ${error instanceof Error ? error.message : "unknown error"}`);
+        try {
+          void this.opts.checkPluginUpdate?.(event.data.min_plugin_version).catch(warn);
+        } catch (error) {
+          warn(error);
+        }
       }
       const hostPeer = this.opts.peerInfo();
       if (negotiate(hostPeer, event.data) === null) {

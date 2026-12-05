@@ -1,4 +1,3 @@
-// SemVer precedence ignores build metadata. Digit strings can exceed Number.MAX_SAFE_INTEGER.
 const semver = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([\da-zA-Z-]+(?:\.[\da-zA-Z-]+)*))?(?:\+[\da-zA-Z-]+(?:\.[\da-zA-Z-]+)*)?$/;
 
 export function isPluginVersion(value: unknown): value is string {

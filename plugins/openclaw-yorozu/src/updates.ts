@@ -84,9 +84,10 @@ const installHome = () => process.env.OPENCLAW_STATE_DIR?.trim() ? resolveStateD
 const updatePlugin = createPluginUpdater(hostUpdateIO(installHome, () => registeredRoot));
 
 export function checkPluginUpdate(
-  { cfg, accountId }: Pick<ChannelGatewayContext, "cfg" | "accountId">, agent: string, minimum: string,
+  { cfg, accountId, log }: Pick<ChannelGatewayContext, "cfg" | "accountId" | "log">, agent: string, minimum: string,
 ): Promise<void> {
   return updatePlugin(minimum, {
+    log,
     lookup: (version) => store<UpdateAttempt>().lookup(`plugin-attempt:${version}`),
     record: (version, marker) => store<UpdateAttempt>().register(`plugin-attempt:${version}`, marker),
     post: (text) => post(cfg, agent, accountId, text),

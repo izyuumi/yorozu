@@ -41,7 +41,8 @@ function fixture(bytes = Buffer.from("verified package bytes")) {
   const stable = release("0.20.0");
   const pages = [[release("1.0.0-beta.10", true), { ...release("2.0.0"), draft: true }, release("0.19.9")], [stable]];
   const state = { now: 100, current: "0.1.0", linked: false, failInstall: false, failRestart: false,
-    sidecarHash: hash, redirect: "", oversize: false, pkg: { name: "openclaw-yorozu", version: "0.20.0" }, plugin: { id: "yorozu" } };
+    sidecarHash: hash, sidecar: undefined as string | undefined, redirect: "", oversize: false,
+    pkg: { name: "openclaw-yorozu", version: "0.20.0" }, plugin: { id: "yorozu" } };
   const io = {
     currentVersion: async () => state.current, managed: async () => !state.linked, now: () => state.now,
     tempDir: async () => "/fake/update", remove: async () => { writes.clear(); },
@@ -72,7 +73,7 @@ function fixture(bytes = Buffer.from("verified package bytes")) {
         return Response.json(pages[page - 1], { headers: page < pages.length ? { link: '<next>; rel="next"' } : {} });
       }
       if (url.hostname === "github.com" && state.redirect) return Response.redirect(new URL(url.pathname, state.redirect));
-      if (url.pathname.endsWith(".sha256")) return new Response(state.sidecarHash + "  " + path.basename(url.pathname, ".sha256") + "\n");
+      if (url.pathname.endsWith(".sha256")) return new Response(state.sidecar ?? state.sidecarHash + "  " + path.basename(url.pathname, ".sha256") + "\n");
       return new Response(state.oversize ? Buffer.alloc(20 * 1024 * 1024 + 1) : bytes);
     },
   };
@@ -88,6 +89,8 @@ function fixture(bytes = Buffer.from("verified package bytes")) {
 test("newest verified stable across pages installs before safe restart, including concurrent requests", async () => {
   const h = fixture();
   await Promise.all([h.run(), h.run(), h.run("0.19.0")]);
+  h.state.now += 6 * 3600_000;
+  await h.run();
   assert.deepEqual(h.calls, [
     ["plugins", "install", "/fake/update/" + filename("0.20.0"), "--accept-capabilities", "--force"],
     ["gateway", "restart", "--safe"],
@@ -134,6 +137,19 @@ test("SemVer handles large integers, prerelease identifiers and metadata", () =>
   assert.equal(comparePluginVersions("1.0.0+nightly", "1.0.0+build"), 0);
 });
 
+test("sidecar requires a 64-digit hex digest, two spaces and the exact selected asset name", async () => {
+  const name = filename("0.20.0");
+  for (const [length, separator, file, accepted] of [
+    [64, "  ", name, true], [63, "  ", name, false], [65, "  ", name, false], [64, " ", name, false],
+    [64, "  ", filename("0.19.9"), false], [64, "  ", "./" + name, false], [64, "  ", name + ".bak", false],
+  ] as const) {
+    const h = fixture();
+    h.state.sidecar = (h.state.sidecarHash.toUpperCase() + "0").slice(0, length) + separator + file;
+    await h.run();
+    assert.deepEqual(h.calls.map((args) => args[1]), accepted ? ["install", "restart"] : [], h.state.sidecar);
+  }
+});
+
 for (const [name, fault] of Object.entries({
   "missing checksum": (h: ReturnType<typeof fixture>) => h.stable.assets.pop(),
   "wrong checksum": (h: ReturnType<typeof fixture>) => { h.state.sidecarHash = "4".repeat(64); },
@@ -163,24 +179,43 @@ for (const [name, fault] of Object.entries({
     if (name.includes("redirect")) assert.ok(!h.urls.some((url) => new URL(url).origin === new URL(h.state.redirect).origin));
     if (h.state.linked) {
       assert.deepEqual(h.urls, []);
+      assert.match(h.notices[0]!, /Yorozu does not manage this install/);
       assert.match(h.notices[0]!, /git pull.*openclaw gateway restart --safe/);
     }
   });
 }
 
-test("failure throttle survives restart and suppresses duplicate notices across attempts", async () => {
+test("failed installs retry after six hours in the same or a new Gateway with one notice", async () => {
   const h = fixture();
   h.state.failInstall = true;
   await h.run();
   const restart = createPluginUpdater(h.io);
   h.state.now += 6 * 3600_000 - 1;
+  await h.run(required + "+other");
   await restart(required, h.context);
   assert.equal(h.calls.length, 1);
   h.state.now++;
   await h.run();
-  assert.equal(h.calls.length, 1, "original process never repeats the attempt");
+  assert.equal(h.calls.length, 2);
   await restart(required, h.context);
   assert.equal(h.calls.length, 2);
+  h.state.now += 6 * 3600_000;
+  h.state.failInstall = false;
+  await restart(required, h.context);
+  assert.deepEqual(h.calls.map((args) => args[1]), ["install", "install", "install", "restart"]);
+  assert.equal(h.notices.length, 1);
+});
+
+test("a failed safe restart retries after the throttle without reinstalling", async () => {
+  const h = fixture();
+  h.state.failRestart = true;
+  await h.run();
+  h.state.now += 6 * 3600_000;
+  h.state.failRestart = false;
+  await h.run();
+  h.state.now += 6 * 3600_000;
+  await h.run();
+  assert.deepEqual(h.calls.map((args) => args[1]), ["install", "restart", "restart"]);
   assert.equal(h.notices.length, 1);
 });
 
@@ -191,6 +226,38 @@ test("a missing conversation leaves a notice available on the next eligible atte
   assert.equal(h.markers.get(required)?.notified, false);
   h.state.now += 6 * 3600_000;
   await h.run();
+  assert.equal(h.notices.length, 1);
+});
+
+test("a thrown notice send retries on the next eligible attempt", async () => {
+  const h = fixture();
+  h.state.failInstall = true;
+  const warnings: string[] = [];
+  await createPluginUpdater(h.io)(required, { ...h.context,
+    log: { warn: (reason) => warnings.push(reason) },
+    post: async () => { throw new Error("send failed"); },
+  });
+  assert.deepEqual(warnings, ["yorozu: plugin update failed: install failed", "yorozu: plugin update notice failed: send failed"]);
+  assert.equal(h.markers.get(required)?.notified, false);
+  await h.run();
+  assert.equal(h.notices.length, 0);
+  h.state.now += 6 * 3600_000;
+  await h.run();
+  assert.equal(h.notices.length, 1);
+});
+
+test("early failures respect a previous notice and stay quiet if its marker cannot be read", async () => {
+  const h = fixture();
+  h.io.currentVersion = async () => { throw new Error("package unavailable"); };
+  await h.run();
+  assert.equal(h.notices.length, 1);
+  h.state.now += 6 * 3600_000;
+  await createPluginUpdater(h.io)(required, h.context);
+  assert.equal(h.notices.length, 1);
+  h.state.now += 6 * 3600_000;
+  await createPluginUpdater(h.io)(required, { ...h.context,
+    lookup: async () => { throw new Error("store unavailable"); },
+  });
   assert.equal(h.notices.length, 1);
 });
 
@@ -226,7 +293,6 @@ test("only the recorded managed package can be replaced", async () => {
   assert.equal(await check(pkg, "archive"), false);
 });
 
-// USTAR file headers for the real SDK reader. No external process or extraction.
 function tarball(files: Record<string, string>) {
   const blocks: Buffer[] = [];
   for (const [name, contents] of Object.entries(files)) {

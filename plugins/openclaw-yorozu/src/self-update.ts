@@ -12,13 +12,13 @@ const downloads = "https://github.com/izyuumi/yorozu/releases/download";
 const hosts = new Set(["api.github.com", "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"]);
 const maxBytes = 20 * 1024 * 1024;
 const sixHours = 6 * 60 * 60 * 1000;
-type Run = (args: string[]) => Promise<string>;
+type Run = (args: string[], timeout?: number) => Promise<string>;
 
-const run: Run = async (args) => {
+const run: Run = async (args, timeout = 5 * 60_000) => {
   const entry = process.argv[1];
   const ownCli = entry && path.isAbsolute(entry) && path.basename(entry) === "openclaw.mjs";
   const { stdout } = await promisify(execFile)(ownCli ? process.execPath : "openclaw", ownCli ? [entry, ...args] : args,
-    { timeout: 5 * 60_000, maxBuffer: 2 * 1024 * 1024 });
+    { timeout, maxBuffer: 2 * 1024 * 1024 });
   return stdout;
 };
 
@@ -132,7 +132,6 @@ async function manifests(file: string) {
     onFiltered: "reject-archive",
   });
   const roots = new Set(entries.map((item) => item.path.split("/")[0]!));
-  // OpenClaw installs package/ first, then loose root manifests or a single enclosing directory.
   const npm = entries.some((item) => item.path.startsWith("package/") || (item.path === "package" && item.kind === "directory"));
   const prefix = npm ? "package/" : roots.size === 1 ? [...roots][0] + "/" : "";
   const manifest = async (name: string) => {
@@ -157,73 +156,93 @@ export function hostUpdateIO(stateDir: () => string, packageDir: () => string | 
 
 export type UpdateAttempt = { at: number; notified: boolean };
 type UpdateContext = {
+  log?: { warn(message: string): void };
   lookup: (version: string) => Promise<UpdateAttempt | undefined>;
   record: (version: string, marker: UpdateAttempt) => Promise<unknown>;
   post: (text: string) => Promise<boolean>;
 };
 
 export function createPluginUpdater(io: ReturnType<typeof hostUpdateIO>) {
-  const attempted = new Set<string>();
   let queue = Promise.resolve();
   let installed: string | undefined;
+  let needsRestart = false;
 
   async function check(required: string, ctx: UpdateContext) {
-    if (attempted.has(required)) return;
-    let notified = false;
+    let recorded = false;
     let failure = "could not check the installed plugin";
     const at = io.now();
     try {
-      const current = installed ?? await io.currentVersion();
-      if (!isPluginVersion(current)) throw new Error("invalid installed version");
-      if (comparePluginVersions(current, required) >= 0) return;
       const previous = await ctx.lookup(required);
       if (previous && at - previous.at < sixHours) return;
-      notified = previous?.notified === true;
-      attempted.add(required);
-      await ctx.record(required, { at, notified });
+      const current = installed ?? await io.currentVersion();
+      if (!isPluginVersion(current)) throw new Error("invalid installed version");
+      const needsInstall = comparePluginVersions(current, required) < 0;
+      if (!needsInstall && !needsRestart) return;
+      await ctx.record(required, { at, notified: previous?.notified === true });
+      recorded = true;
 
-      const linked = "run `git pull` in the linked checkout, then `openclaw gateway restart --safe`";
-      if (!await io.managed()) {
-        failure = linked;
-        throw new Error("unmanaged install");
-      }
-      failure = "could not download and verify a compatible GitHub Release";
-      const { bytes, version, name } = await verifiedDownload(required, io.fetch);
-      const dir = await io.tempDir();
-      try {
-        const file = path.join(dir, name);
-        await io.write(file, bytes);
-        const { pkg, plugin } = await io.manifests(file);
-        if (pkg.name !== "openclaw-yorozu" || pkg.version !== version || plugin.id !== "yorozu") throw new Error("package identity mismatch");
+      if (needsInstall) {
+        const unmanaged = "Yorozu does not manage this install. Update it the way it was installed. For a checkout, run `git pull`, then `openclaw gateway restart --safe`";
         if (!await io.managed()) {
-          failure = linked;
-          throw new Error("install ownership changed");
+          failure = unmanaged;
+          throw new Error("unmanaged install");
         }
-        const onDisk = await io.currentVersion();
-        if (!isPluginVersion(onDisk)) throw new Error("invalid installed version");
-        if (comparePluginVersions(onDisk, required) >= 0) return;
-        failure = "OpenClaw could not install the verified package";
-        await io.run(["plugins", "install", file, "--accept-capabilities", "--force"]);
-        installed = version;
-        failure = "the package was installed, but its temporary directory could not be removed";
-      } finally {
-        await io.remove(dir);
+        failure = "could not download and verify a compatible GitHub Release";
+        const { bytes, version, name } = await verifiedDownload(required, io.fetch);
+        const dir = await io.tempDir();
+        try {
+          const file = path.join(dir, name);
+          await io.write(file, bytes);
+          const { pkg, plugin } = await io.manifests(file);
+          if (pkg.name !== "openclaw-yorozu" || pkg.version !== version || plugin.id !== "yorozu") throw new Error("package identity mismatch");
+          if (!await io.managed()) {
+            failure = unmanaged;
+            throw new Error("install ownership changed");
+          }
+          const onDisk = await io.currentVersion();
+          if (!isPluginVersion(onDisk)) throw new Error("invalid installed version");
+          if (comparePluginVersions(onDisk, required) >= 0) return;
+          failure = "OpenClaw could not install the verified package";
+          await io.run(["plugins", "install", file, "--accept-capabilities", "--force"]);
+          installed = version;
+          needsRestart = true;
+          failure = "the package was installed, but its temporary directory could not be removed";
+        } finally {
+          await io.remove(dir);
+        }
       }
       failure = "the package was installed, but the Gateway could not restart safely";
-      await io.run(["gateway", "restart", "--safe"]);
-    } catch {
-      attempted.add(required);
-      if (!notified) {
-        await ctx.record(required, { at, notified: true }).catch(() => {});
-        const posted = await ctx.post(`Yorozu needs host plugin >= ${required}: ${failure}.`);
-        if (!posted) await ctx.record(required, { at, notified: false });
+      await io.run(["gateway", "restart", "--safe"], 30 * 60_000);
+      needsRestart = false;
+    } catch (error) {
+      const warn = (stage: string, err: unknown) => {
+        const reason = err instanceof SyntaxError ? "invalid JSON" : err instanceof Error ? err.message.split("\n")[0] : "unknown error";
+        ctx.log?.warn(`yorozu: ${stage}: ${reason}`);
+      };
+      warn("plugin update failed", error);
+      let previous: UpdateAttempt | undefined;
+      try {
+        previous = await ctx.lookup(required);
+      } catch (lookupError) {
+        warn("plugin update marker unreadable", lookupError);
+        return;
       }
+      if (!recorded && previous && at - previous.at < sixHours) return;
+      if (!recorded || !previous?.notified) await ctx.record(required, { at, notified: true });
+      if (previous?.notified) return;
+      let posted = false;
+      try {
+        posted = await ctx.post(`Yorozu needs host plugin >= ${required}: ${failure}.`);
+      } catch (postError) {
+        warn("plugin update notice failed", postError);
+      }
+      if (!posted) await ctx.record(required, { at, notified: false });
     }
   }
 
   return (minimum: string, ctx: UpdateContext) => {
     if (!isPluginVersion(minimum)) return Promise.resolve();
-    const required = minimum.split("+")[0]!; // Build metadata has no SemVer precedence.
+    const required = minimum.split("+")[0]!;
     const work = queue.then(() => check(required, ctx));
     queue = work.catch(() => {});
     return work;
