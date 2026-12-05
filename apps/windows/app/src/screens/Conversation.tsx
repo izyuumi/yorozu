@@ -1,12 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { command, type OpenConv } from "../api";
+import { command, type CronJob, type OpenConv } from "../api";
 import { Composer } from "../components/Composer";
 import { Message } from "../components/Message";
 import { ChatHeader } from "../components/shared/ClientUI";
 import { strings } from "../strings";
 
 type ReadingPosition = { id?: string; offset: number; top: number; follows: boolean };
-export type ConversationMemory = { draft: string; draftListeners?: Set<() => void>; scroll?: ReadingPosition };
+export type ConversationMemory = { draft: string; draftListeners?: Set<() => void>; scroll?: ReadingPosition; automation?: CronJob };
 
 export function Conversation({ conversation: c, memory, act, actions, status, navigation }: {
   conversation: OpenConv; memory: ConversationMemory; act: (task: Promise<void>) => void; actions: ReactNode; status: ReactNode; navigation: ReactNode;

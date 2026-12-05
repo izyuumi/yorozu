@@ -1,0 +1,59 @@
+import type { CronJob } from "../api";
+
+export const MESSAGE_LIMIT = 60_000;
+
+export function automationMessage(text: string, job?: CronJob): string {
+  if (!job) return text;
+  const reference = `Cron job "${job.name}" (id ${job.id})`;
+  const typed = text.trim();
+  return typed ? `${reference}: ${typed}` : reference;
+}
+
+export function outgoing(text: string, job?: CronJob): { message: string; empty: boolean; tooLong: boolean } {
+  const message = automationMessage(text, job);
+  return { message, empty: !message.trim(), tooLong: message.length > MESSAGE_LIMIT };
+}
+
+const steps: [Intl.RelativeTimeFormatUnit, number][] = [["year", 31_536_000_000], ["month", 2_592_000_000], ["week", 604_800_000], ["day", 86_400_000], ["hour", 3_600_000], ["minute", 60_000], ["second", 1000]];
+export function relative(ms: number, now: number): string {
+  const delta = ms - now;
+  const [unit, size] = steps.find(([, size]) => Math.abs(delta) >= size) ?? steps[steps.length - 1];
+  return new Intl.RelativeTimeFormat(undefined, { numeric: "auto" }).format(Math.round(delta / size), unit);
+}
+
+export function runCaption(job: CronJob, now: number): string | undefined {
+  if (!job.enabled) return "Disabled";
+  return job.nextRunAt === null ? undefined : `Next run ${relative(job.nextRunAt, now)}`;
+}
+
+export type Draft ={ draft: string; automation?: CronJob; draftListeners?: Set<() => void> };
+
+export function subscribeDraft(memory: Draft, listener: () => void): () => void {
+  const listeners = memory.draftListeners ??= new Set();
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
+export function updateDraft(memory: Draft, change: { draft?: string; automation?: CronJob | undefined }): void {
+  if ("draft" in change) memory.draft = change.draft ?? "";
+  if ("automation" in change) memory.automation = change.automation;
+  memory.draftListeners?.forEach(listener => listener());
+}
+
+export function submitDraft(memory: Draft, send: (message: string) => Promise<void>): Promise<void> | undefined {
+  const sent = { draft: memory.draft, automation: memory.automation };
+  const { message, empty, tooLong } = outgoing(sent.draft, sent.automation);
+  if (empty || tooLong) return undefined;
+  return send(message).then(() => {
+    const change: { draft?: string; automation?: CronJob } = {};
+    if (memory.draft === sent.draft) change.draft = "";
+    if (memory.automation === sent.automation) change.automation = undefined;
+    updateDraft(memory, change);
+  });
+}
+
+export function startAutomationChat(memories: Map<string, Draft>, job: CronJob, newId: () => string, create: (convId: string) => Promise<void>): Promise<void> {
+  const convId = newId();
+  memories.set(convId, { draft: "", automation: job });
+  return create(convId);
+}
