@@ -669,6 +669,9 @@ fn session_report_outside_open_conversation_attention_merge_and_persistence() {
             run_failed: false,
             notice: None,
             failure: None,
+            presentation: None,
+            reaction_pending: false,
+            reactions: None,
         })
         .collect();
 

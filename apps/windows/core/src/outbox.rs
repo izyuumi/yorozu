@@ -64,6 +64,9 @@ pub enum Effect {
     Refused(String),
 }
 impl Machine {
+    pub fn forget(&mut self, conv_id: &str) {
+        self.rows.retain(|r| r.message.conv_id != conv_id);
+    }
     pub fn pending(&self, conv_id: &str, id: Option<&str>) -> bool {
         self.rows.iter().any(|r| {
             r.message.conv_id == conv_id

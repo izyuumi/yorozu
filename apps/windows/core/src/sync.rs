@@ -2,24 +2,46 @@ use crate::{
     events::{ConvList, Envelope, History, Message},
     model::{Conversation, Item},
     outbox,
+    patch::{clip_title, ConvPatch},
 };
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 pub const REMOVED: &str = "This conversation was archived or deleted on another device.";
+pub const RENAME_FAILED: &str = "The host couldn’t rename this conversation.";
 #[derive(Default)]
 pub struct Machine {
     pub list: Vec<Conversation>,
     pub open: Option<Open>,
+    pub erased: Vec<(u64, String)>,
+    erased_seq: u64,
+    stash: HashMap<String, Vec<Item>>,
+    seen: HashMap<String, Vec<Item>>,
+    floors: HashMap<String, i64>,
+    hosted: HashSet<String>,
+    renames: Vec<(String, String)>,
     online: bool,
     queue: VecDeque<Request>,
     flight: Option<Flight>,
     arrival: u64,
+    revision: u64,
+    cards: Vec<(String, Item)>,
 }
 pub struct Open {
     pub conv_id: String,
     pub items: Vec<Item>,
     pub older_more: bool,
+    floor: Option<i64>,
     pub typing_until: Option<u64>,
     pub fresh: bool,
+}
+impl Open {
+    pub fn message_mut(&mut self, conv_id: &str, id: &str) -> Option<&mut Item> {
+        if self.conv_id != conv_id {
+            return None;
+        }
+        self.items
+            .iter_mut()
+            .find(|i| matches!(i.kind.as_str(), "user" | "agent") && i.id == id)
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Request {
@@ -28,11 +50,17 @@ enum Request {
         conv_id: String,
         before: Option<i64>,
     },
+    Rename {
+        conv_id: String,
+        title: String,
+    },
 }
+const RENAME_WINDOW: u64 = 5_000;
 struct Flight {
     request: Request,
     arrival: u64,
     deadline: u64,
+    obsolete: bool,
 }
 pub enum Event {
     SessionOpened,
@@ -42,6 +70,7 @@ pub enum Event {
     Older(String),
     Outgoing(Message),
     Retried(String),
+    Rename { conv_id: String, title: String },
     Live(Envelope),
     Tick,
 }
@@ -49,6 +78,7 @@ pub enum Event {
 pub enum Effect {
     Send(Envelope),
     Notice(&'static str),
+    Erased(String),
     Listed,
     Page {
         conv_id: String,
@@ -57,32 +87,54 @@ pub enum Effect {
         newest: bool,
         opened: bool,
     },
+    Reacted {
+        conv_id: String,
+        message_id: String,
+        reactions: crate::reactions::Reactions,
+    },
 }
 impl Machine {
     pub fn title(&self, conv: &Conversation) -> String {
         conv.title
             .clone()
             .or_else(|| {
-                self.open
-                    .as_ref()
-                    .filter(|o| o.conv_id == conv.conv_id)
-                    .and_then(|o| {
-                        o.items
-                            .iter()
-                            .find(|i| i.kind == "user")
-                            .and_then(|i| i.text.lines().next())
-                            .map(str::to_owned)
-                    })
+                self.items(&conv.conv_id)
+                    .iter()
+                    .find(|i| i.kind == "user")
+                    .and_then(|i| i.text.lines().next())
+                    .map(str::to_owned)
             })
             .unwrap_or_else(|| "New conversation".into())
     }
+    pub fn items(&self, conv_id: &str) -> &[Item] {
+        match &self.open {
+            Some(o) if o.conv_id == conv_id => &o.items,
+            _ => self.seen.get(conv_id).map_or(&[], Vec::as_slice),
+        }
+    }
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
     pub fn step(&mut self, event: Event, outbox: &outbox::Machine, now: u64) -> Vec<Effect> {
         let mut effects = vec![];
+        let quiet = matches!(
+            event,
+            Event::Tick
+                | Event::Live(
+                    Envelope::Typing(_)
+                        | Envelope::ReadCursor(_)
+                        | Envelope::Delivered(_)
+                        | Envelope::RunStarted(_)
+                        | Envelope::Tool(_)
+                )
+        );
         match event {
             Event::SessionOpened => {
                 self.online = true;
+                self.drop_renames(&mut effects);
                 self.queue.clear();
                 self.flight = None;
+                self.hosted.clear();
                 self.queue.push_back(Request::List);
                 if let Some(o) = &self.open {
                     self.queue.push_back(Request::History {
@@ -93,6 +145,7 @@ impl Machine {
             }
             Event::SessionLost => {
                 self.online = false;
+                self.drop_renames(&mut effects);
                 self.queue.clear();
                 self.flight = None;
                 if let Some(o) = &mut self.open {
@@ -103,9 +156,16 @@ impl Machine {
                 if self.open.as_ref().map(|o| &o.conv_id) == id.as_ref() {
                     return effects;
                 }
+                if let Some(o) = self.open.take().filter(|o| !o.items.is_empty()) {
+                    if let Some(floor) = o.floor {
+                        self.floors.insert(o.conv_id.clone(), floor);
+                    }
+                    self.seen.insert(o.conv_id, o.items);
+                }
                 self.open = id.map(|conv_id| Open {
+                    items: self.seen.remove(&conv_id).unwrap_or_default(),
+                    floor: self.floors.remove(&conv_id),
                     conv_id,
-                    items: vec![],
                     older_more: false,
                     typing_until: None,
                     fresh: true,
@@ -138,10 +198,17 @@ impl Machine {
                             .collect();
                         item.reply_to = row.message.reply_to.clone();
                         item.arrival = self.arrival;
+                        if !o.items.iter().any(|i| i.same_key(&item)) {
+                            o.items.push(item);
+                        }
+                    }
+                    for item in self.stash.remove(&o.conv_id).unwrap_or_default() {
+                        o.items.retain(|i| !i.same_key(&item));
                         o.items.push(item);
                     }
                 }
-                self.queue.retain(|r| matches!(r, Request::List));
+                self.queue
+                    .retain(|r| matches!(r, Request::List | Request::Rename { .. }));
                 if let Some(o) = &self.open {
                     if self.online {
                         self.queue.push_back(Request::History {
@@ -167,7 +234,7 @@ impl Machine {
                     .as_ref()
                     .filter(|o| o.conv_id == id && o.older_more)
                 {
-                    if let Some(before) = o.items.iter().filter_map(|i| i.seq).min() {
+                    if let Some(before) = o.floor.or(o.items.iter().filter_map(|i| i.seq).min()) {
                         self.enqueue(Request::History {
                             conv_id: id,
                             before: Some(before),
@@ -205,6 +272,24 @@ impl Machine {
                 if let Some(o) = &mut self.open {
                     o.items.retain(|i| i.kind != "user" || i.id != id);
                 }
+                for items in self.seen.values_mut() {
+                    items.retain(|i| i.kind != "user" || i.id != id);
+                }
+            }
+            Event::Rename { conv_id, title } => {
+                let title = clip_title(&title);
+                let renaming = |r: &Request| matches!(r, Request::Rename { conv_id: id, .. } if *id == conv_id);
+                let outstanding = self.queue.iter().any(renaming)
+                    || self.flight.as_ref().is_some_and(|f| renaming(&f.request));
+                let same = self
+                    .list
+                    .iter()
+                    .find(|c| c.conv_id == conv_id)
+                    .is_some_and(|c| c.title.as_deref().unwrap_or("") == title);
+                if self.online && self.hosted(&conv_id) && (outstanding || !same) {
+                    self.queue.retain(|r| !renaming(r));
+                    self.queue.push_back(Request::Rename { conv_id, title });
+                }
             }
             Event::Tick => {
                 if self.flight.as_ref().is_some_and(|f| now >= f.deadline) {
@@ -234,7 +319,12 @@ impl Machine {
                                     || outbox.pending(&c.conv_id, None))
                         });
                         for c in rows {
-                            self.upsert(c);
+                            if c.deleted {
+                                self.erase(&c.conv_id, &mut effects);
+                            } else {
+                                self.hosted.insert(c.conv_id.clone());
+                                self.upsert(c);
+                            }
                         }
                         self.flight = None;
                         effects.push(Effect::Listed);
@@ -249,26 +339,73 @@ impl Machine {
                             matches!(&f.request, Request::History {conv_id:id,before:b} if *id==conv_id && *b==before)
                         }) {
                             let newest = before.is_none();
-                            if let Some(o) = self.open.as_mut().filter(|o|o.conv_id==conv_id) {
+                            if let Some(o) = self.open.as_mut().filter(|o|o.conv_id==conv_id && !flight.obsolete) {
                                 let opened = newest && std::mem::take(&mut o.fresh);
                                 if newest {
                                     self.queue.retain(|r| !matches!(r, Request::History {conv_id:id,before:Some(_)} if *id==conv_id));
                                     o.items.retain(|i| {
-                                        (i.kind=="user" && outbox.pending(&conv_id,Some(&i.id)))
-                                        || (i.seq.is_none() && i.arrival>flight.arrival && !items.iter().any(|p|p.same_key(i)))
+                                        i.seq.is_some()
+                                        || (i.kind=="user" && outbox.pending(&conv_id,Some(&i.id)))
+                                        || (i.arrival>flight.arrival && !items.iter().any(|p|p.same_key(i)))
                                     });
                                 }
+                                let low = items.iter().filter_map(|i| i.seq).min();
+                                let cap = before.unwrap_or(i64::MAX);
+                                let joined = low.is_some_and(|l| o.items.iter().any(|i| i.seq.is_some_and(|s| s >= l && s < cap)));
+                                o.floor = match low {
+                                    _ if !more => None,
+                                    Some(l) if !joined => Some(l),
+                                    Some(_) if !newest => None,
+                                    _ => o.floor,
+                                };
                                 for item in &items {
                                     o.items.retain(|i|!i.same_key(item));
-                                    o.items.push(item.clone());
+                                    let mut item = item.clone();
+                                    if item.kind != "agent" {
+                                        item.presentation = None;
+                                    }
+                                    o.items.push(item);
                                 }
                                 o.older_more=more;
-                                effects.push(Effect::Page {conv_id,items:items.len(),more,newest,opened});
+                                effects.push(Effect::Page {conv_id:conv_id.clone(),items:items.len(),more,newest,opened});
+                            }
+                            if !items.is_empty() && !flight.obsolete {
+                                self.hosted.insert(conv_id);
                             }
                             self.flight=None;
                         }
                     }
-                    Envelope::Error(_) => self.flight = None,
+                    Envelope::Error(e) => {
+                        let scoped = |id: &String| e.conv_id.as_ref().is_none_or(|c| c == id);
+                        let flying = match self.flight.as_ref().map(|f| &f.request) {
+                            Some(Request::Rename { conv_id, .. }) => Some(conv_id.clone()),
+                            _ => None,
+                        };
+                        let renamed = match &e.conv_id {
+                            Some(id) => self.renames.iter().position(|r| r.0 == *id),
+                            None => flying
+                                .as_ref()
+                                .and_then(|id| self.renames.iter().rposition(|r| r.0 == *id)),
+                        };
+                        match self.flight.as_ref().map(|f| &f.request) {
+                            _ if renamed.is_some() => {
+                                let (id, _) = self.renames.remove(renamed.unwrap_or_default());
+                                effects.push(Effect::Notice(RENAME_FAILED));
+                                if flying.as_ref() == Some(&id) {
+                                    self.flight = None;
+                                }
+                            }
+                            Some(Request::Rename { conv_id, .. }) if scoped(conv_id) => {
+                                effects.push(Effect::Notice(RENAME_FAILED));
+                                self.flight = None;
+                            }
+                            Some(Request::History { conv_id, .. }) if scoped(conv_id) => {
+                                self.flight = None;
+                            }
+                            _ if e.conv_id.is_none() => self.flight = None,
+                            _ => {}
+                        }
+                    }
                     Envelope::MessageError(e) if e.code == "run_failed" => {
                         if let Some(o) = self
                             .open
@@ -283,23 +420,44 @@ impl Machine {
                         }
                     }
                     Envelope::ConvUpdate(mut c) => {
-                        if c.archived || c.deleted {
+                        if self.flight.as_ref().is_some_and(|f| {
+                            matches!(&f.request, Request::Rename { conv_id, .. } if *conv_id == c.conv_id)
+                        }) {
+                            self.flight = None;
+                        }
+                        if let Some(at) = self.renames.iter().position(|(id, title)| {
+                            *id == c.conv_id
+                                && (c.deleted || c.title.as_deref().unwrap_or("") == title)
+                        }) {
+                            self.renames.remove(at);
+                        }
+                        if c.deleted {
+                            self.erase(&c.conv_id, &mut effects);
+                        } else if c.archived {
                             self.list.retain(|old| old.conv_id != c.conv_id);
-                            if self.open.as_ref().is_some_and(|o| o.conv_id == c.conv_id) {
-                                self.open = None;
-                                effects.push(Effect::Notice(REMOVED));
-                            }
+                            self.close(&c.conv_id, &mut effects);
                         } else {
                             c.updated_at = self
                                 .list
                                 .iter()
                                 .find(|old| old.conv_id == c.conv_id)
                                 .map_or(now as i64, |old| old.updated_at);
+                            self.hosted.insert(c.conv_id.clone());
                             self.upsert(c);
                         }
                         effects.push(Effect::Listed);
                     }
                     Envelope::Reply(r) => {
+                        let open = self.open.as_ref().is_some_and(|o| o.conv_id == r.conv_id);
+                        let listed = self.list.iter().any(|c| c.conv_id == r.conv_id);
+                        if !open && (!listed || self.stash.contains_key(&r.conv_id)) {
+                            self.arrival += 1;
+                            let mut item = Item::live("agent", &r.message_id, &r.text, r.ts);
+                            item.arrival = self.arrival;
+                            let stash = self.stash.entry(r.conv_id.clone()).or_default();
+                            stash.retain(|i| !i.same_key(&item));
+                            stash.push(item);
+                        }
                         if let Some(c) = self.list.iter_mut().find(|c| c.conv_id == r.conv_id) {
                             c.updated_at = c.updated_at.max(r.ts);
                         } else {
@@ -314,10 +472,16 @@ impl Machine {
                         if let Some(o) = self.open.as_mut().filter(|o| o.conv_id == r.conv_id) {
                             o.typing_until = None;
                         }
-                        self.add(
-                            &r.conv_id,
-                            Item::live("agent", &r.message_id, &r.text, r.ts),
-                        );
+                        let mut item = Item::live("agent", &r.message_id, &r.text, r.ts);
+                        item.presentation = r.presentation;
+                        if item.presentation.is_some() {
+                            self.arrival += 1;
+                            item.arrival = self.arrival;
+                            self.cards
+                                .retain(|(c, i)| *c != r.conv_id || !i.same_key(&item));
+                            self.cards.push((r.conv_id.clone(), item.clone()));
+                        }
+                        self.add(&r.conv_id, item);
                     }
                     Envelope::RunStarted(r) => {
                         if self.open.as_ref().is_some_and(|o| {
@@ -357,11 +521,42 @@ impl Machine {
                             }
                         }
                     }
+                    Envelope::Reaction(r) => {
+                        let open = self.open.as_mut();
+                        if let Some(item) =
+                            open.and_then(|o| o.message_mut(&r.conv_id, &r.message_id))
+                        {
+                            if crate::reactions::apply(&mut item.reactions, &r) {
+                                effects.push(Effect::Reacted {
+                                    conv_id: r.conv_id,
+                                    message_id: r.message_id,
+                                    reactions: item.reactions.clone().unwrap_or_default(),
+                                });
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }
         }
         if let Some(o) = &mut self.open {
+            for (_, card) in self.cards.iter().filter(|(c, _)| *c == o.conv_id) {
+                if o.items
+                    .iter()
+                    .any(|i| i.same_key(card) && i.presentation == card.presentation)
+                {
+                    continue;
+                }
+                if let Some(i) = o
+                    .items
+                    .iter_mut()
+                    .find(|i| i.same_key(card) && i.presentation.is_none())
+                {
+                    i.presentation.clone_from(&card.presentation);
+                } else {
+                    o.items.push(card.clone());
+                }
+            }
             o.items
                 .sort_by_key(|i| (i.seq.is_none(), i.seq.unwrap_or(0), i.arrival));
         }
@@ -379,14 +574,29 @@ impl Machine {
                         items: None,
                         more: false,
                     }),
+                    Request::Rename { conv_id, title } => {
+                        self.renames.push((conv_id.clone(), title.clone()));
+                        Envelope::ConvPatch(ConvPatch {
+                            conv_id: conv_id.clone(),
+                            title: Some(title.clone()),
+                        })
+                    }
+                };
+                let wait = match request {
+                    Request::Rename { .. } => RENAME_WINDOW,
+                    _ => 30_000,
                 };
                 self.flight = Some(Flight {
                     request,
                     arrival: self.arrival,
-                    deadline: now + 30_000,
+                    deadline: now + wait,
+                    obsolete: false,
                 });
                 effects.push(Effect::Send(envelope));
             }
+        }
+        if !quiet {
+            self.revision += 1;
         }
         effects
     }
@@ -397,10 +607,62 @@ impl Machine {
                 .as_ref()
                 .is_some_and(|o| o.typing_until.is_some_and(|t| now >= t))
     }
+    pub fn reset(&mut self) {
+        *self = Self {
+            erased_seq: self.erased_seq,
+            ..Self::default()
+        };
+    }
+    pub fn acknowledge(&mut self, seq: u64) {
+        self.erased.retain(|e| e.0 > seq);
+    }
+    fn close(&mut self, conv_id: &str, effects: &mut Vec<Effect>) {
+        if self.open.as_ref().is_some_and(|o| o.conv_id == conv_id) {
+            self.open = None;
+            effects.push(Effect::Notice(REMOVED));
+        }
+    }
+    fn erase(&mut self, conv_id: &str, effects: &mut Vec<Effect>) {
+        self.list.retain(|c| c.conv_id != conv_id);
+        self.close(conv_id, effects);
+        self.stash.remove(conv_id);
+        self.seen.remove(conv_id);
+        self.floors.remove(conv_id);
+        self.hosted.remove(conv_id);
+        self.renames.retain(|r| r.0 != conv_id);
+        self.cards.retain(|(id, _)| id != conv_id);
+        self.queue.retain(|r| {
+            !matches!(r, Request::History { conv_id: id, .. } | Request::Rename { conv_id: id, .. } if id == conv_id)
+        });
+        if let Some(f) = self
+            .flight
+            .as_mut()
+            .filter(|f| matches!(&f.request, Request::History { conv_id: id, .. } if id == conv_id))
+        {
+            f.obsolete = true;
+        }
+        self.erased_seq += 1;
+        self.erased.push((self.erased_seq, conv_id.to_owned()));
+        effects.push(Effect::Erased(conv_id.to_owned()));
+    }
+    pub fn hosted(&self, conv_id: &str) -> bool {
+        self.hosted.contains(conv_id)
+    }
+    fn drop_renames(&mut self, effects: &mut Vec<Effect>) {
+        self.renames.clear();
+        let rename = |r: &Request| matches!(r, Request::Rename { .. });
+        if self.queue.iter().any(rename) || self.flight.as_ref().is_some_and(|f| rename(&f.request))
+        {
+            effects.push(Effect::Notice(RENAME_FAILED));
+        }
+    }
     fn enqueue(&mut self, request: Request) {
         if self.online
             && !self.queue.contains(&request)
-            && !self.flight.as_ref().is_some_and(|f| f.request == request)
+            && !self
+                .flight
+                .as_ref()
+                .is_some_and(|f| f.request == request && !f.obsolete)
         {
             self.queue.push_back(request);
         }
@@ -412,11 +674,16 @@ impl Machine {
         }
     }
     fn add(&mut self, conv_id: &str, mut item: Item) {
-        if let Some(o) = self.open.as_mut().filter(|o| o.conv_id == conv_id) {
-            self.arrival += 1;
-            item.arrival = self.arrival;
-            o.items.retain(|i| !i.same_key(&item));
-            o.items.push(item);
-        }
+        let items = match self.open.as_mut().filter(|o| o.conv_id == conv_id) {
+            Some(o) => &mut o.items,
+            None if self.list.iter().any(|c| c.conv_id == conv_id) => {
+                self.seen.entry(conv_id.to_owned()).or_default()
+            }
+            None => return,
+        };
+        self.arrival += 1;
+        item.arrival = self.arrival;
+        items.retain(|i| !i.same_key(&item));
+        items.push(item);
     }
 }

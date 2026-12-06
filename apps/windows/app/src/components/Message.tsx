@@ -1,13 +1,30 @@
+import { useEffect, useReducer, useRef } from "react";
 import { command, type Item } from "../api";
 import { strings } from "../strings";
 import { FailedTurnRow } from "./FailedTurnRow";
+import { closedPicker, picker } from "./reactionPicker";
+import { ReactionChips, ReactionMenu } from "./Reactions";
 import { TextMessage } from "./shared/ClientUI";
-export function Message({ item, convId, act, hasErrorRow }: { item: Item; convId: string; act: (task: Promise<void>) => void; hasErrorRow?: boolean }) {
+import { Card } from "./Card";
+export function Message({ item, convId, act, canReact = false, latest = false, hasErrorRow }: { item: Item; convId: string; act: (task: Promise<void>) => void; canReact?: boolean; latest?: boolean; hasErrorRow?: boolean }) {
+  const [state, dispatch] = useReducer(picker, closedPicker);
+  const reacting = state.open;
+  const trigger = useRef<HTMLButtonElement>(null);
+  useEffect(() => { dispatch({ type: "available", canReact }); }, [canReact]);
+  useEffect(() => { if (state.refocus) trigger.current?.focus(); }, [state]);
   if (item.kind === "reset") return <li className="session-divider">{strings.newSession}</li>;
   if (item.kind === "tools") return <li className="tools"><ul>{item.tools.map(tool => <li key={tool.callId}>{tool.name}: {tool.status}</li>)}</ul></li>;
   if (item.kind === "error") return <FailedTurnRow item={item} convId={convId} act={act} />;
   const mark = item.mark;
+  const react = canReact ? (emoji: string) => act(command("react", { convId, messageId: item.id, emoji })) : undefined;
+  const menu = react && reacting && <ReactionMenu current={item.reactions?.user} onReact={react} onClose={refocus => dispatch({ type: "close", refocus })} />;
   return <TextMessage kind={item.kind} text={item.text} itemId={item.id}>
+    {item.presentation && <Card card={item.presentation} />}
+    <ReactionChips reactions={item.reactions} onReact={react} pending={item.reactionPending} />
+    {react && item.text && <div className={`message-actions${(item.kind === "agent" && latest) || reacting ? " shown" : ""}`}>
+      <button ref={trigger} type="button" className="icon-button" title="React" aria-label="React" aria-haspopup="menu" aria-expanded={reacting} onMouseDown={e => e.preventDefault()} onClick={() => dispatch({ type: "toggle" })}>☺︎</button>
+      {menu}
+    </div>}
     {mark && <div className="mark">{mark.state === "failed" ? <>
       <span>Not delivered: {mark.reason}</span>{" "}<button onClick={() => act(command("retry_message", { convId, messageId: item.id }))}>{strings.retry}</button>
     </> : <span aria-label={mark.state}>{mark.state === "sent" ? "✓" : mark.state === "delivered" ? "✓✓" : mark.state === "read" ? strings.read : ""}</span>}</div>}

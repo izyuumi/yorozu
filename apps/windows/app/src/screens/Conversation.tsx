@@ -1,17 +1,20 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { command, type OpenConv } from "../api";
+import { command, type CronJob, type OpenConv } from "../api";
 import { Composer } from "../components/Composer";
 import { Message } from "../components/Message";
 import { ChatHeader } from "../components/shared/ClientUI";
 import "../components/liveness.css";
 import { strings } from "../strings";
+import { seekStep } from "./search";
 
 type ReadingPosition = { id?: string; offset: number; top: number; follows: boolean };
-export type ConversationMemory = { draft: string; draftListeners?: Set<() => void>; scroll?: ReadingPosition };
+export type ConversationMemory = { draft: string; draftListeners?: Set<() => void>; scroll?: ReadingPosition; automation?: CronJob; sending?: boolean };
 
-export function Conversation({ conversation: c, memory, act, actions, status, navigation }: {
-  conversation: OpenConv; memory: ConversationMemory; act: (task: Promise<void>) => void; actions: ReactNode; status: ReactNode; navigation: ReactNode;
+export function Conversation({ conversation: c, canReact, memory, act, actions, status, navigation, target, reached }: {
+  conversation: OpenConv; canReact: boolean; memory: ConversationMemory; act: (task: Promise<void>) => void; actions: ReactNode; status: ReactNode; navigation: ReactNode;
+  target?: { messageId: string; nonce: number }; reached?: () => void;
 }) {
+  const seekFrom = useRef<string | undefined>(undefined);
   const scroll = useRef<HTMLDivElement>(null);
   const opened = useRef(false);
   const previous = useRef<{ first?: string; last?: string; height: number; bottom: boolean; offset: number }>({ height: 0, bottom: true, offset: 0 });
@@ -72,6 +75,17 @@ export function Conversation({ conversation: c, memory, act, actions, status, na
     storeReadingPosition(node);
   }, [c.items, c.olderMore, c.typing]);
   const errorTargets = new Set(c.items.filter(i => i.kind === "error" && i.failure).map(i => i.failure!.originalMessageId));
+  const lastAgent = c.typing ? undefined : [...c.items].reverse().find(item => item.kind === "agent");
+  useLayoutEffect(() => {
+    const node = scroll.current;
+    if (!target || !node) return;
+    const row = Array.from(node.querySelectorAll<HTMLElement>("[data-message-anchor]")).find(el => el.dataset.messageAnchor === target.messageId);
+    const first = `${target.nonce}:${c.items[0]?.id}`;
+    const step = seekStep({ items: c.items.length, found: !!row, fresh: !!c.fresh, olderMore: c.olderMore, loading, stalled: seekFrom.current === first });
+    if (row && step.startsWith("scroll")) row.scrollIntoView({ block: "center" });
+    if (step === "scroll-done" || step === "done") reached?.();
+    else if (step === "load") { seekFrom.current = first; loadEarlier(); }
+  }, [target, c.items, c.olderMore, c.fresh, loading]);
   return <section className="conversation" aria-label={c.title} data-awaiting={c.awaiting ? "true" : undefined}>
     <ChatHeader title={c.title || "New chat"} status={status} actions={actions} navigation={navigation} />
     {c.stalled && <div className="status-banner" role="status">
@@ -93,7 +107,7 @@ export function Conversation({ conversation: c, memory, act, actions, status, na
       <div className="reading-column">
         {c.olderMore && <div className="history-control"><button disabled={loading} onClick={loadEarlier}>{loading ? "Loading earlier messages…" : "Load earlier messages"}</button></div>}
         {c.items.length === 0 && <div className="empty-chat"><h2>Start a chat</h2><p>Write a message to your Yorozu assistant.</p></div>}
-        <ol aria-label="Messages">{c.items.map(item => <Message key={`${item.kind}:${item.id}`} item={item} convId={c.convId} act={act} hasErrorRow={item.kind === "user" && errorTargets.has(item.id)} />)}</ol>
+        <ol aria-label="Messages">{c.items.map(item => <Message key={`${item.kind}:${item.id}`} item={item} convId={c.convId} act={act} canReact={canReact} latest={item === lastAgent} hasErrorRow={item.kind === "user" && errorTargets.has(item.id)} />)}</ol>
         {c.typing && <p className="typing-indicator" role="status">{strings.typing}</p>}
       </div>
     </div>

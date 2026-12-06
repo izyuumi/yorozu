@@ -922,6 +922,9 @@ impl Machine {
                 tools: Vec::new(),
                 mark: None,
                 run_failed: row.error_code.as_deref() == Some(RUN_FAILED_CODE),
+                reactions: None,
+                reaction_pending: false,
+                presentation: None,
                 notice: None,
                 failure: Some(row.view(can)),
             };

@@ -21,6 +21,17 @@
     "allow-load-older",
     "allow-send-message",
     "allow-retry-message",
-    "allow-resend-message"
+    "allow-resend-message",
+    "allow-refresh-devices",
+    "allow-remove-device",
+    "allow-request-invite",
+    "allow-revoke-this-device",
+    "allow-react",
+    "allow-dismiss-sign-in",
+    "allow-refresh-crons",
+    "allow-ack-erased",
+    "allow-rename-conversation",
+    "allow-search-conversations",
+    "allow-open-settings"
   ]
 }

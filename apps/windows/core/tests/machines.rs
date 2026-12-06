@@ -182,6 +182,7 @@ fn connection_state_event_grid_every_row_and_default() {
         frame(Envelope::Error(ErrorInfo {
             code: "update_required".into(),
             message: "upgrade".into(),
+            conv_id: None,
         })),
         frame(Envelope::MessageError(ChatError {
             code: "update_required".into(),

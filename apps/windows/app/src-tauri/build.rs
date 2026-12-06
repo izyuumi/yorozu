@@ -20,6 +20,17 @@ fn main() {
         "send_message",
         "retry_message",
         "resend_message",
+        "refresh_devices",
+        "remove_device",
+        "request_invite",
+        "revoke_this_device",
+        "react",
+        "dismiss_sign_in",
+        "refresh_crons",
+        "ack_erased",
+        "rename_conversation",
+        "search_conversations",
+        "open_settings",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))
         .expect("tauri-build failed");
