@@ -14,7 +14,7 @@ export const routeLabels: Record<Route, string> = {
 };
 
 export const routeLabel = (host: HostView, route: Route = "relay", t?: Translator) =>
-  host.connected ? (t && route === "relay" ? t("Relay") : routeLabels[route]) : null;
+  host.connected ? (t ? t(routeLabels[route]) : routeLabels[route]) : null;
 
 export const bannerProviders = (host: HostView | undefined, now: number): SignInProvider[] =>
   host?.signIn?.length && !(host.signInHiddenUntil !== undefined && host.signInHiddenUntil > now) ? host.signIn : [];

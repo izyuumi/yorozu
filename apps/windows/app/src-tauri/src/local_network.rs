@@ -1,9 +1,10 @@
 use crate::commands::Core;
 use tauri::State;
-use yorozu_core::driver::Command;
+use yorozu_core::{driver::Command, i18n};
 
 pub const PRIVACY_PANE: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork";
+pub const OPEN_FAILED: &str = "Couldn’t open Privacy › Local Network. Open System Settings › Privacy & Security › Local Network.";
 
 fn send(core: State<'_, Core>, cmd: Command) -> Result<(), String> {
     core.0
@@ -32,7 +33,7 @@ pub fn open_local_network_settings() -> Result<(), String> {
             if status.success() {
                 Ok(())
             } else {
-                Err("Couldn’t open Privacy › Local Network. Open System Settings › Privacy & Security › Local Network.".into())
+                Err(i18n::t(OPEN_FAILED).to_owned())
             }
         })
 }

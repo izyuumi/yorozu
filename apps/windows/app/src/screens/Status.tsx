@@ -6,6 +6,6 @@ export function Status({ snapshot, act }: { snapshot: Snapshot; act: (task: Prom
     {snapshot.status && <p role="status">{snapshot.status}</p>}
     {snapshot.lastClose && <p className="note">{snapshot.lastClose}</p>}
     {snapshot.updateRequired && <button onClick={() => act(command("retry_connection"))}>{t("Try Again")}</button>}
-    {snapshot.replaced && <button onClick={() => act(command("retry_connection"))}>Retry</button>}
+    {snapshot.replaced && <button onClick={() => act(command("retry_connection"))}>{t("Retry")}</button>}
   </section>;
 }

@@ -41,6 +41,8 @@ pub const NOTICE_FORGOTTEN: &str =
     "This app forgot its copy of the Yorozu Mac app's pairing. The Mac app is still paired and still listed on your host; removing that device there signs out the Mac app too.";
 pub const NOTICE_BUSY: &str =
     "This Mac hasn't finished the earlier Keychain request, so this link isn't paired yet. Confirm again in a moment; if a macOS Keychain dialog is open, dismiss it first.";
+pub const NOTICE_DIALOG_OPEN: &str =
+    "Dismiss the outstanding macOS Keychain dialog before trying again.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

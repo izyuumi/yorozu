@@ -205,6 +205,67 @@ fn pairing_notices_and_desktop_keys_fall_back_to_english_across_all_locales() {
 }
 
 #[test]
+fn replaced_status_and_mac_pairing_notices_resolve_through_the_catalogs_in_english() {
+    use std::collections::HashMap;
+    let desktop: HashMap<String, String> =
+        serde_json::from_str(include_str!("../../app/src/i18n/desktop/en.json")).unwrap();
+    let generated: HashMap<String, serde_json::Value> =
+        serde_json::from_str(include_str!("../../app/src/i18n/en.json")).unwrap();
+
+    let replaced = yorozu_core::connection::Machine {
+        state: yorozu_core::connection::State::Idle(Some(
+            yorozu_core::connection::Terminal::Replaced,
+        )),
+        ..yorozu_core::connection::Machine::new(yorozu_core::store::Standing::Known)
+    };
+    assert_eq!(
+        yorozu_core::status::text_for(Locale::En, &replaced).as_deref(),
+        Some("Yorozu is open on this Mac in the other app. Quit it to use this one.")
+    );
+
+    #[allow(unused_mut)]
+    let mut desktop_only = vec![(
+        yorozu_core::pairing::S14,
+        "Yorozu is open on this Mac in the other app. Quit it to use this one.",
+    )];
+    #[allow(unused_mut)]
+    let mut shared: Vec<(&str, &str)> = Vec::new();
+    #[cfg(target_os = "macos")]
+    {
+        use yorozu_core::{import_macos as m, local_pair as l};
+        desktop_only.extend([
+            (m::NOTICE_UNAVAILABLE, "Couldn't import a pairing from the Yorozu Mac app. You can pair as a new device instead."),
+            (m::NOTICE_DENIED, "Keychain access was denied. You can pair as a new device or try again later."),
+            (m::NOTICE_TIMEOUT, "Timed out waiting for Keychain access. You can pair as a new device or try again."),
+            (m::NOTICE_REVOKED, "Your host no longer accepts the pairing this app copied from the Yorozu Mac app, so the copy was removed. The Mac app may have to pair again too. Pair this app as a new device."),
+            (m::NOTICE_FORGOTTEN, "This app forgot its copy of the Yorozu Mac app's pairing. The Mac app is still paired and still listed on your host; removing that device there signs out the Mac app too."),
+            (m::NOTICE_BUSY, "This Mac hasn't finished the earlier Keychain request, so this link isn't paired yet. Confirm again in a moment; if a macOS Keychain dialog is open, dismiss it first."),
+            (m::NOTICE_DIALOG_OPEN, "Dismiss the outstanding macOS Keychain dialog before trying again."),
+        ]);
+        shared.extend([
+            (l::NOTICE_NOT_FOUND, "No OpenClaw Gateway with Yorozu was found on this Mac."),
+            (l::NOTICE_HOST_FAILED, "The Gateway on this Mac couldn’t make a pairing code. Check `openclaw channels status`."),
+            (l::NOTICE_FILE, "The Gateway on this Mac answered, but its pairing file couldn’t be read or doesn’t match it."),
+        ]);
+    }
+    for (key, english) in desktop_only {
+        assert_eq!(key, english);
+        assert_eq!(desktop.get(key).map(String::as_str), Some(english));
+        assert!(!generated.contains_key(key), "{key}");
+        for locale in Locale::ALL {
+            assert_eq!(lookup(locale, key), english, "{}", locale.code());
+        }
+    }
+    for (key, english) in shared {
+        assert_eq!(key, english);
+        assert_eq!(generated.get(key).and_then(|v| v.as_str()), Some(english));
+        assert!(!desktop.contains_key(key), "{key}");
+        assert_eq!(lookup(Locale::En, key), english);
+        assert_ne!(lookup(Locale::Ja, key), english);
+    }
+}
+
+#[test]
 fn core_machines_localize_xcstrings_keys_and_fall_back_for_desktop_only_text() {
     let connecting = yorozu_core::connection::Machine {
         state: yorozu_core::connection::State::Dialing,

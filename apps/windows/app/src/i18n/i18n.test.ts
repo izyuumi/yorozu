@@ -551,15 +551,104 @@ test("Version unavailable resolves through the desktop English catalog and falls
   assert.equal(createTranslator("en")(key), "Version unavailable");
   for (const locale of SUPPORTED_LOCALES) {
     if (locale === DEFAULT_LOCALE) continue;
-    assert.equal(Object.hasOwn(catalogs[locale], key), false, `${locale} unexpectedly carries ${key}`);
-    assert.equal(createTranslator(locale)(key), "Version unavailable");
+    const withoutKey: Partial<Record<Locale, Catalog>> = { en: { [key]: catalogs.en[key] }, [locale]: {} };
+    assert.equal(createTranslator(locale, withoutKey)(key), "Version unavailable");
   }
-  const withoutKey: Partial<Record<Locale, Catalog>> = { en: { [key]: "English fallback" }, ja: {} };
-  assert.equal(createTranslator("ja", withoutKey)(key), "English fallback");
 
   const settings = readFileSync(new URL("../screens/Settings.tsx", import.meta.url), "utf8");
   assert.match(settings, /: t\("Version unavailable"\)\}/);
   assert.doesNotMatch(settings.replaceAll('t("Version unavailable")', ""), /Version unavailable/);
+});
+
+const MAC_PAIRING_DESKTOP_KEYS: Record<string, string[]> = {
+  "../screens/Pairing.tsx": [
+    "Use your Mac app's pairing?",
+    "macOS will ask you to allow it.",
+    'Choosing "Allow" once is enough — Yorozu copies it into its own store and will not ask for that Keychain item again. Only one Yorozu Mac app can stay connected at a time.',
+    "Pair as a new device instead",
+    "Waiting for Keychain access…",
+    'Approve the macOS Keychain prompt to use your Mac app\'s pairing. Choosing "Allow" once is enough.',
+    "Use Mac app's pairing",
+  ],
+  "../screens/Devices.tsx": [
+    "This app uses the Yorozu Mac app’s pairing. Forget clears only this app’s copy. Revoke removes the shared device on the host and signs out both apps.",
+    "Clears this app’s copy of the pairing and cached chats here. The Yorozu Mac app stays paired, and its device stays listed on the host.",
+    "Revoke access for both Yorozu apps?",
+    "This app uses the Yorozu Mac app’s pairing, so revoking it signs out both apps. Once the host confirms, the pairing and cached chats here are cleared, and the Mac app has to pair again.",
+  ],
+  "../../src-tauri/src/local_network.rs": [
+    "Couldn’t open Privacy › Local Network. Open System Settings › Privacy & Security › Local Network.",
+  ],
+};
+
+const SWIFT_KEYS: Record<string, string[]> = {
+  "../screens/Status.tsx": ["Retry"],
+  "../screens/Pairing.tsx": ["Continue", "Finding the Gateway…", "Pair with the Gateway on this Mac"],
+  "../screens/localNetworkLogic.ts": [
+    "Connect directly on Wi-Fi?",
+    "When this device and your host are on the same network, Yorozu can talk to the host directly. It’s faster, and keeps working when the relay is slow. Messages stay end-to-end encrypted either way.",
+    "macOS may ask for Local Network access next.",
+    "Continue",
+    "Not Now",
+    "Direct on Local Network",
+    "Local Network access is off for Yorozu, so it connects through the relay or Tailscale.",
+    "Open Privacy › Local Network",
+    "Connects straight to your host when both are on the same network. Messages stay end-to-end encrypted.",
+  ],
+  "../screens/hostLogic.ts": ["Direct (Wi-Fi)", "Direct (local network)", "Direct (Tailscale)", "Direct (this Mac)", "Relay"],
+};
+
+const translated = (key: string) => [JSON.stringify(key), `'${key}'`, `\`${key}\``].map(literal => `t(${literal})`);
+
+test("Mac pairing, Local Network and route strings resolve in English to the text they had as literals", () => {
+  const xcstringsEn = JSON.parse(readFileSync(new URL("./en.json", import.meta.url), "utf8")) as Record<string, unknown>;
+  const desktopEn = JSON.parse(readFileSync(new URL("./desktop/en.json", import.meta.url), "utf8")) as Record<string, string>;
+  const en = createTranslator("en");
+  const ja = createTranslator("ja");
+  for (const key of Object.values(MAC_PAIRING_DESKTOP_KEYS).flat()) {
+    assert.equal(desktopEn[key], key, `desktop catalog lacks ${key}`);
+    assert.equal(Object.hasOwn(xcstringsEn, key), false, `${key} already ships from the Swift catalog`);
+    assert.equal(en(key), key);
+    assert.equal(ja(key), key);
+  }
+  for (const key of Object.values(SWIFT_KEYS).flat()) {
+    assert.equal(xcstringsEn[key], key, `Swift catalog lacks ${key}`);
+    assert.equal(Object.hasOwn(desktopEn, key), false, `${key} duplicated in the desktop catalog`);
+    assert.equal(en(key), key);
+    assert.notEqual(ja(key), key, `${key} has no Japanese translation`);
+  }
+});
+
+test("the Mac pairing, Devices, Status and Local Network sources keep no raw literal of the localized strings", () => {
+  const read = (file: string) => readFileSync(new URL(file, import.meta.url), "utf8");
+  for (const [file, keys] of Object.entries({ ...MAC_PAIRING_DESKTOP_KEYS, "../screens/localNetworkLogic.ts": SWIFT_KEYS["../screens/localNetworkLogic.ts"] })) {
+    if (file.endsWith(".rs")) continue;
+    let source = read(file);
+    for (const key of keys) {
+      const calls = translated(key).filter(call => source.includes(call));
+      assert.equal(calls.length, 1, `${file} must translate ${key}`);
+      source = source.replaceAll(calls[0], "");
+    }
+    for (const key of keys) assert.equal(source.includes(key), false, `${file} keeps a raw ${key}`);
+  }
+  const pairing = read("../screens/Pairing.tsx");
+  assert.match(pairing, /\{findingLocalHost \? t\("Finding the Gateway…"\) : t\("Pair with the Gateway on this Mac"\)\}/);
+  assert.match(pairing, /command\("import_pairing"\)\)\}>\{t\("Continue"\)\}<\/button>/);
+  assert.doesNotMatch(pairing, />[^<>{}]*[A-Za-z][^<>{}]*<\/(h1|p|button)>/);
+  const devices = read("../screens/Devices.tsx");
+  assert.doesNotMatch(devices, /imported\s*\? "/);
+  const status = read("../screens/Status.tsx");
+  assert.match(status, /snapshot\.replaced && <button[^\n]*>\{t\("Retry"\)\}<\/button>/);
+  assert.doesNotMatch(status, />Retry</);
+  assert.match(read("../App.tsx"), /snapshot\.replaced && [^\n]*>\{t\("Retry"\)\}<\/button>/);
+  const localNetwork = read("../screens/LocalNetwork.tsx");
+  assert.match(localNetwork, /explainerCopy\(t\)/);
+  assert.match(localNetwork, /footer\(view, t\)/);
+  assert.match(localNetwork, /toggleLabel\(t\)/);
+  assert.match(read("../screens/hostLogic.ts"), /t \? t\(routeLabels\[route\]\) : routeLabels\[route\]/);
+  const tauri = read("../../src-tauri/src/local_network.rs");
+  assert.match(tauri, /Err\(i18n::t\(OPEN_FAILED\)\.to_owned\(\)\)/);
+  assert.equal(tauri.split(MAC_PAIRING_DESKTOP_KEYS["../../src-tauri/src/local_network.rs"][0]).length, 2);
 });
 
 test("I18nProvider is mounted once at each React root and nowhere below it", () => {

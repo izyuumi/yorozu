@@ -986,19 +986,19 @@ impl Driver {
                 self.local_pair = Some((link.clone(), url));
                 self.set_pairing_state(pairing::State::Confirming(link));
             }
-            Err(text) => self.notice(text),
+            Err(text) => self.notice_key(text),
         }
     }
     #[cfg(target_os = "macos")]
     fn import_pairing(&mut self) {
-        use crate::import_macos::{QuietOutcome, NOTICE_UNAVAILABLE};
+        use crate::import_macos::{QuietOutcome, NOTICE_DIALOG_OPEN, NOTICE_UNAVAILABLE};
         let Some(importer) = self.importer.clone() else {
             return;
         };
         match self.pairing {
             pairing::State::ImportOffer => self.start_import(importer, None),
             pairing::State::Unpaired if self.import_worker.is_some() => {
-                self.notice("Dismiss the outstanding macOS Keychain dialog before trying again.");
+                self.notice_key(NOTICE_DIALOG_OPEN);
             }
             pairing::State::Unpaired => {
                 self.receiver = None;
@@ -1008,7 +1008,7 @@ impl Driver {
                         self.set_pairing_state(pairing::State::ImportOffer);
                     }
                     QuietOutcome::Unavailable => {
-                        self.notice(NOTICE_UNAVAILABLE);
+                        self.notice_key(NOTICE_UNAVAILABLE);
                     }
                 }
             }
@@ -1054,7 +1054,7 @@ impl Driver {
         {
             importer.log_outcome(Outcome::KeychainError, None);
             self.set_pairing_state(pairing::State::Unpaired);
-            self.notice(NOTICE_UNAVAILABLE);
+            self.notice_key(NOTICE_UNAVAILABLE);
             return;
         }
         self.set_pairing_state(pairing::State::Importing);
@@ -1120,11 +1120,11 @@ impl Driver {
                     }
                 }
                 self.set_pairing_state(pairing::State::Unpaired);
-                self.notice(NOTICE_DENIED);
+                self.notice_key(NOTICE_DENIED);
             }
             InteractiveOutcome::Failed => {
                 self.set_pairing_state(pairing::State::Unpaired);
-                self.notice(NOTICE_UNAVAILABLE);
+                self.notice_key(NOTICE_UNAVAILABLE);
             }
         }
     }
@@ -1143,7 +1143,7 @@ impl Driver {
             importer.log_outcome(Outcome::Timeout, None);
         }
         self.set_pairing_state(pairing::State::Unpaired);
-        self.notice(NOTICE_TIMEOUT);
+        self.notice_key(NOTICE_TIMEOUT);
     }
     #[cfg(target_os = "macos")]
     fn complete_import(&mut self, imported: ImportedPairing, wrapped: Option<KeychainBytes>) {
@@ -1153,7 +1153,7 @@ impl Driver {
                 importer.log_outcome(Outcome::SaveFailed, None);
             }
             self.set_pairing_state(pairing::State::Unpaired);
-            self.notice(pairing::S13);
+            self.notice_key(pairing::S13);
             return;
         }
         if !self.write_marker(MarkerState::Imported, fingerprint(imported.as_pairing())) {
@@ -1269,7 +1269,7 @@ impl Driver {
             && matches!(self.pairing, pairing::State::Confirming(_))
             && self.import_worker.is_some()
         {
-            self.notice(crate::import_macos::NOTICE_BUSY);
+            self.notice_key(crate::import_macos::NOTICE_BUSY);
             return;
         }
         #[cfg(target_os = "macos")]
@@ -1321,7 +1321,7 @@ impl Driver {
                     self.race_forget(room.as_deref());
                     self.direct.wipe(room.as_deref());
                     if self.store.wipe().is_err() {
-                        self.notice_key(pairing::S13);
+                        self.notice(pairing::S13);
                     }
                     self.record = None;
                     self.host_peer = None;
@@ -1408,7 +1408,7 @@ impl Driver {
     fn persist(&mut self) {
         if let Some(record) = &self.record {
             if self.store.save(record).is_err() {
-                self.notice_key(pairing::S13);
+                self.notice(pairing::S13);
             } else {
                 self.file_notice();
             }
@@ -1472,7 +1472,7 @@ impl Driver {
         record.pq = true;
         if self.store.save(record).is_err() {
             record.pq = false;
-            self.notice_key(pairing::S13);
+            self.notice(pairing::S13);
             return false;
         }
         self.file_notice();
@@ -1804,7 +1804,7 @@ impl Driver {
         record.paired_at = Some(now);
         if self.store.save(record).is_err() {
             record.paired_at = None;
-            self.notice_key(pairing::S13);
+            self.notice(pairing::S13);
             return false;
         }
         true

@@ -46,7 +46,7 @@ test("Pair with this Mac is rendered only from the core's snapshot flag, which t
 
 test("Devices warns that revoking an imported pairing signs out both apps and that Forget keeps the host entry", () => {
   assert.match(app, /imported=\{!!snapshot\.importedPairing\}/);
-  assert.match(devices, /imported \? "Revoke access for both Yorozu apps\?"/);
+  assert.match(devices, /imported \? t\("Revoke access for both Yorozu apps\?"\)/);
   assert.match(devices, /revoking it signs out both apps/);
   assert.match(devices, /Revoke removes the shared device on the host and signs out both apps\./);
   assert.match(devices, /The Yorozu Mac app stays paired, and its device stays listed on the host\./);
@@ -57,5 +57,5 @@ test("4102 replaced state shows the in-use banner and Retry control", () => {
   assert.match(app, /snapshot\.replaced/);
   assert.match(app, /command\("retry_connection"\)/);
   assert.match(status, /snapshot\.replaced/);
-  assert.match(status, /Retry/);
+  assert.match(status, /t\("Retry"\)/);
 });

@@ -21,12 +21,12 @@ export function Pairing({ pairing, deviceCode, canImportMacPairing, canPairWithT
   if (pairing.state === "importOffer") return (
     <section className="pairing pair-card">
       <div className="fingerprint-step">
-        <h1 id="mac-import-heading" tabIndex={-1}>Use your Mac app's pairing?</h1>
-        <p>macOS will ask you to allow it.</p>
-        <p className="note">Choosing "Allow" once is enough — Yorozu copies it into its own store and will not ask for that Keychain item again. Only one Yorozu Mac app can stay connected at a time.</p>
+        <h1 id="mac-import-heading" tabIndex={-1}>{t("Use your Mac app's pairing?")}</h1>
+        <p>{t("macOS will ask you to allow it.")}</p>
+        <p className="note">{t('Choosing "Allow" once is enough — Yorozu copies it into its own store and will not ask for that Keychain item again. Only one Yorozu Mac app can stay connected at a time.')}</p>
         <div className="pair-actions">
-          <button type="button" onClick={() => act(command("skip_import"))}>Pair as a new device instead</button>
-          <button className="primary-button" type="button" onClick={() => act(command("import_pairing"))}>Continue</button>
+          <button type="button" onClick={() => act(command("skip_import"))}>{t("Pair as a new device instead")}</button>
+          <button className="primary-button" type="button" onClick={() => act(command("import_pairing"))}>{t("Continue")}</button>
         </div>
       </div>
     </section>
@@ -34,10 +34,10 @@ export function Pairing({ pairing, deviceCode, canImportMacPairing, canPairWithT
   if (pairing.state === "importing") return (
     <section className="pairing pair-card">
       <div className="fingerprint-step">
-        <h1 id="mac-import-heading" tabIndex={-1}>Waiting for Keychain access…</h1>
-        <p>Approve the macOS Keychain prompt to use your Mac app's pairing. Choosing "Allow" once is enough.</p>
+        <h1 id="mac-import-heading" tabIndex={-1}>{t("Waiting for Keychain access…")}</h1>
+        <p>{t(`Approve the macOS Keychain prompt to use your Mac app's pairing. Choosing "Allow" once is enough.`)}</p>
         <div className="pair-actions">
-          <button type="button" onClick={() => act(command("skip_import"))}>Pair as a new device instead</button>
+          <button type="button" onClick={() => act(command("skip_import"))}>{t("Pair as a new device instead")}</button>
         </div>
       </div>
     </section>
@@ -113,12 +113,12 @@ function PairingInput({ deviceCode, canImportMacPairing, canPairWithThisMac, fin
       }} />}
     {!mode && canPairWithThisMac && (
       <div className="import-retry">
-        <button type="button" disabled={findingLocalHost} onClick={() => act(command("pair_with_this_mac"))}>{findingLocalHost ? "Finding the Gateway…" : "Pair with the Gateway on this Mac"}</button>
+        <button type="button" disabled={findingLocalHost} onClick={() => act(command("pair_with_this_mac"))}>{findingLocalHost ? t("Finding the Gateway…") : t("Pair with the Gateway on this Mac")}</button>
       </div>
     )}
     {!mode && canImportMacPairing && (
       <div className="import-retry">
-        <button type="button" onClick={() => act(command("import_pairing"))}>Use Mac app's pairing</button>
+        <button type="button" onClick={() => act(command("import_pairing"))}>{t("Use Mac app's pairing")}</button>
       </div>
     )}
   </LocalizedShared></section>;
