@@ -195,8 +195,9 @@ import YorozuWire
         _ = try await reply(transport, model)
         await hostStops(transport)
         try #require(await harness.settled { !model.typing.contains(convId) })
-        try await tool(transport, model, "a", .running)
+        await transport.emit(.event(.tool(Tool(convId: convId, messageId: messageId, callId: "a", name: "search", status: .running))))
         try await tool(transport, model, "b", .running)
+        #expect(calls(model).first == ToolCall(id: "a", name: "search", status: .done))
         #expect(!model.typing.contains(convId))
         #expect(model.typingTimers[convId] == nil)
     }
@@ -225,6 +226,25 @@ import YorozuWire
         #expect(!model.stalled.contains(convId))
         lapse(model)
         #expect(model.typing.contains(convId))
+    }
+
+    @Test func aReplayOfAFinishedToolDoesNotRenewAStalledHoldOrChangeItsStatus() async throws {
+        let (model, transport) = try await running()
+        try await tool(transport, model, "a", .running)
+        try await tool(transport, model, "a", .done)
+        model.stallTimerFired(convId)
+        #expect(model.stalled.contains(convId))
+        for (name, status) in [("read", Tool.Status.running), ("grep", .done), ("list", .failed)] {
+            await transport.emit(.event(.tool(Tool(convId: convId, messageId: messageId, callId: "a", name: name, status: status))))
+            try #require(await harness.settled { calls(model).first?.name == name })
+            #expect(calls(model) == [ToolCall(id: "a", name: name, status: .done)])
+            #expect(model.typing.contains(convId))
+            #expect(model.stalled.contains(convId))
+        }
+        model.typingTimerFired(convId)
+        #expect(!model.typing.contains(convId))
+        #expect(model.typingTimers[convId] == nil)
+        #expect(model.stallTimers[convId] == nil)
     }
 
     @Test func aRunningToolAfterAnEarlyHostStopAndAnInterimReplyRaisesTypingUntilTheFinalMessage() async throws {

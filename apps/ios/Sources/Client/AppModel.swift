@@ -1064,7 +1064,7 @@ final class AppModel {
                 setTyping(tool.convId, true)
                 toolTurns.insert(tool.convId)
             }
-            if stored != tool.status, !older { progressed(tool.convId) }
+            if stored ?? .running == .running, stored != tool.status, !older { progressed(tool.convId) }
         case .readCursor(let cursor):
             receive(cursor)
         case .error(let error) where error.attachmentId != nil:
@@ -1340,7 +1340,7 @@ final class AppModel {
         guard var conversation, let index = conversation.items.firstIndex(where: { $0.id == id }) else { return }
         var calls = conversation.items[index].tools ?? []
         if let call = calls.firstIndex(where: { $0.id == tool.callId }) {
-            calls[call].status = tool.status
+            if calls[call].status == .running { calls[call].status = tool.status }
             calls[call].name = tool.name
         } else {
             calls.append(ToolCall(id: tool.callId, name: tool.name, status: tool.status))
