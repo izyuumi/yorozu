@@ -637,7 +637,7 @@ impl Driver {
     pub(super) fn local_network_view(&self) -> Option<LocalNetworkView> {
         let paired = self.pairing == pairing::State::Paired;
         let joining = self.pairing == pairing::State::Pairing;
-        if !paired && !joining {
+        if !self.direct.enabled() || (!paired && !joining) {
             return None;
         }
         let flags = self.race.local;

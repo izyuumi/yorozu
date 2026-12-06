@@ -59,6 +59,16 @@ test("route labels match the Swift connection routes", () => {
   assert.equal(routeLabel({ ...host, connected: false }, "wifi"), null);
 });
 
+test("the toggle and the explainer are absent without the core's localNetwork view and present with it", () => {
+  const app = read("../src/App.tsx");
+  const lines = (tag: string) => app.split("\n").filter(line => line.includes(tag)).map(line => line.trim());
+  assert.deepEqual(lines("<LocalNetworkToggle"), ["{snapshot.localNetwork && <LocalNetworkToggle view={snapshot.localNetwork} act={act} />}"]);
+  assert.deepEqual(lines("<LocalNetworkExplainer"), ["<LocalNetworkExplainer due={!!snapshot.localNetwork?.explainer} act={act} />"]);
+  assert.match(read("../src/api.ts"), /^  localNetwork\?: LocalNetworkView;$/m);
+  const ui = app + read("../src/screens/LocalNetwork.tsx") + read("../src/screens/localNetworkLogic.ts");
+  assert.doesNotMatch(ui, /direct_?enabled/i);
+});
+
 test("the explainer and the toggle are wired into the main window", () => {
   const app = read("../src/App.tsx");
   assert.match(app, /<LocalNetworkExplainer due=\{!!snapshot\.localNetwork\?\.explainer\} act=\{act\} \/>/);

@@ -1656,6 +1656,30 @@ async fn paired_with_every_hint(dir: &Path) -> Gated {
     }
 }
 
+#[tokio::test]
+async fn the_snapshot_offers_the_local_network_toggle_only_while_direct_is_enabled() {
+    for (options, offered) in [(DIRECT_OFF, false), (DIRECT_ON, true)] {
+        let dir = TempDir::new("toggle-gate");
+        let clock = Clock::new(&dir.0, 1_000_000, None);
+        let (handle, mut driver) = Driver::new(clock, Box::new(Plain), options, "test", |_| {});
+        driver.race.browse = Box::new(|_, _| None);
+        driver.store.save(&known_record()).unwrap();
+        driver.launch();
+        assert_eq!(driver.pairing, pairing::State::Paired);
+        open_relay(&mut driver);
+        driver.publish();
+
+        let snapshot = handle.snapshot();
+        assert_eq!(snapshot.local_network.is_some(), offered);
+        assert_eq!(
+            snapshot.local_network.map(|view| view.explainer),
+            offered.then_some(ASKS)
+        );
+        let json = serde_json::to_value(handle.snapshot()).unwrap();
+        assert_eq!(json.get("localNetwork").is_some(), offered);
+    }
+}
+
 #[test]
 fn direct_is_off_unless_the_options_enable_it() {
     assert!(!Options::default().direct_enabled);
