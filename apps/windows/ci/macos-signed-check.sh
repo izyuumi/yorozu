@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+expected_team_id=AN5KM8QGEF
+
 usage() {
   echo "usage: macos-signed-check.sh [--skip-signature] <path-to-app>" >&2
   exit 2
@@ -72,6 +74,9 @@ if [ "$skip_signature" -eq 0 ]; then
   else
     if ! grep -qE '^Authority=.*Developer ID Application' <<<"$sign_info"; then
       flag "codesign authority does not contain Developer ID Application"
+    fi
+    if ! grep -qxF "TeamIdentifier=$expected_team_id" <<<"$sign_info"; then
+      flag "codesign TeamIdentifier must be $expected_team_id"
     fi
     if ! grep -qE 'flags=0x[0-9a-fA-F]+\(([^)]*,)?runtime(,[^)]*)?\)' <<<"$sign_info"; then
       flag "codesign signature does not enable hardened runtime"

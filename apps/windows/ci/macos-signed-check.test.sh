@@ -143,7 +143,7 @@ esac
 STUB
 chmod +x "$tmp/bin/codesign"
 
-valid_dvv=$'Executable=/tmp/Yorozu.app/Contents/MacOS/yorozu\nIdentifier=to.yumi.yorozu.desktop\nCodeDirectory v=20500 size=100 flags=0x10000(runtime) hashes=10+5\nAuthority=Developer ID Application: Example Corp (EXAMPLE123)\nAuthority=Developer ID Certification Authority\nAuthority=Apple Root CA'
+valid_dvv=$'Executable=/tmp/Yorozu.app/Contents/MacOS/yorozu\nIdentifier=to.yumi.yorozu.desktop\nCodeDirectory v=20500 size=100 flags=0x10000(runtime) hashes=10+5\nAuthority=Developer ID Application: Example Corp (EXAMPLE123)\nAuthority=Developer ID Certification Authority\nAuthority=Apple Root CA\nTeamIdentifier=AN5KM8QGEF'
 
 expect_signed() {
   local want=$1 name=$2 got=0
@@ -160,6 +160,36 @@ expect_signed() {
 FAKE_DVV_OUT="$valid_dvv" FAKE_ENT_FILE="$entitlements_file" \
   expect_signed 0 "valid Developer ID signature and checked-in entitlements pass" "$tmp/good.app"
 
+no_team_dvv="${valid_dvv%$'\nTeamIdentifier=AN5KM8QGEF'}"
+
+FAKE_DVV_OUT="$no_team_dvv"$'\nTeamIdentifier=ZZZZZZZZZZ' FAKE_ENT_FILE="$entitlements_file" \
+  expect_signed 1 "rejects wrong TeamIdentifier" "$tmp/good.app"
+expect_err 'TeamIdentifier must be AN5KM8QGEF' "reports wrong TeamIdentifier"
+
+FAKE_DVV_OUT="$no_team_dvv"$'\nTeamIdentifier=not set' FAKE_ENT_FILE="$entitlements_file" \
+  expect_signed 1 "rejects TeamIdentifier not set" "$tmp/good.app"
+expect_err 'TeamIdentifier must be AN5KM8QGEF' "reports TeamIdentifier not set"
+
+FAKE_DVV_OUT="$no_team_dvv"$'\nTeamIdentifier=' FAKE_ENT_FILE="$entitlements_file" \
+  expect_signed 1 "rejects empty TeamIdentifier" "$tmp/good.app"
+expect_err 'TeamIdentifier must be AN5KM8QGEF' "reports empty TeamIdentifier"
+
+FAKE_DVV_OUT="$no_team_dvv" FAKE_ENT_FILE="$entitlements_file" \
+  expect_signed 1 "rejects missing TeamIdentifier line" "$tmp/good.app"
+expect_err 'TeamIdentifier must be AN5KM8QGEF' "reports missing TeamIdentifier line"
+
+FAKE_DVV_OUT="$no_team_dvv"$'\nTeamIdentifier=AN5KM8QGEFX' FAKE_ENT_FILE="$entitlements_file" \
+  expect_signed 1 "rejects TeamIdentifier with extra suffix" "$tmp/good.app"
+expect_err 'TeamIdentifier must be AN5KM8QGEF' "reports suffixed TeamIdentifier"
+
+FAKE_DVV_OUT="$no_team_dvv"$'\nTeamIdentifier=XAN5KM8QGEF' FAKE_ENT_FILE="$entitlements_file" \
+  expect_signed 1 "rejects TeamIdentifier with extra prefix" "$tmp/good.app"
+expect_err 'TeamIdentifier must be AN5KM8QGEF' "reports prefixed TeamIdentifier"
+
+FAKE_DVV_OUT="$no_team_dvv"$'\nAuthority=Developer ID Application: Yumi Izumi (AN5KM8QGEF)' FAKE_ENT_FILE="$entitlements_file" \
+  expect_signed 1 "rejects team ID only in Authority line" "$tmp/good.app"
+expect_err 'TeamIdentifier must be AN5KM8QGEF' "reports team ID only in Authority"
+
 FAKE_DVV_OUT=$'Executable=/tmp/Yorozu.app/Contents/MacOS/yorozu\nCodeDirectory v=20400 size=100 flags=0x10002(adhoc,runtime)\nSignature=adhoc' \
   FAKE_ENT_FILE="$entitlements_file" \
   expect_signed 1 "rejects ad-hoc signature" "$tmp/good.app"
@@ -170,7 +200,7 @@ FAKE_DVV_OUT=$'Executable=/tmp/Yorozu.app/Contents/MacOS/yorozu\nCodeDirectory v
   expect_signed 1 "rejects Apple Development authority" "$tmp/good.app"
 expect_err 'Developer ID Application' "reports wrong authority"
 
-FAKE_DVV_OUT=$'Executable=/tmp/Yorozu.app/Contents/MacOS/yorozu\nCodeDirectory v=20500 size=100 flags=0x0(none)\nAuthority=Developer ID Application: Example Corp (EXAMPLE123)' \
+FAKE_DVV_OUT=$'Executable=/tmp/Yorozu.app/Contents/MacOS/yorozu\nCodeDirectory v=20500 size=100 flags=0x0(none)\nAuthority=Developer ID Application: Example Corp (EXAMPLE123)\nTeamIdentifier=AN5KM8QGEF' \
   FAKE_ENT_FILE="$entitlements_file" \
   expect_signed 1 "rejects missing hardened runtime" "$tmp/good.app"
 expect_err 'hardened runtime' "reports missing hardened runtime"
