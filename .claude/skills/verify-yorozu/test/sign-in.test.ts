@@ -68,36 +68,50 @@ const config = ${JSON.stringify(config)};
 const run = ${JSON.stringify(run)};
 os.userInfo = () => ({ homedir: home });
 const original = child.spawnSync;
-const ok = (stdout = "") => ({ status: 0, stdout, stderr: "" });
-child.spawnSync = (exe, args, options) => {
-  if (exe === "/bin/ps") return ok("fixture S");
-  if (exe === "/usr/sbin/lsof") return ok("p42");
-  if (exe === "which" && args[0] === "openclaw") return ok(${JSON.stringify(join(fixtureSdk, "openclaw.mjs"))});
-  if (exe === "openclaw") return ok('{"sessions":[]}');
-  if (exe === "plutil") return ok('{"TestConfigurations":[{"TestTargets":[{}]}]}');
-  if (exe === "xcrun") {
-    if (args[1] === "list") return ok(${JSON.stringify(JSON.stringify({ devices: { fixture: [simulator] } }))});
-    if (args[1] === "pbpaste") return ok(process.env.TEST_CLIPBOARD ?? "FAKE-123");
-    if (args[0] === "xcresulttool") {
-      const exported = args[args.indexOf("--output-path") + 1];
-      mkdirSync(exported);
-      const contents = { "ui.json": "{}", "screen.png": "", "clipboard-code.txt": "FAKE-123" };
-      for (const [name, value] of Object.entries(contents)) writeFileSync(join(exported, name), value);
-      writeFileSync(join(exported, "manifest.json"), JSON.stringify([{ attachments: Object.keys(contents).map(name => ({
-        exportedFileName: name, suggestedHumanReadableName: name
-      })) }]));
-      return ok();
-    }
-    throw new Error("Unexpected xcrun command");
+const quick = (exe, args) => {
+  if (exe === "/bin/ps") return "fixture S";
+  if (exe === "/usr/sbin/lsof") return "p42";
+  if (exe === "which" && args[0] === "openclaw") return ${JSON.stringify(join(fixtureSdk, "openclaw.mjs"))};
+  if (exe === "plutil") return '{"TestConfigurations":[{"TestTargets":[{}]}]}';
+};
+const slow = (exe, args) => {
+  if (exe === "openclaw") return '{"sessions":[]}';
+  if (exe === "xcodebuild") {
+    mkdirSync(args[args.indexOf("-resultBundlePath") + 1]);
+    return "";
   }
-  return original(exe, args, options);
+  if (exe !== "xcrun") return;
+  if (args[1] === "list") return ${JSON.stringify(JSON.stringify({ devices: { fixture: [simulator] } }))};
+  if (args[1] === "pbpaste") return process.env.TEST_CLIPBOARD ?? "FAKE-123";
+  if (args[0] === "xcresulttool") {
+    const exported = args[args.indexOf("--output-path") + 1];
+    mkdirSync(exported);
+    const contents = { "ui.json": "{}", "screen.png": "", "clipboard-code.txt": "FAKE-123" };
+    for (const [name, value] of Object.entries(contents)) writeFileSync(join(exported, name), value);
+    writeFileSync(join(exported, "manifest.json"), JSON.stringify([{ attachments: Object.keys(contents).map(name => ({
+      exportedFileName: name, suggestedHumanReadableName: name
+    })) }]));
+    return "";
+  }
+  throw new Error("Unexpected xcrun command");
+};
+child.spawnSync = (exe, args, options) => {
+  const stdout = quick(exe, args);
+  return stdout === undefined ? original(exe, args, options) : { status: 0, stdout, stderr: "" };
 };
 const spawn = child.spawn;
 child.spawn = (exe, args, options) => {
-  if (exe !== "xcodebuild") return spawn(exe, args, options);
-  mkdirSync(args[args.indexOf("-resultBundlePath") + 1]);
+  const stdout = slow(exe, args);
+  if (stdout === undefined) return spawn(exe, args, options);
   const done = new EventEmitter();
-  setImmediate(() => done.emit("close", 0, null));
+  done.stdout = new EventEmitter();
+  done.stdout.setEncoding = () => done.stdout;
+  done.stderr = new EventEmitter();
+  done.stderr.setEncoding = () => done.stderr;
+  setImmediate(() => {
+    done.stdout.emit("data", stdout);
+    done.emit("close", 0, null);
+  });
   return done;
 };
 syncBuiltinESMExports();

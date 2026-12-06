@@ -76,6 +76,14 @@ fs.readFileSync = (path, ...rest) => {
   const text = read(path, ...rest);
   return process.env.TORN && path === ${JSON.stringify(join(profile, "verify-run.json"))} && ++reads === 2 ? text.slice(0, 9) : text;
 };
+const write = fs.writeFileSync;
+fs.writeFileSync = (path, ...rest) => {
+  if (process.env.FULL && String(path).startsWith(${JSON.stringify(marker)})) {
+    fs.closeSync(fs.openSync(path, "wx"));
+    throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
+  }
+  return write(path, ...rest);
+};
 syncBuiltinESMExports();
 `);
   const record = (id: string, owner = root) => JSON.stringify({ id, root: owner, starter: { pid: 0, started: "" } });
@@ -97,38 +105,91 @@ syncBuiltinESMExports();
     stubTools() {
       const host = join(root, "apps/windows/conformance/host");
       const wire = join(root, "plugins/openclaw-yorozu/src");
-      for (const dir of [host, wire, stub]) mkdirSync(dir, { recursive: true });
+      const traces = join(root, "testdata/chat-turn");
+      for (const dir of [host, wire, stub, traces]) mkdirSync(dir, { recursive: true });
+      const [conversation, sent, reply] = ["c001", "00a1", "00b1"].map((tail) => "00000000-0000-4000-8000-00000000" + tail);
+      writeFileSync(join(traces, "final-reply-typing-stop-dropped.json"), JSON.stringify({
+        version: 1, start: { convId: conversation }, end: { state: { typing: false } },
+        steps: [
+          { op: "send", message: { convId: conversation, messageId: sent, text: "Fixture message." } },
+          { op: "wire", event: { kind: "typing", data: { convId: conversation, active: true } } },
+          { op: "expect", state: { typing: true } },
+          { op: "wire", event: { kind: "reply", data: { convId: conversation, messageId: reply, text: "Fixture reply." } } },
+          { op: "advance", ms: 100 },
+          { op: "expect", state: { typing: false } },
+        ],
+      }));
       writeFileSync(join(wire, "wire.ts"), `export const fingerprint = () => "";\n`);
       writeFileSync(join(host, "fake-host.ts"), `
-import { createServer } from "node:net";
+import { randomUUID } from "node:crypto";
+import { connect, createServer } from "node:net";
 export async function fakeHost() {
-  const server = createServer();
-  await new Promise((listening) => server.listen(0, listening));
-  return { hub: { opts: { onMessage() {} } }, relay: { port: server.address().port }, stop: async () => void server.close() };
+  const hub = { opts: { onMessage() {} } };
+  const server = createServer((socket) => socket.on("error", () => {}).on("data", (text) => {
+    hub.opts.onMessage({ convId: randomUUID(), messageId: randomUUID(), text: String(text) });
+  }));
+  await new Promise((listening) => server.listen(0, "127.0.0.1", listening));
+  const { port } = server.address();
+  const registered = connect(port, "127.0.0.1");
+  return {
+    hub, store: new Map(), relay: { port }, broadcast: () => 1, hostInfo: () => ({ hostKey: "" }),
+    link: async () => {
+      for (const line of ["peer_info received", "session open over relay (1 device)"]) hub.opts.log.info(line);
+      return "yorozu://pair?relay=" + encodeURIComponent("ws://127.0.0.1:" + port);
+    },
+    stop: async () => {
+      registered.destroy();
+      server.close();
+    },
+  };
 }
 `);
       writeFileSync(join(stub, "tool.mjs"), `
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
 import { join } from "node:path";
 const here = import.meta.dirname;
 const [tool, ...args] = process.argv.slice(2);
 const stage = tool === "xcrun" ? args[args[0] === "simctl" ? 1 : 0] : tool === "xcodebuild" ? args[0] : tool;
 const value = (flag) => args[args.indexOf(flag) + 1];
 const device = join(here, "device");
+const blocked = join(here, "blocked");
 const udid = "00000000-0000-0000-0000-000000000000";
+const living = (pid) => {
+  try {
+    return process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+};
 const [mode, where] = existsSync(join(here, "block")) ? readFileSync(join(here, "block"), "utf8").split(" ") : [];
 if (where === stage && mode === "fail") process.exit(65);
 if (where === stage && mode === "pause") {
-  writeFileSync(join(here, "blocked"), "[]");
+  writeFileSync(blocked, "[]");
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500);
 }
 if (where === stage && mode === "hold") {
-  const sleeper = spawn("sleep", ["600"], { stdio: "ignore" });
-  writeFileSync(join(here, "blocked"), JSON.stringify([process.pid, sleeper.pid]));
+  rmSync(join(here, "block"));
+  const sleeper = spawn("sleep", ["120"], { stdio: "ignore" });
+  writeFileSync(blocked, JSON.stringify([process.pid, sleeper.pid]));
   await new Promise((exited) => sleeper.once("exit", exited));
 }
+if (where === stage && mode === "stubborn") {
+  rmSync(join(here, "block"));
+  process.on("SIGTERM", () => setTimeout(() => process.exit(143), 4000));
+  const deaf = "process.on('SIGTERM', () => {}); setTimeout(() => {}, 120000);"
+    + "require('node:fs').writeFileSync(process.argv[1], JSON.stringify([process.ppid, process.pid]));";
+  const descendant = spawn(process.execPath, ["-e", deaf, blocked], { stdio: "ignore" });
+  await new Promise((exited) => descendant.once("exit", exited));
+}
 if (tool === "git") console.log("0".repeat(40));
+if (stage === "openurl") writeFileSync(join(here, "opened"), "");
+if (stage === "install") writeFileSync(join(here, "installed"), args[3]);
+if (stage === "get_app_container") console.log(readFileSync(join(here, "installed"), "utf8"));
+if (stage === "delete" && existsSync(blocked)) {
+  writeFileSync(join(here, "alive-at-delete"), JSON.stringify(JSON.parse(readFileSync(blocked, "utf8")).filter(living)));
+}
 if (stage === "list" && args[2] === "runtimes") {
   console.log(JSON.stringify({ runtimes: [{ platform: "iOS", version: "1.0", identifier: "stub",
     supportedDeviceTypes: [{ identifier: "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max" }] }] }));
@@ -152,11 +213,27 @@ if (stage === "build-for-testing") {
   mkdirSync(products, { recursive: true });
   writeFileSync(join(products, "Stub.xctestrun"), JSON.stringify({ TestConfigurations: [{ TestTargets: [{}] }] }));
 }
-if (stage === "test-without-building") mkdirSync(value("-resultBundlePath"));
+if (stage === "test-without-building") {
+  mkdirSync(value("-resultBundlePath"));
+  const plist = readFileSync(value("-xctestrun"), "utf8");
+  const setting = (key) => plist.split("<key>" + key + "</key>")[1].split("<string>")[1].split("</string>")[0]
+    .replaceAll("&quot;", '"').replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
+  writeFileSync(setting("YOROZU_VERIFY_UI_READY"), "");
+  const [step] = JSON.parse(setting("YOROZU_VERIFY_STEPS"));
+  if (step.action === "pair") {
+    const opened = () => existsSync(join(here, "opened")) || existsSync(blocked);
+    for (const deadline = Date.now() + 5000; !opened() && Date.now() < deadline;) await new Promise((later) => setTimeout(later, 50));
+  }
+  if (step.action === "turn") {
+    const runs = join(process.env.TMPDIR, "yorozu-verify");
+    const { port } = JSON.parse(readFileSync(join(runs, readdirSync(runs)[0], "host.json"), "utf8"));
+    await new Promise((sent) => connect(port, "127.0.0.1").end(step.text, sent));
+  }
+}
 if (stage === "xcresulttool") {
   const exported = value("--output-path");
   mkdirSync(exported);
-  const names = ["ui.json", "screen.png"];
+  const names = ["ui.json", "screen.png", "delivered.png", "typing.png", "reply.png", "typing-gone.png", "quiet.png"];
   for (const name of names) writeFileSync(join(exported, name), "{}");
   writeFileSync(join(exported, "manifest.json"), JSON.stringify([{
     attachments: names.map((name) => ({ exportedFileName: name, suggestedHumanReadableName: name })),
@@ -167,8 +244,8 @@ if (stage === "xcresulttool") {
         writeFileSync(join(stub, tool), `#!/bin/sh\nexec node "$(dirname "$0")/tool.mjs" ${tool} "$@"\n`, { mode: 0o755 });
       }
       return {
-        device: join(stub, "device"), blocked: join(stub, "blocked"),
-        block: (mode: "hold" | "pause" | "fail", stage: string) => writeFileSync(join(stub, "block"), mode + " " + stage),
+        device: join(stub, "device"), blocked: join(stub, "blocked"), aliveAtDelete: join(stub, "alive-at-delete"),
+        block: (mode: "hold" | "pause" | "fail" | "stubborn", stage: string) => writeFileSync(join(stub, "block"), mode + " " + stage),
       };
     },
     fakeRun(id: string) {
@@ -321,34 +398,174 @@ test("an up that fails between publishing its record and owning it takes the rec
   assert.match(invoke("up", "--fake-host").stdout, /^run id=run-/m);
 });
 
+const zones = { holder: "UTC", waiter: "America/New_York" };
+
+test("a waiter in another time zone does not take a live holder's lock", async (t) => {
+  const { marker, record, parked, go, lock, fakeRun, start } = checkout(t);
+  fakeRun("run-AAAAAA");
+  const holder = start(["down", "run-AAAAAA"], { PARK: "removing", TZ: zones.holder });
+  await eventually(() => existsSync(parked), "the holder never reached the removal");
+  const waiter = start(["down", "run-AAAAAA"], { TZ: zones.waiter });
+  await eventually(() => readdirSync(join(lock, "..")).some((name) => name.startsWith("lock-")), "the waiter never queued for the lock");
+  await delay(500);
+  assert.deepEqual(readdirSync(lock).map((name) => name.split("-")[0]), [String(holder.child.pid)]);
+  assert.equal(waiter.child.exitCode, null);
+  assert.equal(readFileSync(marker, "utf8"), record("run-AAAAAA"));
+  writeFileSync(go, "");
+  assert.equal((await holder.done).status, 0);
+  const late = await waiter.done;
+  assert.equal(late.status, 0, late.stderr);
+  assert.match(late.stdout, /Run run-AAAAAA was already released\. Nothing removed/);
+});
+
+test("a lock whose holder was killed is taken over by a waiter in another time zone", async (t) => {
+  const { marker, parked, lock, fakeRun, start } = checkout(t);
+  fakeRun("run-AAAAAA");
+  const holder = start(["down", "run-AAAAAA"], { PARK: "removing", TZ: zones.holder });
+  await eventually(() => existsSync(parked), "the holder never reached the removal");
+  assert.equal(readdirSync(lock).length, 1);
+  holder.child.kill("SIGKILL");
+  await holder.done;
+  const result = await start(["down", "run-AAAAAA"], { TZ: zones.waiter }).done;
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(!existsSync(marker));
+  assert.deepEqual(readdirSync(lock), []);
+});
+
+test("a signal while waiting for the worktree lock aborts before a run or a host is started", async (t) => {
+  const { runs, parked, go, lock, fakeRun, start } = checkout(t);
+  fakeRun("run-AAAAAA");
+  const holder = start(["down", "run-AAAAAA"], { PARK: "removing" });
+  await eventually(() => existsSync(parked), "the holder never reached the removal");
+  const waiter = start(["up", "--fake-host"]);
+  const offers = () => readdirSync(join(lock, "..")).filter((name) => name.startsWith("lock-"));
+  await eventually(() => offers().length === 1, "up never queued for the lock");
+  waiter.child.kill("SIGTERM");
+  const early = await Promise.race([waiter.done, delay(3_000, undefined, { ref: false })]);
+  writeFileSync(go, "");
+  assert.equal((await holder.done).status, 0);
+  const result = await waiter.done;
+  assert.ok(early, "up was still waiting for the lock 3 s after SIGTERM");
+  assert.equal(result.status, 143, result.stdout + result.stderr);
+  assert.match(result.stderr, /Interrupted by SIGTERM/);
+  assert.doesNotMatch(result.stdout, /run id=/);
+  assert.deepEqual(readdirSync(runs), ["run-AAAAAA"]);
+  assert.deepEqual(offers(), []);
+});
+
+test("a record whose write fails is not published and the next up takes the worktree", async (t) => {
+  const { marker, invoke, start } = checkout(t);
+  const full = await start(["up", "--fake-host"], { FULL: "1" }).done;
+  assert.equal(full.status, 1);
+  assert.match(full.stderr, /ENOSPC/);
+  assert.doesNotMatch(full.stdout, /run id=/);
+  assert.deepEqual(readdirSync(join(marker, "..")).filter((name) => name.startsWith("run.json")), []);
+  assert.match(invoke("up", "--fake-host").stdout, /^run id=run-/m);
+});
+
 const cancellations = [
-  ["SIGTERM during a blocked build stops the build's process group and releases the run", "SIGTERM", 143, "hold", "tuist"],
-  ["SIGINT during up before the build stops the boot wait and releases the run", "SIGINT", 130, "hold", "bootstatus"],
-  ["SIGHUP that arrives while a synchronous child blocks the driver is not lost on the way to a normal exit", "SIGHUP", 129, "pause", "xcresulttool"],
+  ["SIGTERM during a blocked build stops the build's process group and releases the run", "up", "SIGTERM", 143, "hold", "tuist"],
+  ["SIGINT during up before the build stops the boot wait and releases the run", "up", "SIGINT", 130, "hold", "bootstatus"],
+  ["SIGTERM during a stalled simulator shutdown stops it and releases the run", "up", "SIGTERM", 143, "hold", "shutdown"],
+  ["SIGINT during a stalled app install stops it and releases the run", "up", "SIGINT", 130, "hold", "install"],
+  ["SIGHUP during a stalled XCTest attachment export stops it and releases the run", "up", "SIGHUP", 129, "hold", "xcresulttool"],
+  ["SIGTERM while ci's pair step opens the pairing link stops that command and releases the run", "ci", "SIGTERM", 143, "hold", "openurl"],
+  ["SIGHUP that arrives while a short synchronous probe blocks the driver is acted on at the next step", "up", "SIGHUP", 129, "pause", "git"],
 ] as const;
 
-for (const [name, signal, status, mode, stage] of cancellations) {
+for (const [name, action, signal, status, mode, stage] of cancellations) {
   test(name, async (t) => {
     const { marker, runs, start, stubTools } = checkout(t);
     const tools = stubTools();
     tools.block(mode, stage);
-    const up = start(["up", "--fake-host"]);
-    await eventually(() => existsSync(tools.blocked), "up never reached " + stage);
+    const driver = start(action === "ci" ? ["ci"] : ["up", "--fake-host"]);
+    await eventually(() => existsSync(tools.blocked), action + " never reached " + stage);
     const [id] = readdirSync(runs);
     const host = JSON.parse(readFileSync(join(runs, id, "host.json"), "utf8")) as { pid: number; port: number; control: number };
     const children = JSON.parse(readFileSync(tools.blocked, "utf8")) as number[];
     assert.ok(existsSync(tools.device) && existsSync(marker) && !exited(host.pid) && !(await closed(host.port)));
-    up.child.kill(signal);
-    const result = await up.done;
+    driver.child.kill(signal);
+    const result = await Promise.race([driver.done, delay(15_000, undefined, { ref: false })]);
+    assert.ok(result, "the driver was still running 15 s after " + signal);
     assert.equal(result.status, status, result.stdout + result.stderr);
     assert.match(result.stderr, new RegExp("Interrupted by " + signal));
     assert.match(result.stderr, new RegExp("Released run " + id));
-    await eventually(() => exited(host.pid) && children.every(exited), "a child outlived the cancelled up");
+    assert.deepEqual(JSON.parse(readFileSync(tools.aliveAtDelete, "utf8")), []);
+    assert.ok(exited(host.pid) && children.every(exited), "a child outlived the cancelled " + action);
     assert.ok(await closed(host.port) && await closed(host.control));
     assert.ok(!existsSync(tools.device) && !existsSync(marker));
     assert.ok(existsSync(join(runs, id, "evidence")) && existsSync(join(runs, id, "host.log")));
   });
 }
+
+test("a child's group is killed at the first deadline and the release starts only after the whole group is gone", async (t) => {
+  const { marker, runs, start, stubTools } = checkout(t);
+  const tools = stubTools();
+  tools.block("stubborn", "tuist");
+  const up = start(["up", "--fake-host"]);
+  await eventually(() => existsSync(tools.blocked), "up never reached the build");
+  const [id] = readdirSync(runs);
+  const host = JSON.parse(readFileSync(join(runs, id, "host.json"), "utf8")) as { pid: number };
+  const [leader, descendant] = JSON.parse(readFileSync(tools.blocked, "utf8")) as number[];
+  up.child.kill("SIGTERM");
+  const signalled = Date.now();
+  await eventually(() => exited(leader), "the leader never exited on SIGTERM");
+  assert.ok(!exited(descendant), "the descendant was meant to ignore SIGTERM");
+  while (!exited(descendant)) {
+    assert.ok(!exited(host.pid) && existsSync(marker) && existsSync(tools.device), "the release began while the descendant was alive");
+    assert.ok(Date.now() - signalled < 12_500, "the descendant outlived the 10 s deadline counted from the signal");
+    await delay(20);
+  }
+  assert.ok(Date.now() - signalled >= 9_000, "the descendant was not given its 10 s");
+  const result = await up.done;
+  assert.equal(result.status, 143, result.stdout + result.stderr);
+  assert.match(result.stderr, new RegExp("Released run " + id));
+  assert.deepEqual(JSON.parse(readFileSync(tools.aliveAtDelete, "utf8")), []);
+  assert.ok(exited(host.pid) && !existsSync(marker) && !existsSync(tools.device));
+});
+
+test("ci against the stubs runs up, doctor, pair and turn, exits 0 and releases its run", async (t) => {
+  const { marker, runs, start, stubTools } = checkout(t);
+  const tools = stubTools();
+  const ci = await start(["ci"]).done;
+  assert.equal(ci.status, 0, ci.stdout + ci.stderr);
+  const [id] = readdirSync(runs);
+  assert.equal(ci.stdout.match(/^OK /gm)?.length, 3, ci.stdout);
+  assert.match(ci.stdout, /"action":"pair"/);
+  assert.match(ci.stdout, /"action":"turn"/);
+  assert.match(readFileSync(join(runs, id, "runner.log"), "utf8"), /openurl status=0/);
+  assert.match(ci.stderr, new RegExp("Released run " + id));
+  assert.ok(!existsSync(tools.device) && !existsSync(marker));
+});
+
+test("SIGTERM during the teardown of a successful ci lets the release finish and exits 143", async (t) => {
+  const { marker, runs, start, stubTools } = checkout(t);
+  const tools = stubTools();
+  tools.block("pause", "delete");
+  const ci = start(["ci"]);
+  await eventually(() => existsSync(tools.blocked), "ci never reached its teardown");
+  const [id] = readdirSync(runs);
+  ci.child.kill("SIGTERM");
+  const result = await ci.done;
+  assert.match(result.stdout, /"action":"turn"/);
+  assert.doesNotMatch(result.stdout + result.stderr, /"ok":false|Cleanup of run/);
+  assert.match(result.stderr, new RegExp("Released run " + id));
+  assert.ok(!existsSync(tools.device) && !existsSync(marker));
+  assert.equal(result.status, 143, result.stdout + result.stderr);
+});
+
+test("a second down whose simulator delete loses to the first still reaches the released check", async (t) => {
+  const { marker, runs, invoke, start, stubTools } = checkout(t);
+  const tools = stubTools();
+  assert.equal(invoke("up", "--fake-host").status, 0);
+  const [id] = readdirSync(runs);
+  tools.block("pause", "shutdown");
+  const first = start(["down", id]);
+  const second = start(["down", id]);
+  const results = [await first.done, await second.done];
+  for (const result of results) assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.ok(!existsSync(tools.device) && !existsSync(marker));
+});
 
 test("an uninterrupted up against the same stubs gets ready and keeps its run until down", (t) => {
   const { marker, runs, invoke, stubTools } = checkout(t);
