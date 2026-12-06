@@ -34,6 +34,8 @@ pub const NOTICE_DENIED: &str =
     "Keychain access was denied. You can pair as a new device or try again later.";
 pub const NOTICE_TIMEOUT: &str =
     "Timed out waiting for Keychain access. You can pair as a new device or try again.";
+pub const NOTICE_BUSY: &str =
+    "This Mac hasn't finished the earlier Keychain request, so this link isn't paired yet. Confirm again in a moment; if a macOS Keychain dialog is open, dismiss it first.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -28,14 +28,14 @@ use tokio_tungstenite::{
     },
 };
 use yorozu_core::{
-    driver::{Command, Driver, Notification, Options},
+    driver::{Command, Driver, Handle, Notification, Options},
     events::{Envelope, PeerInfo},
     frame::{b64, unb64, Frame},
     import_macos::{
         format_log_line, load_marker, parse_swift_pairing, ImportMarker, Importer,
         InteractiveOutcome, KeychainBytes, KeychainReader, LogSink, MacKeychainReader, MarkerState,
         Outcome, ProbeResult, QuietOutcome, ReadResult, ERR_SEC_AUTH_FAILED,
-        ERR_SEC_ITEM_NOT_FOUND, ERR_SEC_USER_CANCELED, MARKER_FILE, MAX_ITEM_BYTES,
+        ERR_SEC_ITEM_NOT_FOUND, ERR_SEC_USER_CANCELED, MARKER_FILE, MAX_ITEM_BYTES, NOTICE_BUSY,
         PAIRING_ACCOUNT, TEST_SERVICE_PREFIX, UNPAIRED_ACCOUNT,
     },
     platform::SystemPlatform,
@@ -828,13 +828,20 @@ async fn timeout_falls_back_within_deadline_discards_late_success_and_keeps_item
     })
     .await;
     handle.command(Command::Confirm).unwrap();
-    wait_for(Duration::from_secs(2), || {
-        matches!(handle.snapshot().pairing, PairingView::Pairing)
-    })
-    .await;
+    let _ = handle.unsent().await;
+    assert!(matches!(
+        handle.snapshot().pairing,
+        PairingView::Confirming { .. }
+    ));
 
     let _ = release_tx.send(());
     tokio::time::sleep(Duration::from_millis(80)).await;
+    let _ = handle.unsent().await;
+    assert!(matches!(
+        handle.snapshot().pairing,
+        PairingView::Confirming { .. }
+    ));
+    handle.command(Command::Confirm).unwrap();
     let _ = handle.unsent().await;
 
     let store = FileStore::new(swift_kc.dir.clone(), Box::new(MemoryProtector));
@@ -1066,7 +1073,10 @@ async fn skip_import_remembers_decline_and_discards_late_worker_result() {
         .await
         .unwrap()
         .unwrap();
-    assert!(matches!(handle.snapshot().pairing, PairingView::Pairing));
+    assert!(matches!(
+        handle.snapshot().pairing,
+        PairingView::Confirming { .. }
+    ));
     assert!(!dir.join("pairing.bin").exists());
     handle.command(Command::Cancel).unwrap();
     handle.unsent().await.unwrap();
@@ -1082,8 +1092,16 @@ async fn skip_import_remembers_decline_and_discards_late_worker_result() {
     let _ = fs::remove_dir_all(dir);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn stalled_destination_protection_expires_without_committing_late_bytes() {
+struct StalledWrap {
+    dir: PathBuf,
+    handle: Handle,
+    task: tokio::task::JoinHandle<()>,
+    release: mpsc::Sender<()>,
+    room: String,
+    imported_ed_priv: String,
+}
+
+async fn confirm_link_behind_stalled_destination_wrap() -> StalledWrap {
     struct Stall {
         entered: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
         release: Mutex<mpsc::Receiver<()>>,
@@ -1096,7 +1114,7 @@ async fn stalled_destination_protection_expires_without_committing_late_bytes() 
                     .release
                     .lock()
                     .unwrap()
-                    .recv_timeout(Duration::from_secs(3));
+                    .recv_timeout(Duration::from_secs(10));
             }
             Ok(data.to_vec())
         }
@@ -1106,8 +1124,9 @@ async fn stalled_destination_protection_expires_without_committing_late_bytes() 
     }
 
     let dir = std::env::temp_dir().join(format!("yorozu-wrap-{}", uuid::Uuid::new_v4()));
+    let keys = sample_keys(11);
     let valid = swift_pairing_json(
-        &sample_keys(11),
+        &keys,
         "wss://relay.example.invalid",
         true,
         true,
@@ -1165,16 +1184,108 @@ async fn stalled_destination_protection_expires_without_committing_late_bytes() 
         )))
         .unwrap();
     handle.command(Command::Confirm).unwrap();
-    handle.unsent().await.unwrap();
+    tokio::time::timeout(Duration::from_millis(300), handle.unsent())
+        .await
+        .unwrap()
+        .unwrap();
+    StalledWrap {
+        dir,
+        handle,
+        task,
+        release,
+        room,
+        imported_ed_priv: b64(keys.ed_priv),
+    }
+}
+
+fn busy_confirming(handle: &Handle) -> bool {
+    let snapshot = handle.snapshot();
+    matches!(snapshot.pairing, PairingView::Confirming { .. })
+        && snapshot.notice.is_some_and(|n| n.text == NOTICE_BUSY)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stalled_destination_protection_keeps_confirmed_link_retryable_without_the_worker() {
+    let StalledWrap {
+        dir,
+        handle,
+        task,
+        release,
+        ..
+    } = confirm_link_behind_stalled_destination_wrap().await;
+    assert!(busy_confirming(&handle));
     assert!(!dir.join("pairing.bin").exists());
-    release.send(()).unwrap();
-    let store = FileStore::new(dir.clone(), Box::new(MemoryProtector));
-    wait_for(
-        Duration::from_secs(1),
-        || matches!(store.load(), Loaded::Pairing(record) if record.room == room),
-    )
-    .await;
+
+    let seq = handle.snapshot().notice.unwrap().seq;
+    handle.command(Command::Confirm).unwrap();
+    tokio::time::timeout(Duration::from_millis(300), handle.unsent())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(busy_confirming(&handle));
+    assert!(handle.snapshot().notice.unwrap().seq > seq);
+    assert!(!dir.join("pairing.bin").exists());
+
+    handle.command(Command::Cancel).unwrap();
+    tokio::time::timeout(Duration::from_millis(300), handle.unsent())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(handle.snapshot().pairing, PairingView::Unpaired));
+    assert!(!dir.join("pairing.bin").exists());
     assert_eq!(load_marker(&dir), None);
+
+    handle.command(Command::Quit).unwrap();
+    tokio::time::timeout(Duration::from_secs(1), task)
+        .await
+        .unwrap()
+        .unwrap();
+    release.send(()).unwrap();
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn late_stalled_worker_completion_cannot_commit_create_or_leave_confirming() {
+    let StalledWrap {
+        dir,
+        handle,
+        task,
+        release,
+        room,
+        imported_ed_priv,
+    } = confirm_link_behind_stalled_destination_wrap().await;
+    assert!(busy_confirming(&handle));
+    let seq = handle.snapshot().notice.unwrap().seq;
+
+    release.send(()).unwrap();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    handle.unsent().await.unwrap();
+    assert!(matches!(
+        handle.snapshot().pairing,
+        PairingView::Confirming { .. }
+    ));
+    assert_eq!(handle.snapshot().notice.unwrap().seq, seq);
+    assert!(!dir.join("pairing.bin").exists());
+    assert_eq!(load_marker(&dir), None);
+
+    handle.command(Command::Confirm).unwrap();
+    handle.unsent().await.unwrap();
+    assert!(!matches!(
+        handle.snapshot().pairing,
+        PairingView::Confirming { .. } | PairingView::Unpaired
+    ));
+    let saved = fs::read(dir.join("pairing.bin")).unwrap();
+    let store = FileStore::new(dir.clone(), Box::new(MemoryProtector));
+    let Loaded::Pairing(record) = store.load() else {
+        panic!("expected the confirmed link to be stored");
+    };
+    assert_eq!(record.room, room);
+    assert_ne!(record.ed_priv, imported_ed_priv);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    handle.unsent().await.unwrap();
+    assert_eq!(fs::read(dir.join("pairing.bin")).unwrap(), saved);
+    assert_eq!(load_marker(&dir), None);
+
     handle.command(Command::Quit).unwrap();
     task.await.unwrap();
     fs::remove_dir_all(dir).unwrap();

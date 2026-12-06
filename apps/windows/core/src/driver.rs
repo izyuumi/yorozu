@@ -296,8 +296,6 @@ pub struct Driver {
     import_timer: Option<JoinHandle<()>>,
     #[cfg(target_os = "macos")]
     import_worker: Option<(std::time::Instant, Arc<std::sync::atomic::AtomicBool>)>,
-    #[cfg(target_os = "macos")]
-    pending_create: Option<crate::link::Link>,
 }
 impl Driver {
     pub fn new(
@@ -363,8 +361,6 @@ impl Driver {
             import_timer: None,
             #[cfg(target_os = "macos")]
             import_worker: None,
-            #[cfg(target_os = "macos")]
-            pending_create: None,
         };
         (handle, driver)
     }
@@ -769,9 +765,6 @@ impl Driver {
             self.import_timed_out(generation);
         }
         if generation != self.import_generation || self.pairing != pairing::State::Importing {
-            if let Some(link) = self.pending_create.take() {
-                self.create_pairing(link);
-            }
             return;
         }
         if let Some(task) = self.import_timer.take() {
@@ -927,6 +920,14 @@ impl Driver {
         self.conn_event(EventKind::Start, None);
     }
     fn pair_event(&mut self, event: PairEvent) {
+        #[cfg(target_os = "macos")]
+        if matches!(event, PairEvent::Confirm)
+            && matches!(self.pairing, pairing::State::Confirming(_))
+            && self.import_worker.is_some()
+        {
+            self.notice(crate::import_macos::NOTICE_BUSY);
+            return;
+        }
         let before = self.pairing.clone();
         let revoking = self.devices.revoking();
         let (state, effects) = pairing::step(self.pairing.clone(), event);
@@ -940,17 +941,7 @@ impl Driver {
         let mut cleanup = None;
         for effect in effects {
             match effect {
-                PairEffect::Create(link) => {
-                    #[cfg(target_os = "macos")]
-                    if self.import_worker.is_some() {
-                        self.pending_create = Some(link);
-                        self.notice(
-                            "Dismiss the outstanding macOS Keychain dialog to finish pairing.",
-                        );
-                        continue;
-                    }
-                    self.create_pairing(link);
-                }
+                PairEffect::Create(link) => self.create_pairing(link),
                 PairEffect::Start => self.conn_event(EventKind::Start, None),
                 PairEffect::Stop => {
                     self.deferred_terminal = None;
@@ -958,10 +949,6 @@ impl Driver {
                     self.conn_event(EventKind::Stop, None);
                 }
                 PairEffect::Wipe => {
-                    #[cfg(target_os = "macos")]
-                    {
-                        self.pending_create = None;
-                    }
                     let room = self.record.as_ref().map(|r| r.room.clone());
                     self.direct.wipe(room.as_deref());
                     if self.store.wipe().is_err() {
