@@ -1,9 +1,25 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import type { Item } from "../src/api.ts";
+import { build, type Plugin } from "vite";
+import type { Item, OpenConv } from "../src/api.ts";
 import { seekStep } from "../src/screens/search.ts";
-import { transcript, visibleItems } from "../src/screens/transcript.ts";
+import { transcript, transcriptStep, visibleItems } from "../src/screens/transcript.ts";
+
+const entry = "virtual:transcript-render";
+const stubs: Plugin = {
+  name: "transcript-render",
+  enforce: "pre",
+  resolveId: id => id === entry || id.endsWith("/Composer") ? `\0${id}` : undefined,
+  load: id => id === `\0${entry}`
+    ? `import { createElement } from "react"; import { renderToStaticMarkup } from "react-dom/server"; import { Conversation } from ${JSON.stringify(new URL("../src/screens/Conversation.tsx", import.meta.url).pathname)}; export const render = props => renderToStaticMarkup(createElement(Conversation, props));`
+    : id.startsWith("\0") && id.endsWith("/Composer") ? "export const Composer = () => null;" : undefined,
+};
+const bundle = await build({ configFile: false, logLevel: "silent", ssr: { noExternal: true }, plugins: [stubs], build: { ssr: true, write: false, minify: false, rollupOptions: { input: entry } } });
+const code = (bundle as { output: { code: string }[] }).output[0].code.replaceAll("import.meta.url", JSON.stringify(import.meta.url));
+const { render } = await import(`data:text/javascript;base64,${Buffer.from(code).toString("base64")}`) as { render: (props: object) => string };
+const markup = (open: Partial<OpenConv>) => render({ conversation: { convId: "c1", title: "Chat", items: [], olderMore: false, typing: false, ...open }, canReact: true, transfers: [], attachmentsAvailable: false, mediaMaxBytes: 0, memory: { draft: "" }, act() {}, actions: null, status: null, navigation: null });
+const count = (html: string, part: string) => html.split(part).length - 1;
 
 const read = (path: string) => readFileSync(new URL(`../src/${path}`, import.meta.url), "utf8");
 const api = read("api.ts");
@@ -39,21 +55,82 @@ test("the visible projection has no tools item, wherever it sits", () => {
   assert.equal(transcript(all, false).rows.some(row => (row.kind as string) === "tools"), false);
 });
 
-test("a chat of only tools items is empty, and the typing indicator replaces the empty state", () => {
-  assert.equal(transcript([], false).empty, true);
-  assert.equal(transcript([tools("t1"), tools("t2")], false).empty, true);
-  assert.equal(transcript([tools("t1")], true).empty, false);
-  assert.equal(transcript([item("u1", "user"), tools("t1")], false).empty, false);
-  assert.match(conversation, /\{view\.empty && <div className="empty-chat">/);
-  assert.match(conversation, /\{c\.typing && <p className="typing-indicator" role="status">/);
+const state = { items: 2, visible: 0, olderMore: true, typing: false, fresh: false, loading: false, stalled: false };
+
+test("the transcript decides between rows, the empty state, loading older pages and waiting", () => {
+  assert.equal(transcriptStep({ ...state, visible: 1 }), "rows");
+  assert.equal(transcriptStep({ ...state, visible: 1, olderMore: false, typing: true, loading: true, stalled: true }), "rows");
+  assert.equal(transcriptStep({ ...state, items: 0, olderMore: false }), "empty");
+  assert.equal(transcriptStep({ ...state, items: 0, olderMore: false, fresh: true }), "empty");
+  assert.equal(transcriptStep({ ...state, items: 0, olderMore: false, typing: true }), "wait");
+  assert.equal(transcriptStep({ ...state, items: 0 }), "wait");
+  assert.equal(transcriptStep({ ...state, olderMore: false }), "empty");
+  assert.equal(transcriptStep({ ...state, olderMore: false, typing: true }), "wait");
+  assert.equal(transcriptStep({ ...state, olderMore: false, fresh: true }), "wait");
+  assert.equal(transcriptStep(state), "load");
+  assert.equal(transcriptStep({ ...state, typing: true }), "load");
+  assert.equal(transcriptStep({ ...state, fresh: true }), "wait");
+  assert.equal(transcriptStep({ ...state, loading: true }), "wait");
+  assert.equal(transcriptStep({ ...state, stalled: true }), "wait");
+  for (const typing of [false, true]) for (const fresh of [false, true]) for (const loading of [false, true]) for (const stalled of [false, true]) for (const items of [0, 2])
+    assert.notEqual(transcriptStep({ items, visible: 0, olderMore: true, typing, fresh, loading, stalled }), "empty");
+});
+
+const fill = (newest: Item[], older: (Item[] | undefined)[]) => {
+  let items = newest, olderMore = true, from: string | undefined, requests = 0;
+  const steps: string[] = [];
+  for (;;) {
+    const view = transcript(items, false);
+    const step = transcriptStep({ items: items.length, visible: view.rows.length, olderMore, typing: false, fresh: false, loading: false, stalled: from === view.pageEdge });
+    steps.push(step);
+    if (step !== "load") return { step, steps, requests, rows: ids(view.rows) };
+    from = view.pageEdge;
+    requests += 1;
+    const page = older.shift();
+    if (page) items = [...page, ...items];
+    olderMore = older.length > 0;
+  }
+};
+
+test("a page of only tools items loads older pages until the user's message shows", () => {
+  assert.deepEqual(fill([tools("u1"), tools("t2")], [[item("u1", "user")], [item("u0", "user")]]), { step: "rows", steps: ["load", "rows"], requests: 1, rows: ["u1"] });
+  assert.deepEqual(fill([tools("t3")], [[tools("t2")], [tools("t1")], [item("u1", "user")], [item("u0", "user")]]), { step: "rows", steps: ["load", "load", "load", "rows"], requests: 3, rows: ["u1"] });
+  assert.deepEqual(fill([tools("t2")], [[tools("t1")]]), { step: "empty", steps: ["load", "empty"], requests: 1, rows: [] });
+});
+
+test("a failed or stalled older page is asked for once and never shows the empty state", () => {
+  assert.deepEqual(fill([tools("t2")], [undefined, [item("u1", "user")]]), { step: "wait", steps: ["load", "wait"], requests: 1, rows: [] });
+  assert.deepEqual(fill([tools("t3")], [[tools("t2")], undefined, [item("u1", "user")]]), { step: "wait", steps: ["load", "load", "wait"], requests: 2, rows: [] });
+  assert.match(conversation, /if \(pageTimer\.current \|\| !c\.olderMore\) return;/);
+  assert.match(conversation, /pageTimer\.current = setTimeout\(finishPage, 10_000\);/);
+});
+
+test("the rendered transcript keeps Start a chat for confirmed empty history", () => {
+  const page = markup({ items: [tools("u1"), tools("t2")], olderMore: true });
+  assert.equal(count(page, "empty-chat"), 0);
+  assert.equal(count(page, "<li"), 0);
+  assert.equal(count(page, "history-control"), 1);
+  const loaded = markup({ items: [item("u1", "user"), tools("u1"), tools("t2")], olderMore: true });
+  assert.equal(count(loaded, "empty-chat"), 0);
+  assert.equal(count(loaded, "data-message-anchor=\"u1\""), 1);
+  assert.equal(count(markup({}), "empty-chat"), 1);
+  assert.equal(count(markup({ items: [tools("t1")] }), "empty-chat"), 1);
+  assert.equal(count(markup({ items: [tools("t1")], fresh: true }), "empty-chat"), 0);
+  const typing = markup({ items: [tools("t1")], typing: true });
+  assert.equal(count(typing, "empty-chat"), 0);
+  assert.equal(count(typing, "typing-indicator"), 1);
 });
 
 test("Message and Conversation render no tools row", () => {
   assert.doesNotMatch(message, /tools/);
   assert.match(message, /item: VisibleItem;/);
   assert.doesNotMatch(css, /\.tools/);
-  assert.match(conversation, /<ol aria-label=\{t\("Messages"\)\}>\{view\.rows\.map\(item => <Message /);
-  assert.doesNotMatch(conversation, /c\.items\.(map|at|filter)|\[\.\.\.c\.items\]|c\.items\.length === 0|c\.items\[0\]/);
+  const html = markup({ items: [tools("t0"), item("u1", "user"), tools("u1"), tools("t2"), item("r1", "reset"), item("a1", "agent"), tools("t3")] });
+  assert.equal(count(html, "<li"), 3);
+  assert.deepEqual([...html.matchAll(/data-message-anchor="([^"]*)"/g)].map(match => match[1]), ["u1", "a1"]);
+  assert.equal(count(html, "session-divider"), 1);
+  assert.equal(count(html, "exec"), 0);
+  assert.equal(count(html, "running"), 0);
 });
 
 test("actionable rows still render: failed turn, presentation card, delivery retry, session divider", () => {
@@ -92,11 +169,16 @@ test("failed-turn targets are found across hidden tools items", () => {
 test("paging and search seek follow the stored page edge, so a page of only tools items still counts as progress", () => {
   const page = [item("u1", "user"), item("a1", "agent")];
   const older = [tools("t0"), ...page];
-  assert.equal(transcript(page, false).pageEdge, "u1");
-  assert.equal(transcript(older, false).pageEdge, "t0");
+  assert.equal(transcript(page, false).pageEdge, "user:u1");
+  assert.equal(transcript(older, false).pageEdge, "tools:t0");
   assert.deepEqual(ids(transcript(older, false).rows), ids(transcript(page, false).rows));
   assert.equal(transcript([], false).pageEdge, undefined);
+  const shared = [tools("u1"), item("a1", "agent")];
+  assert.equal(shared[0].id, item("u1", "user").id);
+  assert.notEqual(transcript([item("u1", "user"), ...shared], false).pageEdge, transcript(shared, false).pageEdge);
+  assert.equal(seekStep({ found: false, fresh: false, olderMore: true, loading: false, items: 3, stalled: transcript([item("u1", "user"), ...shared], false).pageEdge === transcript(shared, false).pageEdge }), "load");
   assert.match(conversation, /const first = `\$\{target\.nonce\}:\$\{view\.pageEdge\}`;/);
+  assert.match(conversation, /const prepended = !!old\.first && first !== old\.first && c\.items\.some\(item => itemKey\(item\) === old\.first\);/);
   assert.match(conversation, /seekStep\(\{ items: c\.items\.length, /);
   const seek = { found: false, fresh: false, olderMore: true, loading: false };
   assert.equal(seekStep({ ...seek, items: older.length, stalled: transcript(older, false).pageEdge === transcript(page, false).pageEdge }), "load");

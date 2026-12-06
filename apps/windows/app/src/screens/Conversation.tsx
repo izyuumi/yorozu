@@ -17,7 +17,7 @@ import { ChatHeader } from "../components/shared/ClientUI";
 import "../components/liveness.css";
 import { useI18n } from "../i18n";
 import { seekStep } from "./search";
-import { transcript } from "./transcript";
+import { itemKey, transcript, transcriptStep } from "./transcript";
 
 type ReadingPosition = { id?: string; offset: number; top: number; follows: boolean };
 export type ConversationMemory = { draft: string; draftListeners?: Set<() => void>; scroll?: ReadingPosition; automation?: CronJob; attachments?: StagedAttachment[]; attachmentError?: string; sending?: boolean };
@@ -28,6 +28,7 @@ export function Conversation({ conversation: c, canReact, transfers, attachments
 }) {
   const { t } = useI18n();
   const seekFrom = useRef<string | undefined>(undefined);
+  const fillFrom = useRef<string | undefined>(undefined);
   const scroll = useRef<HTMLDivElement>(null);
   const opened = useRef(false);
   const previous = useRef<{ first?: string; last?: string; height: number; bottom: boolean; offset: number }>({ height: 0, bottom: true, offset: 0 });
@@ -114,20 +115,20 @@ export function Conversation({ conversation: c, canReact, transfers, attachments
     if (!node) return;
     const first = view.pageEdge, last = view.last;
     const old = previous.current;
-    if (!opened.current && first) {
+    const prepended = !!old.first && first !== old.first && c.items.some(item => itemKey(item) === old.first);
+    if (!opened.current && view.rows.length) {
       opened.current = true;
       const saved = memory.scroll;
       const same = saved?.id && Array.from(node.querySelectorAll<HTMLElement>("[data-message-anchor]")).find(row => row.dataset.messageAnchor === saved.id);
       if (saved && !saved.follows) node.scrollTop = same ? same.getBoundingClientRect().top - node.getBoundingClientRect().top + node.scrollTop - saved.offset : saved.top;
       else node.scrollTop = node.scrollHeight;
-    } else if (old.first && first !== old.first && c.items.some(item => item.id === old.first)) {
+    } else if (prepended) {
       const mark = anchor.current;
       const element = mark && Array.from(node.querySelectorAll<HTMLElement>("[data-message-anchor]")).find(row => row.dataset.messageAnchor === mark.id);
       node.scrollTop += element && mark ? element.getBoundingClientRect().top - mark.top : node.scrollHeight - old.height;
       anchor.current = undefined;
-      if (pageTimer.current) finishPage();
     } else if (old.bottom && (last !== old.last || c.typing)) node.scrollTop = node.scrollHeight;
-    if (!c.olderMore && pageTimer.current) finishPage();
+    if ((prepended || !c.olderMore) && pageTimer.current) finishPage();
     const distance = node.scrollHeight - node.scrollTop - node.clientHeight;
     previous.current = { first, last, height: node.scrollHeight, bottom: distance < 48, offset: node.scrollTop };
     setShowLatest(distance >= 140);
@@ -143,6 +144,12 @@ export function Conversation({ conversation: c, canReact, transfers, attachments
     if (step === "scroll-done" || step === "done") reached?.();
     else if (step === "load") { seekFrom.current = first; loadEarlier(); }
   }, [target, c.items, c.olderMore, c.fresh, loading]);
+  const step = transcriptStep({ items: c.items.length, visible: view.rows.length, olderMore: c.olderMore, typing: c.typing, fresh: !!c.fresh, loading, stalled: fillFrom.current === view.pageEdge });
+  useEffect(() => {
+    if (step !== "load") return;
+    fillFrom.current = view.pageEdge;
+    loadEarlier();
+  }, [step, view.pageEdge]);
   return <section className="conversation" aria-label={c.title} data-awaiting={c.awaiting ? "true" : undefined}>
     {dragging && <AttachmentDropOverlay />}
     <ChatHeader title={c.title || t("New conversation")} status={status} actions={actions} navigation={navigation} />
@@ -164,7 +171,7 @@ export function Conversation({ conversation: c, canReact, transfers, attachments
     }}>
       <div className="reading-column">
         {c.olderMore && <div className="history-control"><button disabled={loading} onClick={loadEarlier}>{loading ? t("Loading earlier messages…") : t("Load earlier messages")}</button></div>}
-        {view.empty && <div className="empty-chat"><h2>{t("Start a chat")}</h2><p>{t("Write a message to your Yorozu assistant.")}</p></div>}
+        {step === "empty" && <div className="empty-chat"><h2>{t("Start a chat")}</h2><p>{t("Write a message to your Yorozu assistant.")}</p></div>}
         <ol aria-label={t("Messages")}>{view.rows.map(item => <Message key={`${item.kind}:${item.id}`} item={item} convId={c.convId} act={act} canReact={canReact} latest={item === view.latestAgent} hasErrorRow={item.kind === "user" && view.errorTargets.has(item.id)} transfers={transfers} attachmentsAvailable={attachmentsAvailable} />)}</ol>
         {c.typing && <p className="typing-indicator" role="status">{t("Typing…")}</p>}
       </div>
