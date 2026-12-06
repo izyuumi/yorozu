@@ -16,6 +16,7 @@ pub struct Machine {
     queue: VecDeque<Request>,
     flight: Option<Flight>,
     arrival: u64,
+    cards: Vec<(String, Item)>,
 }
 pub struct Open {
     pub conv_id: String,
@@ -246,7 +247,11 @@ impl Machine {
                                 }
                                 for item in &items {
                                     o.items.retain(|i|!i.same_key(item));
-                                    o.items.push(item.clone());
+                                    let mut item = item.clone();
+                                    if item.kind != "agent" {
+                                        item.presentation = None;
+                                    }
+                                    o.items.push(item);
                                 }
                                 o.older_more=more;
                                 effects.push(Effect::Page {conv_id,items:items.len(),more,newest,opened});
@@ -309,10 +314,16 @@ impl Machine {
                         if let Some(o) = self.open.as_mut().filter(|o| o.conv_id == r.conv_id) {
                             o.typing_until = None;
                         }
-                        self.add(
-                            &r.conv_id,
-                            Item::live("agent", &r.message_id, &r.text, r.ts),
-                        );
+                        let mut item = Item::live("agent", &r.message_id, &r.text, r.ts);
+                        item.presentation = r.presentation;
+                        if item.presentation.is_some() {
+                            self.arrival += 1;
+                            item.arrival = self.arrival;
+                            self.cards
+                                .retain(|(c, i)| *c != r.conv_id || !i.same_key(&item));
+                            self.cards.push((r.conv_id.clone(), item.clone()));
+                        }
+                        self.add(&r.conv_id, item);
                     }
                     Envelope::RunStarted(r) => {
                         if self.open.as_ref().is_some_and(|o| {
@@ -357,6 +368,23 @@ impl Machine {
             }
         }
         if let Some(o) = &mut self.open {
+            for (_, card) in self.cards.iter().filter(|(c, _)| *c == o.conv_id) {
+                if o.items
+                    .iter()
+                    .any(|i| i.same_key(card) && i.presentation == card.presentation)
+                {
+                    continue;
+                }
+                if let Some(i) = o
+                    .items
+                    .iter_mut()
+                    .find(|i| i.same_key(card) && i.presentation.is_none())
+                {
+                    i.presentation.clone_from(&card.presentation);
+                } else {
+                    o.items.push(card.clone());
+                }
+            }
             o.items
                 .sort_by_key(|i| (i.seq.is_none(), i.seq.unwrap_or(0), i.arrival));
         }
@@ -412,6 +440,7 @@ impl Machine {
         self.list.retain(|c| c.conv_id != conv_id);
         self.close(conv_id, effects);
         self.stash.remove(conv_id);
+        self.cards.retain(|(id, _)| id != conv_id);
         self.queue
             .retain(|r| !matches!(r, Request::History { conv_id: id, .. } if id == conv_id));
         if let Some(f) = self

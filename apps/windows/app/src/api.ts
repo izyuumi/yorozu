@@ -1,13 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { ReceiverCode } from "./components/shared/PairingQr";
+import type { Presentation } from "./components/Card";
 import type { Erased } from "./screens/erased";
 export type PairingView =
   | { state: "unpaired" | "pairing" | "paired" }
   | { state: "confirming"; fingerprint: string; relayHost: string }
   | { state: "removed"; reason: "revoked" | "unreadable" };
 export type Mark = { state: "queued" | "sent" | "delivered" | "read" } | { state: "failed"; reason: string };
-export type Item = { id: string; kind: "user" | "agent" | "tools" | "reset"; text: string; tools: {callId:string;name:string;status:string}[]; mark: Mark | null; runFailed: boolean };
+export type Item = { id: string; kind: "user" | "agent" | "tools" | "reset"; text: string; tools: {callId:string;name:string;status:string}[]; mark: Mark | null; runFailed: boolean; presentation?: Presentation };
 export type OpenConv = { convId: string; title: string; items: Item[]; olderMore: boolean; typing: boolean };
 export type CronUnit = "day" | "hour" | "minute" | "second";
 export type CronSchedule = ({ kind: "once" | "onExit" | "stream" }
