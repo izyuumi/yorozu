@@ -38,6 +38,7 @@ fn permissions_are_exact() {
         "allow-pair-again",
         "allow-import-pairing",
         "allow-skip-import",
+        "allow-pair-with-this-mac",
         "allow-retry-connection",
         "allow-open-conversation",
         "allow-new-conversation",

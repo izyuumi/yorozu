@@ -15,6 +15,7 @@ fn main() {
         "pair_again",
         "import_pairing",
         "skip_import",
+        "pair_with_this_mac",
         "retry_connection",
         "open_conversation",
         "new_conversation",

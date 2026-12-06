@@ -4,7 +4,7 @@ import { strings } from "../strings";
 import { FingerprintConfirmation, PairLinkForm } from "../components/shared/ClientUI";
 import { PairingMethods, type PairMethod, type ReceiverCode } from "../components/shared/PairingQr";
 
-export function Pairing({ pairing, deviceCode, canImportMacPairing, act }: { pairing: PairingView; deviceCode?: ReceiverCode | null; canImportMacPairing?: boolean; act: (task: Promise<void>) => void }) {
+export function Pairing({ pairing, deviceCode, canImportMacPairing, canPairWithThisMac, findingLocalHost, act }: { pairing: PairingView; deviceCode?: ReceiverCode | null; canImportMacPairing?: boolean; canPairWithThisMac?: boolean; findingLocalHost?: boolean; act: (task: Promise<void>) => void }) {
   const previousState = useRef<PairingView["state"]>(pairing.state);
   useEffect(() => {
     if (pairing.state === "confirming") document.getElementById("win-confirm-heading")?.focus();
@@ -50,10 +50,10 @@ export function Pairing({ pairing, deviceCode, canImportMacPairing, act }: { pai
     </section>
   );
   if (pairing.state === "pairing") return <section className="pairing pair-card"><h1>Pairing…</h1><button onClick={() => act(command("cancel_pairing"))}>Cancel</button></section>;
-  return <PairingInput deviceCode={deviceCode} canImportMacPairing={!!canImportMacPairing} act={act} />;
+  return <PairingInput deviceCode={deviceCode} canImportMacPairing={!!canImportMacPairing} canPairWithThisMac={!!canPairWithThisMac} findingLocalHost={!!findingLocalHost} act={act} />;
 }
 
-function PairingInput({ deviceCode, canImportMacPairing, act }: { deviceCode?: ReceiverCode | null; canImportMacPairing: boolean; act: (task: Promise<void>) => void }) {
+function PairingInput({ deviceCode, canImportMacPairing, canPairWithThisMac, findingLocalHost, act }: { deviceCode?: ReceiverCode | null; canImportMacPairing: boolean; canPairWithThisMac: boolean; findingLocalHost: boolean; act: (task: Promise<void>) => void }) {
   const [link, setLink] = useState("");
   const [pending, setPending] = useState(false);
   const [mode, setMode] = useState<PairMethod>(null);
@@ -108,6 +108,11 @@ function PairingInput({ deviceCode, canImportMacPairing, act }: { deviceCode?: R
         setPending(true);
         act(submit(link).finally(() => setPending(false)));
       }} />}
+    {!mode && canPairWithThisMac && (
+      <div className="import-retry">
+        <button type="button" disabled={findingLocalHost} onClick={() => act(command("pair_with_this_mac"))}>{findingLocalHost ? "Finding the Gateway…" : "Pair with the Gateway on this Mac"}</button>
+      </div>
+    )}
     {!mode && canImportMacPairing && (
       <div className="import-retry">
         <button type="button" onClick={() => act(command("import_pairing"))}>Use Mac app's pairing</button>

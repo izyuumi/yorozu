@@ -141,7 +141,7 @@ function AddDevice({ view, act, onDone }: { view: DevicesView; act: Act; onDone:
   </dialog>;
 }
 
-export function Devices({ view, act }: { view: DevicesView; act: Act }) {
+export function Devices({ view, imported, act }: { view: DevicesView; imported?: boolean; act: Act }) {
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const [adding, setAdding] = useState(false);
   useEffect(() => { if (view.ready && view.available) act(command("refresh_devices")); }, [view.ready, view.available]);
@@ -168,16 +168,22 @@ export function Devices({ view, act }: { view: DevicesView; act: Act }) {
       {view.error && <p className="devices-error" role="alert">{view.error}</p>}
       {view.inviteAvailable && <button type="button" disabled={!view.ready} onClick={() => setAdding(true)}>Add a Device…</button>}
     </Section>}
-    <Section footer="Forget clears this device only. Revoke removes access on the host and requires a new pairing.">
+    <Section footer={imported
+      ? "This app uses the Yorozu Mac app’s pairing. Forget clears only this app’s copy. Revoke removes the shared device on the host and signs out both apps."
+      : "Forget clears this device only. Revoke removes access on the host and requires a new pairing."}>
       <button type="button" className="danger-button" onClick={() => setConfirmation({
         title: "Forget this device?",
-        message: "Clears the pairing and cached chats here. It does not revoke access on the host.",
+        message: imported
+          ? "Clears this app’s copy of the pairing and cached chats here. The Yorozu Mac app stays paired, and its device stays listed on the host."
+          : "Clears the pairing and cached chats here. It does not revoke access on the host.",
         label: "Forget This Device",
         run: () => act(command("forget_pairing")),
       })}>Forget This Device</button>
       {view.available && <button type="button" className="danger-button" disabled={!view.ready || !current || view.revoke === "pending"} onClick={() => setConfirmation({
-        title: "Revoke this device’s access?",
-        message: "Asks the host to revoke access. Once the host confirms, the pairing and cached chats here are cleared.",
+        title: imported ? "Revoke access for both Yorozu apps?" : "Revoke this device’s access?",
+        message: imported
+          ? "This app uses the Yorozu Mac app’s pairing, so revoking it signs out both apps. Once the host confirms, the pairing and cached chats here are cleared, and the Mac app has to pair again."
+          : "Asks the host to revoke access. Once the host confirms, the pairing and cached chats here are cleared.",
         label: "Revoke Access",
         run: () => act(command("revoke_this_device")),
       })}>{view.revoke === "pending" ? "Revoking…" : "Revoke This Device’s Access"}</button>}

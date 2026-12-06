@@ -21,6 +21,8 @@ pub mod import_macos;
 pub mod link;
 pub mod liveness;
 pub mod local_network;
+#[cfg(target_os = "macos")]
+pub mod local_pair;
 pub mod pairing;
 pub mod platform;
 pub mod race;

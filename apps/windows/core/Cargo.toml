@@ -40,6 +40,7 @@ windows = { version = "=0.62.2", features = ["Win32_Security_Cryptography", "Win
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "=3.7.0"
 core-foundation = "=0.10.1"
+libc = "=0.2.191"
 
 [dev-dependencies]
 ml-kem = { version = "=0.3.4", features = ["zeroize", "hazmat"] }

@@ -656,6 +656,33 @@ fn token_join_flow_reset_and_handshake_retry_generations() {
     );
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn imported_pairing_rejection_and_forget_go_to_the_new_device_screen() {
+    use yorozu_core::import_macos::{NOTICE_FORGOTTEN, NOTICE_REVOKED};
+    for state in [PS::Pairing, PS::Paired] {
+        assert_eq!(
+            p::step(state, PE::ImportRejected),
+            (
+                PS::Unpaired,
+                vec![PF::Stop, PF::Wipe, PF::Notice(NOTICE_REVOKED)]
+            )
+        );
+    }
+    assert_eq!(
+        p::step(PS::Paired, PE::ForgetImported),
+        (
+            PS::Unpaired,
+            vec![PF::Stop, PF::Wipe, PF::Notice(NOTICE_FORGOTTEN)]
+        )
+    );
+    for event in [PE::ImportRejected, PE::ForgetImported] {
+        assert_eq!(p::step(PS::Unpaired, event), (PS::Unpaired, vec![]));
+    }
+    assert!(NOTICE_FORGOTTEN.contains("still listed on your host"));
+    assert!(NOTICE_REVOKED.contains("Pair this app as a new device"));
+}
+
 #[test]
 fn close_4102_stops_reconnecting_and_start_redials() {
     for state in [S::Joined, S::Handshaking { keys: false }, S::Open] {
