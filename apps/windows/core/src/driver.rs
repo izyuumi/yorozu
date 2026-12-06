@@ -6,6 +6,7 @@ use crate::{
     events::{Message as ChatMessage, ReadCursor},
     frame::{b64, Frame},
     host,
+    i18n::{self, Locale},
     liveness::{self, ResendOutcome},
     model::{valid_id, Attachment},
     outbox, outgoing,
@@ -128,8 +129,12 @@ pub struct Handle {
     direct_route: Arc<RwLock<DirectRoute>>,
     direct_hints: Arc<RwLock<Option<DirectHints>>>,
     closed: Arc<std::sync::Mutex<bool>>,
+    locale: Arc<RwLock<Locale>>,
 }
 impl Handle {
+    pub fn locale(&self) -> Locale {
+        *self.locale.read().unwrap_or_else(|e| e.into_inner())
+    }
     pub fn close_sends(&self) {
         *self.closed.lock().unwrap_or_else(|e| e.into_inner()) = true;
     }
@@ -146,11 +151,15 @@ impl Handle {
     fn enqueue(&self, input: Input, admission: bool) -> Result<(), String> {
         let admission = admission.then(|| self.closed.lock().unwrap_or_else(|e| e.into_inner()));
         if admission.as_deref() == Some(&true) {
-            return Err("Yorozu is quitting, so this message was not sent".into());
+            return Err(i18n::lookup(
+                self.locale(),
+                "Yorozu is quitting, so this message was not sent",
+            )
+            .to_owned());
         }
         self.tx
             .send(input)
-            .map_err(|_| "connection driver stopped".into())
+            .map_err(|_| i18n::lookup(self.locale(), "connection driver stopped").to_owned())
     }
     pub async fn send_attachments(
         &self,
@@ -170,7 +179,7 @@ impl Handle {
         )?;
         result
             .await
-            .map_err(|_| "connection driver stopped".to_owned())?
+            .map_err(|_| i18n::lookup(self.locale(), "connection driver stopped").to_owned())?
     }
     pub fn snapshot(&self) -> Snapshot {
         self.snapshot
@@ -295,6 +304,7 @@ pub struct Driver {
     platform: Arc<dyn Platform>,
     store: FileStore,
     options: Options,
+    locale: Locale,
     notify: Arc<dyn Fn(Notification) + Send + Sync>,
     handle: Handle,
     rx: mpsc::UnboundedReceiver<Input>,
@@ -339,21 +349,24 @@ impl Driver {
         notify: impl Fn(Notification) + Send + Sync + 'static,
     ) -> (Handle, Self) {
         let (tx, rx) = mpsc::unbounded_channel();
+        let locale = Locale::system();
         let handle = Handle {
             tx,
             snapshot: Arc::new(RwLock::new(Snapshot::initial(crate::VERSION, build))),
             direct_route: Arc::new(RwLock::new(DirectRoute::Relay)),
             direct_hints: Arc::new(RwLock::new(None)),
             closed: Default::default(),
+            locale: Arc::new(RwLock::new(locale)),
         };
         let dir = platform.data_dir();
         let store = FileStore::new(dir.clone(), protector);
-        let transfers = transfer::Machine::new(dir.clone());
+        let transfers = transfer::Machine::new(dir.clone()).with_locale(locale);
         let host = host::Machine::load(&dir);
         let driver = Self {
             platform,
             store,
             options,
+            locale,
             notify: Arc::new(notify),
             handle: handle.clone(),
             rx,
@@ -369,9 +382,9 @@ impl Driver {
             session: None,
             host_peer: None,
             chat: sync::Machine::default(),
-            outbox: outbox::Machine::default(),
+            outbox: outbox::Machine::with_locale(locale),
             reads: reads::Machine::default(),
-            liveness: liveness::Machine::default(),
+            liveness: liveness::Machine::with_locale(locale),
             host_capabilities: None,
             transfers,
             host,
@@ -380,7 +393,7 @@ impl Driver {
             drop_on_accepted: None,
             direct: DriverDirect::new(dir),
             deferred_terminal: None,
-            devices: devices::Machine::default(),
+            devices: devices::Machine::with_locale(locale),
             devices_generation: 0,
             host_reactions: false,
             reactions_pending: Vec::new(),
@@ -390,6 +403,22 @@ impl Driver {
             searched: None,
         };
         (handle, driver)
+    }
+    pub fn with_locale(mut self, locale: Locale) -> Self {
+        self.set_locale(locale);
+        self
+    }
+    pub fn set_locale(&mut self, locale: Locale) {
+        self.locale = locale;
+        *self
+            .handle
+            .locale
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = locale;
+        self.outbox.set_locale(locale);
+        self.liveness.set_locale(locale);
+        self.transfers.set_locale(locale);
+        self.devices.set_locale(locale);
     }
     fn launch(&mut self) {
         (self.notify)(Notification::Pairing("Unpaired"));
@@ -402,7 +431,7 @@ impl Driver {
                     .load_file(&self.platform.data_dir(), &key)
                     .is_err()
                 {
-                    self.notice(liveness::LOAD_FAILED);
+                    self.notice_key(liveness::LOAD_FAILED);
                 }
             }
             match self.transfers.restore_pending() {
@@ -477,7 +506,7 @@ impl Driver {
                         &mut effects,
                     );
                     self.transfer_effects(effects);
-                    let _ = reply.send(result.map_err(|e| e.to_string()));
+                    let _ = reply.send(result.map_err(|e| e.localized(self.locale)));
                 }
                 Input::Unsent(reply) => {
                     let _ = reply.send(self.unsent());
@@ -625,7 +654,7 @@ impl Driver {
                             None => Ok(()),
                         };
                         if saved.is_err() {
-                            self.notice(host::SAVE_FAILED);
+                            self.notice_key(host::SAVE_FAILED);
                         }
                     }
                     Command::AckErased(seq) => self.chat.acknowledge(seq),
@@ -683,7 +712,7 @@ impl Driver {
     }
     fn set_device_push(&mut self, id: String, push: bool) {
         if self.direct.is_open() {
-            self.notice(direct::RELAY_ONLY);
+            self.notice_key(direct::RELAY_ONLY);
         } else {
             self.devices_event(devices::Event::SetPush { id, push });
         }
@@ -698,7 +727,7 @@ impl Driver {
             return;
         }
         if self.direct.is_open() {
-            self.notice(direct::RELAY_ONLY);
+            self.notice_key(direct::RELAY_ONLY);
         } else if self.conn.state == State::Open {
             self.sync_event(sync::Event::Rename { conv_id, title });
         }
@@ -730,13 +759,13 @@ impl Driver {
             return;
         };
         if tokio::time::Instant::now() >= receiver.deadline {
-            self.notice("This pairing code expired. Show a new code to try again.");
+            self.notice_key("This pairing code expired. Show a new code to try again.");
             return;
         }
         match result {
             device_code::Outcome::Invite(link) => self.pair_event(PairEvent::LinkSubmitted(link)),
-            device_code::Outcome::Invalid => self.notice("This code did not receive a valid Windows pairing link. Show a new code and try again."),
-            device_code::Outcome::Expired => self.notice("This pairing code expired. Show a new code to try again."),
+            device_code::Outcome::Invalid => self.notice_key("This code did not receive a valid Windows pairing link. Show a new code and try again."),
+            device_code::Outcome::Expired => self.notice_key("This pairing code expired. Show a new code to try again."),
         }
     }
     fn pair_event(&mut self, event: PairEvent) {
@@ -783,14 +812,14 @@ impl Driver {
                     let room = self.record.as_ref().map(|r| r.room.clone());
                     self.direct.wipe(room.as_deref());
                     if self.store.wipe().is_err() {
-                        self.notice(pairing::S13);
+                        self.notice_key(pairing::S13);
                     }
                     self.record = None;
                     self.host_peer = None;
                     self.conn.pq = false;
                     self.conn.pq_error = None;
                     self.chat.reset();
-                    self.outbox = outbox::Machine::default();
+                    self.outbox = outbox::Machine::with_locale(self.locale);
                     self.reads.reset();
                     self.liveness.clear();
                     self.host_capabilities = None;
@@ -804,15 +833,20 @@ impl Driver {
                     self.unread.clear();
                     self.open_read = None;
                     self.drop_on_accepted = None;
-                    self.devices = devices::Machine::default();
+                    self.devices = devices::Machine::with_locale(self.locale);
                     self.crons = Default::default();
                     self.search.clear();
                     self.searched = None;
                 }
-                PairEffect::Notice(text) => match cleanup.take() {
-                    Some(failed) => self.notice(&format!("{text} {failed}")),
-                    None => self.notice(text),
-                },
+                PairEffect::Notice(text) => {
+                    let message = pairing::text(self.locale, text);
+                    match cleanup.take() {
+                        Some(failed) => {
+                            self.notice(&format!("{message} {}", i18n::lookup(self.locale, failed)))
+                        }
+                        None => self.notice(message),
+                    }
+                }
                 PairEffect::PersistKnown => {
                     if let Some(record) = &mut self.record {
                         record.standing = Standing::Known;
@@ -830,11 +864,15 @@ impl Driver {
             }
         }
         if let Some(failed) = cleanup {
-            self.notice(failed);
+            self.notice_key(failed);
         }
         if revoking && self.pairing == pairing::State::Removed(pairing::Removed::Revoked) {
             self.pair_event(PairEvent::PairAgain);
         }
+    }
+    fn notice_key(&mut self, key: &str) {
+        let text = i18n::lookup(self.locale, key).to_owned();
+        self.notice(&text);
     }
     fn notice(&mut self, text: &str) {
         self.handle.notice(text);
@@ -855,7 +893,7 @@ impl Driver {
     fn persist(&mut self) {
         if let Some(record) = &self.record {
             if self.store.save(record).is_err() {
-                self.notice(pairing::S13);
+                self.notice_key(pairing::S13);
             } else {
                 self.file_notice();
             }
@@ -917,7 +955,7 @@ impl Driver {
         record.pq = true;
         if self.store.save(record).is_err() {
             record.pq = false;
-            self.notice(pairing::S13);
+            self.notice_key(pairing::S13);
             return false;
         }
         self.file_notice();
@@ -1202,7 +1240,10 @@ impl Driver {
                         .list
                         .iter()
                         .find(|c| c.conv_id == r.conv_id)
-                        .map_or_else(|| "New conversation".into(), |c| self.chat.title(c));
+                        .map_or_else(
+                            || i18n::lookup(self.locale, "New conversation").to_owned(),
+                            |c| self.chat.title_for(self.locale, c),
+                        );
                     notify_reply = Some((r.conv_id.clone(), title, r.text.clone()));
                 }
             }
@@ -1241,7 +1282,7 @@ impl Driver {
         record.paired_at = Some(now);
         if self.store.save(record).is_err() {
             record.paired_at = None;
-            self.notice(pairing::S13);
+            self.notice_key(pairing::S13);
             return false;
         }
         true
@@ -1359,7 +1400,7 @@ impl Driver {
                 self.sync_event(sync::Event::SessionOpened);
                 self.session_opened_followups();
                 if unseen {
-                    self.notice(host::DIRECT_UNSEEN);
+                    self.notice_key(host::DIRECT_UNSEEN);
                 }
             }
             DirectEvent::Envelope { envelope, .. } => {
@@ -1639,7 +1680,7 @@ impl Driver {
             return;
         }
         if self.conn.state != State::Open {
-            self.notice(crate::reactions::NOT_SENT);
+            self.notice_key(crate::reactions::NOT_SENT);
             return;
         }
         if !self.host_reactions {
@@ -1661,7 +1702,7 @@ impl Driver {
             .seal(&Envelope::Reaction(reaction))
             .and_then(|frame| self.frame_value(&frame))
         else {
-            self.notice(crate::reactions::NOT_SENT);
+            self.notice_key(crate::reactions::NOT_SENT);
             return;
         };
         self.reaction_seq += 1;
@@ -1677,7 +1718,7 @@ impl Driver {
     fn reaction_settled(&mut self, id: u64, sent: bool) {
         self.reactions_pending.retain(|(seq, ..)| *seq != id);
         if !sent {
-            self.notice(crate::reactions::NOT_SENT);
+            self.notice_key(crate::reactions::NOT_SENT);
         }
     }
     fn focus(&mut self, focused: bool) {
@@ -1743,14 +1784,14 @@ impl Driver {
             .save_file(&self.platform.data_dir(), &key)
             .is_err()
         {
-            self.notice(liveness::SAVE_FAILED);
+            self.notice_key(liveness::SAVE_FAILED);
         }
     }
     fn sync_event(&mut self, event: sync::Event) {
         for effect in self.chat.step(event, &self.outbox, self.platform.now_ms()) {
             match effect {
                 sync::Effect::Send(e) => self.send_envelope(&e),
-                sync::Effect::Notice(text) => self.notice(text),
+                sync::Effect::Notice(text) => self.notice_key(text),
                 sync::Effect::Erased(conv_id) => {
                     self.outbox.forget(&conv_id);
                     self.reads.forget(&conv_id);
@@ -1825,7 +1866,7 @@ impl Driver {
                     (self.notify)(Notification::Chat(json!({
                         "ev": "transfer_failed",
                         "attachmentId": attachment_id,
-                        "error": error.to_string(),
+                        "error": error.localized(self.locale),
                     })));
                 }
             }
@@ -2073,7 +2114,7 @@ impl Driver {
             .iter()
             .map(|c| crate::ConvSummary {
                 conv_id: c.conv_id.clone(),
-                title: self.chat.title(c),
+                title: self.chat.title_for(self.locale, c),
                 needs_attention: self.liveness.needs_attention(&c.conv_id),
                 name: c.title.clone(),
                 renamable: self.chat.hosted(&c.conv_id),
@@ -2140,7 +2181,10 @@ impl Driver {
                     .list
                     .iter()
                     .find(|c| c.conv_id == o.conv_id)
-                    .map_or_else(|| "New conversation".into(), |c| self.chat.title(c)),
+                    .map_or_else(
+                        || i18n::lookup(self.locale, "New conversation").to_owned(),
+                        |c| self.chat.title_for(self.locale, c),
+                    ),
                 items,
                 older_more: o.older_more,
                 typing: self.liveness.is_typing(&o.conv_id),
@@ -2186,7 +2230,7 @@ impl Driver {
             snapshot.last_close = None;
             snapshot.update_required = false;
         } else {
-            snapshot.status = crate::status::text(&self.conn);
+            snapshot.status = crate::status::text_for(self.locale, &self.conn);
             snapshot.last_close = crate::status::last_close(&self.conn);
             snapshot.update_required =
                 self.conn.state == State::Idle(Some(connection::Terminal::UpdateRequired));

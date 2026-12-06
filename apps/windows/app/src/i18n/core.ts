@@ -1,4 +1,5 @@
 import de from "./de.json" with { type: "json" };
+import desktopEn from "./desktop/en.json" with { type: "json" };
 import en from "./en.json" with { type: "json" };
 import es from "./es.json" with { type: "json" };
 import fr from "./fr.json" with { type: "json" };
@@ -40,8 +41,10 @@ export type FormatArg = FormatValue | NamedArgs;
 
 export type Translator = (key: string, ...args: FormatArg[]) => string;
 
+const mergedEn: Catalog = { ...desktopEn, ...en };
+
 export const catalogs: Readonly<Record<Locale, Catalog>> = {
-  en,
+  en: mergedEn,
   ja,
   "zh-Hans": zhHans,
   "zh-Hant": zhHant,

@@ -1,4 +1,5 @@
 import type { DeviceInfo, DevicesView, Invite } from "../api";
+import type { Translator } from "../i18n/core";
 
 export type Baseline = { since: number; known: ReadonlySet<string> | null; answered: number; deadline: number };
 
@@ -14,10 +15,10 @@ export function observe(baseline: Baseline, roster: number, devices: DeviceInfo[
   return { baseline: { ...baseline, since: roster }, added: devices.find(d => !baseline.known!.has(d.id)) ?? null };
 }
 
-export function rosterError(baseline: Baseline, answered: number, error: string | null, now: number): string | null {
+export function rosterError(baseline: Baseline, answered: number, error: string | null, now: number, t?: Translator): string | null {
   if (baseline.known) return null;
   if (answered > baseline.answered && error) return error;
-  return now >= baseline.deadline ? SILENT_ROSTER : null;
+  return now >= baseline.deadline ? (t ? t(SILENT_ROSTER) : SILENT_ROSTER) : null;
 }
 
 export const freshInvite = (issued: number | null, view: Pick<DevicesView, "invite" | "invitePending" | "inviteAsked">): Invite | null =>
@@ -25,9 +26,9 @@ export const freshInvite = (issued: number | null, view: Pick<DevicesView, "invi
 
 export type Stage = { code: { webLink: string; expiresAt: number; fingerprint?: string } } | { error: string } | null;
 
-export function stage(invite: Invite | null): Stage {
+export function stage(invite: Invite | null, t?: Translator): Stage {
   if (!invite) return null;
   if (invite.webLink && typeof invite.expiresAt === "number") return { code: { webLink: invite.webLink, expiresAt: invite.expiresAt, fingerprint: invite.fingerprint } };
-  if (typeof invite.error === "string") return { error: invite.error || FAILED_INVITE };
+  if (typeof invite.error === "string") return { error: invite.error || (t ? t(FAILED_INVITE) : FAILED_INVITE) };
   return null;
 }

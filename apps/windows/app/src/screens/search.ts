@@ -35,11 +35,12 @@ export function highlightParts(snippet: string, highlights: [number, number][]):
   return parts;
 }
 
-export function hitTime(ms: number, now = new Date()): string {
+export function hitTime(ms: number, now = new Date(), locale?: string): string {
   const date = new Date(ms);
+  const locales = locale ?? [];
   return date.toDateString() === now.toDateString()
-    ? date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
-    : date.toLocaleDateString([], { year: "numeric", month: "short", day: "numeric" });
+    ? date.toLocaleTimeString(locales, { hour: "numeric", minute: "2-digit" })
+    : date.toLocaleDateString(locales, { year: "numeric", month: "short", day: "numeric" });
 }
 
 export type SeekStep = "wait" | "scroll" | "scroll-done" | "done" | "load";

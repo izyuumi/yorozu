@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
+import { useI18n } from "../i18n";
 import "./card.css";
 import { axis, chartTable, estimate, fractions, labelStride, linkText, markdown, position, tickLabel, yInset, type Inline, type Measure, type MdBlock } from "./cardModel";
 
@@ -28,11 +29,13 @@ const palette = ["#1f77d4", "#2ca02c", "#ff7f0e", "#9467bd", "#d62728", "#17becf
 const chartHeight = 220;
 
 export function Card({ card }: { card: Presentation }) {
+  const { t } = useI18n();
   const title = card.title || undefined;
   const tone = card.tone && card.tone !== "neutral" ? { key: card.tone, ...tones[card.tone] } : undefined;
-  const icon = tone && <svg className={`card-tone tone-${tone.key}`} aria-label={tone.name} role="img" viewBox="0 0 24 24" width="18" height="18"><path fill="currentColor" d={tone.icon} /></svg>;
+  const toneName = tone && t(tone.name);
+  const icon = tone && <svg className={`card-tone tone-${tone.key}`} aria-label={toneName} role="img" viewBox="0 0 24 24" width="18" height="18"><path fill="currentColor" d={tone.icon} /></svg>;
   return <div className="card">
-    {(title || tone) && <h3 className={title ? "card-title" : `card-title tone-${tone!.key}`}>{icon}{title ?? tone!.name}</h3>}
+    {(title || tone) && <h3 className={title ? "card-title" : `card-title tone-${tone!.key}`}>{icon}{title ?? toneName}</h3>}
     {card.blocks.map((block, index) => <CardBlock key={index} block={block} />)}
   </div>;
 }
@@ -112,12 +115,13 @@ function useWidth() {
 }
 
 function CardChart({ chart, alt }: { chart: Chart; alt?: string }) {
+  const { t } = useI18n();
   const [ref, width] = useWidth();
   const pie = chart.chartType === "pie";
   const series = chart.series ?? [];
   const names = pie ? (chart.segments ?? []).map(s => s.label) : series.map(s => s.name);
   const legend = pie || series.length > 1;
-  const data = chartTable(chart);
+  const data = chartTable(chart, { category: t("Category"), value: t("Value") });
   return <div className="card-section">
     {chart.title && <h4>{chart.title}</h4>}
     <div ref={ref} className="card-chart" aria-hidden="true">

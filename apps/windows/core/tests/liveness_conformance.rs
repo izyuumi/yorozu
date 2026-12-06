@@ -7,6 +7,7 @@ use std::{
 };
 use yorozu_core::{
     events::{Envelope, Message, PeerInfo},
+    i18n::Locale,
     liveness::{
         self, ReplyTo, ResendOutcome, TurnState, FAILURE_REASONS_CAPABILITY,
         SESSION_REPORT_CAPABILITY,
@@ -233,8 +234,8 @@ impl Harness {
         Self {
             dir,
             pairing: "pairing-a".into(),
-            liveness: liveness::Machine::default(),
-            outbox: outbox::Machine::default(),
+            liveness: liveness::Machine::with_locale(Locale::En),
+            outbox: outbox::Machine::with_locale(Locale::En),
             sync: sync::Machine::default(),
             open_conv: None,
             items: HashMap::new(),
@@ -297,9 +298,9 @@ impl Harness {
                 self.online = false;
                 self.open_conv = None;
                 self.items.clear();
-                self.outbox = outbox::Machine::default();
+                self.outbox = outbox::Machine::with_locale(Locale::En);
                 self.sync = sync::Machine::default();
-                self.liveness = liveness::Machine::default();
+                self.liveness = liveness::Machine::with_locale(Locale::En);
                 self.liveness
                     .load_file(&self.dir, &self.pairing)
                     .unwrap_or_else(|e| panic!("{scenario_id} step {idx}: load_file failed: {e}"));
@@ -307,7 +308,7 @@ impl Harness {
             Step::Clear => {
                 self.online = false;
                 self.liveness.clear();
-                self.outbox = outbox::Machine::default();
+                self.outbox = outbox::Machine::with_locale(Locale::En);
                 self.sync.reset();
                 self.items.clear();
                 self.open_conv = None;

@@ -1,4 +1,7 @@
-use crate::events::Envelope;
+use crate::{
+    events::Envelope,
+    i18n::{self, Locale},
+};
 use serde::{Deserialize, Serialize};
 
 pub const DEVICES: &str = "devices";
@@ -110,7 +113,7 @@ pub(crate) fn decode(kind: &str, data: serde_json::Value) -> Option<Envelope> {
             let mut list: DeviceList = serde_json::from_value(data).ok()?;
             list.incomplete = rejected.iter().any(Option::is_none);
             list.unreadable = rejected.into_iter().flatten().collect();
-            list.error = nonempty(list.error, FAILED_LIST);
+            list.error = nonempty(list.error, i18n::t(FAILED_LIST));
             Some(Envelope::DeviceList(list))
         }
         "device_patch" => serde_json::from_value::<DevicePatch>(data)
@@ -121,7 +124,7 @@ pub(crate) fn decode(kind: &str, data: serde_json::Value) -> Option<Envelope> {
             .ok()
             .filter(|i| i.expires_at.is_none_or(counter))
             .map(|mut i| {
-                i.error = nonempty(i.error, FAILED_INVITE);
+                i.error = nonempty(i.error, i18n::t(FAILED_INVITE));
                 Envelope::PairInvite(i)
             }),
         _ => None,
@@ -213,7 +216,7 @@ pub enum Effect {
     After(u64, Event),
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Machine {
     pub capabilities: Vec<String>,
     pub roster: u64,
@@ -229,9 +232,38 @@ pub struct Machine {
     pub revoke: Option<Revoke>,
     pub removing: Vec<String>,
     pub unconfirmed: Vec<String>,
+    locale: Locale,
+}
+
+impl Default for Machine {
+    fn default() -> Self {
+        Self::with_locale(Locale::system())
+    }
 }
 
 impl Machine {
+    pub fn with_locale(locale: Locale) -> Self {
+        Self {
+            capabilities: Vec::new(),
+            roster: 0,
+            answered: 0,
+            complete: false,
+            devices: None,
+            error: None,
+            invite: None,
+            invite_wait: None,
+            invite_outstanding: 0,
+            invite_held: None,
+            invite_asked: 0,
+            revoke: None,
+            removing: Vec::new(),
+            unconfirmed: Vec::new(),
+            locale,
+        }
+    }
+    pub fn set_locale(&mut self, locale: Locale) {
+        self.locale = locale;
+    }
     pub fn available(&self) -> bool {
         self.capabilities.iter().any(|c| c == DEVICES)
     }
@@ -310,7 +342,9 @@ impl Machine {
                     if !waiting {
                         return effects;
                     }
-                    let error = answer.error.unwrap_or_else(|| INCOMPLETE_INVITE.into());
+                    let error = answer
+                        .error
+                        .unwrap_or_else(|| i18n::lookup(self.locale, INCOMPLETE_INVITE).to_owned());
                     if self.invite_outstanding > 0 {
                         self.invite_held = Some(error);
                         return effects;
@@ -368,7 +402,7 @@ impl Machine {
                 effects.push(Effect::Changed);
                 if !open {
                     self.invite_wait = None;
-                    self.invite = Some(failed_invite(LOST_INVITE));
+                    self.invite = Some(failed_invite(i18n::lookup(self.locale, LOST_INVITE)));
                 } else if self.invite_wait.is_none() {
                     self.invite = None;
                     self.invite_held = None;
@@ -383,7 +417,11 @@ impl Machine {
                     self.invite_wait = None;
                     self.invite_outstanding = 0;
                     let error = self.invite_held.take();
-                    self.invite = Some(failed_invite(error.as_deref().unwrap_or(SILENT_INVITE)));
+                    self.invite = Some(failed_invite(
+                        error
+                            .as_deref()
+                            .unwrap_or_else(|| i18n::lookup(self.locale, SILENT_INVITE)),
+                    ));
                     effects.push(Effect::Changed);
                 }
             }
@@ -431,7 +469,11 @@ impl Machine {
                 }
                 if self.invite_wait.take().is_some() {
                     let error = self.invite_held.take();
-                    self.invite = Some(failed_invite(error.as_deref().unwrap_or(LOST_INVITE)));
+                    self.invite = Some(failed_invite(
+                        error
+                            .as_deref()
+                            .unwrap_or_else(|| i18n::lookup(self.locale, LOST_INVITE)),
+                    ));
                     effects.push(Effect::Changed);
                 }
             }

@@ -135,19 +135,7 @@ fn pop_envelope(rx: &mut crate::outgoing::Writer, host: &mut Session) -> Option<
 }
 
 fn new_driver(dir: &Path) -> (Handle, Driver) {
-    Driver::new(
-        Arc::new(SystemPlatform {
-            dir: dir.to_path_buf(),
-        }),
-        Box::new(TestProtector),
-        Options::default(),
-        "test",
-        |_| {},
-    )
-}
-
-fn paired_driver(dir: &Path) -> (Handle, Driver) {
-    let (handle, mut driver) = Driver::new(
+    let (handle, driver) = Driver::new(
         Arc::new(SystemPlatform {
             dir: dir.to_path_buf(),
         }),
@@ -156,6 +144,20 @@ fn paired_driver(dir: &Path) -> (Handle, Driver) {
         "test",
         |_| {},
     );
+    (handle, driver.with_locale(crate::i18n::Locale::En))
+}
+
+fn paired_driver(dir: &Path) -> (Handle, Driver) {
+    let (handle, driver) = Driver::new(
+        Arc::new(SystemPlatform {
+            dir: dir.to_path_buf(),
+        }),
+        Box::new(TestProtector),
+        Options::default(),
+        "test",
+        |_| {},
+    );
+    let mut driver = driver.with_locale(crate::i18n::Locale::En);
     let link = Link::parse(&format!(
         "yorozu://pair?v=3&relay=ws://localhost&key={}&room={}&token=AQ&secret=Ag",
         b64(wire::static_public(&[1u8; 32])),
@@ -497,13 +499,14 @@ async fn retrying_one_conversation_clears_its_saved_error_but_not_another_with_t
             && r.message.message_id == SHARED_ID
             && matches!(r.mark, outbox::Mark::Failed(_))));
 
-    let (_, mut reloaded) = Driver::new(
+    let (_, reloaded) = Driver::new(
         Arc::new(SystemPlatform { dir: dir.0.clone() }),
         Box::new(TestProtector),
         Options::default(),
         "test",
         |_| {},
     );
+    let mut reloaded = reloaded.with_locale(crate::i18n::Locale::En);
     reloaded.launch();
     assert!(reloaded.liveness.error_row(CONV_A, SHARED_ID).is_none());
     assert!(reloaded.liveness.error_row(CONV_B, SHARED_ID).is_some());
@@ -1321,7 +1324,7 @@ fn known_record() -> Pairing {
 }
 
 fn start(dir: &Path, protector: Flaky, record: Option<Pairing>) -> (Handle, Driver) {
-    let (handle, mut driver) = Driver::new(
+    let (handle, driver) = Driver::new(
         Arc::new(SystemPlatform {
             dir: dir.to_path_buf(),
         }),
@@ -1330,6 +1333,7 @@ fn start(dir: &Path, protector: Flaky, record: Option<Pairing>) -> (Handle, Driv
         "test",
         |_| {},
     );
+    let mut driver = driver.with_locale(crate::i18n::Locale::En);
     if let Some(record) = record {
         FileStore::new(dir, Box::new(TestProtector))
             .save(&record)

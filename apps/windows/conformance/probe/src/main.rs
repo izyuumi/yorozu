@@ -9,6 +9,7 @@ use std::{
 };
 use yorozu_core::{
     driver::{Command, Driver, Notification, Options},
+    i18n::Locale,
     model::Attachment,
     platform::SystemPlatform,
     store::{PlainProtector, Standing},
@@ -42,6 +43,12 @@ async fn main() {
     let options = Options {
         fast: args.iter().any(|s| s == "--fast"),
     };
+    let locale = args
+        .windows(2)
+        .find(|w| w.first().is_some_and(|s| s == "--locale"))
+        .and_then(|w| w.get(1))
+        .map(|raw| Locale::resolve([raw.as_str()]))
+        .unwrap_or(Locale::En);
     let protector = Box::new(PlainProtector);
     let (handle, driver) = Driver::new(
         Arc::new(SystemPlatform { dir }),
@@ -78,6 +85,7 @@ async fn main() {
             println!("{value}");
         },
     );
+    let driver = driver.with_locale(locale);
     let reader = handle.clone();
     std::thread::spawn(move || {
         for line in io::stdin().lock().lines() {

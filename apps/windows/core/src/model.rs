@@ -144,18 +144,22 @@ impl Item {
     pub fn display_text(&self) -> String {
         self.compose(&self.text)
     }
-    fn compose(&self, body: &str) -> String {
+    pub fn compose_for(&self, locale: crate::i18n::Locale, body: &str) -> String {
         let mut text = body.to_owned();
         for a in &self.attachments {
             if !text.is_empty() {
                 text.push_str("\n\n");
             }
-            text.push_str(&format!(
-                "(Attachment: {}; update Yorozu to open it.)",
-                a.name
+            text.push_str(&crate::i18n::format(
+                locale,
+                "(Attachment: %@; update Yorozu to open it.)",
+                &[crate::i18n::Arg::from(a.name.as_str())],
             ));
         }
         text
+    }
+    fn compose(&self, body: &str) -> String {
+        self.compose_for(crate::i18n::Locale::system(), body)
     }
 }
 pub fn valid_id(id: &str) -> bool {

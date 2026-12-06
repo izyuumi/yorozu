@@ -1,15 +1,18 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { command, type DeviceInfo, type DevicesView } from "../api";
 import { CodeImage } from "../components/shared/PairingQr";
+import { useI18n } from "../i18n";
 import { awaitRoster, freshInvite, observe, ROSTER_WAIT, rosterError, stage, type Baseline } from "./addDevice";
 import "./devices.css";
 
 type Act = (task: Promise<void>) => void;
 type Confirmation = { title: string; message: string; label: string; run: () => void };
 
-const pairedOn = (at: number) => new Date(at).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+const pairedOn = (at: number, locale: string) =>
+  new Date(at).toLocaleDateString(locale, { year: "numeric", month: "short", day: "numeric" });
 
 function Confirm({ confirmation, onClose }: { confirmation: Confirmation | null; onClose: () => void }) {
+  const { t } = useI18n();
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     if (confirmation && !dialog.current?.open) dialog.current?.showModal();
@@ -20,7 +23,7 @@ function Confirm({ confirmation, onClose }: { confirmation: Confirmation | null;
       <h2 id="devices-confirm-title">{confirmation.title}</h2>
       <p>{confirmation.message}</p>
       <div className="pair-actions">
-        <button type="button" autoFocus onClick={onClose}>Cancel</button>
+        <button type="button" autoFocus onClick={onClose}>{t("Cancel")}</button>
         <button type="button" className="danger-button" onClick={() => { confirmation.run(); onClose(); }}>{confirmation.label}</button>
       </div>
     </>}
@@ -41,6 +44,7 @@ function remaining(ms: number) {
 }
 
 function AddDevice({ view, act, onDone }: { view: DevicesView; act: Act; onDone: () => void }) {
+  const { t } = useI18n();
   const dialog = useRef<HTMLDialogElement>(null);
   const baseline = useRef<Baseline>(awaitRoster(view.roster, view.answered, Date.now()));
   const [issued, setIssued] = useState<number | null>(null);
@@ -72,8 +76,8 @@ function AddDevice({ view, act, onDone }: { view: DevicesView; act: Act; onDone:
     return () => clearInterval(timer);
   }, []);
   useEffect(() => setCopy("idle"), [view.invite?.webLink]);
-  const shown = stage(freshInvite(issued, view));
-  const listError = paired ? null : rosterError(baseline.current, view.answered, view.error, view.ready ? now : 0);
+  const shown = stage(freshInvite(issued, view), t);
+  const listError = paired ? null : rosterError(baseline.current, view.answered, view.error, view.ready ? now : 0, t);
   const reload = () => {
     baseline.current = awaitRoster(view.roster, view.answered, Date.now());
     setNow(Date.now());
@@ -84,106 +88,107 @@ function AddDevice({ view, act, onDone }: { view: DevicesView; act: Act; onDone:
     setIssued(null);
     setPaired(null);
   };
-  const waiting = <p role="status">{!view.ready ? "Waiting to reconnect to the host…" : baseline.current.known ? "Asking the host for a code…" : "Loading the paired devices…"}</p>;
+  const waiting = <p role="status">{!view.ready ? t("Waiting to reconnect to the host…") : baseline.current.known ? t("Asking the host for a code…") : t("Loading the paired devices…")}</p>;
   let content: ReactNode;
   if (paired) {
     content = <div className="add-device-done">
       <span className="add-device-check" aria-hidden="true">✓</span>
-      <h3>{paired.name ?? "The new device"} is paired</h3>
-      <p className="note">It sees every conversation. You can manage it in Paired Devices.</p>
-      <button type="button" onClick={another}>Add Another</button>
+      <h3>{t("%@ is paired", paired.name ?? t("The new device"))}</h3>
+      <p className="note">{t("It sees every conversation. You can manage it in Paired Devices.")}</p>
+      <button type="button" onClick={another}>{t("Add Another")}</button>
     </div>;
   } else if (listError) {
     content = <div className="add-device-error" role="alert">
-      <h3>Couldn’t load the paired devices</h3>
+      <h3>{t("Couldn’t load the paired devices")}</h3>
       <p>{listError}</p>
-      <button type="button" disabled={!view.ready} onClick={reload}>Try Again</button>
+      <button type="button" disabled={!view.ready} onClick={reload}>{t("Try Again")}</button>
     </div>;
   } else if (shown && "code" in shown) {
     const invite = shown.code;
     const expired = invite.expiresAt <= now;
     content = <>
-      <p>On the new iPhone, iPad or Mac, scan this code with the camera or in Yorozu, or open the link there.</p>
+      <p>{t("On the new iPhone, iPad or Mac, scan this code with the camera or in Yorozu, or open the link there.")}</p>
       {expired ? <div className="add-device-expired">
-        <p className="note" role="status">This code has expired.</p>
-        <button type="button" disabled={!view.ready} onClick={ask}>New Code</button>
+        <p className="note" role="status">{t("This code has expired.")}</p>
+        <button type="button" disabled={!view.ready} onClick={ask}>{t("New Code")}</button>
       </div> : <div className="qr-panel">
         <CodeImage text={invite.webLink} />
-        <p className="note">Valid for {remaining(invite.expiresAt - now)}, for one device.</p>
+        <p className="note">{t("Valid for %@, for one device.", remaining(invite.expiresAt - now))}</p>
       </div>}
       <button type="button" onClick={() => {
         const write = navigator.clipboard?.writeText(invite.webLink);
         if (!write) { setCopy("failed"); return; }
         write.then(() => setCopy("copied"), () => setCopy("failed"));
-      }}>{copy === "copied" ? "Link Copied" : "Copy the Link"}</button>
+      }}>{copy === "copied" ? t("Link Copied") : t("Copy the Link")}</button>
       {copy === "failed" && <div className="add-device-copy">
-        <p className="note" role="alert">Couldn’t copy the link. Select it and copy it yourself.</p>
-        <input readOnly aria-label="Pairing link" value={invite.webLink} onFocus={e => e.currentTarget.select()} />
+        <p className="note" role="alert">{t("Couldn’t copy the link. Select it and copy it yourself.")}</p>
+        <input readOnly aria-label={t("Pairing link")} value={invite.webLink} onFocus={e => e.currentTarget.select()} />
       </div>}
       {invite.fingerprint && <div className="add-device-fingerprint">
-        <p className="note">Host fingerprint</p>
+        <p className="note">{t("Host fingerprint")}</p>
         <code>{invite.fingerprint}</code>
-        <p className="note">The new device shows it before pairing. Pair only if they match.</p>
+        <p className="note">{t("The new device shows it before pairing. Pair only if they match.")}</p>
       </div>}
     </>;
   } else if (shown && "error" in shown) {
     content = <div className="add-device-error" role="alert">
-      <h3>Couldn’t make a code</h3>
+      <h3>{t("Couldn’t make a code")}</h3>
       <p>{shown.error}</p>
-      <button type="button" disabled={!view.ready} onClick={ask}>Try Again</button>
+      <button type="button" disabled={!view.ready} onClick={ask}>{t("Try Again")}</button>
     </div>;
   } else {
     content = waiting;
   }
   return <dialog ref={dialog} className="settings-dialog add-device" aria-labelledby="add-device-title" onClose={onDone}>
-    <header><h2 id="add-device-title">Add a Device</h2><button type="button" onClick={() => dialog.current?.close()}>Done</button></header>
+    <header><h2 id="add-device-title">{t("Add a Device")}</h2><button type="button" onClick={() => dialog.current?.close()}>{t("Done")}</button></header>
     <div className="add-device-body">{content}</div>
   </dialog>;
 }
 
 export function Devices({ view, act }: { view: DevicesView; act: Act }) {
+  const { locale, t } = useI18n();
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const [adding, setAdding] = useState(false);
   useEffect(() => { if (view.ready && view.available) act(command("refresh_devices")); }, [view.ready, view.available]);
   const current = view.devices?.find(d => d.current);
   const revokeOther = (device: DeviceInfo) => setConfirmation({
-    title: "Revoke access for this device?",
-    message: "It stops reaching the host and has to pair again.",
-    label: "Revoke Access",
+    title: t("Revoke access for this device?"),
+    message: t("It stops reaching the host and has to pair again."),
+    label: t("Revoke Access"),
     run: () => act(command("remove_device", { id: device.id })),
   });
   return <div className="devices">
-    {view.available && <Section title="Paired Devices" footer="A removed device stops reaching the host at once and has to pair again.">
+    {view.available && <Section title={t("Paired Devices")} footer={t("A removed device stops reaching the host at once and has to pair again.")}>
       {view.devices ? <ul className="devices-list">
         {view.devices.map(device => <li key={device.id}>
           <div>
-            <div className="device-name">{device.name ?? "Unknown device"}{device.current && <span className="note"> This Device</span>}</div>
-            <div className="note">{pairedOn(device.pairedAt)}</div>
-            {view.unconfirmed.includes(device.id) && <p className="devices-error" role="alert">Lost the connection before the host confirmed the removal. This device may still have access.</p>}
+            <div className="device-name">{device.name ?? t("Unknown device")}{device.current && <span className="note"> {t("This Device")}</span>}</div>
+            <div className="note">{pairedOn(device.pairedAt, locale)}</div>
+            {view.unconfirmed.includes(device.id) && <p className="devices-error" role="alert">{t("Lost the connection before the host confirmed the removal. This device may still have access.")}</p>}
           </div>
-          {!device.push && <span className="device-badge">Push off</span>}
-          {!device.current && <button type="button" className="danger-button" disabled={!view.ready} onClick={() => revokeOther(device)}>Revoke Access…</button>}
+          {!device.push && <span className="device-badge">{t("Push off")}</span>}
+          {!device.current && <button type="button" className="danger-button" disabled={!view.ready} onClick={() => revokeOther(device)}>{t("Revoke Access…")}</button>}
         </li>)}
-      </ul> : <p className="note" role="status">{view.ready ? "Loading…" : "Not connected"}</p>}
+      </ul> : <p className="note" role="status">{view.ready ? t("Loading…") : t("Not connected")}</p>}
       {view.error && <p className="devices-error" role="alert">{view.error}</p>}
-      {view.inviteAvailable && <button type="button" disabled={!view.ready} onClick={() => setAdding(true)}>Add a Device…</button>}
+      {view.inviteAvailable && <button type="button" disabled={!view.ready} onClick={() => setAdding(true)}>{t("Add a Device…")}</button>}
     </Section>}
-    <Section footer="Forget clears this device only. Revoke removes access on the host and requires a new pairing.">
+    <Section footer={t("Forget clears this device only. Revoke removes access on the host and requires a new pairing.")}>
       <button type="button" className="danger-button" onClick={() => setConfirmation({
-        title: "Forget this device?",
-        message: "Clears the pairing and cached chats here. It does not revoke access on the host.",
-        label: "Forget This Device",
+        title: t("Forget this device?"),
+        message: t("Clears the pairing and cached chats here. It does not revoke access on the host."),
+        label: t("Forget This Device"),
         run: () => act(command("forget_pairing")),
-      })}>Forget This Device</button>
+      })}>{t("Forget This Device")}</button>
       {view.available && <button type="button" className="danger-button" disabled={!view.ready || !current || view.revoke === "pending"} onClick={() => setConfirmation({
-        title: "Revoke this device’s access?",
-        message: "Asks the host to revoke access. Once the host confirms, the pairing and cached chats here are cleared.",
-        label: "Revoke Access",
+        title: t("Revoke this device’s access?"),
+        message: t("Asks the host to revoke access. Once the host confirms, the pairing and cached chats here are cleared."),
+        label: t("Revoke Access"),
         run: () => act(command("revoke_this_device")),
-      })}>{view.revoke === "pending" ? "Revoking…" : "Revoke This Device’s Access"}</button>}
+      })}>{view.revoke === "pending" ? t("Revoking…") : t("Revoke This Device’s Access")}</button>}
       {view.revoke === "failed" && <div className="devices-error" role="alert">
-        <p>The host didn’t confirm the revoke, so the pairing and data on this device have been kept. The host may already have revoked its access.</p>
-        <button type="button" disabled={!view.ready || !current} onClick={() => act(command("revoke_this_device"))}>Try Again</button>
+        <p>{t("The host didn’t confirm the revoke, so the pairing and data on this device have been kept. The host may already have revoked its access.")}</p>
+        <button type="button" disabled={!view.ready || !current} onClick={() => act(command("revoke_this_device"))}>{t("Try Again")}</button>
       </div>}
     </Section>
     <Confirm confirmation={confirmation} onClose={() => setConfirmation(null)} />

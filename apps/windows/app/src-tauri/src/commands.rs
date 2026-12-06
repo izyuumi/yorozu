@@ -23,7 +23,7 @@ pub fn snapshot(
 fn send(core: State<'_, Core>, cmd: Command) -> Result<(), String> {
     core.0
         .as_ref()
-        .ok_or("connection driver unavailable")?
+        .ok_or_else(|| yorozu_core::i18n::t("connection driver unavailable").to_owned())?
         .command(cmd)
 }
 #[tauri::command]

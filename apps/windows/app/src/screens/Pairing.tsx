@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { command, type PairingView } from "../api";
-import { strings } from "../strings";
+import { useI18n } from "../i18n";
 import { FingerprintConfirmation, PairLinkForm } from "../components/shared/ClientUI";
 import { PairingMethods, type PairMethod, type ReceiverCode } from "../components/shared/PairingQr";
 
 export function Pairing({ pairing, deviceCode, act }: { pairing: PairingView; deviceCode?: ReceiverCode | null; act: (task: Promise<void>) => void }) {
+  const { t } = useI18n();
   const previousState = useRef<PairingView["state"]>(pairing.state);
   useEffect(() => {
     if (pairing.state === "confirming") document.getElementById("win-confirm-heading")?.focus();
@@ -16,17 +17,18 @@ export function Pairing({ pairing, deviceCode, act }: { pairing: PairingView; de
   if (pairing.state === "confirming") return (
     <section className="pairing pair-card">
       <FingerprintConfirmation headingId="win-confirm-heading" fingerprint={pairing.fingerprint}
-        details={<p>Compare this code with the fingerprint shown on your Mac. Only pair if they match.</p>}
-        footer={<><p className="note">Relay: {pairing.relayHost}</p><p className="note">{strings.S1}</p></>}
-        confirmLabel="Pair" onPair={() => act(command("confirm_pairing"))}
+        details={<p>{t("Compare this code with the fingerprint shown on your Mac. Only pair if they match.")}</p>}
+        footer={<><p className="note">{t("Relay")}: {pairing.relayHost}</p><p className="note">{t("Pair with this host? It keeps up to 16 devices; if it has 16, the one paired longest ago is removed.")}</p></>}
+        confirmLabel={t("Pair")} onPair={() => act(command("confirm_pairing"))}
         onCancel={() => act(command("cancel_pairing"))} />
     </section>
   );
-  if (pairing.state === "pairing") return <section className="pairing pair-card"><h1>Pairing…</h1><button onClick={() => act(command("cancel_pairing"))}>Cancel</button></section>;
+  if (pairing.state === "pairing") return <section className="pairing pair-card"><h1>{t("Pairing…")}</h1><button onClick={() => act(command("cancel_pairing"))}>{t("Cancel")}</button></section>;
   return <PairingInput deviceCode={deviceCode} act={act} />;
 }
 
 function PairingInput({ deviceCode, act }: { deviceCode?: ReceiverCode | null; act: (task: Promise<void>) => void }) {
+  const { t } = useI18n();
   const [link, setLink] = useState("");
   const [pending, setPending] = useState(false);
   const [mode, setMode] = useState<PairMethod>(null);
@@ -39,7 +41,7 @@ function PairingInput({ deviceCode, act }: { deviceCode?: ReceiverCode | null; a
     setReceiverError("");
     setHadReceiver(false);
     return command("start_device_code").catch(error => {
-      setReceiverError("Couldn’t open the pairing relay. Try a new QR code.");
+      setReceiverError(t("Couldn’t open the pairing relay. Try a new QR code."));
       throw error;
     });
   };
@@ -58,7 +60,7 @@ function PairingInput({ deviceCode, act }: { deviceCode?: ReceiverCode | null; a
       const params = new URLSearchParams(payload);
       if (params.has("v") && params.get("v") !== "3") return false;
       const expiry = Number(params.get("exp"));
-      if (Number.isSafeInteger(expiry) && expiry > 0 && expiry <= Date.now()) return "This invite expired. Scan a new code or paste a fresh link.";
+      if (Number.isSafeInteger(expiry) && expiry > 0 && expiry <= Date.now()) return t("This invite expired. Scan a new code or paste a fresh link.");
       await submit(text);
       return true;
     } catch { return false; }
@@ -66,14 +68,14 @@ function PairingInput({ deviceCode, act }: { deviceCode?: ReceiverCode | null; a
   return <section className="pairing pair-card">
     <PairingMethods mode={mode} onMode={chooseMethod} onScan={scan} receiver={deviceCode}
       focusPaste={() => document.getElementById("pairing-link")?.focus()}
-      receiverError={receiverError || (hadReceiver && !deviceCode ? "This QR code is no longer active." : "")}
+      receiverError={receiverError || (hadReceiver && !deviceCode ? t("This QR code is no longer active.") : "")}
       restart={() => act(command("stop_device_code").then(startReceiver))}
-      scanHint="Scan a Yorozu client invitation from your Mac or an already-paired device."
-      showHint="In Yorozu on an already-paired iPhone or iPad, open Settings → Devices → Add Device and scan this code." />
-    {!mode && <PairLinkForm inputId="pairing-link" rows={1} value={link} continueLabel="Continue"
-      label="Pairing link" heading="Connect to your Mac" description="Paste the invitation link from your Mac."
-      placeholder="Paste an invitation link"
-      help={<details className="pair-help"><summary>Need a pairing link?</summary><p>On your Mac, run:</p><code>{strings.pairingCommand}</code></details>}
+      scanHint={t("Scan a Yorozu client invitation from your Mac or an already-paired device.")}
+      showHint={t("In Yorozu on a paired iPhone or iPad, open Settings › Devices › Add a Device and scan this code.")} />
+    {!mode && <PairLinkForm inputId="pairing-link" rows={1} value={link} continueLabel={t("Continue")}
+      label={t("Pairing link")} heading={t("Connect to your Mac")} description={t("Paste the invitation link from your Mac.")}
+      placeholder={t("Paste an invitation link")}
+      help={<details className="pair-help"><summary>{t("Need a pairing link?")}</summary><p>{t("On your Mac, run:")}</p><code>openclaw yorozu pair</code></details>}
       disabled={pending || !link.trim()} onChange={e => setLink(e.target.value)}
       onContinue={event => {
         event.preventDefault();

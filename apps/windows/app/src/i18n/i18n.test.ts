@@ -200,14 +200,12 @@ test("React I18nProvider and useI18n localize proof components with fallback", a
     ],
   );
 
-  const stringsUrl = new URL("../strings.ts", import.meta.url).href;
   const removedUrl = transpileDataUrl(
     new URL("../screens/Removed.tsx", import.meta.url),
     [
       [/from "react\/jsx-runtime"/g, `from "${jsxUrl}"`],
       [/from "\.\.\/api"/g, `from "${apiStubUrl}"`],
       [/from "\.\.\/i18n"/g, `from "${i18nUrl}"`],
-      [/from "\.\.\/strings"/g, `from "${stringsUrl}"`],
     ],
   );
 
@@ -246,6 +244,7 @@ test("React I18nProvider and useI18n localize proof components with fallback", a
   assert.match(jaHtml, /再送信/);
   assert.match(jaHtml, /再試行/);
   assert.match(jaHtml, /もう一度ペアリング/);
+  assert.match(jaHtml, /This PC was removed from your host\./);
 
   const frHtml = renderToStaticMarkup(
     createElement(
@@ -261,4 +260,197 @@ test("React I18nProvider and useI18n localize proof components with fallback", a
   assert.match(frHtml, /Jumeler à nouveau/);
   assert.match(frHtml, />Details</);
   assert.match(frHtml, />Resend</);
+});
+
+test("desktop-only English strings resolve in en and fall back to English in every other locale", () => {
+  const xcstringsEn = JSON.parse(readFileSync(new URL("./en.json", import.meta.url), "utf8")) as Record<string, unknown>;
+  const desktopEn = JSON.parse(readFileSync(new URL("./desktop/en.json", import.meta.url), "utf8")) as Record<string, string>;
+  const keys = Object.keys(desktopEn);
+  assert.ok(keys.length > 0);
+  for (const key of keys) {
+    assert.equal(Object.hasOwn(xcstringsEn, key), false, `duplicate key with xcstrings: ${key}`);
+    assert.equal(Object.hasOwn(catalogs.en, key), true, `missing desktop key in merged en: ${key}`);
+    for (const locale of SUPPORTED_LOCALES) {
+      const t = createTranslator(locale);
+      assert.equal(t(key), desktopEn[key], `${locale} fallback mismatch for ${key}`);
+    }
+  }
+  const missingKey = "nonexistent.desktop.key %@";
+  for (const locale of SUPPORTED_LOCALES) {
+    assert.equal(createTranslator(locale)(missingKey, "42"), "nonexistent.desktop.key 42");
+  }
+});
+
+test("screens render in English, Japanese and French with English fallback for desktop-only strings", async () => {
+  const reactUrl = import.meta.resolve("react");
+  const jsxUrl = import.meta.resolve("react/jsx-runtime");
+  const coreUrl = new URL("./core.ts", import.meta.url).href;
+  const i18nUrl = transpileDataUrl(new URL("./index.ts", import.meta.url), [
+    [/from "react"/g, `from "${reactUrl}"`],
+    [/from "\.\/core"/g, `from "${coreUrl}"`],
+  ]);
+  const apiStubUrl = `data:text/javascript,${encodeURIComponent(
+    [
+      "export const command = () => Promise.resolve();",
+      "export const fetchAttachment = () => Promise.resolve();",
+      "export const openAttachment = () => Promise.resolve(true);",
+      "export const readAttachmentPreview = () => Promise.resolve({ local: false });",
+      "export const saveAttachmentAs = () => Promise.resolve('cancelled');",
+      "export const pickAttachments = () => Promise.resolve({ staged: [], errors: [] });",
+      "export const stageDroppedAttachments = () => Promise.resolve({ staged: [], errors: [] });",
+      "export const stagePastedAttachment = () => Promise.resolve({});",
+      "export const discardStagedAttachment = () => Promise.resolve();",
+      "export const sendAttachments = () => Promise.resolve();",
+      "export const onAttachmentDrag = () => () => {};",
+    ].join("\n"),
+  )}`;
+  const clientUiUrl = transpileDataUrl(
+    new URL("../components/shared/ClientUI.tsx", import.meta.url),
+    [
+      [/from "react\/jsx-runtime"/g, `from "${jsxUrl}"`],
+      [/from "react"/g, `from "${reactUrl}"`],
+      [/from "\.\.\/\.\.\/i18n"/g, `from "${i18nUrl}"`],
+    ],
+  );
+  const pairingQrUrl = transpileDataUrl(
+    new URL("../components/shared/PairingQr.tsx", import.meta.url),
+    [
+      [/from "react\/jsx-runtime"/g, `from "${jsxUrl}"`],
+      [/from "react"/g, `from "${reactUrl}"`],
+      [/from "\.\.\/\.\.\/i18n"/g, `from "${i18nUrl}"`],
+    ],
+  );
+  const pairingUrl = transpileDataUrl(
+    new URL("../screens/Pairing.tsx", import.meta.url),
+    [
+      [/from "react\/jsx-runtime"/g, `from "${jsxUrl}"`],
+      [/from "react"/g, `from "${reactUrl}"`],
+      [/from "\.\.\/api"/g, `from "${apiStubUrl}"`],
+      [/from "\.\.\/i18n"/g, `from "${i18nUrl}"`],
+      [/from "\.\.\/components\/shared\/ClientUI"/g, `from "${clientUiUrl}"`],
+      [/from "\.\.\/components\/shared\/PairingQr"/g, `from "${pairingQrUrl}"`],
+    ],
+  );
+  const hostLogicUrl = new URL("../screens/hostLogic.ts", import.meta.url).href;
+  const hostUrl = transpileDataUrl(
+    new URL("../screens/Host.tsx", import.meta.url),
+    [
+      [/^import "\.\/host\.css";$/m, ""],
+      [/from "react\/jsx-runtime"/g, `from "${jsxUrl}"`],
+      [/from "react"/g, `from "${reactUrl}"`],
+      [/from "\.\.\/api"/g, `from "${apiStubUrl}"`],
+      [/from "\.\.\/i18n"/g, `from "${i18nUrl}"`],
+      [/from "\.\/hostLogic"/g, `from "${hostLogicUrl}"`],
+    ],
+  );
+  const automationUrl = new URL("../screens/automation.ts", import.meta.url).href;
+  const cronsUrl = transpileDataUrl(
+    new URL("../screens/Crons.tsx", import.meta.url),
+    [
+      [/^import "\.\/crons\.css";$/m, ""],
+      [/from "react\/jsx-runtime"/g, `from "${jsxUrl}"`],
+      [/from "react"/g, `from "${reactUrl}"`],
+      [/from "\.\.\/api"/g, `from "${apiStubUrl}"`],
+      [/from "\.\.\/i18n"/g, `from "${i18nUrl}"`],
+      [/from "\.\.\/components\/shared\/ClientUI"/g, `from "${clientUiUrl}"`],
+      [/from "\.\/automation"/g, `from "${automationUrl}"`],
+    ],
+  );
+  const searchUrl = new URL("../screens/search.ts", import.meta.url).href;
+  const listUrl = transpileDataUrl(
+    new URL("../screens/List.tsx", import.meta.url),
+    [
+      [/^import "\.\.\/components\/conversations\.css";$/m, ""],
+      [/from "react\/jsx-runtime"/g, `from "${jsxUrl}"`],
+      [/from "react"/g, `from "${reactUrl}"`],
+      [/from "\.\.\/api"/g, `from "${apiStubUrl}"`],
+      [/from "\.\.\/i18n"/g, `from "${i18nUrl}"`],
+      [/from "\.\/Crons"/g, `from "${cronsUrl}"`],
+      [/from "\.\/search"/g, `from "${searchUrl}"`],
+    ],
+  );
+  const addDeviceUrl = new URL("../screens/addDevice.ts", import.meta.url).href;
+  const devicesUrl = transpileDataUrl(
+    new URL("../screens/Devices.tsx", import.meta.url),
+    [
+      [/^import "\.\/devices\.css";$/m, ""],
+      [/from "react\/jsx-runtime"/g, `from "${jsxUrl}"`],
+      [/from "react"/g, `from "${reactUrl}"`],
+      [/from "\.\.\/api"/g, `from "${apiStubUrl}"`],
+      [/from "\.\.\/i18n"/g, `from "${i18nUrl}"`],
+      [/from "\.\.\/components\/shared\/PairingQr"/g, `from "${pairingQrUrl}"`],
+      [/from "\.\/addDevice"/g, `from "${addDeviceUrl}"`],
+    ],
+  );
+  const settingsFileUrl = new URL("../screens/Settings.tsx", import.meta.url);
+  const settingsUrl = transpileDataUrl(
+    settingsFileUrl,
+    [
+      [/^import "\.\/settings\.css";$/m, ""],
+      [/from "react\/jsx-runtime"/g, `from "${jsxUrl}"`],
+      [/from "react"/g, `from "${reactUrl}"`],
+      [/from "\.\.\/i18n"/g, `from "${i18nUrl}"`],
+      [/import\.meta\.url/g, JSON.stringify(settingsFileUrl.href)],
+    ],
+  );
+
+  const { I18nProvider } = await import(i18nUrl);
+  const { Pairing } = await import(pairingUrl);
+  const { Host } = await import(hostUrl);
+  const { Crons } = await import(cronsUrl);
+  const { List } = await import(listUrl);
+  const { Devices } = await import(devicesUrl);
+  const { Settings } = await import(settingsUrl);
+  const act = () => {};
+
+  const renderAll = (locale: Locale) => renderToStaticMarkup(
+    createElement(
+      I18nProvider,
+      { locale },
+      createElement(Pairing, { pairing: { state: "unpaired" }, act }),
+      createElement(Pairing, { pairing: { state: "confirming", fingerprint: "AA BB", relayHost: "relay.example" }, act }),
+      createElement(Host, { host: { connected: true, relay: "relay.example", fingerprint: "AA BB", signIn: [] }, status: null }),
+      createElement(Crons, {
+        crons: { jobs: [{ id: "j1", name: "Morning", enabled: true, schedule: { kind: "daily", hour: 9, minute: 0 }, scheduleText: "0 9 * * *", nextRunAt: null, lastRunAt: null, lastStatus: "ok", lastError: null, convId: null }], error: null },
+        ready: true,
+        offline: "",
+        open: () => {},
+        edit: () => {},
+        act,
+        header: { navigation: null, actions: null },
+      }),
+      createElement(List, { conversations: [], act, automations: { current: false, show: () => {} } }),
+      createElement(Devices, {
+        view: { available: true, inviteAvailable: true, ready: true, roster: 1, answered: 1, complete: true, devices: [{ id: "d1", name: "Mac", pairedAt: 0, push: true, current: true }], error: null, invite: null, invitePending: false, inviteAsked: 0, revoke: null, unconfirmed: [] },
+        act,
+      }),
+      createElement(Settings, {}),
+    ),
+  );
+
+  const enHtml = renderAll("en");
+  assert.match(enHtml, /Scan QR Code/);
+  assert.match(enHtml, /Connect to your Mac/);
+  assert.match(enHtml, /Automations/);
+  assert.match(enHtml, /New Conversation/);
+  assert.match(enHtml, /Paired Devices/);
+  assert.match(enHtml, /General settings will appear here\./);
+  assert.match(enHtml, /No sign-in problems found\./);
+
+  const jaHtml = renderAll("ja");
+  assert.match(jaHtml, /QR コードをスキャン/);
+  assert.match(jaHtml, /自動化/);
+  assert.match(jaHtml, /新しい会話/);
+  assert.match(jaHtml, /ペアリング済みのデバイス/);
+  assert.match(jaHtml, /サインインの問題は見つかりませんでした。/);
+  assert.match(jaHtml, /Connect to your Mac/);
+  assert.match(jaHtml, /General settings will appear here\./);
+
+  const frHtml = renderAll("fr");
+  assert.match(frHtml, /Scanner le code QR/);
+  assert.match(frHtml, /Automatisations/);
+  assert.match(frHtml, /Nouvelle conversation/);
+  assert.match(frHtml, /Appareils jumelés/);
+  assert.match(frHtml, /Général/);
+  assert.match(frHtml, /Connect to your Mac/);
 });

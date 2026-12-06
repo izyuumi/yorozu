@@ -73,8 +73,9 @@ export type ChartData = {
   series?: { name: string; values: number[] }[]; xLabel?: string; yLabel?: string;
 };
 
-export function chartTable(chart: ChartData) {
-  const x = chart.xLabel ?? "Category", y = chart.yLabel ?? "Value";
+export function chartTable(chart: ChartData, defaults?: { category?: string; value?: string }) {
+  const x = chart.xLabel ?? defaults?.category ?? "Category";
+  const y = chart.yLabel ?? defaults?.value ?? "Value";
   if (chart.chartType === "pie") {
     return { headers: [x, y], rows: (chart.segments ?? []).map(s => [s.label, formatValue(s.value)]) };
   }
