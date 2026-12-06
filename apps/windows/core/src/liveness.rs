@@ -306,6 +306,8 @@ pub struct Machine {
     notices: HashMap<String, String>,
     read_up_to: HashMap<String, i64>,
     seen_user_ids: HashMap<String, HashSet<String>>,
+    user_order: HashMap<(String, String), u64>,
+    user_seq: u64,
     payloads: HashMap<(String, String), UserPayload>,
 }
 
@@ -322,6 +324,8 @@ impl Default for Machine {
             notices: HashMap::new(),
             read_up_to: HashMap::new(),
             seen_user_ids: HashMap::new(),
+            user_order: HashMap::new(),
+            user_seq: 0,
             payloads: HashMap::new(),
         }
     }
@@ -336,6 +340,8 @@ impl Machine {
         self.notices.clear();
         self.read_up_to.clear();
         self.seen_user_ids.clear();
+        self.user_order.clear();
+        self.user_seq = 0;
         self.payloads.clear();
     }
 
@@ -444,6 +450,7 @@ impl Machine {
                 reply_to: message.reply_to.clone(),
             },
         );
+        self.note_user_order(&message.conv_id, &message.message_id);
         self.seen_user_ids
             .entry(message.conv_id.clone())
             .or_default()
@@ -456,11 +463,18 @@ impl Machine {
     }
 
     pub fn on_sent(&mut self, conv_id: &str, message_id: &str, now: u64) {
+        self.note_user_order(conv_id, message_id);
         self.seen_user_ids
             .entry(conv_id.to_owned())
             .or_default()
             .insert(message_id.to_owned());
+        if self.has_error_for(conv_id, message_id) || self.is_older_than_last(conv_id, message_id) {
+            return;
+        }
         let turn = self.turns.entry(conv_id.to_owned()).or_default();
+        if turn.last_user_id.as_deref() == Some(message_id) && turn.replied_since_send {
+            return;
+        }
         turn.last_user_id = Some(message_id.to_owned());
         turn.last_user_sent_at = Some(now);
         turn.last_user_rejected = false;
@@ -472,10 +486,14 @@ impl Machine {
     }
 
     pub fn on_delivered(&mut self, conv_id: &str, message_id: &str, now: u64) {
+        self.note_user_order(conv_id, message_id);
         self.seen_user_ids
             .entry(conv_id.to_owned())
             .or_default()
             .insert(message_id.to_owned());
+        if self.has_error_for(conv_id, message_id) || self.is_older_than_last(conv_id, message_id) {
+            return;
+        }
         let turn = self.turns.entry(conv_id.to_owned()).or_default();
         if turn.last_user_id.as_deref() != Some(message_id) || turn.last_user_sent_at.is_none() {
             turn.last_user_id = Some(message_id.to_owned());
@@ -501,6 +519,7 @@ impl Machine {
     }
 
     pub fn on_run_started(&mut self, conv_id: &str, message_id: &str, now: u64) -> bool {
+        self.note_user_order(conv_id, message_id);
         self.seen_user_ids
             .entry(conv_id.to_owned())
             .or_default()
@@ -550,8 +569,19 @@ impl Machine {
         let Some(message_id) = error.message_id.as_deref().filter(|id| !id.is_empty()) else {
             return false;
         };
-        self.set_typing(conv_id, false, now);
-        {
+        let target_id = format!("error:{message_id}");
+        let existing_resent = self
+            .errors(conv_id)
+            .iter()
+            .any(|row| row.id == target_id && row.resent);
+        if existing_resent && error.code == RUN_FAILED_CODE {
+            return false;
+        }
+        let stale_for_active = existing_resent
+            || self.has_derived_resend(conv_id, message_id)
+            || self.is_older_than_last(conv_id, message_id);
+        if !stale_for_active {
+            self.set_typing(conv_id, false, now);
             let turn = self.turns.entry(conv_id.to_owned()).or_default();
             turn.last_non_tools_is_user = false;
             turn.state = if error.code == RUN_FAILED_CODE
@@ -597,6 +627,7 @@ impl Machine {
         now: u64,
     ) -> bool {
         for item in items.iter().filter(|i| i.kind == "user") {
+            self.note_user_order(conv_id, &item.id);
             self.seen_user_ids
                 .entry(conv_id.to_owned())
                 .or_default()
@@ -639,36 +670,50 @@ impl Machine {
 
         if newest {
             if let Some(last) = items.iter().rev().find(|i| i.kind != "tools") {
-                let has_error_for_last = last.kind == "user"
-                    && self
-                        .errors(conv_id)
-                        .iter()
-                        .any(|row| row.message_id == last.id);
-                let turn = self.turns.entry(conv_id.to_owned()).or_default();
-                if last.kind == "user" && !has_error_for_last {
-                    if last.ts >= 0 {
-                        let ts = last.ts as u64;
-                        if turn.last_user_id.as_deref() != Some(&last.id)
-                            || turn.last_user_sent_at.is_none()
-                        {
-                            turn.last_user_id = Some(last.id.clone());
-                            turn.last_user_sent_at = Some(ts);
-                            turn.last_user_rejected = false;
+                let has_error_for_last =
+                    last.kind == "user" && self.has_error_for(conv_id, &last.id);
+                let active_unseen = self.turns.get(conv_id).is_some_and(|turn| {
+                    turn.last_non_tools_is_user
+                        && turn.last_user_id.as_deref().is_some_and(|active_id| {
+                            active_id != last.id
+                                && !items.iter().any(|i| i.kind == "user" && i.id == active_id)
+                                && turn.last_user_sent_at.is_some_and(|sent_at| {
+                                    last.ts < 0 || (last.ts as u64) < sent_at
+                                })
+                        })
+                });
+                if !active_unseen {
+                    let turn = self.turns.entry(conv_id.to_owned()).or_default();
+                    if last.kind == "user" && !has_error_for_last {
+                        if last.ts >= 0 {
+                            let ts = last.ts as u64;
+                            let same_replied = turn.last_user_id.as_deref() == Some(&last.id)
+                                && turn.replied_since_send;
+                            if !same_replied {
+                                let is_new_user = turn.last_user_id.as_deref() != Some(&last.id);
+                                if is_new_user || turn.last_user_sent_at.is_none() {
+                                    turn.last_user_id = Some(last.id.clone());
+                                    turn.last_user_sent_at = Some(ts);
+                                    turn.last_user_rejected = false;
+                                    turn.replied_since_send = false;
+                                }
+                                turn.last_non_tools_is_user = true;
+                                if !turn.typing_active
+                                    && now.saturating_sub(ts) <= self.awaiting_window_ms
+                                    && (is_new_user
+                                        || matches!(turn.state, TurnState::Idle | TurnState::Sent))
+                                {
+                                    turn.state = TurnState::Awaiting;
+                                }
+                            }
                         }
-                        turn.last_non_tools_is_user = true;
-                        if !turn.typing_active
-                            && now.saturating_sub(ts) <= self.awaiting_window_ms
-                            && matches!(turn.state, TurnState::Idle | TurnState::Sent)
-                        {
-                            turn.state = TurnState::Awaiting;
-                        }
-                    }
-                } else {
-                    turn.last_non_tools_is_user = false;
-                    if last.kind == "agent" {
-                        turn.replied_since_send = true;
-                        if !turn.typing_active && turn.state == TurnState::Awaiting {
-                            turn.state = TurnState::Replied;
+                    } else {
+                        turn.last_non_tools_is_user = false;
+                        if last.kind == "agent" {
+                            turn.replied_since_send = true;
+                            if !turn.typing_active && turn.state == TurnState::Awaiting {
+                                turn.state = TurnState::Replied;
+                            }
                         }
                     }
                 }
@@ -690,6 +735,7 @@ impl Machine {
         self.turns.remove(conv_id);
         self.read_up_to.remove(conv_id);
         self.seen_user_ids.remove(conv_id);
+        self.user_order.retain(|(c, _), _| c != conv_id);
         self.payloads.retain(|(c, _), _| c != conv_id);
         self.errors.remove(conv_id).is_some()
     }
@@ -884,6 +930,7 @@ impl Machine {
                 reply_to: original.reply_to.clone(),
             },
         );
+        self.note_user_order(conv_id, &derived);
         self.seen_user_ids
             .entry(conv_id.to_owned())
             .or_default()
@@ -1073,6 +1120,44 @@ impl Machine {
         self.seen_user_ids
             .get(conv_id)
             .is_some_and(|ids| ids.contains(&derived))
+    }
+
+    fn has_error_for(&self, conv_id: &str, message_id: &str) -> bool {
+        self.errors(conv_id)
+            .iter()
+            .any(|row| row.failed_message_id() == Some(message_id))
+    }
+
+    fn note_user_order(&mut self, conv_id: &str, message_id: &str) -> u64 {
+        let key = (conv_id.to_owned(), message_id.to_owned());
+        if let Some(&seq) = self.user_order.get(&key) {
+            return seq;
+        }
+        self.user_seq += 1;
+        self.user_order.insert(key, self.user_seq);
+        self.user_seq
+    }
+
+    fn is_older_than_last(&self, conv_id: &str, message_id: &str) -> bool {
+        let Some(last_id) = self
+            .turns
+            .get(conv_id)
+            .and_then(|t| t.last_user_id.as_deref())
+        else {
+            return false;
+        };
+        if last_id == message_id {
+            return false;
+        }
+        match (
+            self.user_order
+                .get(&(conv_id.to_owned(), message_id.to_owned())),
+            self.user_order
+                .get(&(conv_id.to_owned(), last_id.to_owned())),
+        ) {
+            (Some(&a), Some(&b)) => a < b,
+            _ => false,
+        }
     }
 
     fn mark_resent_from_seen(&mut self, conv_id: &str) -> bool {
