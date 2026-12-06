@@ -664,7 +664,10 @@ test("F2 over the wire: never-held message requeued by host sweep runs once with
   assert.equal(host.runCounts.get(messageId), 1);
   assert.equal(host.received.filter(m => m.messageId === messageId).length, 2);
 
-  const done = await snapshot(p, s => s.open?.convId === convId && s.open.items.some((i: any) => i.kind === "agent"));
+  const done = await snapshot(
+    p,
+    s => s.open?.convId === convId && s.open.typing === false && s.open.items.some((i: any) => i.kind === "agent"),
+  );
   assert.equal(done.open.typing, false);
   assert.equal(done.open.awaiting, undefined);
   assert.equal(done.open.items.filter((i: any) => i.kind === "error").length, 0);
