@@ -307,13 +307,17 @@ struct Client {
 
 impl Client {
     fn start(dir: &Path, port: u16) -> Self {
+        Self::start_with(dir, port, true)
+    }
+
+    fn start_with(dir: &Path, port: u16, direct_enabled: bool) -> Self {
         let (tx, events) = tokio::sync::mpsc::unbounded_channel();
         let (handle, driver) = Driver::new(
             platform(dir),
             Box::new(PlainProtector),
             Options {
                 fast: true,
-                direct_enabled: true,
+                direct_enabled,
             },
             "test",
             move |n| {
@@ -483,5 +487,41 @@ async fn pair_with_this_mac_refuses_a_file_that_is_not_private_and_reports_missi
         client.handle.snapshot().pairing,
         PairingView::Unpaired
     ));
+    client.quit().await;
+}
+
+#[tokio::test]
+async fn the_snapshot_offers_pair_with_this_mac_only_while_direct_is_enabled() {
+    for (direct_enabled, offered) in [(false, false), (true, true)] {
+        let scratch = Scratch::new();
+        let (listener, port) = listen().await;
+        drop(listener);
+        let client = Client::start_with(&scratch.0.join("data"), port, direct_enabled);
+        client.handle.unsent().await.unwrap();
+        let snapshot = client.handle.snapshot();
+        assert!(matches!(snapshot.pairing, PairingView::Unpaired));
+        assert_eq!(snapshot.can_pair_with_this_mac, offered);
+        let json = serde_json::to_value(&snapshot).unwrap();
+        assert_eq!(json.get("canPairWithThisMac").is_some(), offered);
+        client.quit().await;
+    }
+}
+
+#[tokio::test]
+async fn with_direct_off_pair_with_this_mac_starts_no_search() {
+    let scratch = Scratch::new();
+    let data = scratch.0.join("data");
+    let (listener, port) = listen().await;
+    drop(listener);
+    let client = Client::start_with(&data, port, false);
+    client.handle.unsent().await.unwrap();
+    client.handle.command(Command::PairWithThisMac).unwrap();
+    client.handle.unsent().await.unwrap();
+    let snapshot = client.handle.snapshot();
+    assert!(!snapshot.finding_local_host);
+    assert!(!snapshot.can_pair_with_this_mac);
+    assert!(matches!(snapshot.pairing, PairingView::Unpaired));
+    assert!(snapshot.notice.is_none());
+    assert!(!data.join("pairing.bin").exists());
     client.quit().await;
 }

@@ -923,7 +923,10 @@ impl Driver {
     }
     #[cfg(target_os = "macos")]
     fn pair_with_this_mac(&mut self) {
-        if self.pairing != pairing::State::Unpaired || self.local_pair_task.is_some() {
+        if !self.direct.enabled()
+            || self.pairing != pairing::State::Unpaired
+            || self.local_pair_task.is_some()
+        {
             return;
         }
         self.local_pair_generation = self.local_pair_generation.wrapping_add(1);
@@ -2756,7 +2759,8 @@ impl Driver {
         {
             snapshot.can_import_mac_pairing =
                 self.importer.is_some() && self.pairing == pairing::State::Unpaired;
-            snapshot.can_pair_with_this_mac = self.pairing == pairing::State::Unpaired;
+            snapshot.can_pair_with_this_mac =
+                self.direct.enabled() && self.pairing == pairing::State::Unpaired;
             snapshot.finding_local_host = self.local_pair_task.is_some();
             snapshot.imported_pairing = paired && self.imported();
         }
