@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    direct::{BonjourBrowser, DirectOutgoing, LocalInterface, BROWSE_TIMEOUT},
+    direct::{BonjourBrowser, CandidatePlan, DirectOutgoing, LocalInterface, BROWSE_TIMEOUT},
     local_network::{self, LocalNetwork, LocalNetworkStore, LocalNetworkView},
     race::{self, RaceMemory},
 };
@@ -47,6 +47,7 @@ pub(super) struct Race {
     pub(super) legs: HashMap<u64, Leg>,
     pub(super) waiting: VecDeque<u64>,
     dialed: HashSet<String>,
+    pub(super) lan_only: HashSet<String>,
     timers: Vec<JoinHandle<()>>,
     unlaunched: usize,
     relay_due: bool,
@@ -75,6 +76,7 @@ impl Race {
             legs: HashMap::new(),
             waiting: VecDeque::new(),
             dialed: HashSet::new(),
+            lan_only: HashSet::new(),
             timers: Vec::new(),
             unlaunched: 0,
             relay_due: false,
@@ -127,6 +129,7 @@ impl Driver {
         self.race.quick_losses = 0;
         self.race.relay_unreachable = false;
         self.race.dialed.clear();
+        self.race.lan_only.clear();
     }
 
     fn race_active(&self) -> bool {
@@ -136,7 +139,7 @@ impl Driver {
         )
     }
 
-    fn race_candidates(&self) -> Vec<String> {
+    fn race_candidates(&self) -> CandidatePlan {
         self.direct.candidates(
             &self.platform.interfaces(),
             self.race.local.allowed,
@@ -204,6 +207,7 @@ impl Driver {
         {
             return;
         }
+        self.race.lan_only.insert(url.clone());
         self.race_launch(url);
     }
 
@@ -219,8 +223,9 @@ impl Driver {
                 });
             }
         }
-        let candidates = self.race_candidates();
-        self.race_begin(candidates, self.platform.network_kind(), prefer_direct);
+        let plan = self.race_candidates();
+        self.race.lan_only = plan.lan_only;
+        self.race_begin(plan.candidates, self.platform.network_kind(), prefer_direct);
     }
 
     pub(super) fn race_begin(
@@ -317,12 +322,16 @@ impl Driver {
         }
     }
 
-    pub(super) fn race_launch(&mut self, url: String) {
-        if self.direct.is_open() {
-            return;
+    fn race_lacks_local_network(&self, url: &str) -> bool {
+        self.race.lan_only.contains(url) && !self.race.local.usable()
+    }
+
+    pub(super) fn race_launch(&mut self, url: String) -> bool {
+        if self.direct.is_open() || self.race_lacks_local_network(&url) {
+            return false;
         }
         let Some(config) = self.direct_config(&url) else {
-            return;
+            return false;
         };
         let generation = self.direct.reserve();
         let (gate, gated) = oneshot::channel();
@@ -345,6 +354,7 @@ impl Driver {
                 gate,
             },
         );
+        true
     }
 
     pub(super) fn race_leg_event(&mut self, event: &DirectEvent) -> bool {
@@ -566,6 +576,7 @@ impl Driver {
         }
         let fresh = self
             .race_candidates()
+            .candidates
             .iter()
             .any(|url| !self.race.dialed.contains(url) && !self.race_recently_failed(url));
         if fresh {

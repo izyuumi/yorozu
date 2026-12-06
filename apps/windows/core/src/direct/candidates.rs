@@ -1,6 +1,7 @@
 use super::hints::{direct_url, ip_bytes, subnet_contains, DirectHints};
 use if_addrs::IfAddr;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use url::Url;
 
 const TAILSCALE_V4: ([u8; 4], u8) = ([100, 64, 0, 0], 10);
@@ -96,6 +97,7 @@ impl LocalInterface {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CandidatePlan {
     pub candidates: Vec<String>,
+    pub lan_only: HashSet<String>,
     pub skipped: Vec<(String, String)>,
 }
 
@@ -109,11 +111,9 @@ pub fn plan(
 ) -> CandidatePlan {
     let mut result = CandidatePlan::default();
     let mut add = |host: &str, port: u16| {
-        if let Some(url) = direct_url(host, port) {
-            if !result.candidates.contains(&url) {
-                result.candidates.push(url);
-            }
-        }
+        let url = direct_url(host, port).filter(|url| !result.candidates.contains(url));
+        result.candidates.extend(url.clone());
+        url
     };
     if allow_loopback {
         add("127.0.0.1", loopback_port);
@@ -140,7 +140,7 @@ pub fn plan(
                     })
             });
             if matches {
-                add(&hint.address, hints.port);
+                result.lan_only.extend(add(&hint.address, hints.port));
             } else {
                 result
                     .skipped

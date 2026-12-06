@@ -153,9 +153,9 @@ impl DriverDirect {
         interfaces: &[LocalInterface],
         lan_allowed: bool,
         lan_denied: bool,
-    ) -> Vec<String> {
+    ) -> CandidatePlan {
         let Some(hints) = &self.hints else {
-            return Vec::new();
+            return CandidatePlan::default();
         };
         plan(
             Some(hints),
@@ -165,7 +165,6 @@ impl DriverDirect {
             lan_denied,
             DEFAULT_PORT,
         )
-        .candidates
     }
 
     pub fn select_candidate(&self, explicit: Option<String>, lan_allowed: bool) -> Option<String> {
@@ -173,6 +172,7 @@ impl DriverDirect {
             return validate_direct_url(&url);
         }
         self.candidates(&LocalInterface::current(), lan_allowed, false)
+            .candidates
             .into_iter()
             .next()
     }

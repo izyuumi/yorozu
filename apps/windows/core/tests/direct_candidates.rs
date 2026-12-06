@@ -295,6 +295,52 @@ fn loopback_stays_first_when_hosts_addresses_are_not_local() {
 }
 
 #[test]
+fn only_a_candidate_from_a_lan_hint_needs_the_local_network() {
+    let hints = DirectHints::new(
+        9000,
+        vec![LanHint {
+            address: "192.168.0.9".into(),
+            prefix: 24,
+        }],
+        vec![TailscaleHint {
+            address: "100.101.1.1".into(),
+        }],
+        Some("host.tail0.ts.net".into()),
+    );
+    let interfaces = [wifi(), tailscale()];
+    let allowed = plan(Some(&hints), &interfaces, true, true, false, DEFAULT_PORT);
+    assert_eq!(allowed.candidates.len(), 5);
+    assert_eq!(
+        allowed.lan_only.iter().collect::<Vec<_>>(),
+        ["ws://192.168.0.9:9000"]
+    );
+    let off = plan(Some(&hints), &interfaces, true, false, false, DEFAULT_PORT);
+    assert_eq!(off.candidates.len(), 4);
+    assert!(off.lan_only.is_empty());
+
+    let this_mac = DirectHints::new(
+        DEFAULT_PORT,
+        vec![LanHint {
+            address: "127.0.0.1".into(),
+            prefix: 8,
+        }],
+        vec![],
+        None,
+    );
+    let loopback = LocalInterface::new("lo0", "127.0.0.1", 8, true);
+    let on_mac = plan(
+        Some(&this_mac),
+        &[loopback],
+        true,
+        true,
+        false,
+        DEFAULT_PORT,
+    );
+    assert_eq!(on_mac.candidates[0], "ws://127.0.0.1:8738");
+    assert!(on_mac.lan_only.is_empty());
+}
+
+#[test]
 fn local_hint_matches_address_bytes_even_on_down_vpn_interface() {
     let hints = DirectHints::new(
         9000,

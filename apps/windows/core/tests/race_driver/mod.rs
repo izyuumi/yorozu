@@ -907,6 +907,10 @@ async fn granted_before_the_relay(driver: &mut Driver, host: &mut Listening) -> 
     })
     .await;
     assert!(matches!(sent_frame(&host.next().await), Frame::Init { .. }));
+    deferred_relay(driver)
+}
+
+fn deferred_relay(driver: &mut Driver) -> outgoing::Writer {
     let mut relay = driver.outgoing.open();
     let generation = driver.conn.socket_generation;
     driver.conn_event(EventKind::SocketOpen, Some(generation));
@@ -1395,5 +1399,164 @@ async fn a_late_bonjour_result_is_dropped_while_the_local_network_is_off_pending
         driver.race.local.denied = false;
         driver.race_event(driver.race.round, race::RaceEvent::Found(found.url.clone()));
         assert_eq!(found.next().await["type"], "connected");
+    }
+}
+
+fn losses() -> [Option<fn(&mut Driver)>; 3] {
+    let off: fn(&mut Driver) = |driver| driver.set_local_network(false);
+    let denied: fn(&mut Driver) = |driver| {
+        driver.local_network_save(LocalNetwork {
+            denied: true,
+            ..driver.race.local
+        });
+    };
+    [None, Some(off), Some(denied)]
+}
+
+async fn bonjour_grant(driver: &mut Driver, host: &mut Listening) {
+    let started = browsers(driver);
+    driver.race_begin(vec![], WIFI, false);
+    let browser = started.lock().unwrap().pop().unwrap();
+    browser.send(host.url.clone()).unwrap();
+    until(driver, "the found address holds the grant", |d| {
+        d.direct.is_pending()
+    })
+    .await;
+    assert_eq!(driver.direct.active_url(), Some(host.url.as_str()));
+    assert_eq!(host.next().await["type"], "probe");
+    assert!(matches!(sent_frame(&host.next().await), Frame::Init { .. }));
+}
+
+async fn race_timer(driver: &mut Driver) {
+    loop {
+        let input = tokio::time::timeout(Duration::from_secs(5), driver.rx.recv())
+            .await
+            .expect("no race timer fired")
+            .expect("the driver stopped");
+        match input {
+            Input::Direct(event) => driver.handle_direct_event(event),
+            Input::Race(round, event) => return driver.race_event(round, event),
+            _ => {}
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_pq_relaunch_of_a_bonjour_leg_dials_only_while_the_local_network_is_usable() {
+    for lose in losses() {
+        let dir = TempDir::new("pq-lan-relaunch");
+        allow_lan(&dir.0);
+        let (_handle, mut driver, _clock) = start(&dir.0);
+        let mut host = probed().await;
+        bonjour_grant(&mut driver, &mut host).await;
+        let mut relay = deferred_relay(&mut driver);
+        if let Some(lose) = lose {
+            lose(&mut driver);
+            assert!(!driver.race.local.usable());
+            assert!(driver.direct.is_pending());
+        }
+
+        let generation = driver.direct.generation();
+        driver.handle_direct_event(DirectEvent::PqUpgradeRequired { generation });
+        assert!(pinned(&driver));
+        assert!(matches!(
+            sent_frame(&relay.try_recv_settled().unwrap().0),
+            Frame::PqInit { .. }
+        ));
+        assert!(relay.try_recv_settled().is_none());
+        assert!(!driver.direct.is_pending());
+        assert_eq!(driver.race.granted, None);
+        assert!(!driver.race.relay_deferred);
+
+        if lose.is_none() {
+            assert_eq!(leg_urls(&driver), [host.url.as_str()]);
+            assert_eq!(host.next().await["type"], "probe");
+        } else {
+            assert!(driver.race.legs.is_empty());
+            settle(&mut driver).await;
+            assert!(host.quiet());
+            assert!(driver.race.legs.is_empty());
+            assert!(driver.race.waiting.is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_refused_pq_relaunch_frees_the_grant_for_a_leg_that_needs_no_local_network() {
+    let dir = TempDir::new("pq-lan-handoff");
+    allow_lan(&dir.0);
+    let (_handle, mut driver, _clock) = start(&dir.0);
+    let mut host = probed().await;
+    bonjour_grant(&mut driver, &mut host).await;
+    assert_eq!(driver.conn.state, State::Dialing);
+    driver.set_local_network(false);
+
+    let mut other = probed().await;
+    driver.race_event(
+        driver.race.round,
+        race::RaceEvent::Launch(other.url.clone()),
+    );
+    assert_eq!(other.next().await["type"], "probe");
+    until(&mut driver, "the other leg waits for the grant", |d| {
+        d.race.waiting.len() == 1
+    })
+    .await;
+    assert_eq!(driver.direct.active_url(), Some(host.url.as_str()));
+
+    let generation = driver.direct.generation();
+    driver.handle_direct_event(DirectEvent::PqUpgradeRequired { generation });
+    assert_eq!(driver.direct.active_url(), Some(other.url.as_str()));
+    assert!(driver.direct.is_pending());
+    assert!(driver.race.legs.is_empty());
+    assert!(matches!(
+        sent_frame(&other.next().await),
+        Frame::PqInit { .. }
+    ));
+    assert_eq!(driver.conn.state, State::Dialing);
+    settle(&mut driver).await;
+    assert!(host.quiet());
+}
+
+#[tokio::test]
+async fn a_staggered_lan_hint_launches_only_while_the_local_network_is_usable() {
+    for lose in losses() {
+        let dir = TempDir::new("stagger-lan");
+        allow_lan(&dir.0);
+        let (_handle, mut driver, clock) = start(&dir.0);
+        let mut first = probed().await;
+        let mut lan = probed().await;
+        clock.join(home());
+        driver.direct.save_hints(&room(), loopback_lan(&lan.url));
+        open_relay(&mut driver);
+        driver.race_start(false);
+        assert_eq!(driver.race.lan_only.iter().collect::<Vec<_>>(), [&lan.url]);
+        assert!(driver.race.legs.is_empty());
+
+        driver.race_begin(vec![first.url.clone(), lan.url.clone()], WIFI, true);
+        assert_eq!(first.next().await["type"], "probe");
+        until(&mut driver, "the first leg holds the grant", |d| {
+            d.direct.is_pending()
+        })
+        .await;
+        assert_eq!(driver.direct.active_url(), Some(first.url.as_str()));
+        assert_eq!(clock.pending(), [STAGGER, GRACE]);
+        let round = driver.race.round;
+        if let Some(lose) = lose {
+            lose(&mut driver);
+            assert!(!driver.race.local.usable());
+        }
+        assert_eq!(driver.race.round, round);
+
+        clock.fire(STAGGER);
+        race_timer(&mut driver).await;
+        if lose.is_none() {
+            assert_eq!(leg_urls(&driver), [lan.url.as_str()]);
+            assert_eq!(lan.next().await["type"], "probe");
+        } else {
+            assert!(driver.race.legs.is_empty());
+            settle(&mut driver).await;
+            assert!(lan.quiet());
+            assert!(driver.race.legs.is_empty());
+        }
     }
 }

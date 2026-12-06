@@ -1334,7 +1334,11 @@ impl Driver {
                 self.stop_direct(false);
                 if pinned {
                     match url {
-                        Some(url) if raced => self.race_launch(url),
+                        Some(url) if raced => {
+                            if !self.race_launch(url) {
+                                self.drop_direct();
+                            }
+                        }
                         Some(url) => self.start_direct(url),
                         None if matches!(
                             self.pairing,
