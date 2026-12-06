@@ -209,6 +209,7 @@ fn stranded() -> (Machine, outbox::Machine) {
         message_id: "00000000-0000-4000-8000-0000000000b2".into(),
         text: "no".into(),
         ts: 6,
+        presentation: None,
     });
     m.step(Event::Live(reply), &o, 6);
     assert!(!m.hosted(B));
