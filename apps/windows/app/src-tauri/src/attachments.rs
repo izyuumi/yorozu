@@ -1,0 +1,1190 @@
+use crate::{commands::Core, notice};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use serde::Serialize;
+use serde_json::Value;
+use std::{
+    collections::HashMap,
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+use tauri::{
+    AppHandle, DragDropEvent, Emitter, Manager, State, WebviewWindow, Window, WindowEvent,
+};
+use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_opener::OpenerExt;
+use yorozu_core::{
+    driver::Command,
+    model::{valid_id, Attachment},
+    transfer::{
+        safe_name, valid_attachment, wire_mime, wire_name, OutgoingFile, DEFAULT_MAX_BYTES,
+        MAX_PER_MESSAGE, MAX_TEXT_UTF16,
+    },
+};
+
+const MAX_PREVIEW_BYTES: u64 = 8 * 1024 * 1024;
+const STAGED_DIR_NAME: &str = ".staged";
+const COPY_BUF_BYTES: usize = 64 * 1024;
+const UNSUPPORTED_MESSAGE: &str = "Attachments are not supported by this host.";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StagedAttachmentView {
+    pub id: String,
+    pub name: String,
+    pub mime: String,
+    pub size: u64,
+    pub is_image: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview_url: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StageBatchResult {
+    pub staged: Vec<StagedAttachmentView>,
+    pub errors: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentPreview {
+    pub local: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data_url: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SaveResult {
+    Saved,
+    Downloading,
+    Cancelled,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DragPayload {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    drop_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    x: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    y: Option<f64>,
+}
+
+#[derive(Clone, Debug)]
+struct StagedEntry {
+    path: PathBuf,
+    name: String,
+    mime: String,
+    size: u64,
+}
+
+pub struct AttachmentBridge {
+    data_dir: PathBuf,
+    staged: Mutex<HashMap<String, StagedEntry>>,
+    pending_drop: Mutex<Option<(String, Vec<PathBuf>)>>,
+    pending_saves: Mutex<HashMap<String, PathBuf>>,
+}
+
+impl AttachmentBridge {
+    pub fn new(data_dir: PathBuf) -> Self {
+        let staged_root = data_dir.join("attachments").join(STAGED_DIR_NAME);
+        let _ = fs::remove_dir_all(&staged_root);
+        Self {
+            data_dir,
+            staged: Mutex::new(HashMap::new()),
+            pending_drop: Mutex::new(None),
+            pending_saves: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    fn staged_root(&self) -> PathBuf {
+        self.data_dir.join("attachments").join(STAGED_DIR_NAME)
+    }
+
+    pub fn record_drop(&self, paths: Vec<PathBuf>) -> String {
+        let drop_id = uuid::Uuid::new_v4().to_string();
+        let mut guard = self.pending_drop.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some((drop_id.clone(), paths));
+        drop_id
+    }
+
+    pub fn take_drop(&self, drop_id: &str) -> Option<Vec<PathBuf>> {
+        let mut guard = self.pending_drop.lock().unwrap_or_else(|e| e.into_inner());
+        match guard.as_ref() {
+            Some((id, _)) if id == drop_id => guard.take().map(|(_, paths)| paths),
+            _ => None,
+        }
+    }
+
+    pub fn queue_save(&self, attachment_id: String, dest: PathBuf) {
+        let mut guard = self.pending_saves.lock().unwrap_or_else(|e| e.into_inner());
+        guard.insert(attachment_id, dest);
+    }
+
+    pub fn take_pending_save(&self, attachment_id: &str) -> Option<PathBuf> {
+        let mut guard = self.pending_saves.lock().unwrap_or_else(|e| e.into_inner());
+        guard.remove(attachment_id)
+    }
+
+    pub fn clear_all(&self) {
+        self.staged
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        *self.pending_drop.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.pending_saves
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        let _ = fs::remove_dir_all(self.staged_root());
+    }
+
+    pub fn stage_paths(
+        &self,
+        paths: Vec<PathBuf>,
+        limit: u64,
+        remaining: usize,
+    ) -> StageBatchResult {
+        let cap = remaining.min(MAX_PER_MESSAGE);
+        let mut result = StageBatchResult::default();
+        let mut overflowed = false;
+        for path in paths {
+            if result.staged.len() >= cap {
+                overflowed = true;
+                break;
+            }
+            match self.stage_single_path(&path, limit) {
+                Ok(view) => result.staged.push(view),
+                Err(error) => result.errors.push(error),
+            }
+        }
+        if overflowed {
+            result.errors.push(format_too_many(MAX_PER_MESSAGE));
+        }
+        result
+    }
+
+    fn stage_single_path(&self, path: &Path, limit: u64) -> Result<StagedAttachmentView, String> {
+        let raw_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or("file");
+        let name = wire_name(raw_name);
+        let meta = fs::metadata(path).map_err(|_| format_unreadable(&name))?;
+        if !meta.is_file() {
+            return Err(format_unreadable(&name));
+        }
+        let meta_size = meta.len();
+        if meta_size > limit {
+            return Err(format_too_large(&name, meta_size, limit));
+        }
+
+        let id = uuid::Uuid::new_v4().to_string();
+        let folder = self.staged_root().join(&id);
+        create_private_dir(&folder).map_err(|_| format_unreadable(&name))?;
+        let dest = folder.join(safe_name(&name));
+        let tmp = folder.join(format!("{}.tmp", safe_name(&name)));
+
+        let copy_result = copy_bounded(path, &tmp, limit);
+        let (size, head) = match copy_result {
+            Ok(info) => info,
+            Err(CopyError::TooLarge(actual)) => {
+                let _ = fs::remove_dir_all(&folder);
+                return Err(format_too_large(&name, actual, limit));
+            }
+            Err(CopyError::Io) => {
+                let _ = fs::remove_dir_all(&folder);
+                return Err(format_unreadable(&name));
+            }
+        };
+        if replace_file(&tmp, &dest).is_err() {
+            let _ = fs::remove_dir_all(&folder);
+            return Err(format_unreadable(&name));
+        }
+
+        let mime = detect_mime(&name, None, &head);
+        let is_image = is_image_mime(&mime);
+        let preview_url = build_preview_url(&dest, &mime, size);
+        let entry = StagedEntry {
+            path: dest,
+            name: name.clone(),
+            mime: mime.clone(),
+            size,
+        };
+        self.staged
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.clone(), entry);
+        Ok(StagedAttachmentView {
+            id,
+            name,
+            mime,
+            size,
+            is_image,
+            preview_url,
+        })
+    }
+
+    pub fn stage_bytes(
+        &self,
+        raw_name: &str,
+        raw_mime: &str,
+        data_base64: &str,
+        limit: u64,
+    ) -> Result<StagedAttachmentView, String> {
+        let initial_name = wire_name(raw_name);
+        let approx_bytes = (data_base64.len() as u64 / 4).saturating_mul(3);
+        if approx_bytes > limit.saturating_add(3) {
+            return Err(format_too_large(&initial_name, approx_bytes, limit));
+        }
+        let bytes = STANDARD
+            .decode(data_base64)
+            .map_err(|_| format_unreadable(&initial_name))?;
+        let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        if size > limit {
+            return Err(format_too_large(&initial_name, size, limit));
+        }
+
+        let head_len = bytes.len().min(16);
+        let mime = detect_mime(&initial_name, Some(raw_mime), &bytes[..head_len]);
+        let name = ensure_extension(&initial_name, &mime);
+        let id = uuid::Uuid::new_v4().to_string();
+        let folder = self.staged_root().join(&id);
+        create_private_dir(&folder).map_err(|_| format_unreadable(&name))?;
+        let dest = folder.join(safe_name(&name));
+        let tmp = folder.join(format!("{}.tmp", safe_name(&name)));
+
+        if write_private_file(&tmp, &bytes)
+            .and_then(|()| replace_file(&tmp, &dest))
+            .is_err()
+        {
+            let _ = fs::remove_dir_all(&folder);
+            return Err(format_unreadable(&name));
+        }
+
+        let is_image = is_image_mime(&mime);
+        let preview_url = if is_previewable_image(&mime) && size <= MAX_PREVIEW_BYTES {
+            Some(format!("data:{mime};base64,{}", STANDARD.encode(&bytes)))
+        } else {
+            None
+        };
+        let entry = StagedEntry {
+            path: dest,
+            name: name.clone(),
+            mime: mime.clone(),
+            size,
+        };
+        self.staged
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.clone(), entry);
+        Ok(StagedAttachmentView {
+            id,
+            name,
+            mime,
+            size,
+            is_image,
+            preview_url,
+        })
+    }
+
+    pub fn discard_staged(&self, id: &str) {
+        if !valid_id(id) {
+            return;
+        }
+        self.staged
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id);
+        let _ = fs::remove_dir_all(self.staged_root().join(id));
+    }
+
+    pub fn load_staged_files(
+        &self,
+        ids: &[String],
+        limit: u64,
+    ) -> Result<Vec<OutgoingFile>, String> {
+        if ids.len() > MAX_PER_MESSAGE {
+            return Err(format_too_many(MAX_PER_MESSAGE));
+        }
+        let entries: Vec<StagedEntry> = {
+            let guard = self.staged.lock().unwrap_or_else(|e| e.into_inner());
+            let mut out = Vec::with_capacity(ids.len());
+            for id in ids {
+                if !valid_id(id) {
+                    return Err("Invalid attachment identifier.".into());
+                }
+                let entry = guard
+                    .get(id)
+                    .cloned()
+                    .ok_or_else(|| "The file is no longer on this device.".to_owned())?;
+                if entry.size > limit {
+                    return Err(format_too_large(&entry.name, entry.size, limit));
+                }
+                out.push(entry);
+            }
+            out
+        };
+
+        let mut files = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let bytes = read_bounded(&entry.path, limit).map_err(|err| match err {
+                CopyError::TooLarge(actual) => format_too_large(&entry.name, actual, limit),
+                CopyError::Io => format_unreadable(&entry.name),
+            })?;
+            files.push(OutgoingFile {
+                name: entry.name,
+                mime: entry.mime,
+                bytes,
+            });
+        }
+        Ok(files)
+    }
+
+    pub fn remove_staged_batch(&self, ids: &[String]) {
+        for id in ids {
+            self.discard_staged(id);
+        }
+    }
+}
+
+pub fn local_attachment_path(data_dir: &Path, attachment: &Attachment) -> Option<PathBuf> {
+    if !valid_attachment(attachment) {
+        return None;
+    }
+    let path = data_dir
+        .join("attachments")
+        .join(&attachment.id)
+        .join(safe_name(&attachment.name));
+    let meta = fs::metadata(&path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    if attachment.size > 0 && meta.len() != attachment.size {
+        return None;
+    }
+    Some(path)
+}
+
+pub fn is_attachment_file_inside(data_dir: &Path, attachment_id: &str, path: &Path) -> bool {
+    if !valid_id(attachment_id) {
+        return false;
+    }
+    let expected_dir = data_dir.join("attachments").join(attachment_id);
+    path.parent() == Some(expected_dir.as_path()) && path.is_file()
+}
+
+pub fn format_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = 1024.0 * 1024.0;
+    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let value = bytes as f64;
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if value < MB {
+        format!("{} KB", format_unit(value / KB))
+    } else if value < GB {
+        format!("{} MB", format_unit(value / MB))
+    } else {
+        format!("{} GB", format_unit(value / GB))
+    }
+}
+
+fn format_unit(value: f64) -> String {
+    let rounded = (value * 10.0).round() / 10.0;
+    if (rounded.fract()).abs() < f64::EPSILON {
+        format!("{}", rounded as u64)
+    } else {
+        format!("{rounded:.1}")
+    }
+}
+
+pub fn format_too_large(name: &str, size: u64, limit: u64) -> String {
+    format!(
+        "“{name}” is {}. Yorozu sends files up to {}.",
+        format_bytes(size),
+        format_bytes(limit)
+    )
+}
+
+pub fn format_unreadable(name: &str) -> String {
+    format!("Couldn’t read “{name}”.")
+}
+
+pub fn format_too_many(limit: usize) -> String {
+    format!("A message can carry up to {limit} attachments.")
+}
+
+pub fn is_image_mime(mime: &str) -> bool {
+    mime.trim().to_ascii_lowercase().starts_with("image/")
+}
+
+pub fn is_previewable_image(mime: &str) -> bool {
+    matches!(
+        mime.trim().to_ascii_lowercase().as_str(),
+        "image/png"
+            | "image/jpeg"
+            | "image/jpg"
+            | "image/gif"
+            | "image/webp"
+            | "image/bmp"
+            | "image/avif"
+    )
+}
+
+fn sniff_image_mime(head: &[u8]) -> Option<&'static str> {
+    if head.len() >= 8 && head[..8] == [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A] {
+        return Some("image/png");
+    }
+    if head.len() >= 3 && head[..3] == [0xFF, 0xD8, 0xFF] {
+        return Some("image/jpeg");
+    }
+    if head.len() >= 6 && (&head[..6] == b"GIF87a" || &head[..6] == b"GIF89a") {
+        return Some("image/gif");
+    }
+    if head.len() >= 12 && &head[..4] == b"RIFF" && &head[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    if head.len() >= 2 && &head[..2] == b"BM" {
+        return Some("image/bmp");
+    }
+    if head.len() >= 4 && (&head[..4] == b"II*\0" || &head[..4] == b"MM\0*") {
+        return Some("image/tiff");
+    }
+    None
+}
+
+fn extension_mime(name: &str) -> Option<&'static str> {
+    let ext = Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())?
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "bmp" => Some("image/bmp"),
+        "tif" | "tiff" => Some("image/tiff"),
+        "heic" => Some("image/heic"),
+        "heif" => Some("image/heif"),
+        "avif" => Some("image/avif"),
+        "svg" => Some("image/svg+xml"),
+        "pdf" => Some("application/pdf"),
+        "txt" | "log" => Some("text/plain"),
+        "md" | "markdown" => Some("text/markdown"),
+        "csv" => Some("text/csv"),
+        "json" => Some("application/json"),
+        "xml" => Some("application/xml"),
+        "html" | "htm" => Some("text/html"),
+        "css" => Some("text/css"),
+        "js" | "mjs" => Some("text/javascript"),
+        "ts" | "tsx" => Some("text/typescript"),
+        "zip" => Some("application/zip"),
+        "gz" => Some("application/gzip"),
+        "tar" => Some("application/x-tar"),
+        "mp3" => Some("audio/mpeg"),
+        "wav" => Some("audio/wav"),
+        "m4a" => Some("audio/mp4"),
+        "ogg" => Some("audio/ogg"),
+        "mp4" => Some("video/mp4"),
+        "mov" => Some("video/quicktime"),
+        "webm" => Some("video/webm"),
+        "doc" => Some("application/msword"),
+        "docx" => Some("application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+        "xls" => Some("application/vnd.ms-excel"),
+        "xlsx" => Some("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+        "ppt" => Some("application/vnd.ms-powerpoint"),
+        "pptx" => Some("application/vnd.openxmlformats-officedocument.presentationml.presentation"),
+        _ => None,
+    }
+}
+
+fn mime_extension(mime: &str) -> Option<&'static str> {
+    match mime.trim().to_ascii_lowercase().as_str() {
+        "image/png" => Some("png"),
+        "image/jpeg" | "image/jpg" => Some("jpg"),
+        "image/gif" => Some("gif"),
+        "image/webp" => Some("webp"),
+        "image/bmp" => Some("bmp"),
+        "image/tiff" => Some("tiff"),
+        "image/heic" => Some("heic"),
+        "image/avif" => Some("avif"),
+        _ => None,
+    }
+}
+
+fn detect_mime(name: &str, hint: Option<&str>, head: &[u8]) -> String {
+    if let Some(sniffed) = sniff_image_mime(head) {
+        return sniffed.to_owned();
+    }
+    if let Some(hint) = hint.map(str::trim).filter(|m| !m.is_empty()) {
+        if !hint.eq_ignore_ascii_case("application/octet-stream") {
+            return wire_mime(hint);
+        }
+    }
+    if let Some(ext) = extension_mime(name) {
+        return ext.to_owned();
+    }
+    "application/octet-stream".to_owned()
+}
+
+fn ensure_extension(name: &str, mime: &str) -> String {
+    if Path::new(name).extension().is_some() {
+        return name.to_owned();
+    }
+    match mime_extension(mime) {
+        Some(ext) => wire_name(&format!("{name}.{ext}")),
+        None => name.to_owned(),
+    }
+}
+
+fn build_preview_url(path: &Path, mime: &str, size: u64) -> Option<String> {
+    if !is_previewable_image(mime) || size > MAX_PREVIEW_BYTES {
+        return None;
+    }
+    let bytes = read_bounded(path, MAX_PREVIEW_BYTES).ok()?;
+    Some(format!("data:{mime};base64,{}", STANDARD.encode(&bytes)))
+}
+
+enum CopyError {
+    TooLarge(u64),
+    Io,
+}
+
+fn copy_bounded(src: &Path, dest: &Path, limit: u64) -> Result<(u64, Vec<u8>), CopyError> {
+    let mut input = File::open(src).map_err(|_| CopyError::Io)?;
+    let mut output = open_private_write(dest).map_err(|_| CopyError::Io)?;
+    let mut buf = vec![0u8; COPY_BUF_BYTES];
+    let mut head = Vec::with_capacity(16);
+    let mut total = 0u64;
+    loop {
+        let n = input.read(&mut buf).map_err(|_| CopyError::Io)?;
+        if n == 0 {
+            break;
+        }
+        total = total.saturating_add(n as u64);
+        if total > limit {
+            return Err(CopyError::TooLarge(total));
+        }
+        if head.len() < 16 {
+            let take = (16 - head.len()).min(n);
+            head.extend_from_slice(&buf[..take]);
+        }
+        output.write_all(&buf[..n]).map_err(|_| CopyError::Io)?;
+    }
+    output.sync_all().map_err(|_| CopyError::Io)?;
+    Ok((total, head))
+}
+
+fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, CopyError> {
+    let mut file = File::open(path).map_err(|_| CopyError::Io)?;
+    let mut out = Vec::new();
+    let mut buf = vec![0u8; COPY_BUF_BYTES];
+    loop {
+        let n = file.read(&mut buf).map_err(|_| CopyError::Io)?;
+        if n == 0 {
+            break;
+        }
+        let next = (out.len() as u64).saturating_add(n as u64);
+        if next > limit {
+            return Err(CopyError::TooLarge(next));
+        }
+        out.extend_from_slice(&buf[..n]);
+    }
+    Ok(out)
+}
+
+pub fn copy_to_destination(src: &Path, dest: &Path) -> io::Result<()> {
+    if let (Ok(c_src), Ok(c_dest)) = (fs::canonicalize(src), fs::canonicalize(dest)) {
+        if c_src == c_dest {
+            return Ok(());
+        }
+    }
+    let mut input = File::open(src)?;
+    let mut output = File::create(dest)?;
+    io::copy(&mut input, &mut output)?;
+    output.sync_all()
+}
+
+fn create_private_dir(path: &Path) -> io::Result<()> {
+    fs::create_dir_all(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+fn open_private_write(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
+
+fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    if to.exists() {
+        let _ = fs::remove_file(to);
+    }
+    fs::rename(from, to)
+}
+
+fn write_private_file(path: &Path, data: &[u8]) -> io::Result<()> {
+    let mut file = open_private_write(path)?;
+    file.write_all(data)?;
+    file.sync_all()
+}
+
+fn host_limits(core: &Core) -> Result<(bool, u64), String> {
+    let handle = core
+        .0
+        .as_ref()
+        .ok_or_else(|| "connection driver unavailable".to_owned())?;
+    let snapshot = handle.snapshot();
+    Ok((
+        snapshot.attachments_available.unwrap_or(true),
+        snapshot.media_max_bytes.unwrap_or(DEFAULT_MAX_BYTES),
+    ))
+}
+
+pub fn handle_window_event(window: &Window, event: &WindowEvent) {
+    if window.label() != "main" {
+        return;
+    }
+    let WindowEvent::DragDrop(drop_event) = event else {
+        return;
+    };
+    let payload = match drop_event {
+        DragDropEvent::Enter { position, .. } => DragPayload {
+            kind: "enter",
+            drop_id: None,
+            x: Some(position.x),
+            y: Some(position.y),
+        },
+        DragDropEvent::Over { position } => DragPayload {
+            kind: "over",
+            drop_id: None,
+            x: Some(position.x),
+            y: Some(position.y),
+        },
+        DragDropEvent::Leave => DragPayload {
+            kind: "leave",
+            drop_id: None,
+            x: None,
+            y: None,
+        },
+        DragDropEvent::Drop { paths, position } => {
+            let drop_id = window
+                .try_state::<AttachmentBridge>()
+                .map(|bridge| bridge.record_drop(paths.clone()));
+            DragPayload {
+                kind: "drop",
+                drop_id,
+                x: Some(position.x),
+                y: Some(position.y),
+            }
+        }
+        _ => return,
+    };
+    let _ = window.emit("attachments-drag", payload);
+}
+
+pub fn handle_chat_notification(app: &AppHandle, value: &Value) {
+    let Some(ev) = value.get("ev").and_then(Value::as_str) else {
+        return;
+    };
+    let Some(bridge) = app.try_state::<AttachmentBridge>() else {
+        return;
+    };
+    match ev {
+        "transfer_done" => {
+            if value.get("direction").and_then(Value::as_str) != Some("download") {
+                return;
+            }
+            let Some(attachment_id) = value.get("attachmentId").and_then(Value::as_str) else {
+                return;
+            };
+            let Some(src_str) = value.get("path").and_then(Value::as_str) else {
+                return;
+            };
+            let Some(dest) = bridge.take_pending_save(attachment_id) else {
+                return;
+            };
+            let src = PathBuf::from(src_str);
+            if !is_attachment_file_inside(bridge.data_dir(), attachment_id, &src) {
+                notice::show(app, "Couldn’t save attachment.");
+                return;
+            }
+            let app = app.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                if let Err(err) = copy_to_destination(&src, &dest) {
+                    notice::show(&app, &format!("Couldn’t save attachment: {err}"));
+                }
+            });
+        }
+        "transfer_failed" => {
+            if let Some(attachment_id) = value.get("attachmentId").and_then(Value::as_str) {
+                let _ = bridge.take_pending_save(attachment_id);
+            }
+        }
+        _ => {}
+    }
+}
+
+pub fn handle_pairing_notification(app: &AppHandle, state: &str) {
+    if state != "Paired" {
+        if let Some(bridge) = app.try_state::<AttachmentBridge>() {
+            bridge.clear_all();
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn pick_attachments(
+    app: AppHandle,
+    window: WebviewWindow,
+    core: State<'_, Core>,
+    bridge: State<'_, AttachmentBridge>,
+    remaining: usize,
+) -> Result<StageBatchResult, String> {
+    let (available, limit) = host_limits(&core)?;
+    if !available {
+        return Err(UNSUPPORTED_MESSAGE.into());
+    }
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_parent(&window)
+        .pick_files(move |files| {
+            let _ = tx.send(files);
+        });
+    let Some(picked) = rx.await.ok().flatten() else {
+        return Ok(StageBatchResult::default());
+    };
+    let paths: Vec<PathBuf> = picked
+        .into_iter()
+        .filter_map(|p| p.into_path().ok())
+        .collect();
+    let app_handle = app.clone();
+    let _ = bridge;
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app_handle.state::<AttachmentBridge>();
+        state.stage_paths(paths, limit, remaining)
+    })
+    .await
+    .map_err(|_| "Couldn’t read selected files.".to_owned())
+}
+
+#[tauri::command]
+pub async fn stage_dropped_attachments(
+    app: AppHandle,
+    core: State<'_, Core>,
+    bridge: State<'_, AttachmentBridge>,
+    drop_id: String,
+    remaining: usize,
+) -> Result<StageBatchResult, String> {
+    let (available, limit) = host_limits(&core)?;
+    let paths = bridge.take_drop(&drop_id);
+    if !available {
+        return Err(UNSUPPORTED_MESSAGE.into());
+    }
+    let Some(paths) = paths else {
+        return Ok(StageBatchResult::default());
+    };
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app_handle.state::<AttachmentBridge>();
+        state.stage_paths(paths, limit, remaining)
+    })
+    .await
+    .map_err(|_| "Couldn’t read dropped files.".to_owned())
+}
+
+#[tauri::command]
+pub async fn stage_pasted_attachment(
+    app: AppHandle,
+    core: State<'_, Core>,
+    name: String,
+    mime: String,
+    data_base64: String,
+) -> Result<StagedAttachmentView, String> {
+    let (available, limit) = host_limits(&core)?;
+    if !available {
+        return Err(UNSUPPORTED_MESSAGE.into());
+    }
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app_handle.state::<AttachmentBridge>();
+        state.stage_bytes(&name, &mime, &data_base64, limit)
+    })
+    .await
+    .map_err(|_| "Couldn’t stage pasted image.".to_owned())?
+}
+
+#[tauri::command]
+pub fn discard_staged_attachment(bridge: State<'_, AttachmentBridge>, id: String) {
+    bridge.discard_staged(&id);
+}
+
+#[tauri::command]
+pub async fn send_attachments(
+    app: AppHandle,
+    core: State<'_, Core>,
+    bridge: State<'_, AttachmentBridge>,
+    conv_id: String,
+    text: String,
+    staged_ids: Vec<String>,
+) -> Result<(), String> {
+    if !valid_id(&conv_id) {
+        return Err("Invalid conversation identifier.".into());
+    }
+    if text.encode_utf16().count() > MAX_TEXT_UTF16 {
+        return Err(yorozu_core::outbox::TOO_LONG.into());
+    }
+    if staged_ids.is_empty() {
+        return core
+            .0
+            .as_ref()
+            .ok_or_else(|| "connection driver unavailable".to_owned())?
+            .command(Command::SendMessage {
+                conv_id,
+                text,
+                drop_on_accepted: false,
+            });
+    }
+    let (available, limit) = host_limits(&core)?;
+    if !available {
+        return Err(UNSUPPORTED_MESSAGE.into());
+    }
+    if staged_ids.len() > MAX_PER_MESSAGE {
+        return Err(format_too_many(MAX_PER_MESSAGE));
+    }
+    let ids_for_load = staged_ids.clone();
+    let app_handle = app.clone();
+    let files = tauri::async_runtime::spawn_blocking(move || {
+        let state = app_handle.state::<AttachmentBridge>();
+        state.load_staged_files(&ids_for_load, limit)
+    })
+    .await
+    .map_err(|_| "Couldn’t read staged attachments.".to_owned())??;
+
+    let handle = core
+        .0
+        .as_ref()
+        .ok_or_else(|| "connection driver unavailable".to_owned())?;
+    handle.command(Command::SendAttachments {
+        conv_id,
+        text,
+        files,
+    })?;
+    bridge.remove_staged_batch(&staged_ids);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn fetch_attachment(core: State<'_, Core>, attachment: Attachment) -> Result<(), String> {
+    if !valid_attachment(&attachment) {
+        return Err("Invalid attachment.".into());
+    }
+    core.0
+        .as_ref()
+        .ok_or_else(|| "connection driver unavailable".to_owned())?
+        .command(Command::FetchAttachment(attachment))
+}
+
+#[tauri::command]
+pub async fn read_attachment_preview(
+    bridge: State<'_, AttachmentBridge>,
+    attachment: Attachment,
+    include_data: bool,
+) -> Result<AttachmentPreview, String> {
+    if !valid_attachment(&attachment) {
+        return Ok(AttachmentPreview {
+            local: false,
+            data_url: None,
+        });
+    }
+    let data_dir = bridge.data_dir().to_path_buf();
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(path) = local_attachment_path(&data_dir, &attachment) else {
+            return AttachmentPreview {
+                local: false,
+                data_url: None,
+            };
+        };
+        let data_url = if include_data {
+            build_preview_url(&path, &attachment.mime, attachment.size)
+        } else {
+            None
+        };
+        AttachmentPreview {
+            local: true,
+            data_url,
+        }
+    })
+    .await
+    .map_err(|_| "Couldn’t inspect attachment.".to_owned())
+}
+
+#[tauri::command]
+pub async fn open_attachment(
+    app: AppHandle,
+    core: State<'_, Core>,
+    bridge: State<'_, AttachmentBridge>,
+    attachment: Attachment,
+) -> Result<bool, String> {
+    if !valid_attachment(&attachment) {
+        return Err("Invalid attachment.".into());
+    }
+    if let Some(path) = local_attachment_path(bridge.data_dir(), &attachment) {
+        app.opener()
+            .open_path(path.to_string_lossy().into_owned(), None::<&str>)
+            .map_err(|err| format!("Couldn’t open “{}”: {err}", attachment.name))?;
+        return Ok(true);
+    }
+    let (available, _) = host_limits(&core)?;
+    if !available {
+        return Err(UNSUPPORTED_MESSAGE.into());
+    }
+    core.0
+        .as_ref()
+        .ok_or_else(|| "connection driver unavailable".to_owned())?
+        .command(Command::FetchAttachment(attachment))?;
+    Ok(false)
+}
+
+#[tauri::command]
+pub async fn save_attachment_as(
+    app: AppHandle,
+    window: WebviewWindow,
+    core: State<'_, Core>,
+    bridge: State<'_, AttachmentBridge>,
+    attachment: Attachment,
+) -> Result<SaveResult, String> {
+    if !valid_attachment(&attachment) {
+        return Err("Invalid attachment.".into());
+    }
+    let already_local = local_attachment_path(bridge.data_dir(), &attachment).is_some();
+    if !already_local {
+        let (available, limit) = host_limits(&core)?;
+        if !available {
+            return Err(UNSUPPORTED_MESSAGE.into());
+        }
+        if attachment.size > limit {
+            return Err(format_too_large(&attachment.name, attachment.size, limit));
+        }
+    }
+    let default_name = safe_name(&attachment.name);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_parent(&window)
+        .set_file_name(&default_name)
+        .save_file(move |dest| {
+            let _ = tx.send(dest);
+        });
+    let Some(dest) = rx.await.ok().flatten().and_then(|p| p.into_path().ok()) else {
+        return Ok(SaveResult::Cancelled);
+    };
+
+    bridge.queue_save(attachment.id.clone(), dest);
+    if let Some(local) = local_attachment_path(bridge.data_dir(), &attachment) {
+        if let Some(target) = bridge.take_pending_save(&attachment.id) {
+            tauri::async_runtime::spawn_blocking(move || copy_to_destination(&local, &target))
+                .await
+                .map_err(|_| "Couldn’t save attachment.".to_owned())?
+                .map_err(|err| format!("Couldn’t save attachment: {err}"))?;
+            return Ok(SaveResult::Saved);
+        }
+    }
+    let handle = core
+        .0
+        .as_ref()
+        .ok_or_else(|| "connection driver unavailable".to_owned())?;
+    if let Err(err) = handle.command(Command::FetchAttachment(attachment.clone())) {
+        let _ = bridge.take_pending_save(&attachment.id);
+        return Err(err);
+    }
+    Ok(SaveResult::Downloading)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TempDir(PathBuf);
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("yorozu-att-{name}-{}", uuid::Uuid::new_v4()));
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn binary_byte_formatting_matches_contract_units() {
+        assert_eq!(format_bytes(0), "0 B");
+        assert_eq!(format_bytes(512), "512 B");
+        assert_eq!(format_bytes(1024), "1 KB");
+        assert_eq!(format_bytes(1536), "1.5 KB");
+        assert_eq!(format_bytes(1024 * 1024), "1 MB");
+        assert_eq!(format_bytes(128 * 1024 * 1024), "128 MB");
+        assert_eq!(format_bytes(1024 * 1024 * 1024), "1 GB");
+    }
+
+    #[test]
+    fn staging_files_enforces_size_limit_directory_rejection_and_count_cap() {
+        let dir = TempDir::new("stage-paths");
+        let bridge = AttachmentBridge::new(dir.0.clone());
+
+        let ok_file = dir.0.join("note.txt");
+        fs::write(&ok_file, b"hello").unwrap();
+        let big_file = dir.0.join("big.bin");
+        fs::write(&big_file, vec![7u8; 20]).unwrap();
+        let folder = dir.0.join("subdir");
+        fs::create_dir_all(&folder).unwrap();
+
+        let res = bridge.stage_paths(vec![ok_file.clone(), big_file, folder], 10, 5);
+        assert_eq!(res.staged.len(), 1);
+        assert_eq!(res.staged[0].name, "note.txt");
+        assert_eq!(res.staged[0].mime, "text/plain");
+        assert_eq!(res.staged[0].size, 5);
+        assert!(!res.staged[0].is_image);
+        assert_eq!(res.errors.len(), 2);
+        assert!(res.errors[0].contains("big.bin"));
+        assert!(res.errors[0].contains("20 B"));
+        assert!(res.errors[0].contains("10 B"));
+        assert!(res.errors[1].contains("subdir"));
+
+        let loaded = bridge
+            .load_staged_files(std::slice::from_ref(&res.staged[0].id), 10)
+            .unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].bytes, b"hello");
+
+        let cap_res = bridge.stage_paths(vec![ok_file.clone(), ok_file], 10, 1);
+        assert_eq!(cap_res.staged.len(), 1);
+        assert_eq!(cap_res.errors, vec![format_too_many(MAX_PER_MESSAGE)]);
+
+        bridge.remove_staged_batch(&[res.staged[0].id.clone(), cap_res.staged[0].id.clone()]);
+        assert!(bridge
+            .load_staged_files(std::slice::from_ref(&res.staged[0].id), 10)
+            .is_err());
+    }
+
+    #[test]
+    fn staging_pasted_image_sniffs_png_builds_preview_and_rejects_oversize() {
+        let dir = TempDir::new("paste");
+        let bridge = AttachmentBridge::new(dir.0.clone());
+        let png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 1, 2, 3];
+        let encoded = STANDARD.encode(&png);
+
+        let staged = bridge
+            .stage_bytes("Pasted image", "application/octet-stream", &encoded, 1024)
+            .unwrap();
+        assert_eq!(staged.name, "Pasted image.png");
+        assert_eq!(staged.mime, "image/png");
+        assert!(staged.is_image);
+        assert_eq!(
+            staged.preview_url.as_deref(),
+            Some(format!("data:image/png;base64,{encoded}").as_str())
+        );
+
+        let too_big = bridge.stage_bytes("Pasted image", "image/png", &encoded, 4);
+        assert!(too_big.is_err());
+        assert!(too_big
+            .unwrap_err()
+            .contains("Yorozu sends files up to 4 B."));
+    }
+
+    #[test]
+    fn drop_tokens_are_one_shot_and_cannot_be_replayed() {
+        let dir = TempDir::new("drop");
+        let bridge = AttachmentBridge::new(dir.0.clone());
+        let p = dir.0.join("a.txt");
+        let id = bridge.record_drop(vec![p.clone()]);
+        assert!(bridge.take_drop("wrong-id").is_none());
+        assert_eq!(bridge.take_drop(&id), Some(vec![p]));
+        assert!(bridge.take_drop(&id).is_none());
+    }
+
+    #[test]
+    fn local_attachment_resolution_stays_inside_data_dir_and_rejects_traversal() {
+        let dir = TempDir::new("local");
+        let valid_att_id = "11111111-1111-4111-8111-111111111111";
+        let folder = dir.0.join("attachments").join(valid_att_id);
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("report.pdf");
+        fs::write(&file, b"pdf-bytes").unwrap();
+
+        let att = Attachment {
+            id: valid_att_id.into(),
+            name: "report.pdf".into(),
+            mime: "application/pdf".into(),
+            size: 9,
+        };
+        assert_eq!(local_attachment_path(&dir.0, &att), Some(file.clone()));
+        assert!(is_attachment_file_inside(&dir.0, valid_att_id, &file));
+
+        let bad_id = Attachment {
+            id: "../outside".into(),
+            ..att.clone()
+        };
+        assert_eq!(local_attachment_path(&dir.0, &bad_id), None);
+        assert!(!is_attachment_file_inside(&dir.0, "../outside", &file));
+
+        let wrong_size = Attachment { size: 99, ..att };
+        assert_eq!(local_attachment_path(&dir.0, &wrong_size), None);
+
+        let dest = dir.0.join("saved.pdf");
+        copy_to_destination(&file, &dest).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"pdf-bytes");
+    }
+
+    #[test]
+    fn startup_cleans_stale_staged_directory() {
+        let dir = TempDir::new("cleanup");
+        let stale = dir
+            .0
+            .join("attachments")
+            .join(STAGED_DIR_NAME)
+            .join("old-id");
+        fs::create_dir_all(&stale).unwrap();
+        fs::write(stale.join("leftover.txt"), b"x").unwrap();
+
+        let _bridge = AttachmentBridge::new(dir.0.clone());
+        assert!(!stale.exists());
+    }
+
+    #[test]
+    fn svg_is_not_inlined_as_raster_preview() {
+        assert!(is_image_mime("image/svg+xml"));
+        assert!(!is_previewable_image("image/svg+xml"));
+        assert!(is_previewable_image("image/png"));
+        assert!(is_previewable_image("image/jpeg"));
+    }
+}

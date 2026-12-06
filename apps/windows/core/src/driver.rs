@@ -115,7 +115,9 @@ impl Handle {
     pub fn command(&self, cmd: Command) -> Result<(), String> {
         let admission = matches!(
             cmd,
-            Command::SendMessage { .. } | Command::RetryMessage { .. }
+            Command::SendMessage { .. }
+                | Command::RetryMessage { .. }
+                | Command::SendAttachments { .. }
         )
         .then(|| self.closed.lock().unwrap_or_else(|e| e.into_inner()));
         if admission.as_deref() == Some(&true) {
@@ -1442,7 +1444,7 @@ impl Driver {
             items: o
                 .items
                 .iter()
-                .map(|i| (i, i.view()))
+                .map(|i| (i, i.body_view()))
                 .map(|(i, (text, presentation))| crate::Item {
                     presentation,
                     id: i.id.clone(),

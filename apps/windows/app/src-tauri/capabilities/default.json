@@ -31,6 +31,15 @@
     "allow-ack-erased",
     "allow-rename-conversation",
     "allow-search-conversations",
-    "allow-open-settings"
+    "allow-open-settings",
+    "allow-pick-attachments",
+    "allow-stage-dropped-attachments",
+    "allow-stage-pasted-attachment",
+    "allow-discard-staged-attachment",
+    "allow-send-attachments",
+    "allow-fetch-attachment",
+    "allow-read-attachment-preview",
+    "allow-open-attachment",
+    "allow-save-attachment-as"
   ]
 }

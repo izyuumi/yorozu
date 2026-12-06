@@ -1,25 +1,196 @@
-import { useSyncExternalStore } from "react";
-import { command } from "../api";
+import { useState, useSyncExternalStore, type ClipboardEvent } from "react";
+import {
+  command,
+  discardStagedAttachment,
+  pickAttachments,
+  sendAttachments,
+  stagePastedAttachment,
+  type StageBatchResult,
+  type StagedAttachment,
+  type TransferView,
+} from "../api";
 import { strings } from "../strings";
 import type { ConversationMemory } from "../screens/Conversation";
 import { AutomationChip } from "../screens/Crons";
-import { outgoing, submitDraft, subscribeDraft, updateDraft } from "../screens/automation";
+import { subscribeDraft } from "../screens/automation";
+import { AttachButton, StagedAttachments } from "./Attachments";
+import {
+  MAX_ATTACHMENTS,
+  activeUploadTransfers,
+  bytesToBase64,
+  composerAttachmentState,
+  extractPastedImages,
+  formatTooLarge,
+  formatUnreadable,
+  mergeStagedAttachments,
+  pastedImageName,
+  removeStagedAttachment,
+  submitComposerMessage,
+  updateComposerDraft,
+} from "./attachmentsModel";
 import { ComposerFields } from "./shared/ClientUI";
 
-export function Composer({ convId, memory, act }: { convId: string; memory: ConversationMemory; act: (task: Promise<void>) => void }) {
+const EMPTY_ATTACHMENTS: StagedAttachment[] = [];
+
+export function Composer({
+  convId,
+  memory,
+  transfers,
+  attachmentsAvailable,
+  mediaMaxBytes,
+  act,
+}: {
+  convId: string;
+  memory: ConversationMemory;
+  transfers: TransferView[];
+  attachmentsAvailable: boolean;
+  mediaMaxBytes: number;
+  act: (task: Promise<void>) => void;
+}) {
   const subscribe = (listener: () => void) => subscribeDraft(memory, listener);
   const text = useSyncExternalStore(subscribe, () => memory.draft);
   const automation = useSyncExternalStore(subscribe, () => memory.automation);
+  const attachments = useSyncExternalStore(subscribe, () => memory.attachments ?? EMPTY_ATTACHMENTS);
+  const attachmentError = useSyncExternalStore(subscribe, () => memory.attachmentError);
   const sending = useSyncExternalStore(subscribe, () => !!memory.sending);
-  const { tooLong, empty } = outgoing(text, automation);
+  const [picking, setPicking] = useState(false);
+  const [dismissedUploads, setDismissedUploads] = useState<Set<string>>(() => new Set());
+
+  const state = composerAttachmentState(
+    text,
+    automation,
+    attachments,
+    mediaMaxBytes,
+    attachmentsAvailable,
+    strings,
+  );
+  const uploads = activeUploadTransfers(transfers, dismissedUploads);
+
+  const applyBatch = (result: StageBatchResult) => {
+    const merged = mergeStagedAttachments(
+      memory.attachments ?? [],
+      result.staged,
+      result.errors,
+      mediaMaxBytes,
+      MAX_ATTACHMENTS,
+    );
+    for (const id of merged.droppedIds) {
+      void discardStagedAttachment(id).catch(() => {});
+    }
+    updateComposerDraft(memory, {
+      attachments: merged.attachments,
+      attachmentError: merged.error,
+    });
+  };
+
+  const onPick = () => {
+    if (picking || sending || !attachmentsAvailable) return;
+    const remaining = Math.max(0, MAX_ATTACHMENTS - (memory.attachments?.length ?? 0));
+    if (remaining === 0) {
+      updateComposerDraft(memory, { attachmentError: strings.tooManyAttachments });
+      return;
+    }
+    setPicking(true);
+    void pickAttachments(remaining)
+      .then(applyBatch, error => {
+        updateComposerDraft(memory, { attachmentError: String(error) });
+      })
+      .finally(() => setPicking(false));
+  };
+
+  const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    if (!attachmentsAvailable || sending) return;
+    const images = extractPastedImages(event.clipboardData);
+    if (images.length === 0) return;
+    event.preventDefault();
+    void (async () => {
+      const staged: StagedAttachment[] = [];
+      const errors: string[] = [];
+      let remaining = Math.max(0, MAX_ATTACHMENTS - (memory.attachments?.length ?? 0));
+      let overflowed = false;
+      for (let i = 0; i < images.length; i++) {
+        if (remaining <= 0) {
+          overflowed = true;
+          break;
+        }
+        const file = images[i];
+        const name = pastedImageName(file, i, images.length, strings.pastedImage);
+        if (file.size > mediaMaxBytes) {
+          errors.push(formatTooLarge(name, file.size, mediaMaxBytes));
+          continue;
+        }
+        try {
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          const item = await stagePastedAttachment(
+            name,
+            file.type || "image/png",
+            bytesToBase64(bytes),
+          );
+          staged.push(item);
+          remaining -= 1;
+        } catch (error) {
+          errors.push(error instanceof Error ? error.message : String(error) || formatUnreadable(name));
+        }
+      }
+      if (overflowed) errors.push(strings.tooManyAttachments);
+      applyBatch({ staged, errors });
+    })();
+  };
+
+  const onRemoveStaged = (id: string) => {
+    updateComposerDraft(memory, {
+      attachments: removeStagedAttachment(memory.attachments ?? [], id),
+      attachmentError: undefined,
+    });
+    void discardStagedAttachment(id).catch(() => {});
+  };
+
+  const onDismissUpload = (attachmentId: string) => {
+    setDismissedUploads(prev => {
+      const next = new Set(prev);
+      next.add(attachmentId);
+      return next;
+    });
+  };
+
   return <>
-    {automation && <AutomationChip job={automation} remove={() => updateDraft(memory, { automation: undefined })} />}
-    <ComposerFields rows={1} label={strings.message} sendLabel={strings.send} value={text}
-      disabled={tooLong || empty || sending} limit={tooLong ? strings.tooLong : undefined}
-      onChange={e => updateDraft(memory, { draft: e.target.value })} onSubmit={e => {
+    {automation && <AutomationChip job={automation} remove={() => updateComposerDraft(memory, { automation: undefined })} />}
+    <StagedAttachments
+      staged={attachments}
+      uploads={uploads}
+      onRemoveStaged={onRemoveStaged}
+      onDismissUpload={onDismissUpload}
+    />
+    {attachmentError && <div className="composer-attach-error" role="alert">
+      <p>{strings.cantAttach}: {attachmentError}</p>
+      <button
+        type="button"
+        aria-label={strings.dismiss}
+        title={strings.dismiss}
+        onClick={() => updateComposerDraft(memory, { attachmentError: undefined })}
+      >×</button>
+    </div>}
+    <ComposerFields
+      rows={1}
+      label={strings.message}
+      sendLabel={strings.send}
+      value={text}
+      leading={attachmentsAvailable ? <AttachButton disabled={picking || sending} onPick={onPick} /> : undefined}
+      disabled={!state.canSend || sending}
+      limit={state.limitMessage}
+      onChange={e => updateComposerDraft(memory, { draft: e.target.value })}
+      onPaste={onPaste}
+      onSubmit={e => {
         e.preventDefault();
-        const task = submitDraft(memory, message => command("send_message", { convId, text: message }));
+        const task = submitComposerMessage(
+          memory,
+          mediaMaxBytes,
+          attachmentsAvailable,
+          message => command("send_message", { convId, text: message }),
+          (message, stagedIds) => sendAttachments(convId, message, stagedIds),
+        );
         if (task) act(task);
-      }} />
+      }}
+    />
   </>;
 }

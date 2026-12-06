@@ -1,11 +1,31 @@
 import { useEffect, useReducer, useRef } from "react";
-import { command, type Item } from "../api";
+import { command, type Item, type TransferView } from "../api";
 import { strings } from "../strings";
+import { MessageAttachments } from "./Attachments";
 import { closedPicker, picker } from "./reactionPicker";
 import { ReactionChips, ReactionMenu } from "./Reactions";
 import { TextMessage } from "./shared/ClientUI";
 import { Card } from "./Card";
-export function Message({ item, convId, act, canReact = false, latest = false }: { item: Item; convId: string; act: (task: Promise<void>) => void; canReact?: boolean; latest?: boolean }) {
+
+const EMPTY_TRANSFERS: TransferView[] = [];
+
+export function Message({
+  item,
+  convId,
+  act,
+  canReact = false,
+  latest = false,
+  transfers = EMPTY_TRANSFERS,
+  attachmentsAvailable = true,
+}: {
+  item: Item;
+  convId: string;
+  act: (task: Promise<void>) => void;
+  canReact?: boolean;
+  latest?: boolean;
+  transfers?: TransferView[];
+  attachmentsAvailable?: boolean;
+}) {
   const [state, dispatch] = useReducer(picker, closedPicker);
   const reacting = state.open;
   const trigger = useRef<HTMLButtonElement>(null);
@@ -16,8 +36,12 @@ export function Message({ item, convId, act, canReact = false, latest = false }:
   const mark = item.mark;
   const react = canReact ? (emoji: string) => act(command("react", { convId, messageId: item.id, emoji })) : undefined;
   const menu = react && reacting && <ReactionMenu current={item.reactions?.user} onReact={react} onClose={refocus => dispatch({ type: "close", refocus })} />;
-  return <TextMessage kind={item.kind} text={item.text} itemId={item.id}>
+  const attachmentsEl = item.attachments?.length
+    ? <MessageAttachments attachments={item.attachments} transfers={transfers} attachmentsAvailable={attachmentsAvailable} act={act} />
+    : null;
+  return <TextMessage kind={item.kind} text={item.text} itemId={item.id} before={item.kind === "user" ? attachmentsEl : undefined}>
     {item.presentation && <Card card={item.presentation} />}
+    {item.kind === "agent" && attachmentsEl}
     <ReactionChips reactions={item.reactions} onReact={react} pending={item.reactionPending} />
     {react && item.text && <div className={`message-actions${(item.kind === "agent" && latest) || reacting ? " shown" : ""}`}>
       <button ref={trigger} type="button" className="icon-button" title="React" aria-label="React" aria-haspopup="menu" aria-expanded={reacting} onMouseDown={e => e.preventDefault()} onClick={() => dispatch({ type: "toggle" })}>☺︎</button>

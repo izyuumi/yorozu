@@ -85,12 +85,8 @@ fn open_session(driver: &mut Driver, host_peer: PeerInfo) -> (crate::outgoing::W
     let Envelope::PeerInfo(peer) = client_peer else {
         panic!("expected client peer_info");
     };
-    for omitted in ["attachments", "resume"] {
-        assert!(
-            !peer.capabilities.iter().any(|cap| cap == omitted),
-            "{omitted}"
-        );
-    }
+    assert!(peer.capabilities.iter().any(|cap| cap == "attachments"));
+    assert!(!peer.capabilities.iter().any(|cap| cap == "resume"));
     send_from_host(driver, &mut host, &Envelope::PeerInfo(host_peer));
     assert_eq!(driver.conn.state, State::Open);
     while let Some(env) = pop_envelope(&mut rx, &mut host) {
@@ -311,10 +307,12 @@ async fn driver_resumable_upload_and_download_over_encrypted_session() {
     );
     driver.publish();
     let open = handle.snapshot().open.unwrap();
-    assert!(open
+    let reply_row = open
         .items
         .iter()
-        .any(|i| i.attachments.len() == 1 && i.attachments[0].id == reply_file_id));
+        .find(|i| i.attachments.len() == 1 && i.attachments[0].id == reply_file_id)
+        .expect("reply attachment item");
+    assert_eq!(reply_row.text, "here");
 
     driver.transfer_event(transfer::Event::Fetch(reply_att));
     let Some(Envelope::Download(dl0)) = pop_envelope(&mut rx2, &mut host2) else {
