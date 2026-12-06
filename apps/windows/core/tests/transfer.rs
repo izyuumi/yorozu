@@ -1639,6 +1639,6 @@ fn file_digest_known_vectors_and_capabilities() {
     assert_eq!(sha256_file(&file_path).unwrap(), sha256_bytes(&big));
 
     let client = PeerInfo::client("Desktop");
-    assert!(client.capabilities.iter().any(|c| c == CAPABILITY));
-    assert!(client.capabilities.iter().any(|c| c == RESUME_CAPABILITY));
+    assert!(!client.capabilities.iter().any(|c| c == CAPABILITY));
+    assert!(!client.capabilities.iter().any(|c| c == RESUME_CAPABILITY));
 }

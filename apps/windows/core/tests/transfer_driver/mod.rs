@@ -82,7 +82,15 @@ fn open_session(driver: &mut Driver, host_peer: PeerInfo) -> (crate::outgoing::W
     let (recv, send) = responder.dangerously_get_raw_split();
     let mut host = Session::new(sid, send, recv);
     let client_peer = pop_envelope(&mut rx, &mut host).unwrap();
-    assert!(matches!(client_peer, Envelope::PeerInfo(_)));
+    let Envelope::PeerInfo(peer) = client_peer else {
+        panic!("expected client peer_info");
+    };
+    for omitted in ["attachments", "resume"] {
+        assert!(
+            !peer.capabilities.iter().any(|cap| cap == omitted),
+            "{omitted}"
+        );
+    }
     send_from_host(driver, &mut host, &Envelope::PeerInfo(host_peer));
     assert_eq!(driver.conn.state, State::Open);
     while let Some(env) = pop_envelope(&mut rx, &mut host) {
