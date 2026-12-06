@@ -3,6 +3,7 @@ import { command as run, type HostView, type SignInProvider, type Snapshot } fro
 import { formatLocale } from "../formatLocale";
 import { useI18n, type Translator } from "../i18n";
 import { bannerProviders, command, copy, routeLabel, statusLabel } from "./hostLogic";
+import type { Route } from "./localNetworkLogic";
 import "./host.css";
 
 const name = (p: SignInProvider) => p.id;
@@ -58,10 +59,10 @@ function Row({ label, value }: { label: string; value: string }) {
   return <div className="host-row"><dt>{label}</dt><dd>{value}</dd></div>;
 }
 
-export function Host({ host, status }: { host: HostView; status: string | null }) {
+export function Host({ host, status, via }: { host: HostView; status: string | null; via?: Route }) {
   const { locale: language, t } = useI18n();
   const locale = formatLocale(language);
-  const route = routeLabel(host, t);
+  const route = routeLabel(host, via, t);
   return <>
     <h3>{t("Host")}</h3>
     <dl className="host-list">

@@ -648,7 +648,10 @@ async fn driver_direct_stays_off_without_hints_and_roundtrips_over_loopback() {
     let (handle, driver) = Driver::new(
         Arc::new(SystemPlatform { dir: dir.clone() }),
         Box::new(PlainProtector),
-        Options { fast: true },
+        Options {
+            fast: true,
+            direct_enabled: true,
+        },
         "test",
         move |n| {
             let _ = notify_tx.send(n);

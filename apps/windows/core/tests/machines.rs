@@ -87,6 +87,14 @@ fn pairing_rows_p1_through_p18() {
         (PS::Paired, vec![])
     );
     assert_eq!(
+        p::step(PS::Paired, PE::Terminal(T::Replaced)),
+        (PS::Paired, vec![])
+    );
+    assert_eq!(
+        p::step(PS::Pairing, PE::Terminal(T::Replaced)),
+        (PS::Pairing, vec![])
+    );
+    assert_eq!(
         p::step(PS::Paired, PE::Forget),
         (PS::Unpaired, vec![PF::Stop, PF::Wipe, PF::Notice(p::S10)])
     );
@@ -546,6 +554,10 @@ fn status_hints_and_owner_offline_ends_long_open_backoff_streak() {
         status::text_for(Locale::En, &machine(S::Idle(Some(T::UpdateRequired)))).as_deref(),
         Some(p::S9)
     );
+    assert_eq!(
+        status::text_for(Locale::En, &machine(S::Idle(Some(T::Replaced)))).as_deref(),
+        Some(p::S14)
+    );
     assert_eq!(status::text_for(Locale::En, &machine(S::Open)), None);
     for state in [
         S::Idle(None),
@@ -642,6 +654,37 @@ fn token_join_flow_reset_and_handshake_retry_generations() {
         ),
         (m, vec![])
     );
+}
+
+#[test]
+fn close_4102_stops_reconnecting_and_start_redials() {
+    for state in [S::Joined, S::Handshaking { keys: false }, S::Open] {
+        let m = machine(state);
+        let (after, effects) = step(
+            m,
+            E::Close {
+                code: 4102,
+                reason: "replaced".into(),
+            },
+            500,
+        );
+        assert_eq!(after.state, S::Idle(Some(T::Replaced)));
+        assert!(effects.contains(&F::Close));
+        assert!(effects.contains(&F::Terminal(T::Replaced)));
+        assert!(
+            !effects
+                .iter()
+                .any(|f| matches!(f, F::Arm(Timer::Backoff, _, _))),
+            "4102 must not arm backoff"
+        );
+        assert_eq!(
+            effects.iter().filter(|f| matches!(f, F::Cancel(_))).count(),
+            5
+        );
+        let (restarted, start_effects) = step(after, E::Start, 600);
+        assert_eq!(restarted.state, S::Dialing);
+        assert!(start_effects.contains(&F::Dial));
+    }
 }
 #[test]
 fn direct_paired_device_keeps_keys_while_relay_allowlist_catches_up() {

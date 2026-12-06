@@ -36,6 +36,7 @@ pub struct Row {
     pub message: Message,
     pub mark: Mark,
     pub sig: Option<String>,
+    framed_at: Option<std::time::Instant>,
     pub run_failed: bool,
 }
 pub struct Machine {
@@ -86,6 +87,11 @@ pub enum Effect {
     Refused(String),
 }
 impl Machine {
+    pub fn delivery_overdue(&self, timeout: std::time::Duration) -> bool {
+        self.rows.iter().any(|row| {
+            row.mark.pending() && row.framed_at.is_some_and(|at| at.elapsed() >= timeout)
+        })
+    }
     pub fn forget(&mut self, conv_id: &str) {
         self.rows.retain(|r| r.message.conv_id != conv_id);
     }
@@ -120,6 +126,7 @@ impl Machine {
                     message: message.clone(),
                     mark: Mark::Queued,
                     sig: None,
+                    framed_at: None,
                     run_failed: false,
                 });
                 if self.open {
@@ -133,6 +140,7 @@ impl Machine {
                     message,
                     mark: Mark::Failed(reason),
                     sig: None,
+                    framed_at: None,
                     run_failed: false,
                 });
                 vec![]
@@ -152,6 +160,7 @@ impl Machine {
                 row.message.message_id = new_id;
                 row.mark = Mark::Queued;
                 row.sig = None;
+                row.framed_at = None;
                 row.run_failed = false;
                 if self.open {
                     vec![Effect::Send(row.message.clone())]
@@ -171,6 +180,7 @@ impl Machine {
                 self.open = false;
                 for row in &mut self.rows {
                     row.sig = None;
+                    row.framed_at = None;
                     if row.mark == Mark::Sent {
                         row.mark = Mark::Queued;
                     }
@@ -183,6 +193,7 @@ impl Machine {
                         Event::Frame { message_id, sig }
                             if row.message.message_id == *message_id =>
                         {
+                            row.framed_at = Some(std::time::Instant::now());
                             row.sig = Some(sig.clone())
                         }
                         Event::Accepted(sig)

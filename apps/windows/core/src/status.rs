@@ -1,7 +1,7 @@
 use crate::{
     connection::{Machine, State, Terminal},
     i18n::{self, Locale},
-    pairing::S9,
+    pairing::{S14, S9},
 };
 pub const PQ_OLDER_PLUGIN: &str =
     "Your Mac's Yorozu plugin is older than this app. Update it to reconnect.";
@@ -26,6 +26,7 @@ pub fn text_for(locale: Locale, m: &Machine) -> Option<String> {
         State::Handshaking { .. } if m.inits >= 3 => HOST_UNRESPONSIVE,
         State::Handshaking { .. } => CONNECTING_HOST,
         State::Idle(Some(Terminal::UpdateRequired)) => S9,
+        State::Idle(Some(Terminal::Replaced)) => S14,
         _ => return None,
     };
     Some(i18n::lookup(locale, key).to_owned())

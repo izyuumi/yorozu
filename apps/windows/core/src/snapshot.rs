@@ -11,6 +11,10 @@ pub struct Snapshot {
     pub last_close: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub update_required: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub replaced: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub can_import_mac_pairing: bool,
     pub notice: Option<Notice>,
     pub list: Vec<ConvSummary>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -36,6 +40,10 @@ pub struct Snapshot {
     pub build: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub host: Option<crate::host::HostView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_network: Option<crate::local_network::LocalNetworkView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route: Option<crate::direct::DirectRoute>,
     #[serde(skip)]
     pub unread: u32,
 }
@@ -51,6 +59,10 @@ pub struct DeviceCodeView {
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum PairingView {
     Unpaired,
+    #[cfg(target_os = "macos")]
+    ImportOffer,
+    #[cfg(target_os = "macos")]
+    Importing,
     Confirming {
         fingerprint: String,
         #[serde(rename = "relayHost")]
@@ -137,6 +149,8 @@ impl Snapshot {
             status: None,
             last_close: None,
             update_required: false,
+            replaced: false,
+            can_import_mac_pairing: false,
             notice: None,
             list: Vec::new(),
             erased: Vec::new(),
@@ -152,6 +166,8 @@ impl Snapshot {
             version: version.to_owned(),
             build: build.to_owned(),
             host: None,
+            local_network: None,
+            route: None,
             unread: 0,
         }
     }

@@ -20,6 +20,8 @@ fn close_table() {
             ),
             (4001, "unknown token", Some(PairingFailed)),
             (4001, "expired token", Some(PairingFailed)),
+            (4102, "replaced", Some(Replaced)),
+            (4102, "", Some(Replaced)),
             (4011, "host offline", None),
             (4010, "", None),
             (1008, "", None),

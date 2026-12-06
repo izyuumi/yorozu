@@ -47,7 +47,9 @@ export async function fakeHost(arg: string[] | HostOptions = {}) {
   const keys = { static: x25519Keypair(), room: roomId(signing.publicKey) };
   const pending = new PendingPairings();
   const devices = new Map<string, string>();
+  const pinnedPq = new Set<string>();
   const paired = new Map<string, { pairedAt: number; push: boolean }>();
+  let pairRegistrations = 0;
   const held = new Set<string>();
   const parked: (() => Promise<boolean>)[] = [];
   const invites: { link: string; webLink: string }[] = [];
@@ -95,11 +97,17 @@ export async function fakeHost(arg: string[] | HostOptions = {}) {
   let mac: Awaited<ReturnType<typeof connectMac>>;
   let link: Link;
   const announce = () => mac.send({ type: "devices", devices: [...devices.keys()] });
-  const pair = pairer({ pending, put: async d => { devices.set(d.signingPub, d.staticPub); paired.set(d.signingPub, { pairedAt: Date.now(), push: true }); announce(); return []; }, forget: () => {}, allowlist: async () => [...devices.keys()], relaySend: () => null });
+  const pair = pairer({ pending, put: async d => { pairRegistrations++; devices.set(d.signingPub, d.staticPub); paired.set(d.signingPub, { pairedAt: Date.now(), push: true }); announce(); return []; }, forget: () => {}, allowlist: async () => [...devices.keys()], relaySend: () => null });
   const hub = new Hub({
     keys, peerInfo: hostPeerInfo,
     authHealth: opts.authHealth,
-    staticKeyOf: async key => devices.get(key), pair,
+    staticKeyOf: async key => {
+      const staticPub = devices.get(key);
+      if (!staticPub) return null;
+      return pinnedPq.has(key) ? { staticPub, kex: "pq1" as const } : { staticPub };
+    },
+    pinPq: async key => { pinnedPq.add(key); },
+    pair,
     refused: pubkey => mac.send({ type: "revoke", pubkey }),
     onMessage: message => {
       messages.push(message);
@@ -211,8 +219,16 @@ export async function fakeHost(arg: string[] | HostOptions = {}) {
   async function inviteQuery() { return pairingQuery({ relayUrl: `ws://127.0.0.1:${relay.port}`, hostStatic: keys.static.publicKey, token: await mintToken({ ...mac, next: async () => { while (true) { const value = await mac.next(); if (value.type === "token") return value; } } }), room: keys.room, secret: pending.add(Date.now() + 600_000) }); }
   await reconnect();
   return {
-    relay, hub, devices, messages, reactions, hold, reconnect, crons, cursors, patches, store,
+    relay, hub, devices, pinnedPq, messages, reactions, hold, reconnect, crons, cursors, patches, store,
     clientPeers, uploads, uploadStatuses, downloads, storedFiles, transferHooks,
+    pairCount: () => pairRegistrations,
+    hostInfo: () => ({ relay: `ws://127.0.0.1:${relay.port}`, room: keys.room, hostKey: b64u(keys.static.publicKey) }),
+    seedDevice(signingPub: string, staticPub: string, deviceOpts?: { pq?: boolean }) {
+      devices.set(signingPub, staticPub);
+      paired.set(signingPub, { pairedAt: Date.now(), push: true });
+      if (deviceOpts?.pq) pinnedPq.add(signingPub);
+      announce();
+    },
     stageOutbound(file: { id?: string; name: string; mime: string; bytes: Buffer }): Attachment {
       const attachment: Attachment = { id: file.id ?? randomUUID(), name: file.name, mime: file.mime, size: file.bytes.length };
       storedFiles.set(attachment.id, { ...attachment, bytes: file.bytes });

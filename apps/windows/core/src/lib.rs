@@ -16,10 +16,14 @@ pub mod flow;
 pub mod frame;
 pub mod host;
 pub mod i18n;
+#[cfg(target_os = "macos")]
+pub mod import_macos;
 pub mod link;
 pub mod liveness;
+pub mod local_network;
 pub mod pairing;
 pub mod platform;
+pub mod race;
 pub mod status;
 pub mod store;
 pub mod wire;
