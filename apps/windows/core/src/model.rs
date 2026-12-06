@@ -93,6 +93,7 @@ pub struct Item {
     pub attachments: Vec<Attachment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<crate::liveness::ReplyTo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reactions: Option<crate::reactions::Reactions>,
     #[serde(
         default,

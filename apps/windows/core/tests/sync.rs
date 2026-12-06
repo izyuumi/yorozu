@@ -697,7 +697,14 @@ fn history_request_wire_shape_and_retried_item_removal() {
             3,
         );
     }
-    m.step(Event::Retried("old".into()), &o, 4);
+    m.step(
+        Event::Retried {
+            conv_id: "c".into(),
+            message_id: "old".into(),
+        },
+        &o,
+        4,
+    );
     let open = m.open.as_ref().unwrap();
     let ids: Vec<_> = open.items.iter().map(|i| i.id.as_str()).collect();
     assert_eq!(ids, ["kept"]);

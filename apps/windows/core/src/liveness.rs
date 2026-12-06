@@ -608,7 +608,8 @@ impl Machine {
                     .map(|p| p.attachments.clone())
                     .unwrap_or_default()
             } else {
-                item.attachments
+                let shown: Vec<Attachment> = item
+                    .attachments
                     .iter()
                     .map(|a| {
                         let mut cloned = a.clone();
@@ -617,7 +618,8 @@ impl Machine {
                         }
                         cloned
                     })
-                    .collect()
+                    .collect();
+                with_refused(&shown, self.payloads.get(&key))
             };
             let merged_reply_to = item
                 .reply_to
@@ -1109,7 +1111,7 @@ impl Machine {
             .find(|i| i.kind == "user" && i.id == original_message_id)
         {
             let attachments = if !item.attachments.is_empty() {
-                item.attachments.clone()
+                with_refused(&item.attachments, cached)
             } else {
                 cached.map(|p| p.attachments.clone()).unwrap_or_default()
             };
@@ -1147,6 +1149,14 @@ impl Machine {
         }
         None
     }
+}
+
+fn with_refused(attachments: &[Attachment], cached: Option<&UserPayload>) -> Vec<Attachment> {
+    let refused = cached
+        .into_iter()
+        .flat_map(|p| &p.attachments)
+        .filter(|a| a.failure.is_some() && attachments.iter().all(|b| b.id != a.id));
+    attachments.iter().chain(refused).cloned().collect()
 }
 
 fn write_synced(path: &Path, data: &[u8]) -> io::Result<()> {

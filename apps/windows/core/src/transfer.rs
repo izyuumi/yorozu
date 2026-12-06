@@ -900,7 +900,7 @@ pub enum Event {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
     Send(Envelope),
-    SendMessage(Message),
+    SendMessage(Message, Vec<Attachment>),
     Notice(String),
     Completed {
         attachment_id: String,
@@ -1249,13 +1249,16 @@ impl Machine {
             if text.trim().is_empty() {
                 return Err(TransferError::EmptyMessage);
             }
-            effects.push(Effect::SendMessage(Message {
-                conv_id,
-                message_id,
-                text,
-                attachments: None,
-                reply_to: None,
-            }));
+            effects.push(Effect::SendMessage(
+                Message {
+                    conv_id,
+                    message_id,
+                    text,
+                    attachments: None,
+                    reply_to: None,
+                },
+                Vec::new(),
+            ));
             return Ok(());
         }
         if !self.attachments_available() {
@@ -1398,16 +1401,30 @@ impl Machine {
         self.active_download = None;
         while let Some(batch) = self.pending_batches.pop_front() {
             let mut stored = Vec::new();
+            let mut local = Vec::new();
             for item in batch.items {
                 match item.state {
-                    UploadItemState::Stored => stored.push(item.attachment),
-                    UploadItemState::Refused(_) => {}
+                    UploadItemState::Stored => {
+                        local.push(Attachment {
+                            uploaded: Some(true),
+                            ..item.attachment.clone()
+                        });
+                        stored.push(item.attachment);
+                    }
+                    UploadItemState::Refused(reason) => local.push(Attachment {
+                        failure: Some(reason),
+                        ..item.attachment
+                    }),
                     UploadItemState::Pending => {
                         self.discard_sidecar(&item.attachment.id, UPLOAD_LEDGER_FILE);
                         self.set_view_failed(
                             &item.attachment.id,
                             TransferError::Unsupported.to_string(),
                         );
+                        local.push(Attachment {
+                            failure: Some(TransferError::Unsupported.to_string()),
+                            ..item.attachment.clone()
+                        });
                         effects.push(Effect::Failed {
                             attachment_id: Some(item.attachment.id),
                             error: TransferError::Unsupported,
@@ -1417,13 +1434,16 @@ impl Machine {
             }
             if let Some(meta) = batch.message {
                 if !stored.is_empty() || !meta.text.trim().is_empty() {
-                    effects.push(Effect::SendMessage(Message {
-                        conv_id: meta.conv_id,
-                        message_id: meta.message_id,
-                        text: meta.text,
-                        attachments: (!stored.is_empty()).then_some(stored),
-                        reply_to: None,
-                    }));
+                    effects.push(Effect::SendMessage(
+                        Message {
+                            conv_id: meta.conv_id,
+                            message_id: meta.message_id,
+                            text: meta.text,
+                            attachments: (!stored.is_empty()).then_some(stored),
+                            reply_to: None,
+                        },
+                        local,
+                    ));
                 }
             }
         }
@@ -1812,19 +1832,34 @@ impl Machine {
                 break;
             };
             if let Some(meta) = batch.message {
-                let stored: Vec<Attachment> = batch
-                    .items
-                    .into_iter()
-                    .filter_map(|i| (i.state == UploadItemState::Stored).then_some(i.attachment))
-                    .collect();
+                let mut stored = Vec::new();
+                let mut local = Vec::new();
+                for item in batch.items {
+                    match item.state {
+                        UploadItemState::Refused(reason) => local.push(Attachment {
+                            failure: Some(reason),
+                            ..item.attachment
+                        }),
+                        _ => {
+                            local.push(Attachment {
+                                uploaded: Some(true),
+                                ..item.attachment.clone()
+                            });
+                            stored.push(item.attachment);
+                        }
+                    }
+                }
                 if !stored.is_empty() || !meta.text.trim().is_empty() {
-                    effects.push(Effect::SendMessage(Message {
-                        conv_id: meta.conv_id,
-                        message_id: meta.message_id,
-                        text: meta.text,
-                        attachments: (!stored.is_empty()).then_some(stored),
-                        reply_to: None,
-                    }));
+                    effects.push(Effect::SendMessage(
+                        Message {
+                            conv_id: meta.conv_id,
+                            message_id: meta.message_id,
+                            text: meta.text,
+                            attachments: (!stored.is_empty()).then_some(stored),
+                            reply_to: None,
+                        },
+                        local,
+                    ));
                 }
             }
         }

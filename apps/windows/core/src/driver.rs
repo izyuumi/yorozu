@@ -121,7 +121,9 @@ impl Handle {
     pub fn command(&self, cmd: Command) -> Result<(), String> {
         let admission = matches!(
             cmd,
-            Command::SendMessage { .. } | Command::RetryMessage { .. }
+            Command::SendMessage { .. }
+                | Command::RetryMessage { .. }
+                | Command::ResendMessage { .. }
         )
         .then(|| self.closed.lock().unwrap_or_else(|e| e.into_inner()));
         if admission.as_deref() == Some(&true) {
@@ -1042,51 +1044,64 @@ impl Driver {
         }
     }
     fn outbox_event(&mut self, event: outbox::Event) {
+        self.outbox_step(event, None);
+    }
+    fn outbox_step(&mut self, event: outbox::Event, local: Option<&[Attachment]>) {
         let before: Vec<_> = self
             .outbox
             .rows
             .iter()
-            .map(|r| (r.message.message_id.clone(), r.mark.clone()))
-            .collect();
-        let convs: HashMap<_, _> = self
-            .outbox
-            .rows
-            .iter()
-            .map(|r| (r.message.message_id.clone(), r.message.conv_id.clone()))
+            .map(|r| {
+                (
+                    r.message.conv_id.clone(),
+                    r.message.message_id.clone(),
+                    r.mark.clone(),
+                )
+            })
             .collect();
         let effects = self.outbox.step(event);
         let added: Vec<_> = self
             .outbox
             .rows
             .iter()
-            .filter(|r| !before.iter().any(|(id, _)| *id == r.message.message_id))
+            .filter(|r| {
+                !before
+                    .iter()
+                    .any(|(conv, id, _)| *conv == r.message.conv_id && *id == r.message.message_id)
+            })
             .map(|r| r.message.clone())
             .collect();
         let gone: Vec<_> = before
             .iter()
-            .filter(|(id, _)| !self.outbox.rows.iter().any(|r| r.message.message_id == *id))
-            .map(|(id, _)| id.clone())
+            .filter(|(conv, id, _)| {
+                !self
+                    .outbox
+                    .rows
+                    .iter()
+                    .any(|r| r.message.conv_id == *conv && r.message.message_id == *id)
+            })
+            .map(|(conv, id, _)| (conv.clone(), id.clone()))
             .collect();
-        for id in gone {
-            if let Some(conv) = convs.get(&id) {
-                if self.liveness.forget_message(conv, &id) {
-                    self.persist_liveness();
-                }
+        for (conv_id, message_id) in gone {
+            if self.liveness.forget_message(&conv_id, &message_id) {
+                self.persist_liveness();
             }
-            self.sync_event(sync::Event::Retried(id));
+            self.sync_event(sync::Event::Retried {
+                conv_id,
+                message_id,
+            });
         }
         for message in added {
-            if self.liveness.on_outgoing(&message, None) {
+            if self.liveness.on_outgoing(&message, local) {
                 self.persist_liveness();
             }
             self.sync_event(sync::Event::Outgoing(message));
         }
         let now = self.platform.now_ms();
         for row in &self.outbox.rows {
-            if !before
-                .iter()
-                .any(|(id, mark)| *id == row.message.message_id && *mark == row.mark)
-            {
+            if !before.iter().any(|(conv, id, mark)| {
+                *conv == row.message.conv_id && *id == row.message.message_id && *mark == row.mark
+            }) {
                 match &row.mark {
                     outbox::Mark::Sent => {
                         self.liveness
@@ -1331,8 +1346,8 @@ impl Driver {
         for effect in self.transfers.step(event, now) {
             match effect {
                 transfer::Effect::Send(envelope) => self.send_envelope(&envelope),
-                transfer::Effect::SendMessage(message) => {
-                    self.outbox_event(outbox::Event::Send(message));
+                transfer::Effect::SendMessage(message, local) => {
+                    self.outbox_step(outbox::Event::Send(message), Some(&local));
                 }
                 transfer::Effect::Notice(text) => self.notice(&text),
                 transfer::Effect::Completed {

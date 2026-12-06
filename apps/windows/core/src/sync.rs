@@ -69,7 +69,7 @@ pub enum Event {
     New(String),
     Older(String),
     Outgoing(Message),
-    Retried(String),
+    Retried { conv_id: String, message_id: String },
     Rename { conv_id: String, title: String },
     Live(Envelope),
     Tick,
@@ -263,12 +263,15 @@ impl Machine {
                 item.reply_to = message.reply_to.clone();
                 self.add(&message.conv_id, item);
             }
-            Event::Retried(id) => {
-                if let Some(o) = &mut self.open {
-                    o.items.retain(|i| i.kind != "user" || i.id != id);
+            Event::Retried {
+                conv_id,
+                message_id,
+            } => {
+                if let Some(o) = self.open.as_mut().filter(|o| o.conv_id == conv_id) {
+                    o.items.retain(|i| i.kind != "user" || i.id != message_id);
                 }
-                for items in self.seen.values_mut() {
-                    items.retain(|i| i.kind != "user" || i.id != id);
+                if let Some(items) = self.seen.get_mut(&conv_id) {
+                    items.retain(|i| i.kind != "user" || i.id != message_id);
                 }
             }
             Event::Rename { conv_id, title } => {
