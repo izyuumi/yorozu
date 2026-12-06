@@ -135,6 +135,12 @@ impl Item {
             card => (self.display_text(), card.map(|c| c.0)),
         }
     }
+    pub fn body_view(&self) -> (String, Option<crate::presentation::Presentation>) {
+        match self.card() {
+            Some((card, true)) => (String::new(), Some(card)),
+            card => (self.text.clone(), card.map(|c| c.0)),
+        }
+    }
     pub fn display_text(&self) -> String {
         self.compose(&self.text)
     }
