@@ -6,13 +6,13 @@ use crate::{
     frame::{b64, Frame},
     host,
     liveness::{self, ResendOutcome},
-    model::valid_id,
+    model::{valid_id, Attachment},
     outbox, outgoing,
     pairing::{self, Effect as PairEffect, Event as PairEvent},
     platform::Platform,
     reads,
     store::{FileStore, Loaded, Pairing, Protector, Standing},
-    sync, unread,
+    sync, transfer, unread,
     wire::{
         self,
         pq::{PqError, PqHandshake},
@@ -62,6 +62,12 @@ pub enum Command {
         original_message_id: String,
         item_id: String,
     },
+    SendAttachments {
+        conv_id: String,
+        text: String,
+        files: Vec<transfer::OutgoingFile>,
+    },
+    FetchAttachment(Attachment),
     Focus(bool),
     RefreshDevices,
     SetDevicePush {
@@ -130,6 +136,23 @@ impl Handle {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+    pub fn send_file_bytes(
+        &self,
+        conv_id: String,
+        text: String,
+        name: String,
+        mime: String,
+        bytes: Vec<u8>,
+    ) -> Result<(), String> {
+        self.command(Command::SendAttachments {
+            conv_id,
+            text,
+            files: vec![transfer::OutgoingFile { name, mime, bytes }],
+        })
+    }
+    pub fn fetch_attachment(&self, attachment: Attachment) -> Result<(), String> {
+        self.command(Command::FetchAttachment(attachment))
     }
     pub fn notice(&self, text: &str) {
         let mut snapshot = self.snapshot.write().unwrap_or_else(|e| e.into_inner());
@@ -228,11 +251,13 @@ pub struct Driver {
     timers: HashMap<Timer, JoinHandle<()>>,
     handshake: Option<PendingHandshake>,
     session: Option<Session>,
+    host_peer: Option<PeerInfo>,
     chat: sync::Machine,
     outbox: outbox::Machine,
     reads: reads::Machine,
     liveness: liveness::Machine,
     host_capabilities: Option<Vec<String>>,
+    transfers: transfer::Machine,
     host: host::Machine,
     unread: unread::Tally,
     open_read: Option<String>,
@@ -261,6 +286,7 @@ impl Driver {
             closed: Default::default(),
         };
         let store = FileStore::new(platform.data_dir(), protector);
+        let transfers = transfer::Machine::new(platform.data_dir());
         let host = host::Machine::load(&platform.data_dir());
         let driver = Self {
             platform,
@@ -279,11 +305,13 @@ impl Driver {
             timers: HashMap::new(),
             handshake: None,
             session: None,
+            host_peer: None,
             chat: sync::Machine::default(),
             outbox: outbox::Machine::default(),
             reads: reads::Machine::default(),
             liveness: liveness::Machine::default(),
             host_capabilities: None,
+            transfers,
             host,
             unread: unread::Tally::default(),
             open_read: None,
@@ -337,6 +365,10 @@ impl Driver {
                         changed = true;
                     }
                     if self.liveness.due(now) && self.liveness.tick(now) {
+                        changed = true;
+                    }
+                    if self.transfers.due(now) {
+                        self.transfer_event(transfer::Event::Tick);
                         changed = true;
                     }
                     if changed {
@@ -402,7 +434,7 @@ impl Driver {
                                 conv_id,
                                 message_id: id,
                                 text,
-                                attachments: Vec::new(),
+                                attachments: None,
                                 reply_to: None,
                             }));
                         }
@@ -445,6 +477,22 @@ impl Driver {
                                 }
                             }
                         }
+                    }
+                    Command::SendAttachments {
+                        conv_id,
+                        text,
+                        files,
+                    } => {
+                        let message_id = uuid::Uuid::new_v4().to_string();
+                        self.transfer_event(transfer::Event::SendFiles {
+                            conv_id,
+                            message_id,
+                            text,
+                            files,
+                        });
+                    }
+                    Command::FetchAttachment(attachment) => {
+                        self.transfer_event(transfer::Event::Fetch(attachment));
                     }
                     Command::Focus(focused) => self.focus(focused),
                     Command::RefreshDevices => self.devices_event(devices::Event::Refresh),
@@ -602,6 +650,7 @@ impl Driver {
                         self.notice(pairing::S13);
                     }
                     self.record = None;
+                    self.host_peer = None;
                     self.conn.pq = false;
                     self.conn.pq_error = None;
                     self.chat.reset();
@@ -612,6 +661,7 @@ impl Driver {
                     if liveness::Machine::wipe_file(&self.platform.data_dir()).is_err() {
                         cleanup = Some(liveness::FORGET_FAILED);
                     }
+                    self.transfers.wipe();
                     if self.host.forget().is_err() {
                         cleanup = Some(host::FORGET_FAILED);
                     }
@@ -677,6 +727,13 @@ impl Driver {
     }
     fn conn_event(&mut self, kind: EventKind, generation: Option<u64>) {
         let before = self.conn.state.clone();
+        let peer = match &kind {
+            EventKind::RelayFrame {
+                payload: Payload::Box(Envelope::PeerInfo(peer)),
+                ..
+            } => Some(peer.clone()),
+            _ => None,
+        };
         let (machine, effects) = connection::step(
             self.conn.clone(),
             Event {
@@ -686,6 +743,11 @@ impl Driver {
             },
         );
         self.conn = machine;
+        if before != State::Open && self.conn.state == State::Open {
+            if let Some(peer) = peer {
+                self.host_peer = Some(peer);
+            }
+        }
         if self.conn.state != before {
             (self.notify)(Notification::Connection(self.conn.state.name()));
         }
@@ -703,6 +765,7 @@ impl Driver {
             self.read_event(reads::Event::SessionLost);
             self.host.session_lost();
             self.sync_event(sync::Event::SessionLost);
+            self.transfer_event(transfer::Event::SessionLost);
             self.crons.session_lost();
         }
         for effect in effects {
@@ -839,6 +902,23 @@ impl Driver {
                 self.outbox_event(outbox::Event::SessionOpened);
                 self.read_event(reads::Event::SessionOpened);
                 self.sync_event(sync::Event::SessionOpened);
+                let (attachments, resumable, media_max_bytes) = self.host_peer.as_ref().map_or(
+                    (true, false, transfer::DEFAULT_MAX_BYTES),
+                    |peer| {
+                        (
+                            peer.capabilities.iter().any(|c| c == transfer::CAPABILITY),
+                            peer.capabilities
+                                .iter()
+                                .any(|c| c == transfer::RESUME_CAPABILITY),
+                            peer.media_max_bytes.unwrap_or(transfer::DEFAULT_MAX_BYTES),
+                        )
+                    },
+                );
+                self.transfer_event(transfer::Event::SessionOpened {
+                    attachments,
+                    resumable,
+                    media_max_bytes,
+                });
                 self.send_envelope(&Envelope::CronList(Default::default()));
             }
             Effect::Terminal(terminal) => self.pair_event(PairEvent::Terminal(terminal)),
@@ -858,6 +938,18 @@ impl Driver {
                     self.drop_on_accepted = None;
                     self.conn_event(EventKind::Error, None);
                 }
+            }
+            Effect::Chat(Envelope::UploadAck(ack)) => {
+                self.transfer_event(transfer::Event::UploadAck(ack))
+            }
+            Effect::Chat(Envelope::UploadState(state)) => {
+                self.transfer_event(transfer::Event::UploadState(state))
+            }
+            Effect::Chat(Envelope::Chunk(chunk)) => {
+                self.transfer_event(transfer::Event::Chunk(chunk))
+            }
+            Effect::Chat(Envelope::TransferError(err)) => {
+                self.transfer_event(transfer::Event::Error(err))
             }
             Effect::Chat(event) if devices::answer(&event) => {
                 self.devices_event(devices::Event::Answer(event))
@@ -1234,6 +1326,40 @@ impl Driver {
             }
         }
     }
+    fn transfer_event(&mut self, event: transfer::Event) {
+        let now = self.platform.now_ms();
+        for effect in self.transfers.step(event, now) {
+            match effect {
+                transfer::Effect::Send(envelope) => self.send_envelope(&envelope),
+                transfer::Effect::SendMessage(message) => {
+                    self.outbox_event(outbox::Event::Send(message));
+                }
+                transfer::Effect::Notice(text) => self.notice(&text),
+                transfer::Effect::Completed {
+                    attachment_id,
+                    direction,
+                    local_path,
+                } => {
+                    (self.notify)(Notification::Chat(json!({
+                        "ev": "transfer_done",
+                        "attachmentId": attachment_id,
+                        "direction": direction,
+                        "path": local_path.to_string_lossy(),
+                    })));
+                }
+                transfer::Effect::Failed {
+                    attachment_id,
+                    error,
+                } => {
+                    (self.notify)(Notification::Chat(json!({
+                        "ev": "transfer_failed",
+                        "attachmentId": attachment_id,
+                        "error": error.to_string(),
+                    })));
+                }
+            }
+        }
+    }
     fn send_envelope(&mut self, envelope: &Envelope) {
         self.transmit(envelope);
     }
@@ -1497,6 +1623,7 @@ impl Driver {
                     kind: i.kind.clone(),
                     text,
                     tools: i.tools.clone(),
+                    attachments: i.attachments.clone(),
                     mark: self
                         .outbox
                         .rows
@@ -1546,6 +1673,14 @@ impl Driver {
                 fresh: o.fresh,
             }
         });
+        snapshot.transfers = self.transfers.views();
+        if self.pairing == pairing::State::Paired {
+            snapshot.attachments_available = Some(self.transfers.attachments_available());
+            snapshot.media_max_bytes = Some(self.transfers.media_max_bytes());
+        } else {
+            snapshot.attachments_available = None;
+            snapshot.media_max_bytes = None;
+        }
         snapshot.reactions = self.host_reactions && self.conn.state == State::Open;
         if snapshot.crons.as_ref() != self.crons.view() {
             snapshot.crons = self.crons.view().cloned();
@@ -1765,6 +1900,7 @@ mod desktop_tests {
             text: "hi".into(),
             ts,
             presentation: None,
+            attachments: None,
         })));
         driver.publish();
     }
@@ -2174,3 +2310,7 @@ mod reaction_tests {
 #[cfg(all(test, feature = "insecure-plaintext-store"))]
 #[path = "../tests/pq/negotiation.rs"]
 mod pq_tests;
+
+#[cfg(test)]
+#[path = "../tests/transfer_driver/mod.rs"]
+mod transfer_driver_tests;

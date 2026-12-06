@@ -186,14 +186,12 @@ impl Machine {
                         item.attachments = row
                             .message
                             .attachments
-                            .iter()
+                            .clone()
+                            .unwrap_or_default()
+                            .into_iter()
                             .map(|a| crate::model::Attachment {
-                                id: a.id.clone(),
-                                name: a.name.clone(),
-                                mime: a.mime.clone(),
-                                size: a.size,
                                 uploaded: Some(true),
-                                failure: None,
+                                ..a
                             })
                             .collect();
                         item.reply_to = row.message.reply_to.clone();
@@ -255,14 +253,11 @@ impl Machine {
                 let mut item = Item::live("user", &message.message_id, &message.text, now as i64);
                 item.attachments = message
                     .attachments
-                    .iter()
+                    .unwrap_or_default()
+                    .into_iter()
                     .map(|a| crate::model::Attachment {
-                        id: a.id.clone(),
-                        name: a.name.clone(),
-                        mime: a.mime.clone(),
-                        size: a.size,
                         uploaded: Some(true),
-                        failure: None,
+                        ..a
                     })
                     .collect();
                 item.reply_to = message.reply_to.clone();
@@ -473,6 +468,7 @@ impl Machine {
                             o.typing_until = None;
                         }
                         let mut item = Item::live("agent", &r.message_id, &r.text, r.ts);
+                        item.attachments = r.attachments.unwrap_or_default();
                         item.presentation = r.presentation;
                         if item.presentation.is_some() {
                             self.arrival += 1;

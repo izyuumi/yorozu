@@ -29,14 +29,6 @@ const LIVENESS_FILE: &str = "liveness.json";
 const LIVENESS_TMP: &str = "liveness.json.tmp";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WireAttachment {
-    pub id: String,
-    pub name: String,
-    pub mime: String,
-    pub size: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReplyTo {
     pub message_id: String,
@@ -435,13 +427,10 @@ impl Machine {
                 message
                     .attachments
                     .iter()
+                    .flatten()
                     .map(|a| Attachment {
-                        id: a.id.clone(),
-                        name: a.name.clone(),
-                        mime: a.mime.clone(),
-                        size: a.size,
                         uploaded: Some(true),
-                        failure: None,
+                        ..a.clone()
                     })
                     .collect()
             },
@@ -884,7 +873,7 @@ impl Machine {
             );
         }
 
-        let wire_files: Vec<WireAttachment> = kept.iter().filter_map(Attachment::to_wire).collect();
+        let wire_files: Vec<Attachment> = kept.iter().filter_map(Attachment::to_wire).collect();
         self.payloads.insert(
             (conv_id.to_owned(), derived.clone()),
             UserPayload {
@@ -902,7 +891,7 @@ impl Machine {
             conv_id: conv_id.to_owned(),
             message_id: derived,
             text: original.text,
-            attachments: wire_files,
+            attachments: (!wire_files.is_empty()).then_some(wire_files),
             reply_to: original.reply_to,
         })
     }
@@ -945,6 +934,7 @@ impl Machine {
                 presentation: None,
                 notice: None,
                 failure: Some(row.view(can)),
+                attachments: Vec::new(),
             };
             if let Some(pos) = items
                 .iter()
@@ -1146,13 +1136,10 @@ impl Machine {
                     .message
                     .attachments
                     .iter()
+                    .flatten()
                     .map(|a| Attachment {
-                        id: a.id.clone(),
-                        name: a.name.clone(),
-                        mime: a.mime.clone(),
-                        size: a.size,
                         uploaded: Some(true),
-                        failure: None,
+                        ..a.clone()
                     })
                     .collect(),
                 reply_to: row.message.reply_to.clone(),

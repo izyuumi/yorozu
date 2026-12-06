@@ -4,7 +4,7 @@ use yorozu_core::{
     events::{ChatError, Envelope, Message, PeerInfo, ReadCursor},
     liveness::{
         failure_note, is_provider, resend_id, FailedRow, FailureNote, Machine, ReplyTo,
-        ResendOutcome, TurnState, WireAttachment, AWAITING_WINDOW_MS, FAILURE_REASONS_CAPABILITY,
+        ResendOutcome, TurnState, AWAITING_WINDOW_MS, FAILURE_REASONS_CAPABILITY,
         INTERRUPTED_RAW_MESSAGE, INTERRUPTED_REASON, RUN_FAILED_CODE, SESSION_REPORT_CAPABILITY,
         STALL_TIMEOUT_MS, TYPING_TIMEOUT_MS,
     },
@@ -24,7 +24,7 @@ fn plain_message(conv_id: &str, message_id: &str, text: &str) -> Message {
         conv_id: conv_id.into(),
         message_id: message_id.into(),
         text: text.into(),
-        attachments: vec![],
+        attachments: None,
         reply_to: None,
     }
 }
@@ -415,12 +415,14 @@ fn resend_creates_fresh_derived_id_keeps_payload_and_collapses_row() {
     assert_eq!(sent.text, "Summarise the file");
     assert_eq!(
         sent.attachments,
-        vec![WireAttachment {
+        Some(vec![Attachment {
             id: ATT_OK.into(),
             name: "a.png".into(),
             mime: "image/png".into(),
             size: 3,
-        }]
+            uploaded: None,
+            failure: None,
+        }])
     );
     assert_eq!(sent.reply_to, Some(stored_reply));
     assert_eq!(m.notice(&derived), Some("1 attachment wasn’t resent"));
@@ -672,6 +674,7 @@ fn session_report_outside_open_conversation_attention_merge_and_persistence() {
             presentation: None,
             reaction_pending: false,
             reactions: None,
+            attachments: Vec::new(),
         })
         .collect();
 
@@ -968,12 +971,14 @@ fn decode_yorozuwire_session_report_and_failure_reason_fixtures() {
         conv_id: CONV.into(),
         message_id: resend_id(MSG),
         text: "Summarise".into(),
-        attachments: vec![WireAttachment {
+        attachments: Some(vec![Attachment {
             id: ATT_OK.into(),
             name: "a.png".into(),
             mime: "image/png".into(),
             size: 3,
-        }],
+            uploaded: None,
+            failure: None,
+        }]),
         reply_to: Some(ReplyTo {
             message_id: QUOTED.into(),
             text: Some("quoted line".into()),

@@ -187,7 +187,7 @@ fn stranded() -> (Machine, outbox::Machine) {
         conv_id: B.into(),
         message_id: B1.into(),
         text: "/login".into(),
-        attachments: Vec::new(),
+        attachments: None,
         reply_to: None,
     }));
     o.step(outbox::Event::Delivered(yorozu_core::events::MessageRef {
@@ -214,6 +214,7 @@ fn stranded() -> (Machine, outbox::Machine) {
         text: "no".into(),
         ts: 6,
         presentation: None,
+        attachments: None,
     });
     m.step(Event::Live(reply), &o, 6);
     assert!(!m.hosted(B));
@@ -278,7 +279,7 @@ fn a_reconnect_forgets_chats_the_new_host_does_not_list() {
         conv_id: A.into(),
         message_id: B1.into(),
         text: "follow-up".into(),
-        attachments: Vec::new(),
+        attachments: None,
         reply_to: None,
     }));
     assert!(o.pending(A, None));

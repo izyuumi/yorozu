@@ -222,12 +222,12 @@ fn results_group_cached_messages_titles_and_attachments() {
     let mut file = Item::live("user", "00000000-0000-4000-8000-00000000000f", "", 7);
     file.seq = Some(3);
     file.attachments = vec![Attachment {
+        id: "att-packing-list".into(),
         name: "packing_list.pdf".into(),
-        failure: None,
-        id: String::new(),
-        mime: String::new(),
-        size: 0,
+        mime: "application/pdf".into(),
+        size: 1,
         uploaded: None,
+        failure: None,
     }];
     m.step(page(A, vec![user, agent, file]), &o, 2);
     m.step(Event::Open(Some(B.into())), &o, 3);
@@ -272,6 +272,7 @@ fn background_replies_are_found_and_erased_conversations_are_not() {
             text: "background answer".into(),
             ts: 50,
             presentation: None,
+            attachments: None,
         })),
         &o,
         4,
@@ -313,6 +314,7 @@ fn equal_timestamps_break_by_conversation_id_and_results_are_capped() {
                     text: "tied".into(),
                     ts: 7,
                     presentation: None,
+                    attachments: None,
                 })),
                 &o,
                 1,

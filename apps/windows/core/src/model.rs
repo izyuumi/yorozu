@@ -25,12 +25,9 @@ impl ToolCall {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attachment {
-    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub id: String,
     pub name: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mime: String,
-    #[serde(default)]
     pub size: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uploaded: Option<bool>,
@@ -38,7 +35,7 @@ pub struct Attachment {
     pub failure: Option<String>,
 }
 impl Attachment {
-    pub fn to_wire(&self) -> Option<crate::liveness::WireAttachment> {
+    pub fn to_wire(&self) -> Option<Attachment> {
         if self.id.is_empty() {
             return None;
         }
@@ -54,12 +51,31 @@ impl Attachment {
         } else {
             mime.to_owned()
         };
-        Some(crate::liveness::WireAttachment {
+        Some(Attachment {
             id: self.id.clone(),
             name,
             mime,
             size: self.size,
+            uploaded: None,
+            failure: None,
         })
+    }
+}
+fn opt_attachments<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<Attachment>, D::Error> {
+    let values = Option::<Vec<serde_json::Value>>::deserialize(deserializer)?.unwrap_or_default();
+    let total = values.len();
+    let list: Vec<Attachment> = values
+        .into_iter()
+        .filter_map(|v| serde_json::from_value(v).ok())
+        .collect();
+    log_dropped_attachments(total - list.len());
+    Ok(list)
+}
+pub(crate) fn log_dropped_attachments(count: usize) {
+    if count > 0 {
+        eprintln!("yorozu: dropped {count} malformed history attachment(s)");
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,7 +89,7 @@ pub struct Item {
     pub text: String,
     #[serde(default)]
     pub tools: Vec<ToolCall>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "opt_attachments")]
     pub attachments: Vec<Attachment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<crate::liveness::ReplyTo>,
