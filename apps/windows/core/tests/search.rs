@@ -226,6 +226,8 @@ fn results_group_cached_messages_titles_and_attachments() {
         name: "packing_list.pdf".into(),
         mime: "application/pdf".into(),
         size: 1,
+        uploaded: None,
+        failure: None,
     }];
     m.step(page(A, vec![user, agent, file]), &o, 2);
     m.step(Event::Open(Some(B.into())), &o, 3);

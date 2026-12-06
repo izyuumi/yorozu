@@ -1214,6 +1214,8 @@ mod tests {
             name: "report.pdf".into(),
             mime: "application/pdf".into(),
             size: 9,
+            uploaded: None,
+            failure: None,
         };
         assert_eq!(local_attachment_path(&dir.0, &att), Some(file.clone()));
         assert!(is_attachment_file_inside(&dir.0, valid_att_id, &file));

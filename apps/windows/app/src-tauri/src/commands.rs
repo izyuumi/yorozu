@@ -132,6 +132,22 @@ pub fn retry_message(
     )
 }
 #[tauri::command]
+pub fn resend_message(
+    core: State<'_, Core>,
+    conv_id: String,
+    original_message_id: String,
+    item_id: String,
+) -> Result<(), String> {
+    send(
+        core,
+        Command::ResendMessage {
+            conv_id,
+            original_message_id,
+            item_id,
+        },
+    )
+}
+#[tauri::command]
 pub fn dismiss_sign_in(core: State<'_, Core>, ids: Vec<String>) -> Result<(), String> {
     send(core, Command::DismissSignIn(ids))
 }

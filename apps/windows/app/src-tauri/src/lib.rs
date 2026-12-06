@@ -215,6 +215,7 @@ pub fn run() {
             commands::load_older,
             commands::send_message,
             commands::retry_message,
+            commands::resend_message,
             commands::refresh_devices,
             commands::remove_device,
             commands::request_invite,

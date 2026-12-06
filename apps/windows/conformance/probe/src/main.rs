@@ -244,10 +244,28 @@ async fn main() {
                     Some(query) => Command::Search(query.into()),
                     None => continue,
                 },
+                Some("resend") => match (
+                    value.get("convId").and_then(Value::as_str),
+                    value.get("originalMessageId").and_then(Value::as_str),
+                    value.get("itemId").and_then(Value::as_str),
+                ) {
+                    (Some(conv_id), Some(original_message_id), Some(item_id)) => {
+                        Command::ResendMessage {
+                            conv_id: conv_id.into(),
+                            original_message_id: original_message_id.into(),
+                            item_id: item_id.into(),
+                        }
+                    }
+                    _ => continue,
+                },
                 Some("snapshot") => {
                     let snapshot = reader.snapshot();
-                    let mut value =
-                        json!({"ev":"snapshot","list":snapshot.list,"canPatch":snapshot.can_patch});
+                    let mut value = json!({
+                        "ev": "snapshot",
+                        "list": snapshot.list,
+                        "open": snapshot.open,
+                        "canPatch": snapshot.can_patch
+                    });
                     if let Some(search) = snapshot.search {
                         value["search"] = json!(search);
                     }

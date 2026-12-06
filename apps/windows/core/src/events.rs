@@ -71,6 +71,8 @@ impl PeerInfo {
                 crate::host::AUTH_HEALTH.into(),
                 crate::transfer::CAPABILITY.into(),
                 crate::transfer::RESUME_CAPABILITY.into(),
+                crate::liveness::FAILURE_REASONS_CAPABILITY.into(),
+                crate::liveness::SESSION_REPORT_CAPABILITY.into(),
             ],
             media_max_bytes: None,
         }
@@ -252,7 +254,7 @@ mod tests {
         let value = serde_json::to_value(&peer).unwrap();
         assert_eq!(
             value,
-            json!({"kind":"peer_info","data":{"protocolMin":3,"protocolMax":3,"app":crate::VERSION,"name":"語".repeat(64),"capabilities":["devices","unversioned-wire","presentation","reactions","auth-health","attachments","resume"]}})
+            json!({"kind":"peer_info","data":{"protocolMin":3,"protocolMax":3,"app":crate::VERSION,"name":"語".repeat(64),"capabilities":["devices","unversioned-wire","presentation","reactions","auth-health","attachments","resume","failure-reasons","session-report"]}})
         );
         assert_eq!(
             Envelope::decode(&serde_json::to_vec(&value).unwrap()),
@@ -302,6 +304,8 @@ pub struct Message {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachments: Option<Vec<crate::model::Attachment>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<crate::liveness::ReplyTo>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -421,4 +425,8 @@ pub struct ChatError {
     pub message_id: Option<String>,
     pub code: String,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
 }

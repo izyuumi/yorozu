@@ -33,6 +33,8 @@ fn client_envelopes() -> Vec<Envelope> {
         name: "photo.png".into(),
         mime: "image/png".into(),
         size: 3,
+        uploaded: None,
+        failure: None,
     };
     vec![
         Envelope::UploadStatus(UploadStatus {
@@ -70,6 +72,7 @@ fn client_envelopes() -> Vec<Envelope> {
             message_id: MSG_ID.into(),
             text: "with photo".into(),
             attachments: Some(vec![attachment]),
+            reply_to: None,
         }),
     ]
 }
@@ -80,6 +83,8 @@ fn expected_host_envelopes() -> Vec<Envelope> {
         name: "photo.png".into(),
         mime: "image/png".into(),
         size: 3,
+        uploaded: None,
+        failure: None,
     };
     vec![
         Envelope::UploadState(UploadState {

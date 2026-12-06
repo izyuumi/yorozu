@@ -246,6 +246,14 @@ mod tests {
         })
     }
 
+    fn resend(handle: &Handle) -> Result<(), String> {
+        handle.command(Command::ResendMessage {
+            conv_id: CONV.into(),
+            original_message_id: "bbbbbbbb-0000-4000-8000-000000000002".into(),
+            item_id: "error:bbbbbbbb-0000-4000-8000-000000000002".into(),
+        })
+    }
+
     #[tokio::test]
     async fn a_send_admitted_before_quit_is_drained() {
         let (handle, task) = spawn_driver("quit-before");
@@ -267,8 +275,9 @@ mod tests {
         let started = std::time::Instant::now();
         drain(|| handle.unsent(), LIMIT).await;
         assert!(started.elapsed() < LIMIT);
-        assert!(send(&handle).is_err());
-        assert!(retry(&handle).is_err());
+        let refused = send(&handle).unwrap_err();
+        assert_eq!(retry(&handle).unwrap_err(), refused);
+        assert_eq!(resend(&handle).unwrap_err(), refused);
         assert_eq!(handle.unsent().await, Some(0));
         handle.command(Command::Quit).unwrap();
         task.await.unwrap();

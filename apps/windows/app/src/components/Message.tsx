@@ -1,6 +1,7 @@
 import { useEffect, useReducer, useRef } from "react";
 import { command, type Item, type TransferView } from "../api";
 import { strings } from "../strings";
+import { FailedTurnRow } from "./FailedTurnRow";
 import { MessageAttachments } from "./Attachments";
 import { closedPicker, picker } from "./reactionPicker";
 import { ReactionChips, ReactionMenu } from "./Reactions";
@@ -15,6 +16,7 @@ export function Message({
   act,
   canReact = false,
   latest = false,
+  hasErrorRow,
   transfers = EMPTY_TRANSFERS,
   attachmentsAvailable = true,
 }: {
@@ -23,6 +25,7 @@ export function Message({
   act: (task: Promise<void>) => void;
   canReact?: boolean;
   latest?: boolean;
+  hasErrorRow?: boolean;
   transfers?: TransferView[];
   attachmentsAvailable?: boolean;
 }) {
@@ -33,6 +36,7 @@ export function Message({
   useEffect(() => { if (state.refocus) trigger.current?.focus(); }, [state]);
   if (item.kind === "reset") return <li className="session-divider">{strings.newSession}</li>;
   if (item.kind === "tools") return <li className="tools"><ul>{item.tools.map(tool => <li key={tool.callId}>{tool.name}: {tool.status}</li>)}</ul></li>;
+  if (item.kind === "error") return <FailedTurnRow item={item} convId={convId} act={act} />;
   const mark = item.mark;
   const react = canReact ? (emoji: string) => act(command("react", { convId, messageId: item.id, emoji })) : undefined;
   const menu = react && reacting && <ReactionMenu current={item.reactions?.user} onReact={react} onClose={refocus => dispatch({ type: "close", refocus })} />;
@@ -50,6 +54,7 @@ export function Message({
     {mark && <div className="mark">{mark.state === "failed" ? <>
       <span>Not delivered: {mark.reason}</span>{" "}<button onClick={() => act(command("retry_message", { convId, messageId: item.id }))}>{strings.retry}</button>
     </> : <span aria-label={mark.state}>{mark.state === "sent" ? "✓" : mark.state === "delivered" ? "✓✓" : mark.state === "read" ? strings.read : ""}</span>}</div>}
-    {item.runFailed && <p role="status">{strings.runFailed}</p>}
+    {item.notice && <p className="message-notice">{item.notice}</p>}
+    {item.runFailed && !hasErrorRow && <p role="status">{strings.runFailed}</p>}
   </TextMessage>;
 }
