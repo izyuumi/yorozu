@@ -117,6 +117,7 @@ impl Machine {
                     message,
                     mark: Mark::Failed(reason),
                     sig: None,
+                    framed_at: None,
                     run_failed: false,
                 });
                 vec![]
