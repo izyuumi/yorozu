@@ -17,6 +17,18 @@ Swift, TypeScript and Rust implement the same wire, cards and Live Activity stat
   - The Windows core's golden boxes were produced by the plugin's NoiseIK/Session from the same vector inputs.
   - The Live Activity content-state fixture is built at 2027-01-15T08:00:00Z, the instant the Swift test reads back; the relay's protocol test uses the same state the app decodes as `YorozuActivityState`.
   - The cron text tests mirror `CronScheduleTests` ([0022](0022-cron-schedule-text.md)).
+- Chat-turn traces (`testdata/chat-turn/`, added 2026-12-07 after owner bug t603: typing stayed up after the final reply was visible):
+  - One JSON file per scenario, named for it, in a top-level directory because no single side owns them. [Its README](../../testdata/chat-turn/README.md) is the reference for the shape and lists every trace.
+  - A trace is an ordered list of steps and an end state. A `wire` step is one host event exactly as the [wire contract](../ios-relay-contract.md) has it (`{"kind", "data"}`). The other steps are named for what happens around the wire: `send`, `disconnect`, `connect`, `background`, `foreground`, `relaunch`, `advance` (the injected clock, in milliseconds) and `expect` (a checkpoint).
+  - The end state is what the user sees: typing off, the visible transcript by id and text with no tool rows, no stall banner, and a quiet period (15 minutes on the clock change nothing), which is how a trace says no hold is left without naming a client's timer.
+  - Consumers: the Swift lifecycle suite in `YorozuTests` and the Windows/Tauri core replay in `apps/windows/core/tests`. Both are to be added; until then nothing reads the traces.
+  - Both replay the same files and assert the same end state. Neither keeps a copy, a subset or a translation. The end state and every checkpoint marked `"invariant": true` hold for every client; a checkpoint marked `false` is asserted or skipped by name, with the reason.
+  - A replay fails on a step it does not know. It may skip only a step type the trace lists in `optionalSteps`, names the skip in its own code and reports it.
+  - The traces are written by hand from the contract and from what `conversation.ts` emits, with synthetic ids and neutral English text: never a real conversation, relay URL, device id or key.
+  - A test run never rewrites a trace. Rewrite one only when the format or the intended behaviour changes on purpose, behind `UPDATE_FIXTURES=1` if a tool does it, and change both replays in the same pull request.
+- Bugs and tests:
+  - Every bug the owner or a user reports gets a reproduction test that fails first, then the fix that makes it pass. For a chat-turn bug the reproduction is a new trace.
+  - A test proves behaviour a user can see, through the real code path. No new test is better than one that exercises only mocks or a type's internals: it passes while the bug ships.
 - Plugin tests without OpenClaw:
   - The plugin's files import siblings as `./x.js`, which the Gateway's loader maps to `./x.ts`; tests register a resolve hook that does the same. Another helper's hook may already have turned the specifier into a file URL. The relay's sources do the same for tsc, and the Windows conformance host reuses the hook.
   - `genui-hooks.ts` is imported first: it sends every `openclaw/…` import, and the plugin files bound to a running Gateway, to `genui-host.js`. It holds no tests.
@@ -52,9 +64,11 @@ Swift, TypeScript and Rust implement the same wire, cards and Live Activity stat
 ## Consequences
 
 - A format change on one side fails the other side's tests until both agree.
+- Once both replays exist, a turn-liveness rule one client gets wrong fails that client's replay of the shared trace, so the two cannot drift apart unnoticed.
 
 ## Where in the code
 
+- `testdata/chat-turn/README.md`, `testdata/chat-turn/*.json`
 - `packages/YorozuWire/Tests/YorozuWireTests/GenUIFixture.swift`, `PushPreviewTests.swift`, `RelayHostOfflineRetryTests.swift`, `RelayLegTests.swift`
 - `plugins/openclaw-yorozu/test/presentations.test.ts`, `push-preview.test.ts`, `unversioned-wire.test.ts`, `envelope.test.ts`, `target.test.ts`, `genui-hooks.ts`, `genui-host.js`, `receiver.ts`, `activity-lock.ts`, `activitywatch.test.ts`, `relay-integration.test.ts`, `conversation-owner.test.ts`, `liveactivity.test.ts`
 - `apps/relay/src/compat.test.ts`, `compat-source.test.ts`, `worker.test.ts`, `direct.test.ts`, `protocol.test.ts`

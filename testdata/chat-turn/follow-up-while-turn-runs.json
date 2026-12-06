@@ -1,0 +1,273 @@
+{
+  "version": 1,
+  "id": "follow-up-while-turn-runs",
+  "title": "Follow-up message sent while a turn runs",
+  "proves": "A second message sent mid-turn is queued by the host and runs after the first. Each turn's stop ends its typing, and the end state shows both answers.",
+  "optionalSteps": [],
+  "start": {
+    "clockMs": 1800000000000,
+    "convId": "00000000-0000-4000-8000-00000000c001",
+    "peerInfo": {
+      "kind": "peer_info",
+      "data": {
+        "protocolMin": 3,
+        "protocolMax": 3,
+        "app": "0.1.0",
+        "name": "test-host",
+        "capabilities": [
+          "attachments",
+          "devices",
+          "invite",
+          "replies",
+          "reactions",
+          "resume",
+          "unversioned-wire",
+          "presentation",
+          "failure-reasons",
+          "session-report",
+          "pq-kex-1",
+          "pq-push-1"
+        ]
+      }
+    }
+  },
+  "steps": [
+    {
+      "op": "send",
+      "message": {
+        "convId": "00000000-0000-4000-8000-00000000c001",
+        "messageId": "00000000-0000-4000-8000-0000000000a1",
+        "text": "Please check the report."
+      }
+    },
+    {
+      "op": "advance",
+      "ms": 50
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "delivered",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "messageId": "00000000-0000-4000-8000-0000000000a1"
+        }
+      }
+    },
+    {
+      "op": "advance",
+      "ms": 200
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "run_started",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "messageId": "00000000-0000-4000-8000-0000000000a1"
+        }
+      }
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "typing",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "active": true
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "typing": true,
+        "transcript": [
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a1",
+            "text": "Please check the report."
+          }
+        ]
+      },
+      "why": "The host started the run and said typing."
+    },
+    {
+      "op": "advance",
+      "ms": 2000
+    },
+    {
+      "op": "send",
+      "message": {
+        "convId": "00000000-0000-4000-8000-00000000c001",
+        "messageId": "00000000-0000-4000-8000-0000000000a2",
+        "text": "Also check the appendix."
+      }
+    },
+    {
+      "op": "advance",
+      "ms": 50
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "delivered",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "messageId": "00000000-0000-4000-8000-0000000000a2"
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "typing": true,
+        "transcript": [
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a1",
+            "text": "Please check the report."
+          },
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a2",
+            "text": "Also check the appendix."
+          }
+        ]
+      },
+      "why": "The first turn still runs."
+    },
+    {
+      "op": "advance",
+      "ms": 3000
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "reply",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "messageId": "00000000-0000-4000-8000-0000000000b1",
+          "text": "The report looks complete.",
+          "ts": 1800000005300
+        }
+      }
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "typing",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "active": false
+        }
+      }
+    },
+    {
+      "op": "advance",
+      "ms": 500
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "run_started",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "messageId": "00000000-0000-4000-8000-0000000000a2"
+        }
+      }
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "typing",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "active": true
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "typing": true,
+        "transcript": [
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a1",
+            "text": "Please check the report."
+          },
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a2",
+            "text": "Also check the appendix."
+          },
+          {
+            "kind": "agent",
+            "id": "00000000-0000-4000-8000-0000000000b1",
+            "text": "The report looks complete."
+          }
+        ]
+      },
+      "why": "The host started the second run and said typing."
+    },
+    {
+      "op": "advance",
+      "ms": 3000
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "reply",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "messageId": "00000000-0000-4000-8000-0000000000b2",
+          "text": "The appendix is fine too.",
+          "ts": 1800000008800
+        }
+      }
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "typing",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "active": false
+        }
+      }
+    }
+  ],
+  "end": {
+    "state": {
+      "typing": false,
+      "stalled": false,
+      "transcript": [
+        {
+          "kind": "user",
+          "id": "00000000-0000-4000-8000-0000000000a1",
+          "text": "Please check the report."
+        },
+        {
+          "kind": "user",
+          "id": "00000000-0000-4000-8000-0000000000a2",
+          "text": "Also check the appendix."
+        },
+        {
+          "kind": "agent",
+          "id": "00000000-0000-4000-8000-0000000000b1",
+          "text": "The report looks complete."
+        },
+        {
+          "kind": "agent",
+          "id": "00000000-0000-4000-8000-0000000000b2",
+          "text": "The appendix is fine too."
+        }
+      ]
+    },
+    "thenAdvanceMs": 900000
+  }
+}

@@ -1,0 +1,228 @@
+{
+  "version": 1,
+  "id": "error-ends-turn",
+  "title": "An error ends the turn",
+  "proves": "error run_failed for the turn's message ends typing by itself, shows a failed row under the message, and a late tool event does not raise typing again.",
+  "optionalSteps": [],
+  "start": {
+    "clockMs": 1800000000000,
+    "convId": "00000000-0000-4000-8000-00000000c001",
+    "peerInfo": {
+      "kind": "peer_info",
+      "data": {
+        "protocolMin": 3,
+        "protocolMax": 3,
+        "app": "0.1.0",
+        "name": "test-host",
+        "capabilities": [
+          "attachments",
+          "devices",
+          "invite",
+          "replies",
+          "reactions",
+          "resume",
+          "unversioned-wire",
+          "presentation",
+          "failure-reasons",
+          "session-report",
+          "pq-kex-1",
+          "pq-push-1"
+        ]
+      }
+    }
+  },
+  "steps": [
+    {
+      "op": "send",
+      "message": {
+        "convId": "00000000-0000-4000-8000-00000000c001",
+        "messageId": "00000000-0000-4000-8000-0000000000a1",
+        "text": "Please check the report."
+      }
+    },
+    {
+      "op": "advance",
+      "ms": 50
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "delivered",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "messageId": "00000000-0000-4000-8000-0000000000a1"
+        }
+      }
+    },
+    {
+      "op": "advance",
+      "ms": 200
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "run_started",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "messageId": "00000000-0000-4000-8000-0000000000a1"
+        }
+      }
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "typing",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "active": true
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "typing": true,
+        "transcript": [
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a1",
+            "text": "Please check the report."
+          }
+        ]
+      },
+      "why": "The host started the run and said typing."
+    },
+    {
+      "op": "advance",
+      "ms": 1000
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "tool",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "messageId": "00000000-0000-4000-8000-0000000000a1",
+          "callId": "call-1",
+          "name": "search",
+          "status": "running"
+        }
+      }
+    },
+    {
+      "op": "advance",
+      "ms": 2000
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "error",
+        "data": {
+          "code": "run_failed",
+          "message": "the model did not answer",
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "messageId": "00000000-0000-4000-8000-0000000000a1"
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "typing": false,
+        "transcript": [
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a1",
+            "text": "Please check the report."
+          },
+          {
+            "kind": "error",
+            "messageId": "00000000-0000-4000-8000-0000000000a1"
+          }
+        ]
+      },
+      "why": "The error alone ends the turn."
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "typing",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "active": false
+        }
+      }
+    },
+    {
+      "op": "advance",
+      "ms": 500
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "tool",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "messageId": "00000000-0000-4000-8000-0000000000a1",
+          "callId": "call-1",
+          "name": "search",
+          "status": "running"
+        }
+      },
+      "note": "late duplicate"
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "tool",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "messageId": "00000000-0000-4000-8000-0000000000a1",
+          "callId": "call-2",
+          "name": "read",
+          "status": "running"
+        }
+      },
+      "note": "late and never seen before"
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "typing": false,
+        "transcript": [
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a1",
+            "text": "Please check the report."
+          },
+          {
+            "kind": "error",
+            "messageId": "00000000-0000-4000-8000-0000000000a1"
+          }
+        ]
+      },
+      "why": "Tool events of a failed turn do not raise typing."
+    }
+  ],
+  "end": {
+    "state": {
+      "typing": false,
+      "stalled": false,
+      "transcript": [
+        {
+          "kind": "user",
+          "id": "00000000-0000-4000-8000-0000000000a1",
+          "text": "Please check the report."
+        },
+        {
+          "kind": "error",
+          "messageId": "00000000-0000-4000-8000-0000000000a1"
+        }
+      ]
+    },
+    "thenAdvanceMs": 900000
+  }
+}

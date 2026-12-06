@@ -1,0 +1,314 @@
+{
+  "version": 1,
+  "id": "reconnect-mid-turn",
+  "title": "Connection lost and restored while the turn runs",
+  "proves": "A short gap does not end the turn: typing is still on after the reconnect and its history page, and the turn then ends normally.",
+  "optionalSteps": [],
+  "start": {
+    "clockMs": 1800000000000,
+    "convId": "00000000-0000-4000-8000-00000000c001",
+    "peerInfo": {
+      "kind": "peer_info",
+      "data": {
+        "protocolMin": 3,
+        "protocolMax": 3,
+        "app": "0.1.0",
+        "name": "test-host",
+        "capabilities": [
+          "attachments",
+          "devices",
+          "invite",
+          "replies",
+          "reactions",
+          "resume",
+          "unversioned-wire",
+          "presentation",
+          "failure-reasons",
+          "session-report",
+          "pq-kex-1",
+          "pq-push-1"
+        ]
+      }
+    }
+  },
+  "steps": [
+    {
+      "op": "send",
+      "message": {
+        "convId": "00000000-0000-4000-8000-00000000c001",
+        "messageId": "00000000-0000-4000-8000-0000000000a1",
+        "text": "Please check the report."
+      }
+    },
+    {
+      "op": "advance",
+      "ms": 50
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "delivered",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "messageId": "00000000-0000-4000-8000-0000000000a1"
+        }
+      }
+    },
+    {
+      "op": "advance",
+      "ms": 200
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "run_started",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "messageId": "00000000-0000-4000-8000-0000000000a1"
+        }
+      }
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "typing",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "active": true
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "typing": true,
+        "transcript": [
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a1",
+            "text": "Please check the report."
+          }
+        ]
+      },
+      "why": "The host started the run and said typing."
+    },
+    {
+      "op": "advance",
+      "ms": 1000
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "tool",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "messageId": "00000000-0000-4000-8000-0000000000a1",
+          "callId": "call-1",
+          "name": "search",
+          "status": "running"
+        }
+      }
+    },
+    {
+      "op": "advance",
+      "ms": 1000
+    },
+    {
+      "op": "disconnect"
+    },
+    {
+      "op": "expect",
+      "invariant": false,
+      "state": {
+        "typing": true
+      },
+      "why": "Both clients keep typing through a short gap today; the contract does not require it."
+    },
+    {
+      "op": "advance",
+      "ms": 5000
+    },
+    {
+      "op": "connect",
+      "peerInfo": {
+        "kind": "peer_info",
+        "data": {
+          "protocolMin": 3,
+          "protocolMax": 3,
+          "app": "0.1.0",
+          "name": "test-host",
+          "capabilities": [
+            "attachments",
+            "devices",
+            "invite",
+            "replies",
+            "reactions",
+            "resume",
+            "unversioned-wire",
+            "presentation",
+            "failure-reasons",
+            "session-report",
+            "pq-kex-1",
+            "pq-push-1"
+          ]
+        }
+      }
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "conv_list",
+        "data": {
+          "conversations": [
+            {
+              "convId": "00000000-0000-4000-8000-00000000c001",
+              "updatedAt": 1800000000000,
+              "rev": 2
+            }
+          ]
+        }
+      }
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "history",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "items": [
+            {
+              "kind": "user",
+              "id": "00000000-0000-4000-8000-0000000000a1",
+              "seq": 1,
+              "ts": 1800000000000,
+              "text": "Please check the report."
+            },
+            {
+              "kind": "tools",
+              "id": "00000000-0000-4000-8000-0000000000a1",
+              "seq": 2,
+              "ts": 1800000001250,
+              "tools": [
+                {
+                  "callId": "call-1",
+                  "name": "search",
+                  "status": "running"
+                }
+              ]
+            }
+          ],
+          "more": false,
+          "rev": 2
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "invariant": false,
+      "state": {
+        "typing": true,
+        "transcript": [
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a1",
+            "text": "Please check the report."
+          }
+        ]
+      },
+      "why": "The page has no answer and the run goes on. A client that dropped typing during the gap shows it again at the next keepalive."
+    },
+    {
+      "op": "advance",
+      "ms": 1000
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "typing",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "active": true
+        }
+      },
+      "note": "keepalive"
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "typing": true,
+        "transcript": [
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a1",
+            "text": "Please check the report."
+          }
+        ]
+      },
+      "why": "The host says typing in a ready session."
+    },
+    {
+      "op": "advance",
+      "ms": 1000
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "tool",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "messageId": "00000000-0000-4000-8000-0000000000a1",
+          "callId": "call-1",
+          "name": "search",
+          "status": "done"
+        }
+      }
+    },
+    {
+      "op": "advance",
+      "ms": 1000
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "reply",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "messageId": "00000000-0000-4000-8000-0000000000b1",
+          "text": "The report looks complete.",
+          "ts": 1800000010250
+        }
+      }
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "typing",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "active": false
+        }
+      }
+    }
+  ],
+  "end": {
+    "state": {
+      "typing": false,
+      "stalled": false,
+      "transcript": [
+        {
+          "kind": "user",
+          "id": "00000000-0000-4000-8000-0000000000a1",
+          "text": "Please check the report."
+        },
+        {
+          "kind": "agent",
+          "id": "00000000-0000-4000-8000-0000000000b1",
+          "text": "The report looks complete."
+        }
+      ]
+    },
+    "thenAdvanceMs": 900000
+  }
+}
