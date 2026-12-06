@@ -42,7 +42,7 @@ export default {
     setupTitle: '或者自己動手設定',
     stepsIntro: '你需要執行裝有 Yorozu 外掛的 <a href="https://docs.openclaw.ai/install">OpenClaw</a>。請讓執行 Gateway 的電腦保持喚醒並連上網路，才能聯絡到你的智慧代理。',
     steps: [
-      ['安裝外掛', '在你的 OpenClaw Gateway（OpenClaw 2026.9.8 或以上版本）中安裝 Yorozu 頻道外掛。<a href="https://github.com/izyuumi/yorozu/blob/main/docs/setup.md">設定指南</a>（英文）中有所需的指令和設定。'],
+      ['安裝外掛', '在你的 OpenClaw Gateway（OpenClaw 2026.10.5 或以上版本）中安裝 Yorozu 頻道外掛。<a href="https://github.com/izyuumi/yorozu/blob/main/docs/setup.md">設定指南</a>（英文）中有所需的指令和設定。'],
       ['產生配對代碼', '在執行 Gateway 的電腦上執行 <code>openclaw yorozu pair</code>。它會顯示一個 QR 碼和一個連結，都只能使用一次，10 分鐘後失效。'],
       ['配對你的裝置', '用「相機」或在 Yorozu 中掃描 QR 碼，或貼上連結。確認指紋與指令顯示的相同。不需 Yorozu 帳號。之後要加入 Mac 時，用已配對的 iPhone 或 iPad 掃描 Mac 上顯示的代碼即可。'],
     ],

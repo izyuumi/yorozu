@@ -6,7 +6,7 @@ The OpenClaw channel plugin `yorozu`. It holds the host keys, one outbound WebSo
 
 - `index.ts`: the channel entry, the `openclaw yorozu` CLI registration, and the Gateway methods below (all scope `operator.admin`).
 - `setup-entry.ts`: the setup entry (`defineSetupPluginEntry`).
-- `openclaw.plugin.json`: plugin id `yorozu`, channel `yorozu`, CLI command `yorozu`, and the `channels.yorozu` schema.
+- `openclaw.plugin.json`: plugin id `yorozu`, channel `yorozu`, CLI command `yorozu`, the `channels.yorozu` schema, and `contracts.conversationAccess: ["read"]`. OpenClaw 2026.12.1 runs the `before_prompt_build` hook ([Cards](#cards)) of a plugin that is not bundled only when the manifest declares that access and the operator approved the plugin's capabilities (`--accept-capabilities` on the install).
 
 | Gateway method | Params | Used by |
 |---|---|---|
@@ -145,6 +145,44 @@ openclaw --profile yorozu-dev yorozu pair
 ```
 
 Use `gateway run`, not `gateway install`, which would add a login service for the profile.
+
+## Package
+
+Public users install a release package, not this folder ([setup](../../docs/setup.md#1-install-the-plugin)). `scripts/build-package.mjs` makes it, with Node 26 alone and no installed dependency:
+
+```sh
+node plugins/openclaw-yorozu/scripts/build-package.mjs        # into artifacts/openclaw-yorozu/
+node plugins/openclaw-yorozu/scripts/build-package.mjs --out /tmp/openclaw-yorozu --version 0.18.0
+```
+
+- It writes `openclaw-yorozu-<version>.tgz`, `openclaw-yorozu-<version>.tgz.sha256` (`<hex>  <file name>`, the form `shasum -a 256 -c` reads) and `package/`, the same tree unpacked. `--version` is `<major>.<minor>.<patch>` without leading zeros and defaults to `version` in `package.json`. The release workflow runs the script of each release's own commit with `--out` and `--version`, so both options and the two file names must keep working for old commits.
+- In the output folder it replaces only those two files and the `package/` it made before, which it knows by the `.openclaw-yorozu-build` file it writes inside that folder (the file is not in the archive). Files of other versions stay. A `package/` without that file is someone else's, also when it stands where a build was moved away: the build stops and touches nothing.
+- Symbolic links: if `--out` itself, `package/`, the marker file or one of the two files is a symbolic link, the build names it and stops before it writes anything; a link above `--out`, as `/tmp` is on macOS, is fine. The two files, the archive and its checksum, are opened with `O_NOFOLLOW`, so a link put at one of them after that look fails the write instead of truncating its target. That is the whole guarantee. A directory that someone swaps for a link while the build runs is not covered: `--out`, `package/` and the folders inside it are looked at once and not held. Every file in the new `package/` is created with `wx`, which refuses a path that already exists. Build into a folder that nothing else writes to.
+- Each `.ts` file under `index.ts`, `setup-entry.ts` and `src/` becomes a `.js` file at the same path under `dist/`, with its types removed by Node's own `module.stripTypeScriptTypes` (still marked experimental in Node 26). Imports already name `.js` files, so no specifier changes, and nothing is bundled: `openclaw/plugin-sdk/…` stays an import that OpenClaw resolves. The vendored `.js` files and their licenses are copied; `.d.ts` files are left out.
+- The package's `package.json` is this folder's without `scripts`, with `openclaw.extensions` and `openclaw.setupEntry` pointing at `./dist/index.js` and `./dist/setup-entry.js`. `openclaw.plugin.json` (copied unchanged), this README (every link to another file made a full GitHub address) and the repository's `LICENSE` sit beside it. In the archive everything is under `package/`, the layout of `npm pack`, which OpenClaw's archive install unpacks.
+- The build fails when a relative import has no file in the package, or when a file imports a package other than `node:…` or `openclaw/plugin-sdk/…`.
+- Output never goes into this folder, and the build refuses an `--out` inside it, also when the path gets there through a symlink or another letter case (it compares the folders themselves, not their names). A linked checkout loads `index.ts`, and OpenClaw would prefer a `dist/index.js` beside it; a folder under `src/` would be read by the next build and copied into the Mac app.
+- The same Node build gives the same bytes for the same input. The files carry a fixed date.
+
+`test/package.test.ts` builds into a temporary folder, unpacks the archive with `tar`, and checks the manifest and its conversation access, the entries, the checksum, that an `--out` inside this folder is refused (also through a symlink, and through another letter case where the filesystem ignores case), that the whole package loads with only `openclaw/…` stubbed, that `cron.js` still loads when `cron-store-runtime` does not resolve and `listCronJobs` then rejects, that the host keys path and the device store are the same from the package as from `src/`, and that a build leaves an unrelated `package/`, one that replaced a moved build, and the files of other versions alone, that a rebuild replaces its own earlier output, and that a symbolic link at `--out`, `package/`, the marker or either file is refused with its target untouched.
+
+The oldest OpenClaw the package supports is `peerDependencies.openclaw` in `package.json`, `>=2026.10.5`: the first release whose `fetch-runtime` exports `captureEffectAuthority`, which `src/relay.ts` imports. `scripts/check-sdk-floor.mjs` keeps that number true:
+
+```sh
+node plugins/openclaw-yorozu/scripts/check-sdk-floor.mjs
+```
+
+- It reads the floor from `package.json` and accepts only the form `>=<major>.<minor>.<patch>`.
+- It collects every `openclaw/plugin-sdk/<subpath>` import of the files the build ships (`index.ts`, `setup-entry.ts`, `src/`), after the same type stripping as the build, so `import type` and `type` specifiers do not count, and with comments blanked, so an import inside a comment does not count either. It reads `import` and `export … from` statements and `import("…")` calls. A mention of `openclaw/plugin-sdk/` that is none of these is reported, not skipped.
+- It downloads that OpenClaw release with `npm pack` into a temporary folder, its only use of the network, unpacks `package.json` and `dist/plugin-sdk/` from it, and deletes the folder when it ends.
+- Every subpath must be in the release's `exports` as `./plugin-sdk/<subpath>`, and every name the plugin takes must be among the runtime exports of `dist/plugin-sdk/<subpath>.js`. Names are read from named and default imports, from re-exports, from a destructured dynamic import (`const { a } = await import("…")`), and from `const [{ a }, ns] = await Promise.all([import("…"), import("…")])`, where each binding is matched to the import at the same position.
+- A namespace (`import * as ns`, `const ns = await import("…")`, a plain name in a `Promise.all` pattern, or `const other = ns`) gives the names the file reads from it: `ns.name`, `(ns).name` and `const { name } = ns`. The check does not follow scopes: it reads every use of that name in the file. Any other use, such as passing `ns` to a function, is reported with its file and line, and so is an `import("…")` whose value gets no name, because the check cannot tell which names are taken.
+- Two lists in the script are the only exceptions. `OPTIONAL` is the allow list: it maps a subpath to the names the plugin takes only when they are there (`resolveCronStorePathAsync`, `prepareSkillCommandsForAgents` and the five newer session store functions, each tested before use), so these may be missing at the floor, and a missing name that is not on it fails. `HANDED_ON` names the two modules that `src/channel.ts` passes whole to the sign-in health code (`agent-runtime` and `provider-auth`), which tests every function before it calls one; they are checked for the subpath only.
+- Exports are found by text (`export { a, b as c }`, `export const|function|class name`). A small tokenizer first blanks comments, strings, template text and regular expressions, so `export` inside one of them does not count; a file with one of them left open fails the check, naming the file.
+- An entry file with an `export *`, which the check does not follow, fails the check for a name it cannot find there, naming the file.
+- It prints the problems and exits 1, or one `OK` line and exits 0. The `plugin-sdk-floor` job of `checks.yml` runs it on pull requests; `test/sdk-floor.test.ts` tests the parsing against made-up sources, `src/backends.ts`, `src/cron.ts` and a made-up package, without the network.
+
+`release-host.yml` builds the package of the newest beta release and of the newest stable release, each from that release's own commit, and attaches both files to it ([release.md](../../docs/release.md#ci)). A plugin change is in the public package from the first beta whose commit contains it. The asset names and the manual ClawHub step are in [the design note](../../docs/designs/plugin-public-package.md).
 
 ## Typecheck
 

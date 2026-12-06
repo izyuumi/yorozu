@@ -3,21 +3,100 @@ on:
   push:
     branches: [main]
     paths: ['plugins/openclaw-yorozu/**']
+  workflow_run:
+    workflows: ['Release Mac', 'Promote']
+    types: [completed]
   workflow_dispatch:
 
+concurrency:
+  group: >-
+    ${{ github.ref == 'refs/heads/main' &&
+        (github.event_name != 'workflow_run' ||
+         (github.event.workflow_run.head_repository.full_name == github.repository &&
+          ((github.event.workflow_run.name == 'Release Mac' && github.event.workflow_run.head_branch == 'main') ||
+           (github.event.workflow_run.name == 'Promote' && github.event.workflow_run.head_branch == 'release'))))
+        && 'release-host' || format('release-host-skipped-{0}', github.run_id) }}
+  cancel-in-progress: false
 permissions:
   contents: read
 
 jobs:
-  release:
-    if: github.ref == 'refs/heads/main'
+  build:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.head_repository.full_name == github.repository &&
+        ((github.event.workflow_run.name == 'Release Mac' && github.event.workflow_run.head_branch == 'main') ||
+         (github.event.workflow_run.name == 'Promote' && github.event.workflow_run.head_branch == 'release'))))
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
+    outputs:
+      targets: ${{ steps.targets.outputs.list }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { fetch-depth: 0, persist-credentials: false }
+      - name: Find the newest beta and the newest stable release, and the commit of each
+        id: targets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          note() { echo "::$1 title=OpenClaw host package::$2" >&2; }
+          api() {
+            local attempt out
+            for attempt in 1 2 3 4 5; do
+              if out=$(gh api "$@"); then
+                printf '%s\n' "$out"
+                return 0
+              fi
+              if [ "$attempt" -lt 5 ]; then sleep 15; fi
+            done
+            note error "gh api $* failed 5 times."
+            return 1
+          }
+          releases=$(api --paginate "repos/$REPO/releases?per_page=100" | jq -s 'add // []')
+          found=$(jq -r '
+            def key: ltrimstr("v") | split("-beta") as [$version, $build]
+              | ($version | split(".") | map(tonumber))
+                + [$build // "" | ltrimstr(".") | if . == "" then infinite else tonumber end];
+            def newest(pre; pattern):
+              [.[] | select(.draft == false and .prerelease == pre) | .tag_name | select(test(pattern))]
+              | max_by(key) // empty | "\(.) \(ltrimstr("v") | sub("-.*"; ""))";
+            (newest(true; "^v[0-9]+\\.[0-9]+\\.[0-9]+-beta(\\.[0-9]+)?$") | "beta \(.)"),
+            (newest(false; "^v[0-9]+\\.[0-9]+\\.[0-9]+$") | "stable \(.)")' <<<"$releases")
+          if [ -z "$found" ]; then note notice "No v* release exists, so there is nothing to attach a package to."; fi
+          script=plugins/openclaw-yorozu/scripts/build-package.mjs
+          list=
+          released=false
+          mapfile -t lines <<<"$found"
+          for line in "${lines[@]}"; do
+            read -r kind tag version <<<"$line"
+            [ -n "$kind" ] || continue
+            if ! commit=$(git rev-parse --verify --quiet "refs/tags/$tag^{commit}"); then
+              note error "$tag has a release, and this checkout has no tag of that name. Run the workflow again."
+              exit 1
+            fi
+            if git merge-base --is-ancestor "$GITHUB_SHA" "$commit"; then released=true; fi
+            if ! git cat-file -e "$commit:$script" 2>/dev/null; then
+              note notice "$tag is $commit, which predates $script, so it gets no package."
+              continue
+            fi
+            echo "$tag is $commit: its package is built from that commit as version $version."
+            echo "$kind=$commit" >> "$GITHUB_OUTPUT"
+            list+="$kind $tag $version $commit"$'\n'
+          done
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$released" = false ]; then
+            note notice "$GITHUB_SHA is in neither target release, so no package attached by this run contains it. It reaches the public package with the next beta, attached by the run that follows Release Mac. A host-only push publishes no beta, so its change waits for the next beta or stable release."
+          fi
+          {
+            echo 'list<<END_OF_TARGETS'
+            printf '%s' "$list"
+            echo END_OF_TARGETS
+          } >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
-          node-version: 26
+          node-version: 26.14.0
       - run: node --test 'plugins/openclaw-yorozu/test/*.test.ts'
       - name: Archive host plugin from the release commit
         run: |
@@ -31,3 +110,165 @@ jobs:
           name: yorozu-openclaw-host-${{ github.sha }}
           path: yorozu-openclaw-host-${{ github.sha }}.tar.gz
           if-no-files-found: error
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: steps.targets.outputs.beta != ''
+        with: { ref: '${{ steps.targets.outputs.beta }}', path: release/beta, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: steps.targets.outputs.stable != ''
+        with: { ref: '${{ steps.targets.outputs.stable }}', path: release/stable, persist-credentials: false }
+      - name: Build each package with the build script of its release's own commit
+        if: steps.targets.outputs.list != ''
+        env:
+          TARGETS: ${{ steps.targets.outputs.list }}
+        run: |
+          set -euo pipefail
+          mapfile -t lines <<<"$TARGETS"
+          for line in "${lines[@]}"; do
+            read -r kind _ version _ <<<"$line"
+            [ -n "$kind" ] || continue
+            node "release/$kind/plugins/openclaw-yorozu/scripts/build-package.mjs" \
+              --out "$RUNNER_TEMP/openclaw-yorozu/$kind" --version "$version"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: steps.targets.outputs.list != ''
+        with:
+          name: openclaw-yorozu-package
+          path: ${{ runner.temp }}/openclaw-yorozu
+          if-no-files-found: error
+
+  attach:
+    needs: build
+    if: needs.build.outputs.targets != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: openclaw-yorozu-package
+          path: package
+      - name: Attach each package to its release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TARGETS: ${{ needs.build.outputs.targets }}
+        run: |
+          set -euo pipefail
+          cd package
+          note() { echo "::$1 title=OpenClaw host package::$2" >&2; }
+          api() {
+            local attempt out
+            for attempt in 1 2 3 4 5; do
+              if out=$(gh api "$@"); then
+                printf '%s\n' "$out"
+                return 0
+              fi
+              if [ "$attempt" -lt 5 ]; then sleep 15; fi
+            done
+            note error "gh api $* failed 5 times."
+            return 1
+          }
+          list() { releases=$(api --paginate "repos/$REPO/releases?per_page=100" | jq -s 'add // []'); }
+          digest() { jq -r --arg name "$2" '.assets[] | select(.name == $name) | .digest // "none"' <<<"$1"; }
+          built() { echo "sha256:$(sha256sum "$1" | cut -d ' ' -f 1)"; }
+          tag_commit() {
+            local object
+            object=$(api "repos/$REPO/git/ref/tags/$1" --jq '.object | "\(.type) \(.sha)"') || return 1
+            while [ "${object%% *}" = tag ]; do
+              object=$(api "repos/$REPO/git/tags/${object#* }" --jq '.object | "\(.type) \(.sha)"') || return 1
+            done
+            echo "${object#* }"
+          }
+          fetch() {
+            local attempt err
+            err=$(mktemp)
+            for attempt in 1 2 3 4 5; do
+              if release=$(gh api "repos/$REPO/releases/$1" 2>"$err"); then return 0; fi
+              cat "$err" >&2
+              if grep -q 'HTTP 404' "$err"; then return 3; fi
+              if [ "$attempt" -lt 5 ]; then sleep 15; fi
+            done
+            note error "gh api repos/$REPO/releases/$1 failed 5 times."
+            return 1
+          }
+          same() {
+            fetch "$1" || return "$?"
+            now=$(tag_commit "$2") || return 1
+            if [ "$now" != "$3" ] || [ "$(jq -r 'select(.draft == false) | .tag_name' <<<"$release")" != "$2" ]; then return 2; fi
+            if [ "$(jq -r '.prerelease' <<<"$release")" != "$4" ]; then return 4; fi
+          }
+          attach() {
+            local kind=$1 tag=$2 commit=$4 file=openclaw-yorozu-$3.tgz
+            local id release='' now='' name have want asset status=0 upload=() replace=false prerelease=false
+            if [ "$kind" = beta ]; then prerelease=true; fi
+            (cd "$kind" && sha256sum --check --strict "$file.sha256")
+            id=$(jq -r --arg tag "$tag" 'first(.[] | select(.tag_name == $tag and .draft == false) | .id) // empty' <<<"$releases")
+            if [ -n "$id" ]; then same "$id" "$tag" "$commit" "$prerelease" || status=$?; fi
+            if [ "$status" -eq 1 ]; then return 1; fi
+            if [ "$status" -eq 4 ]; then
+              note notice "$tag was picked as the $kind release, and GitHub now gives release $id prerelease=$(jq -r '.prerelease' <<<"$release"), where a $kind release has prerelease=$prerelease. The $kind rule no longer applies to it, so nothing was attached, deleted or replaced there. The next run picks its targets from the releases as they are then."
+              return 0
+            fi
+            if [ -z "$id" ] || [ "$status" -ne 0 ]; then
+              note notice "$tag was deleted or moved from $commit after this run built its package, so nothing was attached to it. Release Mac and Promote do that, and the run that follows either one attaches the package of the release that replaced it."
+              return 0
+            fi
+            for name in "$file" "$file.sha256"; do
+              have=$(digest "$release" "$name")
+              want=$(built "$kind/$name")
+              if [ -z "$have" ]; then
+                upload+=("$name")
+              elif [ "$have" != "$want" ] && [ "$kind" = stable ]; then
+                note error "$tag has $name with digest $have, and the build of $commit gives $want. A stable package is never replaced: compare the two and repair the release by hand."
+                return 1
+              elif [ "$have" != "$want" ]; then
+                upload=("$file" "$file.sha256")
+                replace=true
+                break
+              fi
+            done
+            if [ "${#upload[@]}" -eq 0 ]; then
+              echo "$tag already has $file and its checksum file as built from $commit."
+              return 0
+            fi
+            if [ "$replace" = true ]; then
+              for asset in $(jq -r --arg file "$file" '.assets[] | select(.name == $file or .name == $file + ".sha256") | .id' <<<"$release"); do
+                api --method DELETE "repos/$REPO/releases/assets/$asset" >/dev/null
+              done
+            fi
+            for name in "${upload[@]}"; do
+              api --method POST -H 'Content-Type: application/octet-stream' --input "$kind/$name" \
+                "https://uploads.github.com/repos/$REPO/releases/$id/assets?name=$name" >/dev/null
+            done
+            same "$id" "$tag" "$commit" "$prerelease" || status=$?
+            if [ "$status" -eq 2 ]; then
+              note error "Release $id was $tag at $commit when this run uploaded to it. Now it is $(jq -r '.tag_name' <<<"$release"), and $tag names $now. It may hold the package of $commit: run the workflow again, which replaces a beta's files, and repair a stable release by hand."
+              return 1
+            fi
+            if [ "$status" -eq 4 ]; then
+              note error "Release $id ($tag) was the $kind release when this run began to change its files under the $kind rule (replace=$replace, uploaded: ${upload[*]}). GitHub now gives it prerelease=$(jq -r '.prerelease' <<<"$release"), where a $kind release has prerelease=$prerelease. Repair it by hand: decide whether $tag is a prerelease and set it so, then check that $file and $file.sha256 on it are the build of $commit ($(built "$kind/$file")) and replace them if they are not. Then run the workflow again."
+              return 1
+            fi
+            if [ "$status" -ne 0 ]; then
+              note error "Release $id ($tag) could not be read after the upload. If Release Mac or Promote replaced it, the release that took its place has no package from this run, and the run that follows attaches its own."
+              return 1
+            fi
+            for name in "$file" "$file.sha256"; do
+              have=$(digest "$release" "$name")
+              want=$(built "$kind/$name")
+              if [ "$have" != "$want" ]; then
+                note error "After the upload release $id ($tag) has $name with digest ${have:-missing}, and the build of $commit gives $want."
+                return 1
+              fi
+            done
+            echo "Attached ${upload[*]} to release $id ($tag at $commit)."
+          }
+
+          list
+          mapfile -t lines <<<"$TARGETS"
+          for line in "${lines[@]}"; do
+            read -r kind tag version commit <<<"$line"
+            [ -n "$kind" ] || continue
+            attach "$kind" "$tag" "$version" "$commit"
+          done
