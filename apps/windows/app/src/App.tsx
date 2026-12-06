@@ -91,7 +91,7 @@ export function App() {
             {showCrons ? <Crons crons={crons} ready={snapshot.status === null} offline={snapshot.status || "Connecting…"}
               open={convId => chatAct(command("open_conversation", { convId }))}
               edit={job => chatAct(startAutomationChat(conversationMemory.current, job, () => crypto.randomUUID(), convId => command("new_conversation", { convId })))} act={act} header={{ navigation, actions }} /> :
-            snapshot.open && memory ? <Conversation key={snapshot.open.convId} conversation={snapshot.open} memory={memory} act={act} actions={actions} status={status} navigation={navigation}
+            snapshot.open && memory ? <Conversation key={snapshot.open.convId} conversation={snapshot.open} canReact={!!snapshot.reactions} memory={memory} act={act} actions={actions} status={status} navigation={navigation}
               target={target?.convId === snapshot.open.convId ? target : undefined} reached={() => setTarget(null)} /> :
               <section className="conversation">
                 <ChatHeader title="Chats" navigation={navigation} status={status} actions={actions} />

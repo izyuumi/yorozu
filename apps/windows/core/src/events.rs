@@ -32,6 +32,7 @@ pub enum Envelope {
     History(History),
     ConvUpdate(crate::model::Conversation),
     ReadCursor(ReadCursor),
+    Reaction(crate::reactions::Reaction),
     CronList(crate::crons::CronList),
     ConvPatch(crate::patch::ConvPatch),
     #[serde(other)]
@@ -51,6 +52,7 @@ impl PeerInfo {
             capabilities: vec![
                 "unversioned-wire".into(),
                 "presentation".into(),
+                crate::reactions::CAPABILITY.into(),
                 crate::host::AUTH_HEALTH.into(),
             ],
         }
@@ -84,12 +86,16 @@ impl Envelope {
                 | "history"
                 | "conv_update"
                 | "read_cursor"
+                | "reaction"
                 | "cron_list"
                 | "conv_patch"
         ) {
             return Some(Self::Unknown);
         }
         let data = object.get("data")?.as_object()?;
+        if kind == "reaction" {
+            return crate::reactions::Reaction::decode(object.get("data")?).map(Self::Reaction);
+        }
         if kind == "peer_info" {
             for key in ["protocolMin", "protocolMax"] {
                 let n = data.get(key)?.as_i64()?;
@@ -181,7 +187,7 @@ mod tests {
         let value = serde_json::to_value(&peer).unwrap();
         assert_eq!(
             value,
-            json!({"kind":"peer_info","data":{"protocolMin":3,"protocolMax":3,"app":crate::VERSION,"name":"語".repeat(64),"capabilities":["unversioned-wire","presentation","auth-health"]}})
+            json!({"kind":"peer_info","data":{"protocolMin":3,"protocolMax":3,"app":crate::VERSION,"name":"語".repeat(64),"capabilities":["unversioned-wire","presentation","reactions","auth-health"]}})
         );
         assert_eq!(
             Envelope::decode(&serde_json::to_vec(&value).unwrap()),

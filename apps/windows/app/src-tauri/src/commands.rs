@@ -82,6 +82,22 @@ pub fn send_message(core: State<'_, Core>, conv_id: String, text: String) -> Res
     )
 }
 #[tauri::command]
+pub fn react(
+    core: State<'_, Core>,
+    conv_id: String,
+    message_id: String,
+    emoji: String,
+) -> Result<(), String> {
+    send(
+        core,
+        Command::React {
+            conv_id,
+            message_id,
+            emoji,
+        },
+    )
+}
+#[tauri::command]
 pub fn retry_message(
     core: State<'_, Core>,
     conv_id: String,

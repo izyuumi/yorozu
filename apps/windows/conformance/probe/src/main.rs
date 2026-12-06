@@ -107,6 +107,18 @@ async fn main() {
                     },
                     _ => continue,
                 },
+                Some("react") => match (
+                    value.get("convId").and_then(Value::as_str),
+                    value.get("messageId").and_then(Value::as_str),
+                    value.get("emoji").and_then(Value::as_str),
+                ) {
+                    (Some(conv_id), Some(message_id), Some(emoji)) => Command::React {
+                        conv_id: conv_id.into(),
+                        message_id: message_id.into(),
+                        emoji: emoji.into(),
+                    },
+                    _ => continue,
+                },
                 Some("host") => {
                     let snapshot = reader.snapshot();
                     println!(

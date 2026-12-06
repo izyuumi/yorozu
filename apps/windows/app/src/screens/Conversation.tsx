@@ -9,8 +9,8 @@ import { seekStep } from "./search";
 type ReadingPosition = { id?: string; offset: number; top: number; follows: boolean };
 export type ConversationMemory = { draft: string; draftListeners?: Set<() => void>; scroll?: ReadingPosition; automation?: CronJob; sending?: boolean };
 
-export function Conversation({ conversation: c, memory, act, actions, status, navigation, target, reached }: {
-  conversation: OpenConv; memory: ConversationMemory; act: (task: Promise<void>) => void; actions: ReactNode; status: ReactNode; navigation: ReactNode;
+export function Conversation({ conversation: c, canReact, memory, act, actions, status, navigation, target, reached }: {
+  conversation: OpenConv; canReact: boolean; memory: ConversationMemory; act: (task: Promise<void>) => void; actions: ReactNode; status: ReactNode; navigation: ReactNode;
   target?: { messageId: string; nonce: number }; reached?: () => void;
 }) {
   const seekFrom = useRef<string | undefined>(undefined);
@@ -73,6 +73,7 @@ export function Conversation({ conversation: c, memory, act, actions, status, na
     setShowLatest(distance >= 140);
     storeReadingPosition(node);
   }, [c.items, c.olderMore]);
+  const lastAgent = c.typing ? undefined : [...c.items].reverse().find(item => item.kind === "agent");
   useLayoutEffect(() => {
     const node = scroll.current;
     if (!target || !node) return;
@@ -98,7 +99,7 @@ export function Conversation({ conversation: c, memory, act, actions, status, na
       <div className="reading-column">
         {c.olderMore && <div className="history-control"><button disabled={loading} onClick={loadEarlier}>{loading ? "Loading earlier messages…" : "Load earlier messages"}</button></div>}
         {c.items.length === 0 && <div className="empty-chat"><h2>Start a chat</h2><p>Write a message to your Yorozu assistant.</p></div>}
-        <ol aria-label="Messages">{c.items.map(item => <Message key={`${item.kind}:${item.id}`} item={item} convId={c.convId} act={act} />)}</ol>
+        <ol aria-label="Messages">{c.items.map(item => <Message key={`${item.kind}:${item.id}`} item={item} convId={c.convId} act={act} canReact={canReact} latest={item === lastAgent} />)}</ol>
         {c.typing && <p role="status">{strings.typing}</p>}
       </div>
     </div>

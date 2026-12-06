@@ -8,7 +8,8 @@ export type PairingView =
   | { state: "confirming"; fingerprint: string; relayHost: string }
   | { state: "removed"; reason: "revoked" | "unreadable" };
 export type Mark = { state: "queued" | "sent" | "delivered" | "read" } | { state: "failed"; reason: string };
-export type Item = { id: string; kind: "user" | "agent" | "tools" | "reset"; text: string; tools: {callId:string;name:string;status:string}[]; mark: Mark | null; runFailed: boolean; presentation?: Presentation };
+export type Item = { id: string; kind: "user" | "agent" | "tools" | "reset"; text: string; tools: {callId:string;name:string;status:string}[]; mark: Mark | null; runFailed: boolean; presentation?: Presentation; reactions?: Reactions; reactionPending?: boolean };
+export type Reactions = { user?: string; agent?: string };
 export type OpenConv = { convId: string; title: string; items: Item[]; olderMore: boolean; typing: boolean; fresh?: boolean };
 export type SearchHit = { convId: string; messageId: string | null; ts: number; snippet: string; highlights: [number, number][] };
 export type SearchResults = { query: string; truncated: boolean; groups: { convId: string; title: string; archived: boolean; hits: SearchHit[] }[] };
@@ -34,6 +35,7 @@ export type Snapshot = {
   list: { convId: string; title: string; name?: string; renamable?: boolean }[];
   erased?: Erased[];
   open: OpenConv | null;
+  reactions?: boolean;
   crons?: Crons;
   canPatch?: boolean;
   search?: SearchResults;
@@ -44,8 +46,8 @@ export type Snapshot = {
 export type SignInProvider = { id: string; status: "expired" };
 export type HostView = { name?: string; agent?: string; hostVersion?: string; app?: string; capabilities?: string[]; connected: boolean; relay: string; fingerprint: string; pairedAt?: number; signIn?: SignInProvider[]; signInHiddenUntil?: number };
 export const fetchSnapshot = () => invoke<Snapshot>("snapshot");
-export type Command = "submit_link" | "confirm_pairing" | "cancel_pairing" | "forget_pairing" | "pair_again" | "retry_connection" | "open_conversation" | "new_conversation" | "load_older" | "send_message" | "retry_message" | "dismiss_sign_in" | "start_device_code" | "stop_device_code" | "refresh_crons" | "ack_erased" | "rename_conversation" | "search_conversations" | "open_settings";
-export const command = (name: Command, args?: { link?: string; convId?: string | null; text?: string; messageId?: string; ids?: string[]; seq?: number; title?: string; query?: string }) => invoke<void>(name, args);
+export type Command = "submit_link" | "confirm_pairing" | "cancel_pairing" | "forget_pairing" | "pair_again" | "retry_connection" | "open_conversation" | "new_conversation" | "load_older" | "send_message" | "retry_message" | "dismiss_sign_in" | "start_device_code" | "stop_device_code" | "refresh_crons" | "ack_erased" | "rename_conversation" | "search_conversations" | "open_settings" | "react";
+export const command = (name: Command, args?: { link?: string; convId?: string | null; text?: string; messageId?: string; ids?: string[]; seq?: number; emoji?: string; title?: string; query?: string }) => invoke<void>(name, args);
 export function onChanged(callback: () => void): () => void {
   let active = true;
   const unlisten = listen("changed", callback).then(stop => { if (active) callback(); return stop; });

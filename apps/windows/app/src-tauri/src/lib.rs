@@ -148,6 +148,7 @@ pub fn run() {
             commands::load_older,
             commands::send_message,
             commands::retry_message,
+            commands::react,
             commands::dismiss_sign_in,
             commands::refresh_crons,
             commands::ack_erased,

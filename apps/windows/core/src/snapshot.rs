@@ -16,6 +16,8 @@ pub struct Snapshot {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub erased: Vec<Erased>,
     pub open: Option<OpenConv>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub reactions: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub crons: Option<crate::crons::CronsView>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -100,6 +102,10 @@ pub struct Item {
     pub mark: Option<crate::outbox::Mark>,
     pub run_failed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub reactions: Option<crate::reactions::Reactions>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub reaction_pending: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub presentation: Option<crate::presentation::Presentation>,
 }
 
@@ -115,6 +121,7 @@ impl Snapshot {
             list: Vec::new(),
             erased: Vec::new(),
             open: None,
+            reactions: false,
             crons: None,
             can_patch: false,
             search: None,
