@@ -26,6 +26,8 @@ import { acceptHandshake, b64u, HANDSHAKE_MAX_AGE_MS, type AcceptedHandshake, ty
 const TAKEN_MS = 24 * 60 * 60 * 1000;
 const TAKEN_MAX = 10_000;
 
+const untagged = <T extends { requestId?: string }>(data: T): T => ({ ...data, requestId: undefined });
+
 export const CLOSE = { unauthorized: 4101, replaced: 4102, tooLarge: 4103 } as const;
 
 export type Log = { info: (message: string) => void; warn: (message: string) => void };
@@ -269,7 +271,7 @@ export class Hub {
     const refuse = (data: ErrorInfo) => {
       log?.warn(`yorozu: refused a device event: ${data.code}: ${data.message}`);
       const now = this.served.get(deviceKey);
-      if (now) now.link.send([seal(now.session, { kind: "error", data })]);
+      if (now) now.link.send([seal(now.session, { kind: "error", data: now.session === entry.session ? data : untagged(data) })]);
     };
     if (entry.phase === "live" && (event === null || event.kind === "invalid" || event.kind === "unknown")) {
       return refuse(rejection(event));
@@ -280,7 +282,10 @@ export class Hub {
     const reply = (events: Event[]): boolean => {
       const now = this.served.get(deviceKey);
       if (now?.phase !== "live") return false;
-      const allowed = now.browser ? events.flatMap(browserOutput) : events.map((answer) => downgrade(answer, now.peer));
+      const answers = now.session === entry.session ? events : events.map((answer): Event =>
+        answer.kind === "history" ? { kind: "history", data: untagged(answer.data) } :
+        answer.kind === "error" ? { kind: "error", data: untagged(answer.data) } : answer);
+      const allowed = now.browser ? answers.flatMap(browserOutput) : answers.map((answer) => downgrade(answer, now.peer));
       if (allowed.length) now.link.send(allowed.map((answer) => seal(now.session, answer)));
       for (const answer of allowed) {
         if (answer.kind === "auth_health") now.authHealthKey = JSON.stringify(answer.data);

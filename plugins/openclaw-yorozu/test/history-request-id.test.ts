@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import "./genui-hooks.ts";
 import { host as gateway } from "./genui-host.js";
-import { hello, host } from "./hub-host.ts";
+import { hello, host, peer } from "./hub-host.ts";
 import type { Event } from "../src/envelope.ts";
 
 const { answerRequest } = await import("../src/history.ts");
@@ -57,7 +57,7 @@ async function session(answers = true) {
   assert.deepEqual(device.sent, []);
   const ask = async (data: object) => {
     await device.send({ kind: "history", data } as Event);
-    return device.wire().map((frame) => JSON.stringify(frame));
+    return device.plaintext();
   };
   return { ask, requests: () => requests };
 }
@@ -97,6 +97,35 @@ test("the error answering a history request echoes its id: internal, bad_request
   assert.equal(requests(), 1, "a refused request gets no page");
   assert.deepEqual(await (await session(false)).ask({ convId: conv, requestId }), [tagged(before.unsupported)]);
 });
+
+for (const capabilities of [[], [HISTORY_REQUEST_ID]]) {
+  for (const [outcome, convId, legacy] of [["page", conv, before.newest], ["internal", broken, before.internal], ["unsupported", conv, before.unsupported]] as const) {
+    for (const id of [requestId, undefined]) {
+      test(`a ${id ? "tagged" : "untagged"} history request answered after its session was replaced: ${outcome}, replacement lists ${JSON.stringify(capabilities)}`, async () => {
+        const entered = Promise.withResolvers<void>();
+        const resume = Promise.withResolvers<void>();
+        const h = host({ dispatch: async ({ event, reply }) => {
+          entered.resolve();
+          await resume.promise;
+          if (outcome === "unsupported") return false;
+          const answer = await answerRequest({} as never, "main", event);
+          if (answer) reply([answer]);
+          return true;
+        } });
+        const a = await h.connect();
+        await a.send({ kind: "peer_info", data: { ...peer, capabilities: [HISTORY_REQUEST_ID] } });
+        const handling = a.send({ kind: "history", data: { convId, ...(id ? { requestId: id } : {}) } });
+        await entered.promise;
+        const b = await h.connect();
+        await b.send({ kind: "peer_info", data: { ...peer, capabilities } });
+        resume.resolve();
+        await handling;
+        assert.deepEqual(a.sent, [], "the replaced session receives nothing");
+        assert.deepEqual(b.plaintext(), [legacy], "the replacement receives the frame without the earlier session's id");
+      });
+    }
+  }
+}
 
 test("an invalid requestId is refused without an echo and without a page", async () => {
   const { ask, requests } = await session();
