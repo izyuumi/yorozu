@@ -28,6 +28,7 @@ pub struct Machine {
     retries: usize,
     retry_at: Option<u64>,
     late: VecDeque<Flight>,
+    requeued: bool,
 }
 pub struct Open {
     pub conv_id: String,
@@ -60,6 +61,7 @@ enum Request {
 }
 const RENAME_WINDOW: u64 = 5_000;
 const RETRY_DELAYS: [u64; 3] = [1_000, 5_000, 15_000];
+const OWED: usize = 8;
 struct Flight {
     request: Request,
     arrival: u64,
@@ -141,7 +143,8 @@ impl Machine {
                 self.online = true;
                 self.drop_renames(&mut effects);
                 self.queue.clear();
-                self.flight = None;
+                let unanswered = self.flight.take();
+                self.owe(unanswered);
                 self.rest();
                 self.hosted.clear();
                 self.queue.push_back(Request::List);
@@ -156,7 +159,8 @@ impl Machine {
                 self.online = false;
                 self.drop_renames(&mut effects);
                 self.queue.clear();
-                self.flight = None;
+                let unanswered = self.flight.take();
+                self.owe(unanswered);
                 self.rest();
                 if let Some(o) = &mut self.open {
                     o.fresh |= !o.older_more && o.items.iter().all(|i| i.kind == "tools");
@@ -239,7 +243,7 @@ impl Machine {
             Event::Older(id) => {
                 if self.awaits_newest(&id) {
                     self.retry_at = None;
-                    self.enqueue(Request::History {
+                    self.requeued |= self.enqueue(Request::History {
                         conv_id: id,
                         before: None,
                     });
@@ -317,7 +321,7 @@ impl Machine {
                         .filter(|o| o.fresh)
                         .map(|o| o.conv_id.clone())
                     {
-                        self.enqueue(Request::History {
+                        self.requeued |= self.enqueue(Request::History {
                             conv_id,
                             before: None,
                         });
@@ -377,7 +381,8 @@ impl Machine {
                                 if newest {
                                     self.retries = 0;
                                     self.retry_at = None;
-                                    self.queue.retain(|r| !matches!(r, Request::History {conv_id:id,before:Some(_)} if *id==conv_id));
+                                    let again = std::mem::take(&mut self.requeued);
+                                    self.queue.retain(|r| !matches!(r, Request::History {conv_id:id,before} if *id==conv_id && (again || before.is_some())));
                                     o.items.retain(|i| {
                                         i.seq.is_some()
                                         || (i.kind=="user" && (outbox.pending(&conv_id,Some(&i.id)) || outbox.failed(&conv_id,&i.id)))
@@ -528,6 +533,7 @@ impl Machine {
                                 conv_id: r.conv_id,
                                 before: None,
                             };
+                            self.requeued = false;
                             if self.online && !self.queue.contains(&request) {
                                 self.queue.push_back(request);
                             }
@@ -638,13 +644,26 @@ impl Machine {
     fn rest(&mut self) {
         self.retries = 0;
         self.retry_at = None;
-        self.late.clear();
+        self.requeued = false;
+    }
+    fn owe(&mut self, flight: Option<Flight>) {
+        self.late.extend(
+            flight.filter(|f| {
+                !f.obsolete && matches!(f.request, Request::History { before: None, .. })
+            }),
+        );
+        if self.late.len() > OWED {
+            self.late.pop_front();
+        }
     }
     fn recall(&mut self, conv_id: &str) -> Option<Flight> {
-        if self.open.as_ref().is_none_or(|o| o.conv_id != conv_id) {
+        if !self.online {
             return None;
         }
-        let due = self.late.pop_front()?;
+        let oldest = self.late.iter().position(
+            |f| matches!(&f.request, Request::History { conv_id: id, .. } if id == conv_id),
+        )?;
+        let due = self.late.remove(oldest)?;
         let own = self.flight.take_if(|f| f.request == due.request);
         self.late.extend(own);
         self.flight.replace(due)
@@ -665,9 +684,8 @@ impl Machine {
                 self.retry_at = Some(now + delay);
             }
         }
-        let open = matches!(&flight.request, Request::History { conv_id, before: None } if self.open.as_ref().is_some_and(|o| o.conv_id == *conv_id));
-        if silent && open && !flight.obsolete {
-            self.late.push_back(flight);
+        if silent {
+            self.owe(Some(flight));
         }
     }
     pub fn reset(&mut self) {
@@ -694,6 +712,9 @@ impl Machine {
         self.hosted.remove(conv_id);
         self.renames.retain(|r| r.0 != conv_id);
         self.cards.retain(|(id, _)| id != conv_id);
+        self.late.retain(
+            |f| !matches!(&f.request, Request::History { conv_id: id, .. } if id == conv_id),
+        );
         self.queue.retain(|r| {
             !matches!(r, Request::History { conv_id: id, .. } | Request::Rename { conv_id: id, .. } if id == conv_id)
         });
@@ -719,16 +740,17 @@ impl Machine {
             effects.push(Effect::Notice(RENAME_FAILED));
         }
     }
-    fn enqueue(&mut self, request: Request) {
-        if self.online
+    fn enqueue(&mut self, request: Request) -> bool {
+        let added = self.online
             && !self.queue.contains(&request)
             && !self
                 .flight
                 .as_ref()
-                .is_some_and(|f| f.request == request && !f.obsolete)
-        {
+                .is_some_and(|f| f.request == request && !f.obsolete);
+        if added {
             self.queue.push_back(request);
         }
+        added
     }
     fn upsert(&mut self, conv: Conversation) {
         self.list.retain(|c| c.conv_id != conv.conv_id);

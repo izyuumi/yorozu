@@ -92,7 +92,7 @@ export function Conversation({ conversation: c, canReact, transfers, attachments
     }
   };
   const loadEarlier = () => {
-    if (!c.olderMore || !page.start()) return;
+    if (!history.older || !page.start()) return;
     takeAnchor();
     setLoading(true);
     act(command("load_older", { convId: c.convId }).catch(error => { page.finish(); throw error; }));
