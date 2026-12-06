@@ -1,9 +1,13 @@
+mod attachments;
 #[cfg(any(target_os = "macos", test))]
 mod badge;
 mod commands;
 mod conversations;
 mod menu;
 mod notice;
+pub mod notify;
+#[cfg(target_os = "macos")]
+mod notify_macos;
 mod quit;
 mod settings;
 mod smoke;
@@ -60,6 +64,12 @@ pub fn run() {
 
     builder
         .plugin(nav)
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(
+            tauri_plugin_opener::Builder::new()
+                .open_js_links_on_click(false)
+                .build(),
+        )
         .menu(menu::build)
         .on_menu_event(menu::handle)
         .setup(move |app| {
@@ -71,8 +81,9 @@ pub fn run() {
             if let Some(window) = app.get_webview_window("main") {
                 zoom::apply(&window)?;
             }
-            let core = if smoke.is_none() {
+            let (core, bridge_dir, notifier) = if smoke.is_none() {
                 let dir = app.path().app_local_data_dir()?;
+                let bridge_dir = dir.clone();
                 #[cfg(windows)]
                 let protector: Box<dyn Protector> = Box::new(yorozu_core::store::DpapiProtector);
                 #[cfg(target_os = "macos")]
@@ -80,6 +91,25 @@ pub fn run() {
                     Box::new(KeychainProtector::new(DESKTOP_KEYCHAIN_SERVICE));
                 #[cfg(not(any(windows, target_os = "macos")))]
                 let protector: Box<dyn Protector> = Box::new(UnsupportedProtector);
+                let open_app = app.handle().clone();
+                let notifier = notify::create(Arc::new(move |conv_id| {
+                    let app = open_app.clone();
+                    let _ = open_app.run_on_main_thread(move || {
+                        if let Some(core) = app.try_state::<commands::Core>() {
+                            if let Some(handle) = &core.0 {
+                                let _ = handle.command(
+                                    yorozu_core::driver::Command::OpenConversation(Some(conv_id)),
+                                );
+                            }
+                        }
+                        if let Some(window) = app.get_webview_window("main") {
+                            let _ = window.unminimize();
+                            let _ = window.show();
+                            let _ = window.set_focus();
+                        }
+                    });
+                }));
+                let driver_notifier = Arc::clone(&notifier);
                 let events = app.handle().clone();
                 let (handle, driver) = Driver::new(
                     Arc::new(SystemPlatform { dir }),
@@ -98,8 +128,31 @@ pub fn run() {
                                 }
                             }
                         }
+                        Notification::Chat(value) => {
+                            attachments::handle_chat_notification(&events, &value);
+                        }
+                        Notification::Pairing(state) => {
+                            attachments::handle_pairing_notification(&events, state);
+                        }
                         Notification::Notice { text, .. } => {
                             let _ = events.emit("notice", serde_json::json!({"text":text}));
+                        }
+                        Notification::Reply {
+                            conv_id,
+                            title,
+                            text,
+                        } => {
+                            driver_notifier.notify_reply(notify::ReplyNotification {
+                                conv_id,
+                                title,
+                                text,
+                            });
+                        }
+                        Notification::Read {
+                            conv_id,
+                            read_up_to,
+                        } => {
+                            driver_notifier.remove_delivered(&conv_id, read_up_to);
                         }
                         _ => {}
                     },
@@ -108,13 +161,21 @@ pub fn run() {
                     .get_webview_window("main")
                     .and_then(|w| w.is_focused().ok())
                     .unwrap_or(false);
+                notifier.set_focused(focused);
                 let _ = handle.command(yorozu_core::driver::Command::Focus(focused));
                 tauri::async_runtime::spawn(driver.run());
-                Some(handle)
+                (Some(handle), bridge_dir, Some(notifier))
             } else {
-                None
+                (
+                    None,
+                    std::env::temp_dir()
+                        .join(format!("yorozu-smoke-attachments-{}", std::process::id())),
+                    None,
+                )
             };
+            app.manage(attachments::AttachmentBridge::new(bridge_dir));
             app.manage(commands::Core(core));
+            app.manage(notify::AppNotifier(notifier));
             if let Some(problem) = zoom_problem {
                 notice::show(app.handle(), &problem);
             }
@@ -122,7 +183,11 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            attachments::handle_window_event(window, event);
             if let Some(focused) = settings::chat_focus(window.label(), event) {
+                if let Some(notifier) = window.try_state::<notify::AppNotifier>() {
+                    notifier.set_focused(focused);
+                }
                 if let Some(core) = window.try_state::<commands::Core>() {
                     if let Some(handle) = &core.0 {
                         let _ = handle.command(yorozu_core::driver::Command::Focus(focused));
@@ -143,6 +208,7 @@ pub fn run() {
             commands::forget_pairing,
             commands::pair_again,
             commands::retry_connection,
+            commands::retry_upload,
             commands::open_conversation,
             commands::new_conversation,
             commands::load_older,
@@ -159,7 +225,16 @@ pub fn run() {
             commands::ack_erased,
             conversations::rename_conversation,
             conversations::search_conversations,
-            settings::open_settings
+            settings::open_settings,
+            attachments::pick_attachments,
+            attachments::stage_dropped_attachments,
+            attachments::stage_pasted_attachment,
+            attachments::discard_staged_attachment,
+            attachments::send_attachments,
+            attachments::fetch_attachment,
+            attachments::read_attachment_preview,
+            attachments::open_attachment,
+            attachments::save_attachment_as
         ])
         .build(tauri::generate_context!())
         .expect("failed to run Yorozu")

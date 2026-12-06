@@ -54,8 +54,18 @@ fn permissions_are_exact() {
         "allow-rename-conversation",
         "allow-search-conversations",
         "allow-open-settings",
+        "allow-pick-attachments",
+        "allow-stage-dropped-attachments",
+        "allow-stage-pasted-attachment",
+        "allow-discard-staged-attachment",
+        "allow-send-attachments",
+        "allow-retry-upload",
+        "allow-fetch-attachment",
+        "allow-read-attachment-preview",
+        "allow-open-attachment",
+        "allow-save-attachment-as",
     ];
-    assert_eq!(capability["permissions"], json!(want));
+    assert_eq!(capability["permissions"], json!(want.as_slice()));
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
     assert_eq!(
         fs::read_dir(dir).unwrap().count(),
@@ -84,6 +94,15 @@ fn the_gear_and_the_menu_open_the_same_settings_window() {
     ));
     assert!(app.contains(r#"<h2 id="windows-settings">Connection</h2>"#));
     assert!(app.contains("<Status key={settingsSession} snapshot={snapshot} act={act} />"));
+}
+
+#[test]
+fn opener_plugin_does_not_inject_js_link_handler() {
+    let lib = read("src/lib.rs");
+    assert!(lib.contains(".open_js_links_on_click(false)"));
+    let capability = read("capabilities/default.json");
+    assert!(!capability.contains("opener:"));
+    assert!(!capability.contains("dialog:"));
 }
 
 #[test]

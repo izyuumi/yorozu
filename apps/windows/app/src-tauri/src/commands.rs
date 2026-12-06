@@ -55,6 +55,10 @@ pub fn pair_again(core: State<'_, Core>) -> Result<(), String> {
     send(core, Command::PairAgain)
 }
 #[tauri::command]
+pub fn retry_upload(core: State<'_, Core>) -> Result<(), String> {
+    send(core, Command::RetryUpload)
+}
+#[tauri::command]
 pub fn retry_connection(core: State<'_, Core>) -> Result<(), String> {
     send(core, Command::Retry)
 }

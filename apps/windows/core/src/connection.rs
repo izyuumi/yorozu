@@ -133,6 +133,7 @@ pub struct Machine {
     pub inits: u32,
     pub opened_at: Option<u64>,
     pub retried_as_known: bool,
+    pub direct_paired: bool,
     pub socket_generation: u64,
     pub timer_generations: [u64; 5],
     pub flow: Flow,
@@ -149,6 +150,7 @@ impl Machine {
             inits: 0,
             opened_at: None,
             retried_as_known: false,
+            direct_paired: false,
             socket_generation: 0,
             timer_generations: [0; 5],
             flow: Flow::default(),
@@ -265,6 +267,7 @@ pub fn step(mut m: Machine, event: Event) -> (Machine, Vec<Effect>) {
                 enabled: *flow_control,
                 ..Flow::default()
             };
+            m.direct_paired = false;
             if m.standing == Standing::CodeOnly {
                 m.standing = Standing::Known;
                 effects.push(F::PersistKnown);
@@ -359,7 +362,14 @@ pub fn step(mut m: Machine, event: Event) -> (Machine, Vec<Effect>) {
             m.dial(&mut effects);
         }
         (state, E::Close { code, reason })
-            if state.socket() && close_outcome(*code, reason, m.standing).is_some() =>
+            if state.socket()
+                && !(m.direct_paired
+                    && *code == 4001
+                    && matches!(
+                        reason.as_str(),
+                        "unknown token" | "expired token" | "unknown device"
+                    ))
+                && close_outcome(*code, reason, m.standing).is_some() =>
         {
             let Some(terminal) = close_outcome(*code, reason, m.standing) else {
                 return (m, effects);

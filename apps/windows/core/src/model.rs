@@ -93,6 +93,7 @@ pub struct Item {
     pub attachments: Vec<Attachment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<crate::liveness::ReplyTo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reactions: Option<crate::reactions::Reactions>,
     #[serde(
         default,
@@ -132,6 +133,12 @@ impl Item {
         match self.card() {
             Some((card, true)) => (self.compose(""), Some(card)),
             card => (self.display_text(), card.map(|c| c.0)),
+        }
+    }
+    pub fn body_view(&self) -> (String, Option<crate::presentation::Presentation>) {
+        match self.card() {
+            Some((card, true)) => (String::new(), Some(card)),
+            card => (self.text.clone(), card.map(|c| c.0)),
         }
     }
     pub fn display_text(&self) -> String {

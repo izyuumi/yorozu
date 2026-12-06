@@ -34,5 +34,22 @@ export const strings = {
   "S10": "This PC is still listed on your host. Remove it in Settings › Devices on another device, or with `openclaw yorozu devices remove`.",
   "S11": "Forget this pairing first.",
   "S12": "This PC's pairing can't be read (for example after a Windows password reset).",
-  "S13": "Couldn't save this pairing on this PC."
+  "S13": "Couldn't save this pairing on this PC.",
+  "attach": "Attach",
+  "cantAttach": "Can’t attach",
+  "attachmentsUnsupported": "Attachments are not supported by this host.",
+  "tooManyAttachments": "A message can carry up to 32 attachments.",
+  "pastedImage": "Pasted image",
+  "dropFiles": "Drop files to attach",
+  "transferring": "Transferring…",
+  "queued": "Queued",
+  "paused": "Paused",
+  "clickToDownload": "Click to download",
+  "tryAgain": "Click to try again.",
+  "open": "Open",
+  "saveAs": "Save As…",
+  "remove": "Remove",
+  "dismiss": "Dismiss",
+  "notSent": "Not sent",
+  "saving": "Saving…"
 };

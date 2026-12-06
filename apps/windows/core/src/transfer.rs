@@ -900,7 +900,7 @@ pub enum Event {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
     Send(Envelope),
-    SendMessage(Message),
+    SendMessage(Message, Vec<Attachment>),
     Notice(String),
     Completed {
         attachment_id: String,
@@ -927,14 +927,28 @@ struct PendingUploadItem {
     state: UploadItemState,
 }
 
-struct PendingMessageMeta {
-    conv_id: String,
-    message_id: String,
-    text: String,
+#[derive(Serialize, Deserialize)]
+enum PendingSend {
+    Uploading(Message),
+    Uploaded(Message),
+    Failed(Message, String),
+}
+impl PendingSend {
+    fn message(&self) -> &Message {
+        match self {
+            Self::Uploading(message) | Self::Uploaded(message) | Self::Failed(message, _) => {
+                message
+            }
+        }
+    }
+    fn is(&self, conv_id: &str, message_id: &str) -> bool {
+        let message = self.message();
+        message.conv_id == conv_id && message.message_id == message_id
+    }
 }
 
 struct PendingBatch {
-    message: Option<PendingMessageMeta>,
+    message: Option<Message>,
     items: Vec<PendingUploadItem>,
 }
 
@@ -1230,7 +1244,108 @@ impl Machine {
         effects
     }
 
-    fn handle_send_files(
+    fn pending_messages(&self) -> io::Result<Vec<PendingSend>> {
+        match fs::read(self.dir.join(".pending-sends.json")) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub(crate) fn forget_pending(&self, conv_id: &str, id: &str) -> io::Result<()> {
+        self.update_pending(conv_id, id, None)
+    }
+
+    pub(crate) fn fail_pending(&self, conv_id: &str, id: &str, reason: &str) -> io::Result<()> {
+        let pending = self.pending_messages()?;
+        match pending.into_iter().find(|p| p.is(conv_id, id)) {
+            Some(PendingSend::Uploaded(message)) => self.update_pending(
+                conv_id,
+                id,
+                Some(PendingSend::Failed(message, reason.to_owned())),
+            ),
+            _ => Ok(()),
+        }
+    }
+
+    pub(crate) fn retry_pending(&self, conv_id: &str, id: &str, new_id: &str) -> io::Result<()> {
+        let pending = self.pending_messages()?;
+        match pending.into_iter().find(|p| p.is(conv_id, id)) {
+            Some(PendingSend::Failed(mut message, _)) => {
+                message.message_id = new_id.to_owned();
+                self.update_pending(conv_id, id, Some(PendingSend::Uploaded(message)))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn update_pending(&self, conv_id: &str, id: &str, send: Option<PendingSend>) -> io::Result<()> {
+        let mut messages = self.pending_messages()?;
+        match (messages.iter().position(|p| p.is(conv_id, id)), send) {
+            (Some(index), Some(send)) => messages[index] = send,
+            (None, Some(send)) => messages.push(send),
+            (Some(index), None) => {
+                messages.remove(index);
+            }
+            (None, None) => return Ok(()),
+        }
+        write_atomic(
+            &self.dir.join(".pending-sends.json"),
+            &serde_json::to_vec(&messages)?,
+        )?;
+        #[cfg(unix)]
+        File::open(&self.dir)?.sync_all()?;
+        Ok(())
+    }
+
+    pub(crate) fn restore_pending(&mut self) -> io::Result<Vec<(Message, Option<String>)>> {
+        let mut ready = Vec::new();
+        for pending in self.pending_messages()? {
+            let message = pending.message();
+            let attachments = message.attachments.as_deref().unwrap_or_default();
+            if !valid_attachments(attachments)
+                || utf16_len(&message.text) > MAX_TEXT_UTF16
+                || !valid_id(&message.conv_id)
+                || !valid_id(&message.message_id)
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Invalid pending attachment send",
+                ));
+            }
+            let message = match pending {
+                PendingSend::Uploaded(message) => {
+                    ready.push((message, None));
+                    continue;
+                }
+                PendingSend::Failed(message, reason) => {
+                    ready.push((message, Some(reason)));
+                    continue;
+                }
+                PendingSend::Uploading(message) => message,
+            };
+            let staged = message
+                .attachments
+                .iter()
+                .flatten()
+                .map(|a| {
+                    let path = self.dir.join(&a.id).join(safe_name(&a.name));
+                    (a.clone(), path, None)
+                })
+                .collect();
+            self.queue_batch(message, staged);
+        }
+        Ok(ready)
+    }
+
+    pub(crate) fn pending_count(&self) -> usize {
+        self.pending_batches
+            .iter()
+            .filter(|b| b.message.is_some())
+            .count()
+    }
+
+    pub(crate) fn handle_send_files(
         &mut self,
         conv_id: String,
         message_id: String,
@@ -1249,13 +1364,16 @@ impl Machine {
             if text.trim().is_empty() {
                 return Err(TransferError::EmptyMessage);
             }
-            effects.push(Effect::SendMessage(Message {
-                conv_id,
-                message_id,
-                text,
-                attachments: None,
-                reply_to: None,
-            }));
+            effects.push(Effect::SendMessage(
+                Message {
+                    conv_id,
+                    message_id,
+                    text,
+                    attachments: None,
+                    reply_to: None,
+                },
+                Vec::new(),
+            ));
             return Ok(());
         }
         if !self.attachments_available() {
@@ -1292,6 +1410,54 @@ impl Machine {
                 }
             }
         }
+        let message = Message {
+            conv_id,
+            message_id,
+            text,
+            attachments: Some(staged.iter().map(|(a, _, _)| a.clone()).collect()),
+            reply_to: None,
+        };
+        let persist = || -> io::Result<()> {
+            #[cfg(unix)]
+            {
+                for (_, path, _) in &staged {
+                    File::open(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?.sync_all()?;
+                }
+                File::open(self.dir.parent().ok_or(io::ErrorKind::InvalidInput)?)?.sync_all()?;
+            }
+            self.update_pending(
+                &message.conv_id,
+                &message.message_id,
+                Some(PendingSend::Uploading(message.clone())),
+            )
+        };
+        if let Err(e) = persist() {
+            if self
+                .forget_pending(&message.conv_id, &message.message_id)
+                .is_ok()
+            {
+                for (attachment, _, _) in staged {
+                    let _ = fs::remove_dir_all(self.dir.join(attachment.id));
+                }
+            }
+            return Err(TransferError::Io(e.to_string()));
+        }
+        self.queue_batch(
+            message,
+            staged
+                .into_iter()
+                .map(|(a, path, sha)| (a, path, Some(sha)))
+                .collect(),
+        );
+        self.pump_uploads(now, effects);
+        Ok(())
+    }
+
+    fn queue_batch(
+        &mut self,
+        message: Message,
+        staged: Vec<(Attachment, PathBuf, Option<String>)>,
+    ) {
         let mut items = Vec::with_capacity(staged.len());
         for (attachment, path, sha) in staged {
             let total = chunk_count(attachment.size);
@@ -1310,20 +1476,14 @@ impl Machine {
             items.push(PendingUploadItem {
                 attachment,
                 path,
-                sha256: Some(sha),
+                sha256: sha,
                 state: UploadItemState::Pending,
             });
         }
         self.pending_batches.push_back(PendingBatch {
-            message: Some(PendingMessageMeta {
-                conv_id,
-                message_id,
-                text,
-            }),
+            message: Some(message),
             items,
         });
-        self.pump_uploads(now, effects);
-        Ok(())
     }
 
     fn handle_fetch(
@@ -1398,16 +1558,30 @@ impl Machine {
         self.active_download = None;
         while let Some(batch) = self.pending_batches.pop_front() {
             let mut stored = Vec::new();
+            let mut local = Vec::new();
             for item in batch.items {
                 match item.state {
-                    UploadItemState::Stored => stored.push(item.attachment),
-                    UploadItemState::Refused(_) => {}
+                    UploadItemState::Stored => {
+                        local.push(Attachment {
+                            uploaded: Some(true),
+                            ..item.attachment.clone()
+                        });
+                        stored.push(item.attachment);
+                    }
+                    UploadItemState::Refused(reason) => local.push(Attachment {
+                        failure: Some(reason),
+                        ..item.attachment
+                    }),
                     UploadItemState::Pending => {
                         self.discard_sidecar(&item.attachment.id, UPLOAD_LEDGER_FILE);
                         self.set_view_failed(
                             &item.attachment.id,
                             TransferError::Unsupported.to_string(),
                         );
+                        local.push(Attachment {
+                            failure: Some(TransferError::Unsupported.to_string()),
+                            ..item.attachment.clone()
+                        });
                         effects.push(Effect::Failed {
                             attachment_id: Some(item.attachment.id),
                             error: TransferError::Unsupported,
@@ -1416,15 +1590,7 @@ impl Machine {
                 }
             }
             if let Some(meta) = batch.message {
-                if !stored.is_empty() || !meta.text.trim().is_empty() {
-                    effects.push(Effect::SendMessage(Message {
-                        conv_id: meta.conv_id,
-                        message_id: meta.message_id,
-                        text: meta.text,
-                        attachments: (!stored.is_empty()).then_some(stored),
-                        reply_to: None,
-                    }));
-                }
+                self.finish_message(meta, stored, local, effects);
             }
         }
         while let Some(attachment) = self.wanted_downloads.pop_front() {
@@ -1802,6 +1968,24 @@ impl Machine {
         }
     }
 
+    fn finish_message(
+        &self,
+        mut message: Message,
+        stored: Vec<Attachment>,
+        local: Vec<Attachment>,
+        effects: &mut Vec<Effect>,
+    ) {
+        message.attachments = (!stored.is_empty()).then_some(stored);
+        let send = message.attachments.is_some() || !message.text.trim().is_empty();
+        let ready = send.then(|| PendingSend::Uploaded(message.clone()));
+        if let Err(e) = self.update_pending(&message.conv_id, &message.message_id, ready) {
+            effects.push(Effect::Notice(e.to_string()));
+        }
+        if send {
+            effects.push(Effect::SendMessage(message, local));
+        }
+    }
+
     fn settle_front_batches(&mut self, effects: &mut Vec<Effect>) {
         while self
             .pending_batches
@@ -1812,20 +1996,24 @@ impl Machine {
                 break;
             };
             if let Some(meta) = batch.message {
-                let stored: Vec<Attachment> = batch
-                    .items
-                    .into_iter()
-                    .filter_map(|i| (i.state == UploadItemState::Stored).then_some(i.attachment))
-                    .collect();
-                if !stored.is_empty() || !meta.text.trim().is_empty() {
-                    effects.push(Effect::SendMessage(Message {
-                        conv_id: meta.conv_id,
-                        message_id: meta.message_id,
-                        text: meta.text,
-                        attachments: (!stored.is_empty()).then_some(stored),
-                        reply_to: None,
-                    }));
+                let mut stored = Vec::new();
+                let mut local = Vec::new();
+                for item in batch.items {
+                    match item.state {
+                        UploadItemState::Refused(reason) => local.push(Attachment {
+                            failure: Some(reason),
+                            ..item.attachment
+                        }),
+                        _ => {
+                            local.push(Attachment {
+                                uploaded: Some(true),
+                                ..item.attachment.clone()
+                            });
+                            stored.push(item.attachment);
+                        }
+                    }
                 }
+                self.finish_message(meta, stored, local, effects);
             }
         }
     }

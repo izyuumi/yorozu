@@ -1081,7 +1081,7 @@ fn machine_resumable_upload_reconnect_relaunch_and_done_short_circuit() {
     )));
     assert!(final_effects.iter().any(|e| matches!(
         e,
-        Effect::SendMessage(msg)
+        Effect::SendMessage(msg, _)
             if msg.conv_id == CONV_ID
                 && msg.message_id == MSG_ID
                 && msg.text == "check this"
@@ -1208,7 +1208,7 @@ fn machine_upload_hash_mismatch_retries_once_then_refuses() {
     )));
     assert!(second.iter().any(|e| matches!(
         e,
-        Effect::SendMessage(msg) if msg.text == "still send text" && msg.attachments.is_none()
+        Effect::SendMessage(msg, _) if msg.text == "still send text" && msg.attachments.is_none()
     )));
 }
 
@@ -1319,7 +1319,7 @@ fn machine_capability_gating_old_host_sees_no_change() {
     )));
     assert!(opened.iter().any(|e| matches!(
         e,
-        Effect::SendMessage(msg) if msg.text == "hello offline" && msg.attachments.is_none()
+        Effect::SendMessage(msg, _) if msg.text == "hello offline" && msg.attachments.is_none()
     )));
 
     let send_blocked = m.step(
@@ -1654,6 +1654,6 @@ fn file_digest_known_vectors_and_capabilities() {
     assert_eq!(sha256_file(&file_path).unwrap(), sha256_bytes(&big));
 
     let client = PeerInfo::client("Desktop");
-    assert!(!client.capabilities.iter().any(|c| c == CAPABILITY));
-    assert!(!client.capabilities.iter().any(|c| c == RESUME_CAPABILITY));
+    assert!(client.capabilities.iter().any(|c| c == CAPABILITY));
+    assert!(client.capabilities.iter().any(|c| c == RESUME_CAPABILITY));
 }
