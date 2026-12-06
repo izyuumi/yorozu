@@ -32,12 +32,13 @@ export const FAILURE_REASONS = "failure-reasons";
 export const SESSION_REPORT = "session-report";
 export const PQ_KEX = "pq-kex-1";
 export const PQ_PUSH = "pq-push-1";
+export const HISTORY_REQUEST_ID = "history-request-id";
 
 export const PEER_INFO: PeerInfo = {
   protocolMin: PROTOCOL_VERSION,
   protocolMax: PROTOCOL_VERSION,
   app: "0.1.0",
-  capabilities: [ATTACHMENTS, DEVICES, INVITE, REPLIES, REACTIONS, RESUME, UNVERSIONED_WIRE, PRESENTATION, FAILURE_REASONS, SESSION_REPORT, PQ_KEX, PQ_PUSH],
+  capabilities: [ATTACHMENTS, DEVICES, INVITE, REPLIES, REACTIONS, RESUME, UNVERSIONED_WIRE, PRESENTATION, FAILURE_REASONS, SESSION_REPORT, PQ_KEX, PQ_PUSH, HISTORY_REQUEST_ID],
 };
 
 export const CHUNK_BYTES = 160 * 1024;
@@ -49,7 +50,7 @@ export type Reactions = { user?: string; agent?: string };
 export type MessageRef = { convId: string; messageId: string };
 export type Typing = { convId: string; active: boolean };
 export type Reply = { convId: string; messageId: string; text: string; ts: number; attachments?: Attachment[]; replyTo?: ReplyTo; presentation?: Presentation; signIn?: SignIn };
-export type ErrorInfo = { code: string; message: string; convId?: string; messageId?: string; attachmentId?: string; reason?: string; provider?: string };
+export type ErrorInfo = { code: string; message: string; convId?: string; messageId?: string; attachmentId?: string; reason?: string; provider?: string; requestId?: string };
 export type Upload = {
   attachmentId: string;
   name: string;
@@ -71,7 +72,7 @@ export type ConvList = { conversations: ConvSummary[] };
 export type ConvSummary = { convId: string; updatedAt: number; rev: number; title?: string; archived?: true; pinnedAt?: number };
 export type ConvPatch = { convId: string; title?: string; archived?: boolean; pinned?: boolean; deleted?: boolean };
 export type ConvUpdate = { convId: string; title?: string; archived?: true; pinnedAt?: number; deleted?: true };
-export type HistoryRequest = { convId: string; before?: number; after?: number };
+export type HistoryRequest = { convId: string; before?: number; after?: number; requestId?: string };
 export type History = HistoryRequest & { items: HistoryItem[]; more: boolean; rev: number; browserOldest?: number };
 export type HistoryTool = { callId: string; name: string; status: ToolStatus };
 export type HistoryItem =
@@ -134,11 +135,15 @@ export type Event =
   | { kind: "push_token"; data: PushToken }
   | { kind: "push_preview_key"; data: PushPreviewKey };
 
-export type Invalid = { kind: "invalid"; name: string; convId?: string; messageId?: string; attachmentId?: string };
+export type Invalid = { kind: "invalid"; name: string; convId?: string; messageId?: string; attachmentId?: string; requestId?: string };
 export type Received = Event | Invalid | { kind: "unknown"; name: string };
 
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export const isId = (value: unknown): value is string => typeof value === "string" && ID.test(value);
+const REQUEST_ID = /^[A-Za-z0-9_-]{22}$/;
+export const isRequestId = (value: unknown): value is string => typeof value === "string" && REQUEST_ID.test(value);
+export const answering = (event: Event): { requestId?: string } =>
+  event.kind === "history" && event.data.requestId !== undefined ? { requestId: event.data.requestId } : {};
 
 export function negotiate(mine: PeerInfo, theirs: PeerInfo): number | null {
   const version = Math.min(mine.protocolMax, theirs.protocolMax);
@@ -191,14 +196,14 @@ const valid: Record<Event["kind"], (d: Fields) => boolean> = {
   tool: (d) =>
     ref(d) && str(d.callId) && str(d.name) && str(d.status),
   conv_list: (d) => d.conversations === undefined || Array.isArray(d.conversations),
-  history: (d) => isId(d.convId) && optInt(d.before) && optInt(d.after) && (d.items === undefined || Array.isArray(d.items)),
+  history: (d) => isId(d.convId) && optInt(d.before) && optInt(d.after) && (d.requestId === undefined || isRequestId(d.requestId)) && (d.items === undefined || Array.isArray(d.items)),
   read_cursor: (d) => ref(d) && int(d.ts) && typeof d.unread === "boolean",
   foreground: (d) =>
     (d.convId === undefined || d.convId === null || isId(d.convId)) && (d.active === undefined || typeof d.active === "boolean"),
   cron_list: (d) => (d.jobs === undefined || Array.isArray(d.jobs)) && optStr(d.error),
   device_list: (d) => (d.devices === undefined || Array.isArray(d.devices)) && optStr(d.error),
   pair_invite: (d) => (d.target === undefined || d.target === "browser") &&
-    (d.requestId === undefined || (d.target === "browser" && typeof d.requestId === "string" && /^[A-Za-z0-9_-]{22}$/.test(d.requestId))) && optStr(d.link) && optStr(d.webLink) && optStr(d.fingerprint) && optInt(d.expiresAt) && optStr(d.error),
+    (d.requestId === undefined || (d.target === "browser" && isRequestId(d.requestId))) && optStr(d.link) && optStr(d.webLink) && optStr(d.fingerprint) && optInt(d.expiresAt) && optStr(d.error),
   device_patch: (d) =>
     label(d.id, 64) && optBool(d.push) && optBool(d.removed),
   upload: (d) =>
@@ -248,10 +253,11 @@ export function parseEvent(bytes: Uint8Array): Received | null {
   const fields = typeof data === "object" && data !== null && !Array.isArray(data) ? (data as Fields) : undefined;
   if (kind === "direct_hints" || kind === "auth_health" || !check) return { kind: "unknown", name: kind };
   if (fields && check(fields)) return { kind, data } as Event;
-  const { convId, messageId, attachmentId } = fields ?? {};
+  const { convId, messageId, attachmentId, requestId } = fields ?? {};
   const invalid: Invalid = { kind: "invalid", name: kind };
   if (isId(convId)) invalid.convId = convId;
   if (isId(messageId)) invalid.messageId = messageId;
   if (isId(attachmentId)) invalid.attachmentId = attachmentId;
+  if (kind === "history" && isRequestId(requestId)) invalid.requestId = requestId;
   return invalid;
 }

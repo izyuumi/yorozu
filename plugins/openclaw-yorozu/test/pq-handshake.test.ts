@@ -7,7 +7,7 @@ import { pqInitiator, type Device } from "./pq-initiator.ts";
 import { INPUT_FIELDS, VECTORS, vectors, type VectorInputs } from "./pq-vectors.ts";
 
 const { Hub } = await import("../src/hub.ts");
-const { encodeEvent, parseEvent, PEER_INFO, PQ_KEX } = await import("../src/envelope.ts");
+const { encodeEvent, HISTORY_REQUEST_ID, parseEvent, PEER_INFO, PQ_KEX } = await import("../src/envelope.ts");
 const { pairer, pairingQuery, PendingPairings } = await import("../src/pairing.ts");
 const {
   b64u, decodeFrame, dh, ed25519Keypair, encodeFrame, helloProof, MLKEM768, NoiseIK, NoiseIKhfs, PQ_FRAME, PQ_RESPONSE_PAYLOAD,
@@ -365,6 +365,7 @@ for (const format of ["legacy", "unversioned"] as const) {
     const session = init.finish(h.sent.shift()!);
     const [peer] = readAll(h, session);
     assert.ok(peer?.kind === "peer_info" && peer.data.capabilities.includes(PQ_KEX));
+    assert.ok(peer.data.capabilities.includes(HISTORY_REQUEST_ID), "a native peer is told the host echoes history request ids");
     assert.equal(await deliver(h, session, { kind: "peer_info", data: clientPeer }), true);
     assert.equal(await deliver(h, session, { kind: "message", data: { convId, messageId: "055890de-de0f-48be-88f3-5e009fd04492", text: `${format} hello` } }), true);
     assert.deepEqual(h.received, [`${format} hello`]);
@@ -389,6 +390,8 @@ test("a classical browser client (0x21) still pairs and syncs with the new host 
   assert.deepEqual(h.listed.get(key), { browser: true });
   const [peer] = readAll(h, session);
   assert.ok(peer?.kind === "peer_info" && peer.data.capabilities.includes("browser-ephemeral-v1") && peer.data.capabilities.includes(PQ_KEX));
+  assert.deepEqual(peer.data.capabilities, ["browser-ephemeral-v1", PQ_KEX], "a browser session's list has no history-request-id");
+  assert.ok(!peer.data.capabilities.includes(HISTORY_REQUEST_ID));
   assert.equal(await deliver(h, session, { kind: "message", data: { convId, messageId: "055890de-de0f-48be-88f3-5e009fd04493", text: "browser hello" } }), true);
   assert.deepEqual(h.received, ["browser hello"]);
   assert.deepEqual(h.pins, []);

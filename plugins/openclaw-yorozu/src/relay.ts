@@ -13,6 +13,7 @@ import { authCapabilities, watchAuthHealth, type AuthHealth, type AuthSource } f
 import { watchDirect } from "./hints.js";
 import { bindAddresses, serveDirect, type DirectListener } from "./direct.js";
 import {
+  answering,
   BROWSER_INVITE,
   DIRECT,
   LIVE_ACTIVITY_PUSH,
@@ -292,7 +293,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
       case "conv_patch": {
         const answer = await opts.onRequest?.(event);
         if (answer) reply([answer]);
-        else if (event.kind !== "conv_patch") refuse({ code: "unsupported", message: `this host does not answer "${event.kind}"` });
+        else if (event.kind !== "conv_patch") refuse({ code: "unsupported", message: `this host does not answer "${event.kind}"`, ...answering(event) });
         return true;
       }
       default:

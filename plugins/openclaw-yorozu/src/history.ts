@@ -7,6 +7,7 @@ import { attachmentAt, attachmentsOf } from "./attachments.js";
 import { cardKey, errorTag, mediaCards, turnCards, type StoredCard } from "./cards.js";
 import { redactLoginCompletion, rewriteLoginHeading } from "./signin.js";
 import {
+  answering,
   isId,
   type Attachment,
   type ConvList,
@@ -60,7 +61,7 @@ export async function answerRequest(
   } catch (error) {
     log?.warn(`yorozu: ${request.kind} failed: ${String(error)}`);
     const convId = request.kind === "history" ? request.data.convId : undefined;
-    return { kind: "error", data: { code: "internal", message: String(error).slice(0, 500), ...(convId ? { convId } : {}) } };
+    return { kind: "error", data: { code: "internal", message: String(error).slice(0, 500), ...(convId ? { convId } : {}), ...answering(request) } };
   }
   return undefined;
 }
@@ -93,8 +94,11 @@ export async function historyPage(
   request: HistoryRequest,
   log?: ChannelGatewayContext["log"],
 ): Promise<History> {
-  const { convId, before, after } = request;
-  const empty: History = { convId, items: [], more: false, rev: 0, ...(before !== undefined ? { before } : {}), ...(after !== undefined ? { after } : {}) };
+  const { convId, before, after, requestId } = request;
+  const empty: History = {
+    convId, items: [], more: false, rev: 0,
+    ...(before !== undefined ? { before } : {}), ...(after !== undefined ? { after } : {}), ...(requestId !== undefined ? { requestId } : {}),
+  };
   const built = await itemsOf(cfg, agent, convId);
   if (!built) return empty;
   const { rev } = built;

@@ -1,4 +1,5 @@
 import {
+  answering,
   ATTACHMENTS,
   DIRECT,
   type DirectHints,
@@ -355,7 +356,7 @@ export class Hub {
     if (event.kind === "push_preview_key" && entry.session.kex !== "pq1") {
       return refuse({ code: "unsupported", message: "a preview key needs a pq1 session" });
     }
-    if (!(await this.opts.dispatch(request))) refuse({ code: "unsupported", message: `a device cannot send "${event.kind}"` });
+    if (!(await this.opts.dispatch(request))) refuse({ code: "unsupported", message: `a device cannot send "${event.kind}"`, ...answering(event) });
   }
 
   broadcast(events: Event[]): number {
