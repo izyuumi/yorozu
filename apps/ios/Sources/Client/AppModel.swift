@@ -62,6 +62,7 @@ final class AppModel {
     @ObservationIgnored private var toolTurns: Set<String> = []
     @ObservationIgnored private var runningTools: [String: Set<String>] = [:]
     @ObservationIgnored private var liveTurns: [String: String] = [:]
+    @ObservationIgnored private var answeredTurns: Set<String> = []
     @ObservationIgnored private var endedTurns: [String: String] = [:]
     @ObservationIgnored private let cache: ConversationCache
     @ObservationIgnored private let storage: any PairingStorage
@@ -499,6 +500,7 @@ final class AppModel {
         toolTurns = []
         runningTools = [:]
         liveTurns = [:]
+        answeredTurns = []
         endedTurns = [:]
         for timer in stallTimers.values { timer.cancel() }
         stallTimers = [:]
@@ -619,7 +621,7 @@ final class AppModel {
             updateBadge()
         }
         setActive(true)
-        for convId in typing where answered(convId) { setTyping(convId, false) }
+        endAnsweredTyping()
         takeShares()
         if pairingSaveError != nil { updatePairing { _ in } }
         guard let connection else { return connect() }
@@ -776,6 +778,7 @@ final class AppModel {
             if new != .ready {
                 transfers.sessionLost()
                 signIn.sessionLost()
+                endAnsweredTyping()
                 for convId in typing { holdTyping(convId) }
             }
             refreshSignIn()
@@ -807,7 +810,8 @@ final class AppModel {
             signIn.sessionLost()
             refreshSignIn()
             sessionsOpened += 1
-            for convId in typing { setTyping(convId, !answered(convId)) }
+            endAnsweredTyping()
+            for convId in typing { armTypingTimer(convId) }
             transfers.resumable = host.capabilities.contains(Attachment.resumeCapability)
             if !paired { updatePairing { $0.paired = true; $0.pairedAt = Date(); $0.pairing.secret = nil } }
             requestNotifications()
@@ -997,6 +1001,7 @@ final class AppModel {
             ShareInbox.finish(messageId: ref.messageId)
             if endedTurns[ref.convId] == ref.messageId { endedTurns[ref.convId] = nil }
             liveTurns[ref.convId] = ref.messageId
+            answeredTurns.remove(ref.convId)
             runningTools[ref.convId] = nil
             setTyping(ref.convId, true)
             progressed(ref.convId)
@@ -1022,6 +1027,7 @@ final class AppModel {
                     ChatItem.SignInCode(url: $0.url, code: $0.code, expiresAt: receivedAt + Int64($0.expiresIn) * 1000)
                 }), to: reply.convId)
             if hostSignIn, reply.signIn != nil { scheduleSignInExpiry() }
+            answeredTurns.insert(reply.convId)
             setTyping(reply.convId, false)
             if hostSignIn, signInTitlePending {
                 signInTitlePending = false
@@ -1043,11 +1049,12 @@ final class AppModel {
             } else if stored == nil, !older {
                 if live != tool.messageId {
                     liveTurns[tool.convId] = tool.messageId
+                    answeredTurns.remove(tool.convId)
                     runningTools[tool.convId] = nil
                     toolTurns.remove(tool.convId)
                 }
                 setTyping(tool.convId, true)
-                if !answered(tool.convId) {
+                if !answeredTurns.contains(tool.convId) {
                     runningTools[tool.convId, default: []].insert(tool.callId)
                     toolTurns.insert(tool.convId)
                 }
@@ -1237,10 +1244,14 @@ final class AppModel {
         let now = self.now()
         var conversation = conversations[page.convId] ?? Conversation(id: page.convId, createdAt: now, updatedAt: 0,
             read: unplacedReads.removeValue(forKey: page.convId))
-        let answers = { (items: [ChatItem]) in Self.answers(items, to: self.liveTurns[page.convId]) }
-        let answered = answers(conversation.items)
+        let before = conversation.items
         conversation.merge(page.items.map(ChatItem.init))
-        if answers(conversation.items) > answered { setTyping(page.convId, false) }
+        let turn = liveTurns[page.convId] ?? conversation.items.last { $0.kind == .user }?.id
+        let answers = { (items: [ChatItem]) in items.lastIndex { $0.id == turn }.map { items[$0...].filter { $0.kind == .agent }.count } ?? 0 }
+        if answers(conversation.items) > answers(before) {
+            answeredTurns.insert(page.convId)
+            setTyping(page.convId, false)
+        }
         let seqs = page.items.map(\.seq)
         if let low = seqs.min(), page.after == nil { conversation.oldestSeq = min(conversation.oldestSeq ?? low, low) }
         if let high = seqs.max(), page.before == nil { conversation.newestSeq = max(conversation.newestSeq ?? high, high) }
@@ -1570,13 +1581,8 @@ final class AppModel {
         armTypingTimer(convId)
     }
 
-    private static func answers(_ items: [ChatItem], to turn: String?) -> Int {
-        items[(items.lastIndex { $0.id == turn } ?? items.startIndex)...].filter { $0.kind == .agent }.count
-    }
-
-    private func answered(_ convId: String) -> Bool {
-        guard let items = conversations[convId]?.items, items.contains(where: { $0.id == liveTurns[convId] }) else { return false }
-        return Self.answers(items, to: liveTurns[convId]) > 0
+    private func endAnsweredTyping() {
+        for convId in typing where answeredTurns.contains(convId) { setTyping(convId, false) }
     }
 
     private func armTypingTimer(_ convId: String) {
@@ -1591,7 +1597,7 @@ final class AppModel {
 
     func typingTimerFired(_ convId: String) {
         guard typing.contains(convId) else { return }
-        if state != .ready, clock() - holdTyping(convId) < .milliseconds(awaitingWindow) {
+        if state != .ready, !answeredTurns.contains(convId), clock() - holdTyping(convId) < .milliseconds(awaitingWindow) {
             armTypingTimer(convId)
         } else if toolTurns.contains(convId), !stalled.contains(convId) {
             armTypingTimer(convId)

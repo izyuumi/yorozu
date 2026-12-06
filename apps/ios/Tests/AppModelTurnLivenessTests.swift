@@ -105,6 +105,44 @@ import YorozuWire
         #expect(model.typingTimers[convId] == nil)
     }
 
+    @Test func reconnectsDoNotRestartTheAwaitingWindow() async throws {
+        let (model, transport) = try await opened()
+        try await started(model, transport)
+        let gap = ContinuousClock.now, window = Duration.milliseconds(model.awaitingWindow)
+        model.clock = { gap }
+        await transport.emit(.state(.offline))
+        try #require(await harness.settled { model.state != .ready })
+        model.clock = { gap + window / 2 }
+        try await reopen(transport, model)
+        #expect(model.typing.contains(convId))
+        #expect(model.typingTimers[convId] != nil)
+        await transport.emit(.state(.offline))
+        try #require(await harness.settled { model.state != .ready })
+        model.clock = { gap + window + .milliseconds(1) }
+        model.typingTimerFired(convId)
+        #expect(!model.typing.contains(convId))
+        #expect(model.typingTimers[convId] == nil)
+    }
+
+    @Test func aKeepaliveAfterReconnectRestartsTheAwaitingWindow() async throws {
+        let (model, transport) = try await opened()
+        try await started(model, transport)
+        let gap = ContinuousClock.now, window = Duration.milliseconds(model.awaitingWindow)
+        model.clock = { gap }
+        await transport.emit(.state(.offline))
+        try #require(await harness.settled { model.state != .ready })
+        model.clock = { gap + window / 2 }
+        try await reopen(transport, model)
+        let armed = try #require(model.typingTimers[convId])
+        await transport.emit(.event(.typing(Typing(convId: convId, active: true))))
+        try #require(await harness.settled { model.typingTimers[convId] != armed })
+        await transport.emit(.state(.offline))
+        try #require(await harness.settled { model.state != .ready })
+        model.clock = { gap + window + .milliseconds(1) }
+        model.typingTimerFired(convId)
+        #expect(model.typing.contains(convId))
+    }
+
     @Test func aLongTurnSurvivesAShortGap() async throws {
         let (model, transport) = try await opened()
         try await started(model, transport)

@@ -15,20 +15,24 @@ import YorozuWire
 
     private var convId: String { harness.convId }
 
-    private func running(after earlier: [ChatItem] = []) async throws -> (AppModel, ScriptedTransport) {
+    private func opened(after earlier: [ChatItem] = [], cached: [ChatItem]? = nil) async throws -> (AppModel, ScriptedTransport) {
         var conversation = Conversation(id: convId, createdAt: 1, updatedAt: 1)
-        conversation.items = earlier + [ChatItem(id: messageId, kind: .user, text: "Hello", ts: start, status: .delivered)]
+        conversation.items = cached ?? earlier + [ChatItem(id: messageId, kind: .user, text: "Hello", ts: start, status: .delivered)]
         harness.seed([conversation])
         let model = try await harness.openFirstSession()
         model.typingTimeout = .seconds(3600)
         model.stallTimeout = .seconds(3600)
         let start = self.start
         model.now = { start }
-        let transport = try #require(harness.scripted)
-        await transport.emit(.event(.runStarted(MessageRef(convId: convId, messageId: messageId))))
-        try #require(await harness.settled { model.typing.contains(convId) })
         model.setActive(true)
         model.setOnScreen(convId, true)
+        return (model, try #require(harness.scripted))
+    }
+
+    private func running(after earlier: [ChatItem] = [], cached: [ChatItem]? = nil) async throws -> (AppModel, ScriptedTransport) {
+        let (model, transport) = try await opened(after: earlier, cached: cached)
+        await transport.emit(.event(.runStarted(MessageRef(convId: convId, messageId: messageId))))
+        try #require(await harness.settled { model.typing.contains(convId) })
         return (model, transport)
     }
 
@@ -387,7 +391,10 @@ import YorozuWire
         try await tool(transport, model, "a", .done)
         let answer = try await reply(transport, model)
         try await tool(transport, model, "b", .running)
+        #expect(model.typing.contains(convId))
         await hostStops(transport)
+        try #require(await harness.settled { !model.typing.contains(convId) })
+        #expect(ended(model))
         try await tool(transport, model, "b", .done)
         lapse(model)
         #expect(ended(model))
@@ -485,6 +492,131 @@ import YorozuWire
         model.stallTimerFired(convId)
         model.typingTimerFired(convId)
         #expect(ended(model))
+    }
+
+    private func lose(_ transport: ScriptedTransport, _ model: AppModel) async throws {
+        await transport.emit(.state(.offline))
+        try #require(await harness.settled { model.state != .ready })
+    }
+
+    private func reopen(_ transport: ScriptedTransport, _ model: AppModel) async throws {
+        let before = model.sessionsOpened
+        await transport.emit(.state(.ready))
+        await transport.emit(.sessionOpen(PeerInfo(app: "test")))
+        try #require(await harness.settled { model.sessionsOpened > before })
+    }
+
+    private func earlierAnswer(seq: Int) -> ChatItem {
+        ChatItem(id: WireEvent.newId(), kind: .agent, text: "Earlier answer", ts: start - 10, seq: seq)
+    }
+
+    @Test func aCatchUpThatBringsTheTurnAndItsAnswerEndsTheHold() async throws {
+        let (model, transport) = try await running(cached: [
+            ChatItem(id: WireEvent.newId(), kind: .user, text: "Earlier", ts: start - 20, status: .read, seq: 1), earlierAnswer(seq: 2),
+        ])
+        try await tool(transport, model, "a", .running)
+        try await lose(transport, model)
+        try await reopen(transport, model)
+        lapse(model)
+        #expect(model.typing.contains(convId))
+
+        let answer = WireEvent.newId()
+        await transport.emit(.event(.history(History(convId: convId, after: 2, items: [
+            HistoryItem(kind: .user, id: messageId, seq: 3, ts: start, text: "Hello"),
+            HistoryItem(kind: .tools, id: messageId, seq: 4, ts: start + 1, tools: try historyCalls(#"[{"callId":"a","name":"search","status":"done"}]"#)),
+            HistoryItem(kind: .agent, id: answer, seq: 5, ts: start + 2, text: "Done"),
+        ], more: false, rev: 5))))
+        try #require(await harness.settled { model.conversations[convId]?.transcript.last?.id == answer })
+        #expect(ended(model))
+        #expect(!model.awaitingReply.contains(convId))
+    }
+
+    @Test func anOlderPageWithoutTheTurnKeepsTheHold() async throws {
+        let (model, transport) = try await running(cached: [earlierAnswer(seq: 5)])
+        try await tool(transport, model, "a", .running)
+        let older = WireEvent.newId()
+        await transport.emit(.event(.history(History(convId: convId, before: 5, items: [
+            HistoryItem(kind: .user, id: WireEvent.newId(), seq: 3, ts: start - 40, text: "Before"),
+            HistoryItem(kind: .agent, id: older, seq: 4, ts: start - 30, text: "Older answer"),
+        ], more: false, rev: 5))))
+        try #require(await harness.settled { model.conversations[convId]?.items.contains { $0.id == older } == true })
+        lapse(model)
+        #expect(model.typing.contains(convId))
+        #expect(model.typingTimers[convId] != nil)
+        _ = try await reply(transport, model)
+        #expect(ended(model))
+    }
+
+    @Test func aCatchUpAnswerEndsTypingRaisedByAKeepaliveAlone() async throws {
+        let (model, transport) = try await opened()
+        await hostTypes(transport)
+        try #require(await harness.settled { model.typing.contains(convId) })
+        let answer = WireEvent.newId()
+        await transport.emit(.event(.history(History(convId: convId, items: [
+            HistoryItem(kind: .user, id: messageId, seq: 1, ts: start, text: "Hello"),
+            HistoryItem(kind: .agent, id: answer, seq: 2, ts: start + 2, text: "Done"),
+        ], more: false, rev: 2))))
+        try #require(await harness.settled { model.conversations[convId]?.transcript.last?.id == answer })
+        #expect(ended(model))
+        await hostTypes(transport)
+        try #require(await harness.settled { model.typing.contains(convId) })
+        try await lose(transport, model)
+        #expect(ended(model))
+    }
+
+    @Test func losingTheConnectionAfterTheAnswerEndsATrailingKeepalive() async throws {
+        let (model, transport) = try await running()
+        try await tool(transport, model, "a", .running)
+        _ = try await reply(transport, model)
+        await hostTypes(transport)
+        try #require(await harness.settled { model.typing.contains(convId) })
+        try await lose(transport, model)
+        #expect(ended(model))
+        #expect(!model.awaitingReply.contains(convId))
+        #expect(model.sessionsOpened == 1)
+    }
+
+    @Test func aKeepaliveForAnAnsweredTurnLapsesWhileNotReady() async throws {
+        let (model, transport) = try await running()
+        _ = try await reply(transport, model)
+        try await lose(transport, model)
+        await hostTypes(transport)
+        try #require(await harness.settled { model.typing.contains(convId) })
+        model.typingTimerFired(convId)
+        #expect(model.state != .ready)
+        #expect(ended(model))
+    }
+
+    @Test func losingTheConnectionBeforeAnyAnswerKeepsTheToolHold() async throws {
+        let (model, transport) = try await running()
+        try await tool(transport, model, "a", .running)
+        try await lose(transport, model)
+        lapse(model)
+        #expect(model.typing.contains(convId))
+        #expect(model.awaitingReply.contains(convId))
+    }
+
+    @Test func aFollowUpSentWhileATurnRunsHoldsTypingThroughItsOwnTools() async throws {
+        let (model, transport) = try await running()
+        let followUp = WireEvent.newId()
+        model.send("And then?", in: convId, messageId: followUp)
+        let first = try await reply(transport, model)
+        #expect(ended(model))
+        #expect(model.conversations[convId]?.transcript.map(\.id) == [messageId, followUp, first])
+
+        await transport.emit(.event(.runStarted(MessageRef(convId: convId, messageId: followUp))))
+        await transport.emit(.event(.tool(Tool(convId: convId, messageId: followUp, callId: "a", name: "search", status: .running))))
+        try #require(await harness.settled { model.conversations[convId]?.items.last?.tools?.first?.status == .running })
+        lapse(model)
+        #expect(model.typing.contains(convId))
+        await hostStops(transport)
+        await transport.emit(.event(.tool(Tool(convId: convId, messageId: followUp, callId: "a", name: "search", status: .done))))
+        try #require(await harness.settled { model.conversations[convId]?.items.last?.tools?.first?.status == .done })
+        lapse(model)
+        #expect(model.typing.contains(convId))
+        let second = try await reply(transport, model)
+        #expect(ended(model))
+        #expect(model.conversations[convId]?.transcript.last?.id == second)
     }
 
     @Test func liveActivityStepsCountStoredToolsOfTheLatestTurn() async throws {
