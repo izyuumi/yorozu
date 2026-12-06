@@ -1,9 +1,10 @@
 use super::*;
 use crate::{
-    events::{Envelope, PeerInfo, Reply},
+    direct::{transport::next_outgoing, DirectOutgoing},
+    events::{Envelope, ErrorInfo, PeerInfo, Reply},
     frame::{b64, Frame},
     link::Link,
-    model::Attachment,
+    model::{Attachment, Conversation},
     platform::SystemPlatform,
     store::{Pairing, Protector, Standing},
     transfer::{
@@ -16,6 +17,7 @@ use crate::{
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 struct TestProtector;
@@ -43,6 +45,14 @@ impl Drop for TempDir {
 }
 
 fn open_session(driver: &mut Driver, host_peer: PeerInfo) -> (crate::outgoing::Writer, Session) {
+    let (rx, host, _) = open_session_seen(driver, host_peer);
+    (rx, host)
+}
+
+fn open_session_seen(
+    driver: &mut Driver,
+    host_peer: PeerInfo,
+) -> (crate::outgoing::Writer, Session, Vec<Envelope>) {
     assert_eq!(driver.conn.state, State::Dialing);
     let mut rx = driver.outgoing.open();
     let generation = driver.conn.socket_generation;
@@ -89,12 +99,14 @@ fn open_session(driver: &mut Driver, host_peer: PeerInfo) -> (crate::outgoing::W
     assert!(peer.capabilities.iter().any(|cap| cap == "resume"));
     send_from_host(driver, &mut host, &Envelope::PeerInfo(host_peer));
     assert_eq!(driver.conn.state, State::Open);
+    let mut seen = Vec::new();
     while let Some(env) = pop_envelope(&mut rx, &mut host) {
         if matches!(env, Envelope::ConvList(_)) {
             break;
         }
+        seen.push(env);
     }
-    (rx, host)
+    (rx, host, seen)
 }
 
 fn send_from_host(driver: &mut Driver, host: &mut Session, envelope: &Envelope) {
@@ -398,4 +410,500 @@ async fn driver_old_host_without_attachments_capability_sees_no_transfer_frames(
             "transfer frame sent to a host without the attachments capability: {env:?}"
         );
     }
+}
+
+fn plain_host_peer() -> PeerInfo {
+    PeerInfo {
+        protocol_min: 3,
+        protocol_max: 3,
+        app: "host".into(),
+        name: Some("host".into()),
+        capabilities: vec!["unversioned-wire".into()],
+        media_max_bytes: None,
+    }
+}
+
+fn pending_direct(driver: &mut Driver) -> u64 {
+    let generation = driver.direct.next_generation();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let task = tokio::spawn(std::future::pending::<()>());
+    driver.direct.attach("ws://127.0.0.1:1".into(), tx, task);
+    generation
+}
+
+#[tokio::test]
+async fn driver_stopped_direct_attempt_ignores_late_opened() {
+    let dir = TempDir::new("direct-stale-opened");
+    let (_handle, mut driver) = paired_driver(&dir.0);
+    let _ = open_session(&mut driver, plain_host_peer());
+    let generation = pending_direct(&mut driver);
+    driver.connect_relay();
+    driver.handle_direct_event(DirectEvent::Opened {
+        generation,
+        url: "ws://127.0.0.1:1".into(),
+        peer: plain_host_peer(),
+        pq: false,
+    });
+    assert!(!driver.direct.is_open());
+    assert_ne!(driver.conn.state, State::Idle(None));
+}
+
+#[tokio::test]
+async fn driver_direct_lost_before_open_gets_a_fresh_relay_session() {
+    let dir = TempDir::new("direct-lost-before-open");
+    let (_handle, mut driver) = paired_driver(&dir.0);
+    let _ = open_session(&mut driver, plain_host_peer());
+    let generation = pending_direct(&mut driver);
+    driver.handle_direct_event(DirectEvent::Failed { generation });
+    assert_ne!(driver.conn.state, State::Open);
+    assert_eq!(driver.conn.state, State::Backoff);
+    let timer = driver.conn.timer_generations[Timer::Backoff.index()];
+    driver.conn_event(EventKind::Timer(Timer::Backoff), Some(timer));
+    let _ = open_session(&mut driver, plain_host_peer());
+    assert_eq!(driver.conn.state, State::Open);
+}
+
+const DIRECT_URL: &str = "ws://127.0.0.1:1";
+const CONV: &str = "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b";
+const OTHER: &str = "7a2d3b4c-5e6f-4a70-9b8c-0d1e2f3a4b5c";
+
+#[derive(Clone, Default)]
+struct Flaky {
+    fail: Arc<AtomicBool>,
+    saves: Arc<AtomicUsize>,
+}
+impl Protector for Flaky {
+    fn protect(&self, data: &[u8]) -> std::io::Result<Vec<u8>> {
+        self.saves.fetch_add(1, Ordering::Relaxed);
+        if self.fail.load(Ordering::Relaxed) {
+            return Err(std::io::Error::other("refused"));
+        }
+        Ok(data.to_vec())
+    }
+    fn unprotect(&self, data: &[u8]) -> std::io::Result<Vec<u8>> {
+        Ok(data.to_vec())
+    }
+}
+
+fn code_record() -> Pairing {
+    let link = Link::parse(&format!(
+        "yorozu://pair?v=3&relay=ws://localhost&key={}&room={}&token=AQ&secret=Ag",
+        b64(wire::static_public(&[1u8; 32])),
+        b64([9u8; 32]),
+    ))
+    .unwrap();
+    Pairing::new(&link, [2u8; 32], [3u8; 32])
+}
+
+fn direct_first_record() -> Pairing {
+    let mut record = code_record();
+    record.secret = None;
+    record.paired_at = Some(100);
+    record
+}
+
+fn known_record() -> Pairing {
+    let mut record = direct_first_record();
+    record.standing = Standing::Known;
+    record.token = None;
+    record
+}
+
+fn start(dir: &Path, protector: Flaky, record: Option<Pairing>) -> (Handle, Driver) {
+    let (handle, mut driver) = Driver::new(
+        Arc::new(SystemPlatform {
+            dir: dir.to_path_buf(),
+        }),
+        Box::new(protector),
+        Options::default(),
+        "test",
+        |_| {},
+    );
+    if let Some(record) = record {
+        FileStore::new(dir, Box::new(TestProtector))
+            .save(&record)
+            .unwrap();
+    }
+    driver.launch();
+    (handle, driver)
+}
+
+fn relay_until_join(driver: &mut Driver) -> crate::outgoing::Writer {
+    assert_eq!(driver.conn.state, State::Dialing);
+    let mut rx = driver.outgoing.open();
+    let generation = driver.conn.socket_generation;
+    driver.conn_event(EventKind::SocketOpen, Some(generation));
+    driver.relay(json!({"type":"nonce","nonce":"abc"}), generation);
+    assert_eq!(rx.try_recv_settled().unwrap().0["type"], "join");
+    rx
+}
+
+fn relay_close(driver: &mut Driver, reason: &str) {
+    let generation = driver.conn.socket_generation;
+    driver.conn_event(
+        EventKind::Close {
+            code: 4001,
+            reason: reason.into(),
+        },
+        Some(generation),
+    );
+}
+
+fn fire_backoff(driver: &mut Driver) {
+    let timer = driver.conn.timer_generations[Timer::Backoff.index()];
+    driver.conn_event(EventKind::Timer(Timer::Backoff), Some(timer));
+}
+
+fn opened(generation: u64, peer: PeerInfo) -> DirectEvent {
+    DirectEvent::Opened {
+        generation,
+        url: DIRECT_URL.into(),
+        peer,
+        pq: false,
+    }
+}
+
+fn open_direct(
+    driver: &mut Driver,
+    peer: PeerInfo,
+) -> tokio::sync::mpsc::UnboundedReceiver<DirectOutgoing> {
+    let generation = driver.direct.next_generation();
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let task = tokio::spawn(std::future::pending::<()>());
+    driver.direct.attach(DIRECT_URL.into(), tx, task);
+    driver.handle_direct_event(opened(generation, peer));
+    assert!(driver.direct.is_open());
+    rx
+}
+
+fn peer_with(capabilities: &[&str], media_max_bytes: Option<u64>) -> PeerInfo {
+    PeerInfo {
+        capabilities: capabilities.iter().map(|c| (*c).to_owned()).collect(),
+        media_max_bytes,
+        ..plain_host_peer()
+    }
+}
+
+fn notice(handle: &Handle) -> (u64, String) {
+    handle
+        .snapshot()
+        .notice
+        .map_or((0, String::new()), |n| (n.seq, n.text))
+}
+
+#[tokio::test]
+async fn drop_during_a_pending_direct_attempt_survives_its_queued_opened() {
+    let dir = TempDir::new("drop-pending-direct");
+    let (_handle, mut driver) = paired_driver(&dir.0);
+    let _ = open_session(&mut driver, plain_host_peer());
+    let generation = pending_direct(&mut driver);
+    driver.drop_session();
+    assert_eq!(driver.conn.state, State::Backoff);
+    driver.handle_direct_event(opened(generation, plain_host_peer()));
+    assert!(!driver.direct.is_open());
+    assert_eq!(driver.conn.state, State::Backoff);
+    assert!(driver.timers.contains_key(&Timer::Backoff));
+}
+
+#[tokio::test]
+async fn relay_update_required_during_a_pending_direct_attempt_survives_its_queued_opened() {
+    let dir = TempDir::new("update-required-pending-direct");
+    let (handle, mut driver) = paired_driver(&dir.0);
+    let (_rx, mut host) = open_session(&mut driver, plain_host_peer());
+    let generation = pending_direct(&mut driver);
+    send_from_host(
+        &mut driver,
+        &mut host,
+        &Envelope::Error(ErrorInfo {
+            code: "update_required".into(),
+            message: String::new(),
+            conv_id: None,
+        }),
+    );
+    let terminal = State::Idle(Some(connection::Terminal::UpdateRequired));
+    assert_eq!(driver.conn.state, terminal);
+    driver.handle_direct_event(opened(generation, plain_host_peer()));
+    assert!(!driver.direct.is_open());
+    assert_eq!(driver.conn.state, terminal);
+    assert_eq!(driver.pairing, pairing::State::Paired);
+    driver.publish();
+    assert!(handle.snapshot().update_required);
+}
+
+#[tokio::test]
+async fn pq_pin_save_failure_with_a_live_relay_backs_off_and_retries_the_pin() {
+    let dir = TempDir::new("pq-pin-live-relay");
+    let flaky = Flaky::default();
+    let (_handle, mut driver) = start(&dir.0, flaky.clone(), Some(known_record()));
+    let _ = open_session(&mut driver, plain_host_peer());
+    let generation = pending_direct(&mut driver);
+    flaky.fail.store(true, Ordering::Relaxed);
+    driver.handle_direct_event(DirectEvent::PqUpgradeRequired { generation });
+    assert_eq!(driver.conn.state, State::Backoff);
+    assert!(driver.session.is_none());
+    assert!(!driver.record.as_ref().unwrap().pq);
+
+    let attempts = flaky.saves.load(Ordering::Relaxed);
+    fire_backoff(&mut driver);
+    assert!(flaky.saves.load(Ordering::Relaxed) > attempts);
+    assert_eq!(driver.conn.state, State::Backoff);
+
+    flaky.fail.store(false, Ordering::Relaxed);
+    fire_backoff(&mut driver);
+    assert_eq!(driver.conn.state, State::Dialing);
+    assert!(matches!(driver.store.load(), Loaded::Pairing(saved) if saved.pq));
+}
+
+#[tokio::test]
+async fn revoke_close_on_an_established_direct_session_ends_at_the_relay_verdict() {
+    let dir = TempDir::new("direct-revoked");
+    let (_handle, mut driver) = start(&dir.0, Flaky::default(), Some(direct_first_record()));
+    assert!(driver.conn.direct_paired);
+    let _direct = open_direct(&mut driver, plain_host_peer());
+    let generation = driver.direct.generation();
+    driver.handle_direct_event(DirectEvent::Closed {
+        generation,
+        code: direct::CLOSE_UNAUTHORIZED,
+        reason: "revoked".into(),
+    });
+    assert!(!driver.direct.is_open());
+    assert!(driver.record.is_some());
+    let _relay = relay_until_join(&mut driver);
+    relay_close(&mut driver, "unknown device");
+    assert_eq!(
+        driver.pairing,
+        pairing::State::Removed(pairing::Removed::Revoked)
+    );
+    assert_eq!(driver.conn.state, State::Idle(None));
+    assert!(!driver.timers.contains_key(&Timer::Backoff));
+}
+
+#[tokio::test]
+async fn refused_direct_handshake_keeps_the_direct_first_grace() {
+    let dir = TempDir::new("direct-refused");
+    let (_handle, mut driver) = start(&dir.0, Flaky::default(), Some(direct_first_record()));
+    let generation = pending_direct(&mut driver);
+    driver.handle_direct_event(DirectEvent::Closed {
+        generation,
+        code: direct::CLOSE_UNAUTHORIZED,
+        reason: "revoked".into(),
+    });
+    assert_eq!(driver.conn.state, State::Backoff);
+    fire_backoff(&mut driver);
+    let _relay = relay_until_join(&mut driver);
+    relay_close(&mut driver, "unknown device");
+    assert_eq!(driver.conn.state, State::Backoff);
+    assert_eq!(driver.pairing, pairing::State::Paired);
+    assert!(matches!(driver.store.load(), Loaded::Pairing(_)));
+}
+
+#[tokio::test]
+async fn relay_rejection_waits_for_a_pending_first_direct_handshake_that_opens() {
+    let dir = TempDir::new("code-direct-opens");
+    let (_handle, mut driver) = start(&dir.0, Flaky::default(), Some(code_record()));
+    assert_eq!(driver.pairing, pairing::State::Pairing);
+    let _relay = relay_until_join(&mut driver);
+    let generation = pending_direct(&mut driver);
+    relay_close(&mut driver, "expired token");
+    assert_eq!(driver.pairing, pairing::State::Pairing);
+    assert!(driver.direct.is_pending());
+    driver.handle_direct_event(opened(generation, plain_host_peer()));
+    assert!(driver.direct.is_open());
+    assert_eq!(driver.pairing, pairing::State::Paired);
+    assert!(matches!(
+        driver.store.load(),
+        Loaded::Pairing(saved) if saved.paired_at.is_some() && saved.secret.is_none()
+    ));
+}
+
+#[tokio::test]
+async fn relay_rejection_applies_once_the_pending_first_direct_handshake_fails() {
+    let dir = TempDir::new("code-direct-fails");
+    let (handle, mut driver) = start(&dir.0, Flaky::default(), Some(code_record()));
+    let _relay = relay_until_join(&mut driver);
+    let generation = pending_direct(&mut driver);
+    relay_close(&mut driver, "expired token");
+    assert_eq!(driver.pairing, pairing::State::Pairing);
+    assert!(driver.record.is_some());
+    driver.handle_direct_event(DirectEvent::Failed { generation });
+    assert_eq!(driver.pairing, pairing::State::Unpaired);
+    assert!(driver.record.is_none());
+    assert_eq!(driver.store.load(), Loaded::Missing);
+    assert_eq!(notice(&handle).1, pairing::S4);
+}
+
+#[tokio::test]
+async fn direct_first_pairing_survives_a_failed_record_write_and_restart() {
+    let dir = TempDir::new("direct-first-write-fails");
+    let flaky = Flaky::default();
+    let (_handle, mut driver) = start(&dir.0, flaky.clone(), Some(code_record()));
+    driver.start_direct(DIRECT_URL.into());
+    assert!(driver.direct.is_pending());
+    let generation = driver.direct.generation();
+    flaky.fail.store(true, Ordering::Relaxed);
+    driver.handle_direct_event(opened(generation, plain_host_peer()));
+    assert_eq!(driver.pairing, pairing::State::Paired);
+    drop(driver);
+
+    let (_handle, mut driver) = start(&dir.0, Flaky::default(), None);
+    let _relay = relay_until_join(&mut driver);
+    relay_close(&mut driver, "expired token");
+    assert_eq!(driver.conn.state, State::Backoff);
+    assert!(driver.record.is_some());
+    assert!(matches!(driver.store.load(), Loaded::Pairing(_)));
+}
+
+#[tokio::test]
+async fn failed_first_direct_attempt_leaves_an_ordinary_unused_code() {
+    let dir = TempDir::new("direct-first-attempt-fails");
+    let (_handle, mut driver) = start(&dir.0, Flaky::default(), Some(code_record()));
+    driver.start_direct(DIRECT_URL.into());
+    assert!(matches!(driver.store.load(), Loaded::Pairing(saved) if saved.paired_at.is_some()));
+    let generation = driver.direct.generation();
+    driver.handle_direct_event(DirectEvent::Failed { generation });
+    assert_eq!(driver.pairing, pairing::State::Pairing);
+    assert!(matches!(driver.store.load(), Loaded::Pairing(saved) if saved.paired_at.is_none()));
+    drop(driver);
+
+    let (handle, mut driver) = start(&dir.0, Flaky::default(), None);
+    let _relay = relay_until_join(&mut driver);
+    relay_close(&mut driver, "expired token");
+    assert_eq!(driver.pairing, pairing::State::Unpaired);
+    assert_eq!(driver.store.load(), Loaded::Missing);
+    assert_eq!(notice(&handle).1, pairing::S4);
+}
+
+#[tokio::test]
+async fn first_direct_attempt_does_not_start_when_its_recovery_state_cannot_be_saved() {
+    let dir = TempDir::new("direct-first-marker-fails");
+    let flaky = Flaky::default();
+    let (handle, mut driver) = start(&dir.0, flaky.clone(), Some(code_record()));
+    flaky.fail.store(true, Ordering::Relaxed);
+    driver.start_direct(DIRECT_URL.into());
+    assert!(!driver.direct.is_pending());
+    assert_eq!(driver.record.as_ref().unwrap().paired_at, None);
+    assert_eq!(notice(&handle).1, pairing::S13);
+}
+
+#[tokio::test]
+async fn erasing_a_conversation_cancels_its_queued_direct_message() {
+    let dir = TempDir::new("direct-erase");
+    let (_handle, mut driver) = paired_driver(&dir.0);
+    let mut rx = open_direct(&mut driver, plain_host_peer());
+    for conv_id in [CONV, OTHER] {
+        driver.outbox_event(outbox::Event::Send(ChatMessage {
+            conv_id: conv_id.into(),
+            message_id: uuid::Uuid::new_v4().to_string(),
+            text: "queued".into(),
+            attachments: None,
+        }));
+    }
+    driver.execute(Effect::Chat(Envelope::ConvUpdate(Conversation {
+        conv_id: OTHER.into(),
+        updated_at: 0,
+        title: None,
+        archived: false,
+        deleted: true,
+    })));
+    driver.direct.stop();
+    let mut written = Vec::new();
+    while let Some(outgoing) = next_outgoing(&mut rx).await {
+        if let DirectOutgoing::Message {
+            envelope: Envelope::Message(message),
+            ..
+        } = outgoing
+        {
+            written.push(message.conv_id);
+        }
+    }
+    assert_eq!(written, [CONV]);
+}
+
+#[tokio::test]
+async fn direct_opened_installs_its_own_peer_for_transfer_startup() {
+    let dir = TempDir::new("direct-peer");
+    let (handle, mut driver) = paired_driver(&dir.0);
+    let _ = open_session(&mut driver, plain_host_peer());
+    driver.publish();
+    assert_eq!(handle.snapshot().attachments_available, Some(false));
+    let _direct = open_direct(
+        &mut driver,
+        peer_with(
+            &["unversioned-wire", CAPABILITY, RESUME_CAPABILITY],
+            Some(2 * 1024 * 1024),
+        ),
+    );
+    driver.publish();
+    let snapshot = handle.snapshot();
+    assert_eq!(snapshot.attachments_available, Some(true));
+    assert_eq!(snapshot.media_max_bytes, Some(2 * 1024 * 1024));
+}
+
+#[tokio::test]
+async fn relay_gated_commands_over_direct_refresh_crons_and_refuse_visibly() {
+    let dir = TempDir::new("direct-gates");
+    let (handle, mut driver) = paired_driver(&dir.0);
+    let mut rx = open_direct(&mut driver, plain_host_peer());
+    while rx.try_recv().is_ok() {}
+    driver.refresh_crons();
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(DirectOutgoing::Envelope(Envelope::CronList(_)))
+    ));
+
+    let before = notice(&handle).0;
+    driver.rename(CONV.into(), "Renamed".into());
+    assert_eq!(notice(&handle), (before + 1, direct::RELAY_ONLY.into()));
+    driver.set_device_push("device".into(), true);
+    assert_eq!(notice(&handle), (before + 2, direct::RELAY_ONLY.into()));
+    assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_read_cursor_made_over_direct_is_resent_on_the_next_relay_session() {
+    let dir = TempDir::new("direct-read-cursor");
+    let (handle, mut driver) = paired_driver(&dir.0);
+    let _direct = open_direct(&mut driver, plain_host_peer());
+    let generation = driver.direct.generation();
+    driver.focus(true);
+    driver.sync_event(sync::Event::Open(Some(CONV.into())));
+    driver.handle_direct_event(DirectEvent::Envelope {
+        generation,
+        envelope: Envelope::Reply(Reply {
+            conv_id: CONV.into(),
+            message_id: OTHER.into(),
+            text: "hi".into(),
+            ts: 10,
+            attachments: None,
+            presentation: None,
+        }),
+    });
+    driver.publish();
+    assert_eq!(handle.unread(), 0);
+    assert_eq!(driver.reads.pending().len(), 1);
+
+    driver.handle_direct_event(DirectEvent::Failed { generation });
+    let (_rx, _host, seen) = open_session_seen(&mut driver, plain_host_peer());
+    assert!(seen.iter().any(|envelope| matches!(
+        envelope,
+        Envelope::ReadCursor(cursor) if cursor.conv_id == CONV && cursor.message_id == OTHER
+    )));
+}
+
+#[tokio::test]
+async fn direct_open_says_sign_in_warnings_are_unseen_and_hides_the_all_clear() {
+    let dir = TempDir::new("direct-sign-in");
+    let (handle, mut driver) = paired_driver(&dir.0);
+    let capable = peer_with(&["unversioned-wire", host::AUTH_HEALTH], None);
+    let _ = open_session(&mut driver, capable.clone());
+    driver.publish();
+    assert_eq!(handle.snapshot().host.unwrap().sign_in, Some(vec![]));
+
+    let _direct = open_direct(&mut driver, capable);
+    driver.publish();
+    let snapshot = handle.snapshot();
+    assert_eq!(snapshot.notice.unwrap().text, host::DIRECT_UNSEEN);
+    let view = snapshot.host.unwrap();
+    assert!(view.connected);
+    assert_eq!(view.sign_in, None);
 }
