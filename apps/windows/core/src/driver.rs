@@ -428,6 +428,7 @@ impl Driver {
                         self.transfer_event(transfer::Event::Tick);
                         changed = true;
                     }
+                    changed |= self.race_poll();
                     if changed {
                         self.publish();
                     }
@@ -593,9 +594,7 @@ impl Driver {
                     self.device_code_finished(generation, result)
                 }
                 Input::DevicesLater(event) => self.devices_event(event),
-                Input::Timer(timer, generation) => {
-                    self.conn_event(EventKind::Timer(timer), Some(generation))
-                }
+                Input::Timer(timer, generation) => self.timer_fired(timer, generation),
                 Input::Reaction(id, sent) => self.reaction_settled(id, sent),
                 Input::Socket(generation, event) => {
                     if generation != self.conn.socket_generation {
@@ -621,6 +620,13 @@ impl Driver {
         self.close();
         for (_, task) in self.timers.drain() {
             task.abort();
+        }
+    }
+    fn timer_fired(&mut self, timer: Timer, generation: u64) {
+        let waited = timer == Timer::Backoff && self.conn.state == State::Backoff;
+        self.conn_event(EventKind::Timer(timer), Some(generation));
+        if waited && self.conn.state == State::Dialing {
+            self.race_recover(false);
         }
     }
     fn drop_session(&mut self) {
@@ -711,6 +717,9 @@ impl Driver {
                     if self.store.save(&record).is_err() {
                         self.pair_event(PairEvent::SaveFailed { initial: true });
                         continue;
+                    }
+                    if let Some(hints) = link.hints {
+                        self.direct.save_hints(&record.room, *hints);
                     }
                     self.record = Some(record);
                     self.conn = Machine {
@@ -1316,17 +1325,25 @@ impl Driver {
             }
             DirectEvent::PqUpgradeRequired { .. } => {
                 let url = self.direct.active_url().map(str::to_owned);
-                self.stop_direct(false);
+                let raced = self.race.granted == Some(self.direct.generation());
                 self.conn.pq = true;
-                if self.persist_pq() {
-                    if let Some(url) = url {
-                        self.start_direct(url);
-                    } else if matches!(
-                        self.pairing,
-                        pairing::State::Pairing | pairing::State::Paired
-                    ) && !self.conn.state.socket()
-                    {
-                        self.conn_event(EventKind::Start, None);
+                let pinned = self.persist_pq();
+                if !pinned {
+                    self.race.relay_deferred = false;
+                }
+                self.stop_direct(false);
+                if pinned {
+                    match url {
+                        Some(url) if raced => self.race_launch(url),
+                        Some(url) => self.start_direct(url),
+                        None if matches!(
+                            self.pairing,
+                            pairing::State::Pairing | pairing::State::Paired
+                        ) && !self.conn.state.socket() =>
+                        {
+                            self.conn_event(EventKind::Start, None);
+                        }
+                        None => {}
                     }
                 } else if self.conn.state.socket() {
                     self.conn_event(EventKind::Error, None);
@@ -1552,7 +1569,9 @@ impl Driver {
         if !focused {
             return;
         }
-        self.recheck_local_network();
+        if !self.recheck_local_network() {
+            self.race_recover(false);
+        }
         if let Some(open) = &self.chat.open {
             (self.notify)(Notification::Read {
                 conv_id: open.conv_id.clone(),

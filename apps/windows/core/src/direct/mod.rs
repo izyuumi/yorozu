@@ -148,13 +148,18 @@ impl DriverDirect {
         self.generation
     }
 
-    pub fn candidates(&self, lan_allowed: bool, lan_denied: bool) -> Vec<String> {
+    pub fn candidates(
+        &self,
+        interfaces: &[LocalInterface],
+        lan_allowed: bool,
+        lan_denied: bool,
+    ) -> Vec<String> {
         let Some(hints) = &self.hints else {
             return Vec::new();
         };
         plan(
             Some(hints),
-            &LocalInterface::current(),
+            interfaces,
             cfg!(target_os = "macos"),
             lan_allowed,
             lan_denied,
@@ -167,7 +172,9 @@ impl DriverDirect {
         if let Some(url) = explicit {
             return validate_direct_url(&url);
         }
-        self.candidates(lan_allowed, false).into_iter().next()
+        self.candidates(&LocalInterface::current(), lan_allowed, false)
+            .into_iter()
+            .next()
     }
 
     pub fn reserve(&mut self) -> u64 {

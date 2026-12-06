@@ -1,3 +1,4 @@
+use crate::{direct::LocalInterface, race::current_network_kind};
 use rand_core::{OsRng, RngCore};
 use std::{
     future::Future,
@@ -11,6 +12,12 @@ pub trait Platform: Send + Sync {
     fn computer_name(&self) -> String;
     fn data_dir(&self) -> PathBuf;
     fn sleep(&self, duration: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>>;
+    fn interfaces(&self) -> Vec<LocalInterface> {
+        LocalInterface::current()
+    }
+    fn network_kind(&self) -> &'static str {
+        current_network_kind()
+    }
 }
 pub struct SystemPlatform {
     pub dir: PathBuf,

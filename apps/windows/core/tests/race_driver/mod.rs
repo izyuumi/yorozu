@@ -1,11 +1,12 @@
 use super::*;
 use crate::{
-    direct::{plan, sign_probe, DirectHints, LanHint, LocalInterface},
+    direct::{plan, sign_probe, DirectHintStore, DirectHints, LanHint, LocalInterface},
     link::Link,
     local_network::{LocalNetwork, LocalNetworkStore, ASKS},
     platform::Platform,
     race::{RaceMemory, HEAD_START, RELAY_KEY, STAGGER},
 };
+use futures_util::stream;
 use rand_core::{OsRng, RngCore};
 use sha2::{Digest, Sha256};
 use std::{
@@ -36,12 +37,26 @@ impl Protector for Plain {
     }
 }
 
+type Network = (Vec<LocalInterface>, &'static str);
+
 struct Clock {
     dir: PathBuf,
     now: AtomicU64,
     sleeps: Mutex<Vec<(Duration, oneshot::Sender<()>)>>,
+    network: Mutex<Option<Network>>,
 }
 impl Clock {
+    fn new(dir: &Path, now: u64, network: Option<Network>) -> Arc<Self> {
+        Arc::new(Self {
+            dir: dir.to_path_buf(),
+            now: AtomicU64::new(now),
+            sleeps: Mutex::new(Vec::new()),
+            network: Mutex::new(network),
+        })
+    }
+    fn join(&self, network: Network) {
+        *self.network.lock().unwrap() = Some(network);
+    }
     fn pending(&self) -> Vec<Duration> {
         let sleeps = self.sleeps.lock().unwrap();
         let mut race: Vec<Duration> = sleeps
@@ -86,6 +101,20 @@ impl Platform for Clock {
             }
         })
     }
+    fn interfaces(&self) -> Vec<LocalInterface> {
+        let network = self.network.lock().unwrap();
+        network
+            .as_ref()
+            .map_or_else(LocalInterface::current, |(interfaces, _)| {
+                interfaces.clone()
+            })
+    }
+    fn network_kind(&self) -> &'static str {
+        let network = self.network.lock().unwrap();
+        network
+            .as_ref()
+            .map_or_else(crate::race::current_network_kind, |(_, kind)| kind)
+    }
 }
 
 struct TempDir(PathBuf);
@@ -124,11 +153,15 @@ fn known_record() -> Pairing {
 }
 
 fn launch(dir: &Path, record: Pairing) -> (Handle, Driver, Arc<Clock>) {
-    let clock = Arc::new(Clock {
-        dir: dir.to_path_buf(),
-        now: AtomicU64::new(1_000_000),
-        sleeps: Mutex::new(Vec::new()),
-    });
+    launch_on(dir, record, None)
+}
+
+fn launch_on(
+    dir: &Path,
+    record: Pairing,
+    network: Option<Network>,
+) -> (Handle, Driver, Arc<Clock>) {
+    let clock = Clock::new(dir, 1_000_000, network);
     let (handle, mut driver) = Driver::new(
         clock.clone(),
         Box::new(Plain),
@@ -136,6 +169,7 @@ fn launch(dir: &Path, record: Pairing) -> (Handle, Driver, Arc<Clock>) {
         "test",
         |_| {},
     );
+    driver.race.browse = Box::new(|_, _| None);
     driver.store.save(&record).unwrap();
     driver.launch();
     (handle, driver, clock)
@@ -216,22 +250,31 @@ async fn probed() -> Listening {
     let url = format!("ws://127.0.0.1:{}", listener.local_addr().unwrap().port());
     let (tx, seen) = mpsc::unbounded_channel();
     tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
-        let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
-        while let Some(Ok(Message::Text(text))) = socket.next().await {
-            let value: Value = serde_json::from_str(&text).unwrap();
-            if value["type"] == "probe" {
-                let reply = json!({
-                    "type": "probe",
-                    "pubkey": b64(wire::signing_public(&HOST_ED)),
-                    "sig": sign_probe(&HOST_ED, &room(), value["nonce"].as_str().unwrap()),
-                });
-                socket
-                    .send(Message::Text(reply.to_string().into()))
-                    .await
-                    .unwrap();
-            }
-            let _ = tx.send(value);
+        while let Ok((stream, _)) = listener.accept().await {
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                let Ok(mut socket) = tokio_tungstenite::accept_async(stream).await else {
+                    return;
+                };
+                while let Some(Ok(Message::Text(text))) = socket.next().await {
+                    let value: Value = serde_json::from_str(&text).unwrap();
+                    if value["type"] == "probe" {
+                        let reply = json!({
+                            "type": "probe",
+                            "pubkey": b64(wire::signing_public(&HOST_ED)),
+                            "sig": sign_probe(&HOST_ED, &room(), value["nonce"].as_str().unwrap()),
+                        });
+                        if socket
+                            .send(Message::Text(reply.to_string().into()))
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
+                    let _ = tx.send(value);
+                }
+            });
         }
     });
     Listening { url, seen }
@@ -802,11 +845,7 @@ async fn the_scan_time_explainer_needs_an_unreachable_relay_and_lan_hints() {
 #[tokio::test]
 async fn an_unpaired_app_has_no_local_network_view_and_writes_nothing() {
     let dir = TempDir::new("unpaired");
-    let clock = Arc::new(Clock {
-        dir: dir.0.clone(),
-        now: AtomicU64::new(1),
-        sleeps: Mutex::new(Vec::new()),
-    });
+    let clock = Clock::new(&dir.0, 1, None);
     let (handle, mut driver) =
         Driver::new(clock, Box::new(Plain), Options::default(), "test", |_| {});
     driver.launch();
@@ -814,4 +853,456 @@ async fn an_unpaired_app_has_no_local_network_view_and_writes_nothing() {
     assert!(handle.snapshot().local_network.is_none());
     assert!(handle.snapshot().route.is_none());
     assert_eq!(std::fs::read_dir(&dir.0).map_or(0, Iterator::count), 0);
+}
+
+fn pq_peer() -> PeerInfo {
+    let mut peer = host_peer();
+    peer.capabilities.push("pq-kex-1".into());
+    peer
+}
+
+fn sent_frame(value: &Value) -> Frame {
+    assert_eq!(value["type"], "frame");
+    Frame::decode(value["payload"].as_str().unwrap()).unwrap()
+}
+
+async fn ready_behind_the_relay(driver: &mut Driver, host: &mut Listening) {
+    driver.race_begin(vec![host.url.clone()], WIFI, false);
+    driver.conn.state = State::Handshaking { keys: true };
+    assert_eq!(host.next().await["type"], "probe");
+    until(driver, "the direct leg is ready", |d| {
+        d.race.waiting.len() == 1
+    })
+    .await;
+    assert!(host.quiet());
+}
+
+fn advertise_pq_over_the_relay(driver: &mut Driver) {
+    driver.conn_event(
+        EventKind::RelayFrame {
+            flow_bytes: None,
+            payload: Payload::Box(Envelope::PeerInfo(pq_peer())),
+        },
+        None,
+    );
+    assert!(driver.conn.pq);
+}
+
+async fn granted_before_the_relay(driver: &mut Driver, host: &mut Listening) -> outgoing::Writer {
+    driver.race_begin(vec![host.url.clone()], WIFI, false);
+    assert_eq!(host.next().await["type"], "probe");
+    until(driver, "the direct leg holds the grant", |d| {
+        d.direct.is_pending()
+    })
+    .await;
+    assert!(matches!(sent_frame(&host.next().await), Frame::Init { .. }));
+    let mut relay = driver.outgoing.open();
+    let generation = driver.conn.socket_generation;
+    driver.conn_event(EventKind::SocketOpen, Some(generation));
+    driver.relay(json!({"type":"nonce","nonce":"abc"}), generation);
+    driver.relay(json!({"type":"joined","ownerOnline":true}), generation);
+    assert_eq!(driver.conn.state, State::Handshaking { keys: false });
+    assert_eq!(relay.try_recv_settled().unwrap().0["type"], "join");
+    assert!(relay.try_recv_settled().is_none());
+    relay
+}
+
+fn pinned(driver: &Driver) -> bool {
+    matches!(driver.store.load(), Loaded::Pairing(saved) if saved.pq)
+}
+
+#[tokio::test]
+async fn a_pq_advertisement_on_the_relay_makes_the_waiting_direct_leg_send_a_pq_init() {
+    let dir = TempDir::new("pq-relay-first");
+    let (_handle, mut driver, _clock) = start(&dir.0);
+    let mut host = probed().await;
+    ready_behind_the_relay(&mut driver, &mut host).await;
+    assert!(!pinned(&driver));
+
+    advertise_pq_over_the_relay(&mut driver);
+    assert_eq!(driver.conn.state, State::Dialing);
+    assert!(driver.direct.is_pending());
+    assert!(pinned(&driver));
+    assert!(matches!(
+        sent_frame(&host.next().await),
+        Frame::PqInit { .. }
+    ));
+}
+
+#[tokio::test]
+async fn a_pq_advertisement_on_direct_makes_the_deferred_relay_and_the_gated_retry_send_pq_inits() {
+    let dir = TempDir::new("pq-direct-first");
+    let (_handle, mut driver, clock) = start(&dir.0);
+    let mut host = probed().await;
+    let mut relay = granted_before_the_relay(&mut driver, &mut host).await;
+    assert!(!pinned(&driver));
+
+    let generation = driver.direct.generation();
+    driver.handle_direct_event(DirectEvent::PqUpgradeRequired { generation });
+    assert!(pinned(&driver));
+    assert!(matches!(
+        sent_frame(&relay.try_recv_settled().unwrap().0),
+        Frame::PqInit { .. }
+    ));
+    assert!(relay.try_recv_settled().is_none());
+    assert!(!driver.direct.is_pending());
+
+    assert_eq!(host.next().await["type"], "probe");
+    until(&mut driver, "the retry waits for its grant", |d| {
+        d.race.waiting.len() == 1
+    })
+    .await;
+    assert!(host.quiet());
+
+    driver.conn_event(EventKind::Error, None);
+    assert!(driver.direct.is_pending());
+    assert!(matches!(
+        sent_frame(&host.next().await),
+        Frame::PqInit { .. }
+    ));
+    let graces = clock.pending().into_iter().filter(|d| *d == GRACE).count();
+    assert_eq!(graces, 2);
+}
+
+#[tokio::test]
+async fn a_failed_pq_pin_save_after_a_relay_advertisement_sends_no_init() {
+    let dir = TempDir::new("pq-pin-relay-first");
+    let (handle, mut driver, _clock) = start(&dir.0);
+    let mut host = probed().await;
+    ready_behind_the_relay(&mut driver, &mut host).await;
+    driver.store.dir.push("pairing.bin");
+
+    advertise_pq_over_the_relay(&mut driver);
+    settle(&mut driver).await;
+    assert!(host.quiet());
+    assert!(!driver.direct.is_pending());
+    assert!(driver.race.waiting.is_empty());
+    assert_eq!(driver.conn.state, State::Backoff);
+    assert!(driver.socket.is_none());
+    assert_eq!(handle.snapshot().notice.unwrap().text, pairing::S13);
+}
+
+#[tokio::test]
+async fn a_failed_pq_pin_save_after_a_direct_advertisement_sends_no_init() {
+    let dir = TempDir::new("pq-pin-direct-first");
+    let (handle, mut driver, _clock) = start(&dir.0);
+    let mut host = probed().await;
+    let mut relay = granted_before_the_relay(&mut driver, &mut host).await;
+    driver.store.dir.push("pairing.bin");
+
+    let generation = driver.direct.generation();
+    driver.handle_direct_event(DirectEvent::PqUpgradeRequired { generation });
+    settle(&mut driver).await;
+    assert!(relay.try_recv_settled().is_none());
+    assert!(host.quiet());
+    assert!(driver.race.legs.is_empty());
+    assert!(!driver.direct.is_pending());
+    assert_eq!(driver.conn.state, State::Backoff);
+    assert_eq!(handle.snapshot().notice.unwrap().text, pairing::S13);
+}
+
+fn allow_lan(dir: &Path) {
+    LocalNetworkStore::new(dir)
+        .save(&LocalNetwork {
+            allowed: true,
+            explained: true,
+            denied: false,
+        })
+        .unwrap();
+}
+
+fn home() -> Network {
+    (vec![LocalInterface::new("en0", "127.0.0.5", 8, true)], WIFI)
+}
+
+fn away() -> Network {
+    (
+        vec![LocalInterface::new("pdp_ip0", "10.9.0.5", 24, true)],
+        "cellular",
+    )
+}
+
+fn port(url: &str) -> u16 {
+    url.rsplit(':').next().unwrap().parse().unwrap()
+}
+
+fn loopback_lan(url: &str) -> DirectHints {
+    DirectHints::new(
+        port(url),
+        vec![LanHint {
+            address: "127.0.0.1".into(),
+            prefix: 8,
+        }],
+        vec![],
+        None,
+    )
+}
+
+async fn refused() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    format!("ws://127.0.0.1:{}", listener.local_addr().unwrap().port())
+}
+
+fn fire_staggers(clock: &Clock) {
+    for delay in clock.pending() {
+        if delay < HEAD_START {
+            clock.fire(delay);
+        }
+    }
+}
+
+async fn reached(driver: &mut Driver, clock: &Clock, host: &mut Listening) -> Value {
+    for _ in 0..600 {
+        fire_staggers(clock);
+        drain(driver);
+        if let Ok(value) = host.seen.try_recv() {
+            return value;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!("nothing reached the listener");
+}
+
+async fn quiet_race(driver: &mut Driver, clock: &Clock) {
+    for _ in 0..600 {
+        fire_staggers(clock);
+        drain(driver);
+        if driver.race_idle() && clock.pending().iter().all(|delay| *delay >= HEAD_START) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!("the race never went quiet");
+}
+
+#[tokio::test]
+async fn a_confirmed_link_races_its_own_lan_hints_while_the_relay_is_down() {
+    let dir = TempDir::new("link-hints");
+    allow_lan(&dir.0);
+    let mut host = probed().await;
+    let link = format!(
+        "yorozu://pair?v=3&relay={}&key={}&room={}&token=AQ&secret=Ag&port={}&lan=127.0.0.1/8",
+        refused().await,
+        b64(wire::static_public(&HOST_X)),
+        room(),
+        port(&host.url),
+    );
+    let clock = Clock::new(&dir.0, 1_000_000, Some(home()));
+    let (handle, driver) = Driver::new(
+        clock.clone(),
+        Box::new(Plain),
+        Options::default(),
+        "test",
+        |_| {},
+    );
+    let running = tokio::spawn(driver.run());
+    handle.command(Command::SubmitLink(link)).unwrap();
+    handle.command(Command::Confirm).unwrap();
+
+    let mut seen = Vec::new();
+    for _ in 0..600 {
+        fire_staggers(&clock);
+        while let Ok(value) = host.seen.try_recv() {
+            seen.push(value);
+        }
+        if seen.len() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(seen.len(), 2, "the link's LAN hint was never dialed");
+    assert_eq!(seen[0]["type"], "probe");
+    assert!(matches!(sent_frame(&seen[1]), Frame::Init { .. }));
+    let hints = loopback_lan(&host.url);
+    assert_eq!(handle.direct_hints(), Some(hints.clone()));
+    assert_eq!(DirectHintStore::new(&dir.0).load(&room()), Some(hints));
+
+    handle.command(Command::Quit).unwrap();
+    running.await.unwrap();
+}
+
+async fn away_with_the_relay_down(dir: &Path, host: &Listening) -> (Handle, Driver, Arc<Clock>) {
+    allow_lan(dir);
+    DirectHintStore::new(dir)
+        .save(&room(), &loopback_lan(&host.url))
+        .unwrap();
+    let (handle, mut driver, clock) = launch_on(dir, known_record(), Some(away()));
+    memory(dir).record_failure(&host.url, &room(), "cellular", clock.now_ms());
+    assert_eq!(driver.conn.state, State::Dialing);
+    driver.conn_event(EventKind::Error, None);
+    assert_eq!(driver.conn.state, State::Backoff);
+    quiet_race(&mut driver, &clock).await;
+    assert_eq!(driver.race.network, "cellular");
+    (handle, driver, clock)
+}
+
+#[tokio::test]
+async fn rejoining_the_hosts_network_races_direct_on_a_path_change_and_on_foreground() {
+    for foreground in [false, true] {
+        let dir = TempDir::new("rejoin");
+        let mut host = probed().await;
+        let (_handle, mut driver, clock) = away_with_the_relay_down(&dir.0, &host).await;
+        assert!(!driver.race_poll());
+        assert!(!driver.race_poll());
+        driver.focus(true);
+        quiet_race(&mut driver, &clock).await;
+        assert!(host.quiet());
+
+        clock.join(home());
+        if foreground {
+            driver.focus(true);
+        } else {
+            assert!(driver.race_poll());
+        }
+        assert_eq!(
+            reached(&mut driver, &clock, &mut host).await["type"],
+            "probe"
+        );
+        assert_eq!(driver.race.network, WIFI);
+        assert_eq!(driver.conn.state, State::Backoff);
+
+        until(&mut driver, "the direct leg holds the grant", |d| {
+            d.direct.is_pending()
+        })
+        .await;
+        let round = driver.race.round;
+        driver.focus(true);
+        driver.race_poll();
+        assert_eq!(driver.race.round, round);
+    }
+}
+
+#[tokio::test]
+async fn a_backoff_expiry_races_direct_again_instead_of_dialing_only_the_relay() {
+    let dir = TempDir::new("backoff-race");
+    let mut host = probed().await;
+    let (_handle, mut driver, clock) = away_with_the_relay_down(&dir.0, &host).await;
+
+    clock.join(home());
+    let generation = driver.conn.timer_generations[Timer::Backoff.index()];
+    driver.timer_fired(Timer::Backoff, generation);
+    assert_eq!(driver.conn.state, State::Dialing);
+    assert_eq!(
+        reached(&mut driver, &clock, &mut host).await["type"],
+        "probe"
+    );
+    assert_eq!(driver.race.network, WIFI);
+
+    until(&mut driver, "the direct leg holds the grant", |d| {
+        d.direct.is_pending()
+    })
+    .await;
+    let round = driver.race.round;
+    driver.conn_event(EventKind::Error, None);
+    let generation = driver.conn.timer_generations[Timer::Backoff.index()];
+    driver.timer_fired(Timer::Backoff, generation);
+    assert_eq!(driver.conn.state, State::Dialing);
+    assert_eq!(driver.race.round, round);
+}
+
+type Browsers = Arc<Mutex<Vec<mpsc::UnboundedSender<String>>>>;
+
+fn browsers(driver: &mut Driver) -> Browsers {
+    let started = Browsers::default();
+    let starts = started.clone();
+    driver.race.browse = Box::new(move |host_key, _| {
+        assert_eq!(host_key, wire::static_public(&HOST_X));
+        let (tx, rx) = mpsc::unbounded_channel();
+        starts.lock().unwrap().push(tx);
+        let found = stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|url: String| (url, rx))
+        });
+        Some(found.boxed())
+    });
+    started
+}
+
+#[tokio::test]
+async fn a_paired_race_dials_an_address_bonjour_finds_once_unless_it_stalled_recently() {
+    let dir = TempDir::new("bonjour");
+    allow_lan(&dir.0);
+    let (_handle, mut driver, clock) = start(&dir.0);
+    let started = browsers(&mut driver);
+    let stale = refused().await;
+    let mut moved = probed().await;
+    let mut stalled = silent().await;
+    memory(&dir.0).record_failure(&stalled.url, &room(), WIFI, clock.now_ms());
+
+    driver.race_begin(vec![stale.clone()], WIFI, false);
+    let browser = started.lock().unwrap().pop().unwrap();
+    for url in [&stalled.url, &moved.url, &moved.url, &stale] {
+        browser.send(url.clone()).unwrap();
+    }
+    until(&mut driver, "the found address holds the grant", |d| {
+        d.direct.is_pending()
+    })
+    .await;
+    assert_eq!(driver.direct.active_url(), Some(moved.url.as_str()));
+    assert_eq!(moved.next().await["type"], "probe");
+    assert!(matches!(
+        sent_frame(&moved.next().await),
+        Frame::Init { .. }
+    ));
+    settle(&mut driver).await;
+    assert!(moved.quiet());
+    assert!(stalled.quiet());
+    assert!(driver.race.legs.is_empty());
+
+    let generation = driver.direct.generation();
+    driver.handle_direct_event(DirectEvent::Opened {
+        generation,
+        url: moved.url.clone(),
+        peer: host_peer(),
+        pq: false,
+    });
+    assert!(driver.race.browsing.is_none());
+    settle(&mut driver).await;
+    assert!(browser.is_closed());
+
+    let old = driver.race.round;
+    lose_direct(&mut driver);
+    assert_ne!(driver.race.round, old);
+    assert!(driver.race.browsing.is_some());
+    let mut late = silent().await;
+    driver.race_event(old, race::RaceEvent::Found(late.url.clone()));
+    settle(&mut driver).await;
+    assert!(late.quiet());
+    driver.race_event(driver.race.round, race::RaceEvent::Found(late.url.clone()));
+    assert_eq!(late.next().await["type"], "connected");
+}
+
+#[tokio::test]
+async fn bonjour_browsing_needs_a_paired_race_with_the_local_network_and_ends_with_the_race() {
+    let dir = TempDir::new("bonjour-not-allowed");
+    let (_handle, mut driver, _clock) = start(&dir.0);
+    let started = browsers(&mut driver);
+    driver.race_begin(vec![], WIFI, false);
+    assert!(started.lock().unwrap().is_empty());
+
+    let dir = TempDir::new("bonjour-pairing");
+    allow_lan(&dir.0);
+    let (_handle, mut driver, _clock) = launch(&dir.0, code_record());
+    let started = browsers(&mut driver);
+    driver.race_begin(vec![], WIFI, false);
+    assert!(started.lock().unwrap().is_empty());
+    assert!(driver.race.browsing.is_none());
+
+    let dir = TempDir::new("bonjour-ends");
+    allow_lan(&dir.0);
+    let (_handle, mut driver, _clock) = start(&dir.0);
+    let started = browsers(&mut driver);
+    driver.race_begin(vec![], WIFI, false);
+    let won = started.lock().unwrap().pop().unwrap();
+    assert!(driver.race.browsing.is_some());
+    open_relay(&mut driver);
+    assert!(driver.race.browsing.is_none());
+
+    driver.race_begin(vec![], WIFI, true);
+    let forgotten = started.lock().unwrap().pop().unwrap();
+    assert!(driver.race.browsing.is_some());
+    driver.pair_event(PairEvent::Forget);
+    assert!(driver.race.browsing.is_none());
+    settle(&mut driver).await;
+    assert!(won.is_closed());
+    assert!(forgotten.is_closed());
 }

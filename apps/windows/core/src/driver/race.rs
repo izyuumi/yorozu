@@ -1,9 +1,10 @@
 use super::*;
 use crate::{
-    direct::DirectOutgoing,
+    direct::{BonjourBrowser, DirectOutgoing, LocalInterface, BROWSE_TIMEOUT},
     local_network::{self, LocalNetwork, LocalNetworkStore, LocalNetworkView},
     race::{self, RaceMemory},
 };
+use futures_util::stream::{self, BoxStream};
 use std::collections::{HashSet, VecDeque};
 use tokio::sync::oneshot;
 
@@ -12,13 +13,27 @@ pub(super) enum RaceEvent {
     Relay,
     Grace(u64),
     Again(bool),
+    Found(String),
+}
+
+pub(super) type Browse =
+    Box<dyn Fn([u8; 32], Arc<dyn Platform>) -> Option<BoxStream<'static, String>> + Send>;
+
+fn bonjour(host_key: [u8; 32], platform: Arc<dyn Platform>) -> Option<BoxStream<'static, String>> {
+    let browser = BonjourBrowser::start(host_key, platform, BROWSE_TIMEOUT).ok()?;
+    Some(
+        stream::unfold(browser, |mut browser| async move {
+            browser.next().await.map(|url| (url, browser))
+        })
+        .boxed(),
+    )
 }
 
 pub(super) struct Leg {
     pub(super) url: String,
     outgoing: mpsc::UnboundedSender<DirectOutgoing>,
     task: JoinHandle<()>,
-    gate: oneshot::Sender<()>,
+    gate: oneshot::Sender<DirectConfig>,
 }
 
 pub(super) struct Race {
@@ -41,6 +56,9 @@ pub(super) struct Race {
     pub(super) quick_losses: u32,
     again: Option<JoinHandle<()>>,
     pub(super) relay_unreachable: bool,
+    seen: Option<Vec<LocalInterface>>,
+    pub(super) browse: Browse,
+    pub(super) browsing: Option<JoinHandle<()>>,
 }
 
 impl Race {
@@ -66,10 +84,16 @@ impl Race {
             quick_losses: 0,
             again: None,
             relay_unreachable: false,
+            seen: None,
+            browse: Box::new(bonjour),
+            browsing: None,
         }
     }
 
     fn settle(&mut self) {
+        if let Some(browsing) = self.browsing.take() {
+            browsing.abort();
+        }
         for timer in self.timers.drain(..) {
             timer.abort();
         }
@@ -113,8 +137,65 @@ impl Driver {
     }
 
     fn race_candidates(&self) -> Vec<String> {
-        self.direct
-            .candidates(self.race.local.allowed, self.race.local.denied)
+        self.direct.candidates(
+            &self.platform.interfaces(),
+            self.race.local.allowed,
+            self.race.local.denied,
+        )
+    }
+
+    pub(super) fn race_recover(&mut self, restart: bool) {
+        let busy = !restart && !self.race_idle();
+        let settled = matches!(self.conn.state, State::Open | State::Idle(Some(_)));
+        if settled || self.race.again.is_some() || busy {
+            return;
+        }
+        self.race_start(false);
+    }
+
+    pub(super) fn race_poll(&mut self) -> bool {
+        if !self.race_active() {
+            self.race.seen = None;
+            return false;
+        }
+        let interfaces = self.platform.interfaces();
+        let changed = self
+            .race
+            .seen
+            .as_ref()
+            .is_some_and(|seen| *seen != interfaces);
+        self.race.seen = Some(interfaces);
+        if changed {
+            self.race_recover(true);
+        }
+        changed
+    }
+
+    fn race_browse(&mut self) {
+        let Some((_, _, host_key)) = self.record.as_ref().and_then(Pairing::keys) else {
+            return;
+        };
+        let Some(mut found) = (self.race.browse)(host_key, self.platform.clone()) else {
+            return;
+        };
+        let tx = self.handle.tx.clone();
+        let round = self.race.round;
+        self.race.browsing = Some(tokio::spawn(async move {
+            while let Some(url) = found.next().await {
+                let _ = tx.send(Input::Race(round, RaceEvent::Found(url)));
+            }
+        }));
+    }
+
+    fn race_found(&mut self, url: String) {
+        if self.race.browsing.is_none()
+            || self.direct.is_open()
+            || !self.race.dialed.insert(url.clone())
+            || self.race_recently_failed(&url)
+        {
+            return;
+        }
+        self.race_launch(url);
     }
 
     pub(super) fn race_start(&mut self, prefer_direct: bool) {
@@ -130,7 +211,7 @@ impl Driver {
             }
         }
         let candidates = self.race_candidates();
-        self.race_begin(candidates, race::current_network_kind(), prefer_direct);
+        self.race_begin(candidates, self.platform.network_kind(), prefer_direct);
     }
 
     pub(super) fn race_begin(
@@ -175,6 +256,9 @@ impl Driver {
         if relay_idle {
             self.race_schedule(plan.relay, RaceEvent::Relay);
         }
+        if paired && self.race.local.usable() {
+            self.race_browse();
+        }
     }
 
     fn race_schedule(&mut self, delay: Duration, event: RaceEvent) {
@@ -211,6 +295,7 @@ impl Driver {
                 self.race.again = None;
                 self.race_start(prefer_direct);
             }
+            RaceEvent::Found(url) => self.race_found(url),
         }
     }
 
@@ -223,7 +308,7 @@ impl Driver {
         }
     }
 
-    fn race_launch(&mut self, url: String) {
+    pub(super) fn race_launch(&mut self, url: String) {
         if self.direct.is_open() {
             return;
         }
@@ -303,14 +388,28 @@ impl Driver {
             let Some(leg) = self.race.legs.remove(&generation) else {
                 continue;
             };
-            if !self.mark_direct_first() {
+            if self.conn.pq && !self.persist_pq() {
+                leg.task.abort();
+                for waiting in std::mem::take(&mut self.race.waiting) {
+                    if let Some(leg) = self.race.legs.remove(&waiting) {
+                        leg.task.abort();
+                    }
+                }
+                return;
+            }
+            let config = if self.mark_direct_first() {
+                self.direct_config(&leg.url)
+            } else {
+                None
+            };
+            let Some(config) = config else {
                 leg.task.abort();
                 continue;
-            }
+            };
             self.direct
                 .adopt(generation, leg.url, leg.outgoing, leg.task);
             self.race.granted = Some(generation);
-            let _ = leg.gate.send(());
+            let _ = leg.gate.send(config);
             if self.race_can_fall_back() {
                 let grace =
                     self.race_after(race::DIRECT_HANDSHAKE_TIMEOUT, RaceEvent::Grace(generation));
@@ -494,18 +593,19 @@ impl Driver {
         });
     }
 
-    pub(super) fn recheck_local_network(&mut self) {
+    pub(super) fn recheck_local_network(&mut self) -> bool {
         let flags = self.race.local;
-        if flags.allowed
+        let cleared = flags.allowed
             && flags.denied
-            && local_network::probe_denied(self.direct.hints()) == Some(false)
-        {
+            && local_network::probe_denied(self.direct.hints()) == Some(false);
+        if cleared {
             self.local_network_save(LocalNetwork {
                 denied: false,
                 ..flags
             });
             self.race_again();
         }
+        cleared
     }
 
     pub(super) fn local_network_view(&self) -> Option<LocalNetworkView> {

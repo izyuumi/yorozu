@@ -713,7 +713,7 @@ pub fn spawn_direct_gated<F>(
     generation: u64,
     config: DirectConfig,
     platform: Arc<dyn Platform>,
-    gate: oneshot::Receiver<()>,
+    gate: oneshot::Receiver<DirectConfig>,
     emit: F,
 ) -> (mpsc::UnboundedSender<DirectOutgoing>, JoinHandle<()>)
 where
@@ -726,7 +726,7 @@ fn spawn<F>(
     generation: u64,
     config: DirectConfig,
     platform: Arc<dyn Platform>,
-    gate: Option<oneshot::Receiver<()>>,
+    gate: Option<oneshot::Receiver<DirectConfig>>,
     emit: F,
 ) -> (mpsc::UnboundedSender<DirectOutgoing>, JoinHandle<()>)
 where
@@ -745,12 +745,11 @@ where
                 Err(error) => Err(error),
                 Ok(probed) => {
                     emit(DirectEvent::Ready { generation });
-                    if gate.await.is_ok() {
-                        DirectChannel::open(probed, config, platform.clone())
+                    match gate.await {
+                        Ok(config) => DirectChannel::open(probed, config, platform.clone())
                             .await
-                            .map(Some)
-                    } else {
-                        Ok(None)
+                            .map(Some),
+                        Err(_) => Ok(None),
                     }
                 }
             },
