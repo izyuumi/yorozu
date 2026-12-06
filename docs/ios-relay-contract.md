@@ -252,9 +252,9 @@ Every box's plaintext is one UTF-8 JSON object `{"kind": <string>, "data": <obje
 | `reply` | plugin → clients | `convId`, `messageId` (plugin-made), `text`, `ts`, `attachments`?, `replyTo`?, `presentation`?, `signIn`? (only to a client listing `auth-login`, [Sign-in turns](#sign-in-turns-login)) |
 | `reaction` | both | `convId`, `messageId`, `emoji`, `remove`? (`true`), `by`? (`user` or `agent`; plugin → clients only) |
 | `tool` | plugin → clients | `convId`, `messageId` (the user message whose run made the call), `callId`, `name`, `status` |
-| `error` | both | `code`, `message` (English, for logs), `convId`?, `messageId`?, `attachmentId`? |
+| `error` | both | `code`, `message` (English, for logs), `convId`?, `messageId`?, `attachmentId`?, `requestId`? (plugin → client, answering a `history` request that carried one, [History request id](#history-request-id-requestid)) |
 | `conv_list` | request `{}`; answer to that client | `conversations`: [`convId`, `updatedAt`, `rev`, `title`?, `archived`?, `pinnedAt`?] |
-| `history` | request; answer to that client | request `convId`, `before`?, `after`?; answer adds `items`, `more`, `rev` |
+| `history` | request; answer to that client | request `convId`, `before`?, `after`?, `requestId`? ([History request id](#history-request-id-requestid)); answer adds `items`, `more`, `rev` |
 | `read_cursor` | both | `convId`, `messageId`, `ts`, `unread` |
 | `foreground` | client → plugin | `convId`? (absent or null: none), `active`? |
 | `conv_patch` | client → plugin | `convId` and `title`?, `archived`?, `pinned`?, `deleted`? (`true`) |
@@ -394,6 +394,18 @@ Items carry `kind`, `id`, `seq` (the transcript event's; shared by items of one 
 - An agent chunk's `id` is the transcript message's id for the first chunk and a SHA-256-derived UUID for the others. A live `reply` in a turn takes the same ids and `ts` (the plugin finds the assistant message core wrote before delivery), so a page replaces the live item. Where that lookup fails (cron deliveries), the client matches by trimmed text.
 - `attachments` lists only files the plugin can still serve.
 - The client skips item kinds it does not know.
+
+#### History request id: `requestId`
+
+Specified here first: no peer lists the capability or sends the field yet. The plugin, the Windows app and the iPhone, iPad and Mac client each implement it in a later pull request ([design](https://github.com/izyuumi/yorozu/issues/912#issuecomment-7465543632)).
+
+Capability `history-request-id` ([ADR 0002](adr/0002-capabilities-and-feature-flags.md)). The plugin, the Windows app and the iPhone, iPad and Mac client list it always. A browser session has its own capability list, without it, and the browser client does not list it. Matching by id is on for a session only when both `peer_info` list the capability.
+
+- **Request**: with matching on, every `history` request carries `requestId` in `data`, next to `convId`, `before` and `after`: a string of 22 base64url characters, `^[A-Za-z0-9_-]{22}$` (the shape of a browser `pair_invite`'s `requestId`). The client makes a new id for every send, a retry of the same page included.
+- **Echo**: the plugin copies a request's valid `requestId` into `data` of the one frame that answers it: the page (newest, `before` or `after`, an unknown conversation's empty page included), or the `error`: `internal` when it could not read the history, `bad_request` when the rest of the request's `data` fails validation, `unsupported` when the host does not answer `history`. No other frame carries it. A request without the field is answered exactly as before the capability.
+- **Invalid id**: a `requestId` that is not a string of that shape fails validation like any other malformed optional field. The plugin answers `error bad_request`, with the `convId` when that is a valid id and without `requestId`, and sends no page.
+- **Client, matching on**: a page or an `error` settles only the request in flight whose `requestId` it carries. Only that page may confirm that a conversation is empty, move the paging floor or cursor, or change `more` for the conversation. A page or an `error` with any other `requestId`, and a page without one, is dropped. An `error` without `requestId` never settles a `history` request and is otherwise handled as before. The 30 s limit still ends a request that got no answer; its retry has a new id, so a late answer to the earlier send is dropped.
+- **Old peers**: when either side does not list the capability, the client sends no `requestId` and every frame is exactly what it was before. The iPhone, iPad and Mac client then settles by its one request in flight, as above. The Windows app uses its owed-answer rule: for 60 s after it sends a newest-page request for a conversation, that answer may still be owed, and while it is, an empty page never confirms that the conversation is empty and never clears the older-pages flag or the paging floor; a populated page for the selected conversation is merged.
 
 #### `read_cursor`
 
