@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { command, type CronJob, type CronSchedule, type Crons as CronsView } from "../api";
 import { ChatHeader } from "../components/shared/ClientUI";
+import { formatLocale } from "../formatLocale";
 import { t as defaultT, useI18n, type Translator } from "../i18n";
 import { cronsNotice, runCaption } from "./automation";
 import "./crons.css";
@@ -68,7 +69,8 @@ export function scheduleText(job: CronJob, t: Translator = defaultT, locale?: st
 }
 
 function CronRow({ job, now }: { job: CronJob; now: number }) {
-  const { locale, t } = useI18n();
+  const { locale: language, t } = useI18n();
+  const locale = formatLocale(language);
   const caption = runCaption(job, now, t, locale);
   const succeeded = t("Last run succeeded");
   const skipped = t("Last run skipped");
@@ -84,7 +86,8 @@ function CronRow({ job, now }: { job: CronJob; now: number }) {
 }
 
 export function AutomationChip({ job, remove }: { job: CronJob; remove: () => void }) {
-  const { locale, t } = useI18n();
+  const { locale: language, t } = useI18n();
+  const locale = formatLocale(language);
   const removeLabel = t("Remove %@", job.name);
   return <div className="cron-chip">
     <CronIcon name="clock" />

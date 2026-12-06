@@ -15,6 +15,7 @@ import {
   formatBytes,
   formatPercent,
   isImageMime,
+  pastedImageLabel,
   uploadChipStatus,
 } from "./attachmentsModel";
 import "./attachments.css";
@@ -66,10 +67,11 @@ export function StagedAttachments({
   const labels = attachmentLabels(t);
   return <div className="staged-strip" aria-label={t("Attach")}>
     {staged.map(file => {
-      const removeLabel = t("Remove %@", file.name);
+      const name = pastedImageLabel(file.name, labels.pastedImage);
+      const removeLabel = t("Remove %@", name);
       return file.isImage && file.previewUrl ? (
-        <div key={file.id} className="staged-thumb" aria-label={file.name}>
-          <img src={file.previewUrl} alt={file.name} />
+        <div key={file.id} className="staged-thumb" aria-label={name}>
+          <img src={file.previewUrl} alt={name} />
           <span className="staged-thumb-size">{formatBytes(file.size)}</span>
           <button
             type="button"
@@ -83,7 +85,7 @@ export function StagedAttachments({
         <div key={file.id} className="staged-chip">
           <AttachmentIcon name={file.isImage ? "photo" : "file"} />
           <span className="staged-chip-copy">
-            <span className="staged-chip-name">{file.name}</span>
+            <span className="staged-chip-name">{name}</span>
             <span className="staged-chip-meta">{formatBytes(file.size)}</span>
           </span>
           <button
@@ -99,11 +101,12 @@ export function StagedAttachments({
     {uploads.map(transfer => {
       const failed = transfer.status.state === "failed";
       const pct = formatPercent(transfer.progress);
-      const dismissLabel = t("Dismiss %@", transfer.name);
+      const name = pastedImageLabel(transfer.name, labels.pastedImage);
+      const dismissLabel = t("Dismiss %@", name);
       return <div key={transfer.attachmentId} className={`staged-chip${failed ? " failed" : ""}`}>
         <AttachmentIcon name={failed ? "warning" : "upload"} />
         <span className="staged-chip-copy">
-          <span className="staged-chip-name">{transfer.name}</span>
+          <span className="staged-chip-name">{name}</span>
           <span className="staged-chip-meta">{uploadChipStatus(transfer, labels)}</span>
         </span>
         {!failed && <span className="staged-progress" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>

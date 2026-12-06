@@ -391,13 +391,14 @@ const MIME_EXTENSIONS: Record<string, string> = {
   "image/heic": "heic",
 };
 
-const GENERIC_PASTE_NAMES = new Set(["", "image.png", "image.jpg", "image.jpeg", "image.gif", "image.webp", "blob"]);
+const PASTED_IMAGE = "Pasted image";
+
+const GENERIC_PASTE_NAMES =new Set(["", "image.png", "image.jpg", "image.jpeg", "image.gif", "image.webp", "blob"]);
 
 export function pastedImageName(
   file: { name?: string; type: string },
   index: number,
   total: number,
-  baseLabel = defaultLabels.pastedImage,
 ): string {
   const raw = file.name?.trim() ?? "";
   const ext = MIME_EXTENSIONS[file.type.trim().toLowerCase()] ?? "png";
@@ -405,7 +406,12 @@ export function pastedImageName(
     return raw.includes(".") ? raw : `${raw}.${ext}`;
   }
   const suffix = total > 1 ? ` ${index + 1}` : "";
-  return `${baseLabel}${suffix}.${ext}`;
+  return `${PASTED_IMAGE}${suffix}.${ext}`;
+}
+
+export function pastedImageLabel(name: string, label: string): string {
+  const generated = /^Pasted image(?= \d+\.[a-z0-9]+$|\.[a-z0-9]+$)/;
+  return name.replace(generated, label);
 }
 
 export function bytesToBase64(bytes: Uint8Array): string {

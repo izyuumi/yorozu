@@ -16,6 +16,7 @@ import {
   formatTooMany,
   formatUnreadable,
   mergeStagedAttachments,
+  pastedImageLabel,
   pastedImageName,
   removeStagedAttachment,
   submitComposerMessage,
@@ -199,9 +200,9 @@ test("extractPastedImages accepts screenshots, copied images and image files, wh
 });
 
 test("pastedImageName and bytesToBase64 handle anonymous and large binary payloads", () => {
-  assert.equal(pastedImageName({ name: "image.png", type: "image/png" }, 0, 1, enLabels.pastedImage), "Pasted image.png");
-  assert.equal(pastedImageName({ name: "", type: "image/jpeg" }, 1, 2, enLabels.pastedImage), "Pasted image 2.jpg");
-  assert.equal(pastedImageName({ name: "diagram.webp", type: "image/webp" }, 0, 1, enLabels.pastedImage), "diagram.webp");
+  assert.equal(pastedImageName({ name: "image.png", type: "image/png" }, 0, 1), "Pasted image.png");
+  assert.equal(pastedImageName({ name: "", type: "image/jpeg" }, 1, 2), "Pasted image 2.jpg");
+  assert.equal(pastedImageName({ name: "diagram.webp", type: "image/webp" }, 0, 1), "diagram.webp");
 
   const payload = new Uint8Array(70_000);
   for (let i = 0; i < payload.length; i++) payload[i] = i & 0xff;
@@ -214,7 +215,13 @@ test("attachment labels and formatters translate in Japanese and fall back to En
   const ja = createTranslator("ja");
   const jaLabels = attachmentLabels(ja);
   assert.notEqual(jaLabels.pastedImage, enLabels.pastedImage);
-  assert.equal(pastedImageName({ name: "", type: "image/png" }, 0, 1, jaLabels.pastedImage), `${ja("Pasted image")}.png`);
+  const wireName = pastedImageName({ name: "", type: "image/png" }, 0, 1);
+  assert.equal(wireName, "Pasted image.png");
+  assert.equal(pastedImageLabel(wireName, jaLabels.pastedImage), `${ja("Pasted image")}.png`);
+  assert.equal(pastedImageLabel("Pasted image 2.jpg", jaLabels.pastedImage), `${ja("Pasted image")} 2.jpg`);
+  assert.equal(pastedImageLabel("Pasted image notes.txt", jaLabels.pastedImage), "Pasted image notes.txt");
+  assert.equal(pastedImageLabel("diagram.webp", jaLabels.pastedImage), "diagram.webp");
+  assert.equal(pastedImageLabel(wireName, enLabels.pastedImage), wireName);
   assert.equal(formatTooLarge("pack.zip", 2048, 1024, ja), ja("“%@” is %@. Yorozu sends files up to %@.", "pack.zip", "2 KB", "1 KB"));
   assert.notEqual(formatTooLarge("pack.zip", 2048, 1024, ja), formatTooLarge("pack.zip", 2048, 1024, en));
   assert.equal(formatTooMany(32, ja), ja("A message can carry up to %lld attachments.", 32));

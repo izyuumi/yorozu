@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
 import { command as run, type HostView, type SignInProvider, type Snapshot } from "../api";
-import { useI18n, type Locale, type Translator } from "../i18n";
+import { formatLocale } from "../formatLocale";
+import { useI18n, type Translator } from "../i18n";
 import { bannerProviders, command, copy, routeLabel, statusLabel } from "./hostLogic";
 import "./host.css";
 
 const name = (p: SignInProvider) => p.id;
-const sentence = (providers: SignInProvider[], t: Translator, locale: Locale) =>
+const sentence = (providers: SignInProvider[], t: Translator, locale: string) =>
   t(
     "The host can’t sign in to %@. Some replies or titles may be slow or fail.",
     new Intl.ListFormat(locale, { type: "conjunction" }).format(providers.map(name)),
@@ -33,7 +34,8 @@ function ProviderRow({ provider, named }: { provider: SignInProvider; named?: bo
 }
 
 export function SignInBanner({ snapshot, act }: { snapshot: Snapshot; act: (task: Promise<void>) => void }) {
-  const { locale, t } = useI18n();
+  const { locale: language, t } = useI18n();
+  const locale = formatLocale(language);
   const [, rerender] = useState(0);
   const until = snapshot.host?.signInHiddenUntil;
   useEffect(() => {
@@ -57,7 +59,8 @@ function Row({ label, value }: { label: string; value: string }) {
 }
 
 export function Host({ host, status }: { host: HostView; status: string | null }) {
-  const { locale, t } = useI18n();
+  const { locale: language, t } = useI18n();
+  const locale = formatLocale(language);
   const route = routeLabel(host, t);
   return <>
     <h3>{t("Host")}</h3>

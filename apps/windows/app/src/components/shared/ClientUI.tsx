@@ -1,5 +1,5 @@
 import type { ChangeEvent, ClipboardEvent, FormEvent, ReactNode } from "react";
-import { useI18n } from "../../i18n";
+import { useSharedLabels } from "./labels";
 
 type PairBoxProps = {
   formId?: string; inputId: string; continuationId?: string; errorId?: string;
@@ -12,9 +12,9 @@ type PairBoxProps = {
 };
 
 export function PairLinkForm(props: PairBoxProps) {
-  const { t } = useI18n();
+  const labels = useSharedLabels();
   return <form className="pair-fields" id={props.formId} noValidate onSubmit={props.onContinue}>
-    {props.heading && <><div className="step-label">{t("Step 1 of 2")}</div><h1>{props.heading}</h1><p className="pair-description">{props.description}</p></>}
+    {props.heading && <><div className="step-label">{labels.stepOne}</div><h1>{props.heading}</h1><p className="pair-description">{props.description}</p></>}
     {props.hint}
     <label className="field-label" htmlFor={props.inputId}>{props.label}</label>
     <textarea id={props.inputId} rows={props.rows} spellCheck={false} autoComplete="off" autoCapitalize="none"
@@ -34,15 +34,15 @@ type FingerprintProps = {
 };
 
 export function FingerprintConfirmation(props: FingerprintProps) {
-  const { t } = useI18n();
+  const labels = useSharedLabels();
   return <div className="fingerprint-step" id={props.id} hidden={props.hidden}>
-    <div className="step-label">{t("Step 2 of 2")}</div>
-    <h1 id={props.headingId} tabIndex={-1}>{props.heading ?? t("Confirm host fingerprint")}</h1>
+    <div className="step-label">{labels.stepTwo}</div>
+    <h1 id={props.headingId} tabIndex={-1}>{props.heading ?? labels.confirmFingerprint}</h1>
     {props.details}
     <code className="fingerprint" id={props.fingerprintId}>{props.fingerprint}</code>
     {props.footer}
     <div className="pair-actions">
-      <button id={props.cancelId} type="button" onClick={props.onCancel}>{t("Cancel")}</button>
+      <button id={props.cancelId} type="button" onClick={props.onCancel}>{labels.cancel}</button>
       <button className="primary-button" id={props.pairId} type="button" disabled={props.disabled} onClick={props.onPair}>{props.confirmLabel}</button>
     </div>
   </div>;
@@ -83,11 +83,11 @@ export function fitComposer(field: HTMLTextAreaElement | null) {
 }
 
 export function ComposerFields(props: ComposerProps) {
-  const { t } = useI18n();
+  const labels = useSharedLabels();
   return <form id={props.formId} className={props.leading ? "composer has-leading" : "composer"} onSubmit={props.onSubmit}>
     {props.leading}
     <label className="visually-hidden" htmlFor="message">{props.label}</label>
-    <textarea id="message" placeholder={t("Write a message…")} rows={props.rows} ref={fitComposer}
+    <textarea id="message" placeholder={labels.messagePlaceholder} rows={props.rows} ref={fitComposer}
       value={props.value} aria-invalid={!!props.limit}
       aria-describedby={props.limit ? "message-limit" : undefined}
       onChange={event => { fitComposer(event.currentTarget); props.onChange?.(event); }}
@@ -107,9 +107,9 @@ export function ComposerFields(props: ComposerProps) {
 }
 
 export function TextMessage({ kind, text, itemId, before, children }: { kind: "user" | "agent"; text: string; itemId?: string; before?: ReactNode; children?: ReactNode }) {
-  const { t } = useI18n();
+  const labels = useSharedLabels();
   return <li className={`message ${kind}`} data-message-anchor={itemId}>
-    <span className="speaker">{kind === "user" ? t("You") : t("Yorozu")}</span>
+    <span className="speaker">{kind === "user" ? labels.you : labels.agent}</span>
     {before}
     {text && <p>{text}</p>}
     {children}

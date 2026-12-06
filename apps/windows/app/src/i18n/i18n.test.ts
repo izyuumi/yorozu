@@ -304,12 +304,16 @@ test("screens render in English, Japanese and French with English fallback for d
       "export const onAttachmentDrag = () => () => {};",
     ].join("\n"),
   )}`;
+  const sharedLabelsUrl = transpileDataUrl(
+    new URL("../components/shared/labels.ts", import.meta.url),
+    [[/from "react"/g, `from "${reactUrl}"`]],
+  );
   const clientUiUrl = transpileDataUrl(
     new URL("../components/shared/ClientUI.tsx", import.meta.url),
     [
       [/from "react\/jsx-runtime"/g, `from "${jsxUrl}"`],
       [/from "react"/g, `from "${reactUrl}"`],
-      [/from "\.\.\/\.\.\/i18n"/g, `from "${i18nUrl}"`],
+      [/from "\.\/labels"/g, `from "${sharedLabelsUrl}"`],
     ],
   );
   const pairingQrUrl = transpileDataUrl(
@@ -317,9 +321,18 @@ test("screens render in English, Japanese and French with English fallback for d
     [
       [/from "react\/jsx-runtime"/g, `from "${jsxUrl}"`],
       [/from "react"/g, `from "${reactUrl}"`],
-      [/from "\.\.\/\.\.\/i18n"/g, `from "${i18nUrl}"`],
+      [/from "\.\/labels"/g, `from "${sharedLabelsUrl}"`],
     ],
   );
+  const localizedSharedUrl = transpileDataUrl(
+    new URL("../components/LocalizedShared.tsx", import.meta.url),
+    [
+      [/from "react\/jsx-runtime"/g, `from "${jsxUrl}"`],
+      [/from "\.\.\/i18n"/g, `from "${i18nUrl}"`],
+      [/from "\.\/shared\/labels"/g, `from "${sharedLabelsUrl}"`],
+    ],
+  );
+  const formatLocaleUrl = formatLocaleModuleUrl();
   const pairingUrl = transpileDataUrl(
     new URL("../screens/Pairing.tsx", import.meta.url),
     [
@@ -327,6 +340,7 @@ test("screens render in English, Japanese and French with English fallback for d
       [/from "react"/g, `from "${reactUrl}"`],
       [/from "\.\.\/api"/g, `from "${apiStubUrl}"`],
       [/from "\.\.\/i18n"/g, `from "${i18nUrl}"`],
+      [/from "\.\.\/components\/LocalizedShared"/g, `from "${localizedSharedUrl}"`],
       [/from "\.\.\/components\/shared\/ClientUI"/g, `from "${clientUiUrl}"`],
       [/from "\.\.\/components\/shared\/PairingQr"/g, `from "${pairingQrUrl}"`],
     ],
@@ -340,6 +354,7 @@ test("screens render in English, Japanese and French with English fallback for d
       [/from "react"/g, `from "${reactUrl}"`],
       [/from "\.\.\/api"/g, `from "${apiStubUrl}"`],
       [/from "\.\.\/i18n"/g, `from "${i18nUrl}"`],
+      [/from "\.\.\/formatLocale"/g, `from "${formatLocaleUrl}"`],
       [/from "\.\/hostLogic"/g, `from "${hostLogicUrl}"`],
     ],
   );
@@ -352,6 +367,7 @@ test("screens render in English, Japanese and French with English fallback for d
       [/from "react"/g, `from "${reactUrl}"`],
       [/from "\.\.\/api"/g, `from "${apiStubUrl}"`],
       [/from "\.\.\/i18n"/g, `from "${i18nUrl}"`],
+      [/from "\.\.\/formatLocale"/g, `from "${formatLocaleUrl}"`],
       [/from "\.\.\/components\/shared\/ClientUI"/g, `from "${clientUiUrl}"`],
       [/from "\.\/automation"/g, `from "${automationUrl}"`],
     ],
@@ -365,6 +381,7 @@ test("screens render in English, Japanese and French with English fallback for d
       [/from "react"/g, `from "${reactUrl}"`],
       [/from "\.\.\/api"/g, `from "${apiStubUrl}"`],
       [/from "\.\.\/i18n"/g, `from "${i18nUrl}"`],
+      [/from "\.\.\/formatLocale"/g, `from "${formatLocaleUrl}"`],
       [/from "\.\/Crons"/g, `from "${cronsUrl}"`],
       [/from "\.\/search"/g, `from "${searchUrl}"`],
     ],
@@ -378,6 +395,8 @@ test("screens render in English, Japanese and French with English fallback for d
       [/from "react"/g, `from "${reactUrl}"`],
       [/from "\.\.\/api"/g, `from "${apiStubUrl}"`],
       [/from "\.\.\/i18n"/g, `from "${i18nUrl}"`],
+      [/from "\.\.\/formatLocale"/g, `from "${formatLocaleUrl}"`],
+      [/from "\.\.\/components\/LocalizedShared"/g, `from "${localizedSharedUrl}"`],
       [/from "\.\.\/components\/shared\/PairingQr"/g, `from "${pairingQrUrl}"`],
       [/from "\.\/addDevice"/g, `from "${addDeviceUrl}"`],
     ],
@@ -453,4 +472,73 @@ test("screens render in English, Japanese and French with English fallback for d
   assert.match(frHtml, /Appareils jumelés/);
   assert.match(frHtml, /Général/);
   assert.match(frHtml, /Connect to your Mac/);
+
+  const { PairingMethods } = await import(pairingQrUrl);
+  const { ComposerFields, FingerprintConfirmation, PairLinkForm, TextMessage } = await import(clientUiUrl);
+  const { setLocale } = await import(i18nUrl);
+  const methodProps = { onMode: () => {}, onScan: async () => true, receiver: null, showHint: "show", scanHint: "scan", focusPaste: () => {} };
+  let browserHtml: string;
+  try {
+    setLocale("ja");
+    browserHtml = renderToStaticMarkup(
+      createElement(
+        "div",
+        null,
+        createElement(PairingMethods, { ...methodProps, mode: null }),
+        createElement(PairingMethods, { ...methodProps, mode: "scan" }),
+        createElement(PairingMethods, { ...methodProps, mode: "show", receiver: { link: "x", expiresAt: 0 } }),
+        createElement(PairLinkForm, { inputId: "pair-link", label: "Pairing link", rows: 1, continueLabel: "Continue", heading: "Connect to your Mac", description: "d" }),
+        createElement(FingerprintConfirmation, { fingerprint: "AA BB", confirmLabel: "Pair" }),
+        createElement(ComposerFields, { rows: 1, label: "Message", sendLabel: "Send" }),
+        createElement(TextMessage, { kind: "user", text: "hi" }),
+        createElement(TextMessage, { kind: "agent", text: "hello" }),
+      ),
+    );
+  } finally {
+    setLocale(null);
+  }
+  assert.match(browserHtml, /<button type="button">Scan QR code<\/button><button type="button">Show QR code<\/button>/);
+  assert.match(browserHtml, /<h1 tabindex="-1">Scan QR code<\/h1>/);
+  assert.match(browserHtml, /<h1 tabindex="-1">Show QR code<\/h1>/);
+  assert.match(browserHtml, /aria-label="QR pairing"/);
+  assert.match(browserHtml, /aria-label="Scan an invitation"/);
+  assert.match(browserHtml, /aria-label="Show a pairing request"/);
+  assert.match(browserHtml, /Opening your camera…/);
+  assert.match(browserHtml, /aria-label="Camera preview"/);
+  assert.match(browserHtml, /Choose QR image/);
+  assert.match(browserHtml, /This code expired\./);
+  assert.match(browserHtml, /Get a new QR code/);
+  assert.match(browserHtml, /Paste invite link instead/);
+  assert.match(browserHtml, /Step 1 of 2/);
+  assert.match(browserHtml, /Step 2 of 2/);
+  assert.match(browserHtml, /Confirm host fingerprint/);
+  assert.match(browserHtml, />Cancel</);
+  assert.match(browserHtml, /placeholder="Write a message…"/);
+  assert.match(browserHtml, /<span class="speaker">You<\/span>/);
+  assert.match(browserHtml, /<span class="speaker">Yorozu<\/span>/);
+
+  for (const file of ["ClientUI.tsx", "PairingQr.tsx", "labels.ts"]) {
+    const source = readFileSync(new URL(`../components/shared/${file}`, import.meta.url), "utf8");
+    assert.doesNotMatch(source, /i18n/, `${file} must not import the desktop i18n runtime`);
+  }
+});
+
+function formatLocaleModuleUrl(): string {
+  return transpileDataUrl(new URL("../formatLocale.ts", import.meta.url), [
+    [/from "\.\/i18n\/core"/g, `from "${new URL("./core.ts", import.meta.url).href}"`],
+  ]);
+}
+
+test("formatLocale keeps the user's region for the active language and ignores other languages", async () => {
+  const { formatLocale } = await import(formatLocaleModuleUrl());
+  assert.equal(formatLocale("en", ["en-GB", "en-US"]), "en-GB");
+  assert.equal(formatLocale("ja", ["en-GB", "ja-JP"]), "ja-JP");
+  assert.equal(formatLocale("ja", ["en-GB"]), "ja");
+  assert.equal(formatLocale("en", ["sv-SE"]), "en");
+  assert.equal(formatLocale("zh-Hant", ["zh-CN", "zh-HK"]), "zh-HK");
+  assert.equal(formatLocale("pt-BR", ["pt-PT"]), "pt-PT");
+  assert.equal(formatLocale("en", ["not a tag", ""]), "en");
+  const time = (locale: string) =>
+    new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit", timeZone: "UTC" }).format(Date.UTC(1970, 0, 1, 17, 0));
+  assert.equal(time(formatLocale("en", ["en-GB"])), "17:00");
 });

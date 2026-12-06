@@ -6,6 +6,8 @@ import { MessageAttachments } from "./Attachments";
 import { closedPicker, picker } from "./reactionPicker";
 import { ReactionChips, ReactionMenu } from "./Reactions";
 import { TextMessage } from "./shared/ClientUI";
+import { SharedLabelsProvider } from "./shared/labels";
+import { sharedLabels } from "./LocalizedShared";
 import { Card } from "./Card";
 
 const EMPTY_TRANSFERS: TransferView[] = [];
@@ -55,7 +57,7 @@ export function Message({
           ? t("Delivered")
           : readLabel
     : undefined;
-  return <TextMessage kind={item.kind} text={item.text} itemId={item.id} before={item.kind === "user" ? attachmentsEl : undefined}>
+  return <SharedLabelsProvider value={sharedLabels(t)}><TextMessage kind={item.kind} text={item.text} itemId={item.id} before={item.kind === "user" ? attachmentsEl : undefined}>
     {item.presentation && <Card card={item.presentation} />}
     {item.kind === "agent" && attachmentsEl}
     <ReactionChips reactions={item.reactions} onReact={react} pending={item.reactionPending} />
@@ -68,5 +70,5 @@ export function Message({
     </> : <span aria-label={markLabel}>{mark.state === "sent" ? "✓" : mark.state === "delivered" ? "✓✓" : mark.state === "read" ? readLabel : ""}</span>}</div>}
     {item.notice && <p className="message-notice">{item.notice}</p>}
     {item.runFailed && !hasErrorRow && <p role="status">{t("Run failed")}</p>}
-  </TextMessage>;
+  </TextMessage></SharedLabelsProvider>;
 }

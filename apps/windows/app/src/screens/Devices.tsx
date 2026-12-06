@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { command, type DeviceInfo, type DevicesView } from "../api";
 import { CodeImage } from "../components/shared/PairingQr";
+import { LocalizedShared } from "../components/LocalizedShared";
+import { formatLocale } from "../formatLocale";
 import { useI18n } from "../i18n";
 import { awaitRoster, freshInvite, observe, ROSTER_WAIT, rosterError, stage, type Baseline } from "./addDevice";
 import "./devices.css";
@@ -112,7 +114,7 @@ function AddDevice({ view, act, onDone }: { view: DevicesView; act: Act; onDone:
         <p className="note" role="status">{t("This code has expired.")}</p>
         <button type="button" disabled={!view.ready} onClick={ask}>{t("New Code")}</button>
       </div> : <div className="qr-panel">
-        <CodeImage text={invite.webLink} />
+        <LocalizedShared><CodeImage text={invite.webLink} /></LocalizedShared>
         <p className="note">{t("Valid for %@, for one device.", remaining(invite.expiresAt - now))}</p>
       </div>}
       <button type="button" onClick={() => {
@@ -146,7 +148,8 @@ function AddDevice({ view, act, onDone }: { view: DevicesView; act: Act; onDone:
 }
 
 export function Devices({ view, act }: { view: DevicesView; act: Act }) {
-  const { locale, t } = useI18n();
+  const { locale: language, t } = useI18n();
+  const locale = formatLocale(language);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const [adding, setAdding] = useState(false);
   useEffect(() => { if (view.ready && view.available) act(command("refresh_devices")); }, [view.ready, view.available]);

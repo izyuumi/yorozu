@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { command, type SearchResults, type Snapshot } from "../api";
 import { useI18n } from "../i18n";
+import { formatLocale } from "../formatLocale";
 import { CronIcon } from "./Crons";
 import { SEARCH_DELAY, SEARCH_MAX, highlightParts, hitTime, searchTerms } from "./search";
 import "../components/conversations.css";
@@ -42,7 +43,8 @@ function RenameMenu({ conv, x, y, enabled, close, rename }: { conv: Conv; x: num
 }
 
 function Results({ found, activeId, open }: { found: SearchResults | undefined; activeId?: string; open: (convId: string, messageId: string | null) => void }) {
-  const { locale, t } = useI18n();
+  const { locale: language, t } = useI18n();
+  const locale = formatLocale(language);
   if (!found) return <p role="status">{t("Searching…")}</p>;
   if (found.groups.length === 0) return <div className="search-empty" role="status"><h2>{t("No Results for “%@”", found.query)}</h2><p>{t("Check the spelling or try a new search.")}</p></div>;
   return <div className="search-results" role="region" aria-label={t("Search results")}>

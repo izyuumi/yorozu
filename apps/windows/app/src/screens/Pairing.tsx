@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { command, type PairingView } from "../api";
 import { useI18n } from "../i18n";
+import { LocalizedShared } from "../components/LocalizedShared";
 import { FingerprintConfirmation, PairLinkForm } from "../components/shared/ClientUI";
 import { PairingMethods, type PairMethod, type ReceiverCode } from "../components/shared/PairingQr";
 
@@ -15,13 +16,13 @@ export function Pairing({ pairing, deviceCode, act }: { pairing: PairingView; de
     previousState.current = pairing.state;
   }, [pairing.state]);
   if (pairing.state === "confirming") return (
-    <section className="pairing pair-card">
+    <section className="pairing pair-card"><LocalizedShared>
       <FingerprintConfirmation headingId="win-confirm-heading" fingerprint={pairing.fingerprint}
         details={<p>{t("Compare this code with the fingerprint shown on your Mac. Only pair if they match.")}</p>}
         footer={<><p className="note">{t("Relay")}: {pairing.relayHost}</p><p className="note">{t("Pair with this host? It keeps up to 16 devices; if it has 16, the one paired longest ago is removed.")}</p></>}
         confirmLabel={t("Pair")} onPair={() => act(command("confirm_pairing"))}
         onCancel={() => act(command("cancel_pairing"))} />
-    </section>
+    </LocalizedShared></section>
   );
   if (pairing.state === "pairing") return <section className="pairing pair-card"><h1>{t("Pairing…")}</h1><button onClick={() => act(command("cancel_pairing"))}>{t("Cancel")}</button></section>;
   return <PairingInput deviceCode={deviceCode} act={act} />;
@@ -65,7 +66,7 @@ function PairingInput({ deviceCode, act }: { deviceCode?: ReceiverCode | null; a
       return true;
     } catch { return false; }
   };
-  return <section className="pairing pair-card">
+  return <section className="pairing pair-card"><LocalizedShared>
     <PairingMethods mode={mode} onMode={chooseMethod} onScan={scan} receiver={deviceCode}
       focusPaste={() => document.getElementById("pairing-link")?.focus()}
       receiverError={receiverError || (hadReceiver && !deviceCode ? t("This QR code is no longer active.") : "")}
@@ -83,5 +84,5 @@ function PairingInput({ deviceCode, act }: { deviceCode?: ReceiverCode | null; a
         setPending(true);
         act(submit(link).finally(() => setPending(false)));
       }} />}
-  </section>;
+  </LocalizedShared></section>;
 }

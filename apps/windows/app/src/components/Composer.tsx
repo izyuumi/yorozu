@@ -25,12 +25,14 @@ import {
   formatTooMany,
   formatUnreadable,
   mergeStagedAttachments,
+  pastedImageLabel,
   pastedImageName,
   removeStagedAttachment,
   submitComposerMessage,
   updateComposerDraft,
 } from "./attachmentsModel";
 import { ComposerFields } from "./shared/ClientUI";
+import { LocalizedShared } from "./LocalizedShared";
 
 const EMPTY_ATTACHMENTS: StagedAttachment[] = [];
 
@@ -119,9 +121,9 @@ export function Composer({
           break;
         }
         const file = images[i];
-        const name = pastedImageName(file, i, images.length, labels.pastedImage);
+        const name = pastedImageName(file, i, images.length);
         if (file.size > mediaMaxBytes) {
-          errors.push(formatTooLarge(name, file.size, mediaMaxBytes, t));
+          errors.push(formatTooLarge(pastedImageLabel(name, labels.pastedImage), file.size, mediaMaxBytes, t));
           continue;
         }
         try {
@@ -178,7 +180,7 @@ export function Composer({
         onClick={() => updateComposerDraft(memory, { attachmentError: undefined })}
       >×</button>
     </div>}
-    <ComposerFields
+    <LocalizedShared><ComposerFields
       rows={1}
       label={t("Message")}
       sendLabel={t("Send")}
@@ -199,6 +201,6 @@ export function Composer({
         );
         if (task) act(task);
       }}
-    />
+    /></LocalizedShared>
   </>;
 }
