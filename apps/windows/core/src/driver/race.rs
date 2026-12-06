@@ -191,7 +191,8 @@ impl Driver {
     }
 
     fn race_browses(&self) -> bool {
-        self.race.local.usable()
+        self.direct.enabled()
+            && self.race.local.usable()
             && self
                 .record
                 .as_ref()
@@ -327,7 +328,7 @@ impl Driver {
     }
 
     pub(super) fn race_launch(&mut self, url: String) -> bool {
-        if self.direct.is_open() || self.race_lacks_local_network(&url) {
+        if !self.direct.enabled() || self.direct.is_open() || self.race_lacks_local_network(&url) {
             return false;
         }
         let Some(config) = self.direct_config(&url) else {

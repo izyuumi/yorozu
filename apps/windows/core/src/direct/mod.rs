@@ -40,6 +40,7 @@ use tokio::{sync::mpsc, task::JoinHandle};
 
 pub const DEFAULT_PORT: u16 = 8738;
 pub const CAPABILITY: &str = "direct";
+pub const DIRECT_ENABLED: bool = false;
 pub const CLOSE_UNAUTHORIZED: u16 = 4101;
 pub const CLOSE_REPLACED: u16 = 4102;
 pub const CLOSE_TOO_LARGE: u16 = 4103;
@@ -87,6 +88,7 @@ pub fn verify_probe(room: &str, nonce: &str, pubkey: &str, sig: &str) -> bool {
 }
 
 pub(crate) struct DriverDirect {
+    enabled: bool,
     store: DirectHintStore,
     hints: Option<DirectHints>,
     generation: u64,
@@ -100,8 +102,9 @@ pub(crate) struct DriverDirect {
 }
 
 impl DriverDirect {
-    pub fn new(dir: PathBuf) -> Self {
+    pub fn new(dir: PathBuf, enabled: bool) -> Self {
         Self {
+            enabled,
             store: DirectHintStore::new(dir),
             hints: None,
             generation: 0,
@@ -113,6 +116,10 @@ impl DriverDirect {
             tokens: HashMap::new(),
             task: None,
         }
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.enabled
     }
 
     pub fn load_hints(&mut self, room: &str) {
@@ -154,6 +161,9 @@ impl DriverDirect {
         lan_allowed: bool,
         lan_denied: bool,
     ) -> CandidatePlan {
+        if !self.enabled {
+            return CandidatePlan::default();
+        }
         let Some(hints) = &self.hints else {
             return CandidatePlan::default();
         };
@@ -168,6 +178,9 @@ impl DriverDirect {
     }
 
     pub fn select_candidate(&self, explicit: Option<String>, lan_allowed: bool) -> Option<String> {
+        if !self.enabled {
+            return None;
+        }
         if let Some(url) = explicit {
             return validate_direct_url(&url);
         }

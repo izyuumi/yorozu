@@ -228,9 +228,18 @@ impl Handle {
         rx.await.ok()
     }
 }
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct Options {
     pub fast: bool,
+    pub direct_enabled: bool,
+}
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            fast: false,
+            direct_enabled: direct::DIRECT_ENABLED,
+        }
+    }
 }
 enum Input {
     AdmitAttachments {
@@ -384,7 +393,7 @@ impl Driver {
             unread: unread::Tally::default(),
             open_read: None,
             drop_on_accepted: None,
-            direct: DriverDirect::new(dir.clone()),
+            direct: DriverDirect::new(dir.clone(), options.direct_enabled),
             deferred_terminal: None,
             devices: devices::Machine::default(),
             devices_generation: 0,
@@ -1301,7 +1310,7 @@ impl Driver {
         }
     }
     fn start_direct(&mut self, url: String) {
-        if !self.mark_direct_first() {
+        if !self.direct.enabled() || !self.mark_direct_first() {
             return;
         }
         let Some(config) = self.direct_config(&url) else {

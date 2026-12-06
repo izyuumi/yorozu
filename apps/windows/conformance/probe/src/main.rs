@@ -41,6 +41,7 @@ async fn main() {
     let exit_joined = args.iter().any(|s| s == "--exit-after-joined-persist");
     let options = Options {
         fast: args.iter().any(|s| s == "--fast"),
+        ..Options::default()
     };
     let protector = Box::new(PlainProtector);
     let (handle, driver) = Driver::new(

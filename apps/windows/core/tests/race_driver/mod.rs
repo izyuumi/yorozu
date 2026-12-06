@@ -1,6 +1,9 @@
 use super::*;
 use crate::{
-    direct::{plan, sign_probe, DirectHintStore, DirectHints, LanHint, LocalInterface},
+    direct::{
+        plan, sign_probe, CandidatePlan, DirectHintStore, DirectHints, LanHint, LocalInterface,
+        TailscaleHint, DEFAULT_PORT,
+    },
     link::Link,
     local_network::{LocalNetwork, LocalNetworkStore, ASKS},
     platform::Platform,
@@ -26,6 +29,14 @@ const WIFI: &str = "wifi";
 const SECOND: Duration = Duration::from_secs(1);
 const GRACE: Duration = Duration::from_secs(3);
 const TEN_MINUTES_MS: u64 = 10 * 60 * 1000;
+const DIRECT_ON: Options = Options {
+    fast: false,
+    direct_enabled: true,
+};
+const DIRECT_OFF: Options = Options {
+    fast: false,
+    direct_enabled: false,
+};
 
 struct Plain;
 impl Protector for Plain {
@@ -162,13 +173,8 @@ fn launch_on(
     network: Option<Network>,
 ) -> (Handle, Driver, Arc<Clock>) {
     let clock = Clock::new(dir, 1_000_000, network);
-    let (handle, mut driver) = Driver::new(
-        clock.clone(),
-        Box::new(Plain),
-        Options::default(),
-        "test",
-        |_| {},
-    );
+    let (handle, mut driver) =
+        Driver::new(clock.clone(), Box::new(Plain), DIRECT_ON, "test", |_| {});
     driver.race.browse = Box::new(|_, _| None);
     driver.store.save(&record).unwrap();
     driver.launch();
@@ -1103,13 +1109,7 @@ async fn a_confirmed_link_races_its_own_lan_hints_while_the_relay_is_down() {
         port(&host.url),
     );
     let clock = Clock::new(&dir.0, 1_000_000, Some(home()));
-    let (handle, driver) = Driver::new(
-        clock.clone(),
-        Box::new(Plain),
-        Options::default(),
-        "test",
-        |_| {},
-    );
+    let (handle, driver) = Driver::new(clock.clone(), Box::new(Plain), DIRECT_ON, "test", |_| {});
     let running = tokio::spawn(driver.run());
     handle.command(Command::SubmitLink(link)).unwrap();
     handle.command(Command::Confirm).unwrap();
@@ -1559,4 +1559,182 @@ async fn a_staggered_lan_hint_launches_only_while_the_local_network_is_usable() 
             assert!(driver.race.legs.is_empty());
         }
     }
+}
+
+fn on_the_tailnet() -> Network {
+    (
+        vec![
+            LocalInterface::new("en0", "127.0.0.5", 8, true),
+            LocalInterface::new("utun4", "100.64.0.5", 10, true),
+        ],
+        WIFI,
+    )
+}
+
+fn every_hint(url: &str) -> DirectHints {
+    DirectHints::new(
+        port(url),
+        vec![LanHint {
+            address: "127.0.0.1".into(),
+            prefix: 8,
+        }],
+        vec![TailscaleHint {
+            address: "100.64.0.9".into(),
+        }],
+        Some("gateway.tail0.ts.net".into()),
+    )
+}
+
+struct Gated {
+    handle: Handle,
+    driver: Driver,
+    clock: Arc<Clock>,
+    started: Browsers,
+    host: Listening,
+}
+impl Gated {
+    fn dials_only_the_relay(&mut self) {
+        assert_eq!(self.driver.conn.state, State::Dialing);
+        self.spawned_no_direct_probe();
+    }
+    fn spawned_no_direct_probe(&mut self) {
+        let driver = &self.driver;
+        let planned = driver
+            .direct
+            .candidates(&self.clock.interfaces(), true, false);
+        assert_eq!(planned, CandidatePlan::default());
+        let explicit = Some(self.host.url.clone());
+        assert_eq!(driver.direct.select_candidate(explicit, true), None);
+        assert_eq!(driver.direct.select_candidate(None, true), None);
+        assert!(driver.race.legs.is_empty());
+        assert!(driver.race.waiting.is_empty());
+        assert_eq!(driver.race.granted, None);
+        assert!(driver.race.browsing.is_none());
+        assert!(!driver.direct.is_pending());
+        assert!(!driver.direct.is_open());
+        assert_eq!(driver.direct.active_url(), None);
+        assert!(self.started.lock().unwrap().is_empty());
+        assert!(self.clock.pending().is_empty());
+        assert_eq!(self.handle.direct_route(), DirectRoute::Relay);
+        assert!(self.host.quiet());
+    }
+}
+
+async fn paired_with_every_hint(dir: &Path) -> Gated {
+    allow_lan(dir);
+    let host = closing().await;
+    let hints = every_hint(&host.url);
+    let network = on_the_tailnet();
+    let port = port(&host.url);
+    let ungated = plan(Some(&hints), &network.0, true, true, false, DEFAULT_PORT);
+    assert_eq!(
+        ungated.candidates,
+        [
+            format!("ws://127.0.0.1:{DEFAULT_PORT}"),
+            format!("ws://[::1]:{DEFAULT_PORT}"),
+            host.url.clone(),
+            format!("ws://100.64.0.9:{port}"),
+            format!("ws://gateway.tail0.ts.net:{port}"),
+        ]
+    );
+    DirectHintStore::new(dir).save(&room(), &hints).unwrap();
+    let clock = Clock::new(dir, 1_000_000, Some(network));
+    let (handle, mut driver) =
+        Driver::new(clock.clone(), Box::new(Plain), DIRECT_OFF, "test", |_| {});
+    let started = browsers(&mut driver);
+    driver.store.save(&known_record()).unwrap();
+    driver.launch();
+    assert_eq!(driver.pairing, pairing::State::Paired);
+    assert_eq!(driver.direct.hints(), Some(&hints));
+    assert!(driver.race.local.usable());
+    Gated {
+        handle,
+        driver,
+        clock,
+        started,
+        host,
+    }
+}
+
+#[test]
+fn direct_is_off_unless_the_options_enable_it() {
+    assert!(!Options::default().direct_enabled);
+}
+
+#[tokio::test]
+async fn with_direct_off_a_paired_race_with_every_hint_type_dials_only_the_relay() {
+    let dir = TempDir::new("direct-off");
+    let mut gated = paired_with_every_hint(&dir.0).await;
+    gated.dials_only_the_relay();
+
+    for prefer_direct in [false, true] {
+        idle(&mut gated.driver);
+        gated.driver.race_start(prefer_direct);
+        gated.dials_only_the_relay();
+    }
+
+    let url = gated.host.url.clone();
+    let round = gated.driver.race.round;
+    gated
+        .driver
+        .race_event(round, race::RaceEvent::Found(url.clone()));
+    gated.dials_only_the_relay();
+    gated
+        .driver
+        .race_event(round, race::RaceEvent::Launch(url.clone()));
+    gated.dials_only_the_relay();
+    assert!(!gated.driver.race_launch(url.clone()));
+    gated.dials_only_the_relay();
+
+    gated.driver.connect_direct(None);
+    gated.dials_only_the_relay();
+    gated.driver.connect_direct(Some(url.clone()));
+    gated.dials_only_the_relay();
+    gated.driver.start_direct(url.clone());
+    gated.dials_only_the_relay();
+
+    open_relay(&mut gated.driver);
+    gated.driver.direct.save_hints(&room(), every_hint(&url));
+    gated.driver.race_hints();
+    assert_eq!(gated.driver.conn.state, State::Open);
+    gated.spawned_no_direct_probe();
+}
+
+#[tokio::test]
+async fn with_direct_off_a_pq_kex_1_advertisement_redials_only_the_relay() {
+    let dir = TempDir::new("direct-off-pq");
+    let mut gated = paired_with_every_hint(&dir.0).await;
+    gated.dials_only_the_relay();
+    assert!(!pinned(&gated.driver));
+
+    gated.driver.conn.state = State::Handshaking { keys: true };
+    advertise_pq_over_the_relay(&mut gated.driver);
+    assert!(pinned(&gated.driver));
+    gated.dials_only_the_relay();
+
+    let generation = gated.driver.direct.generation();
+    gated
+        .driver
+        .handle_direct_event(DirectEvent::PqUpgradeRequired { generation });
+    gated.dials_only_the_relay();
+
+    let url = gated.host.url.clone();
+    assert!(!gated.driver.race_launch(url.clone()));
+    gated.dials_only_the_relay();
+    gated.driver.start_direct(url.clone());
+    gated.dials_only_the_relay();
+    let round = gated.driver.race.round;
+    gated
+        .driver
+        .race_event(round, race::RaceEvent::Found(url.clone()));
+    gated.dials_only_the_relay();
+    gated.driver.race_event(round, race::RaceEvent::Launch(url));
+    gated.dials_only_the_relay();
+
+    for prefer_direct in [false, true] {
+        idle(&mut gated.driver);
+        gated.driver.race_start(prefer_direct);
+        gated.dials_only_the_relay();
+    }
+    assert!(gated.driver.conn.pq);
 }
