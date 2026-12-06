@@ -50,7 +50,9 @@ flag() {
   bad=1
 }
 
-bundle_id=$(plutil -extract CFBundleIdentifier raw -o - "$plist" 2>/dev/null || true)
+if ! bundle_id=$(plutil -extract CFBundleIdentifier raw -o - "$plist" 2>/dev/null); then
+  bundle_id=
+fi
 if [ "$bundle_id" != "to.yumi.yorozu.desktop" ]; then
   flag "CFBundleIdentifier must be to.yumi.yorozu.desktop (got '${bundle_id:-<missing>}')"
 fi

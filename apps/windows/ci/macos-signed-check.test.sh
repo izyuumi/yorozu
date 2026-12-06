@@ -77,6 +77,25 @@ make_app "$tmp/no-id.app" ""
 expect 1 "rejects missing CFBundleIdentifier" --skip-signature "$tmp/no-id.app"
 expect_err '<missing>' "reports missing CFBundleIdentifier"
 
+mkdir -p "$tmp/plutil-bin"
+cat >"$tmp/plutil-bin/plutil" <<'STUB'
+#!/usr/bin/env bash
+if [ "$1" = "-extract" ]; then
+  printf '%s: Could not extract value, error: No value at that key path or invalid key path: CFBundleIdentifier\n' "${!#}"
+  exit 1
+fi
+exec /usr/bin/plutil "$@"
+STUB
+chmod +x "$tmp/plutil-bin/plutil"
+PATH="$tmp/plutil-bin:$PATH" \
+  expect 1 "rejects missing CFBundleIdentifier when plutil writes errors to stdout" --skip-signature "$tmp/no-id.app"
+expect_err '<missing>' "reports missing CFBundleIdentifier when plutil writes errors to stdout"
+if grep -qF 'Could not extract' <<<"$err"; then
+  fail "stderr includes plutil extraction error ($err)"
+else
+  ok "stderr omits plutil extraction error"
+fi
+
 make_app "$tmp/su-key.app" "to.yumi.yorozu.desktop" $'\t<key>SUPublicEDKey</key>\n\t<string>abc</string>'
 expect 1 "rejects SUPublicEDKey" --skip-signature "$tmp/su-key.app"
 expect_err 'SU\*' "reports forbidden SU* key"
