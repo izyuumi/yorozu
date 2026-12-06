@@ -624,6 +624,15 @@ async fn send_peer_info(
         .map_err(|_| DirectError::Connect)
 }
 
+async fn bounded<T>(
+    limit: Duration,
+    fut: impl Future<Output = Result<T, DirectError>>,
+) -> Result<T, DirectError> {
+    tokio::time::timeout(limit, fut)
+        .await
+        .unwrap_or(Err(DirectError::Connect))
+}
+
 async fn wait_optional(fut: &mut Option<Pin<Box<dyn Future<Output = ()> + Send>>>) {
     match fut {
         Some(f) => f.as_mut().await,
@@ -643,6 +652,7 @@ where
     let (out_tx, mut out_rx) = mpsc::unbounded_channel();
     let ping_interval = config.ping_interval;
     let pong_timeout = config.pong_timeout;
+    let write_timeout = pong_timeout;
     let task = tokio::spawn(async move {
         let mut channel = match DirectChannel::connect(config, platform.clone()).await {
             Ok(channel) => channel,
@@ -687,11 +697,11 @@ where
                 outgoing = out_rx.recv() => {
                     match outgoing {
                         None => {
-                            channel.close().await;
+                            let _ = tokio::time::timeout(write_timeout, channel.close()).await;
                             return;
                         }
                         Some(DirectOutgoing::Envelope(envelope)) => {
-                            if channel.send_envelope(&envelope).await.is_err() {
+                            if bounded(write_timeout, channel.send_envelope(&envelope)).await.is_err() {
                                 break;
                             }
                         }
@@ -703,7 +713,7 @@ where
                                         message_id,
                                         sig,
                                     });
-                                    if channel.send_raw(encoded).await.is_err() {
+                                    if bounded(write_timeout, channel.send_raw(encoded)).await.is_err() {
                                         break;
                                     }
                                 }
@@ -722,7 +732,7 @@ where
                 _ = ping_sleep.as_mut() => {
                     ping_sleep = platform.sleep(ping_interval);
                     if pong_deadline.is_none() {
-                        if channel.send_ping().await.is_err() {
+                        if bounded(write_timeout, channel.send_ping()).await.is_err() {
                             break;
                         }
                         pong_deadline = Some(platform.sleep(pong_timeout));
@@ -730,7 +740,7 @@ where
                     continue;
                 }
                 _ = wait_optional(&mut pong_deadline) => {
-                    channel.close().await;
+                    let _ = tokio::time::timeout(write_timeout, channel.close()).await;
                     break;
                 }
                 incoming = channel.socket.next() => incoming,
@@ -738,7 +748,16 @@ where
 
             match next_msg {
                 Some(Ok(Message::Ping(bytes))) => {
-                    if channel.socket.send(Message::Pong(bytes)).await.is_err() {
+                    if bounded(write_timeout, async {
+                        channel
+                            .socket
+                            .send(Message::Pong(bytes))
+                            .await
+                            .map_err(|_| DirectError::Connect)
+                    })
+                    .await
+                    .is_err()
+                    {
                         break;
                     }
                 }

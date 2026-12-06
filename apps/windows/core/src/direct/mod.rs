@@ -124,6 +124,10 @@ impl DriverDirect {
         self.open_url.is_some()
     }
 
+    pub fn is_pending(&self) -> bool {
+        self.pending_url.is_some()
+    }
+
     pub fn active_url(&self) -> Option<&str> {
         self.open_url.as_deref().or(self.pending_url.as_deref())
     }
@@ -195,6 +199,7 @@ impl DriverDirect {
         self.pending_url = None;
         self.route = DirectRoute::Relay;
         self.outgoing = None;
+        self.generation = self.generation.wrapping_add(1);
         if let Some(task) = self.task.take() {
             task.abort();
         }

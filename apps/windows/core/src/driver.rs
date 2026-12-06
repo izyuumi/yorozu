@@ -335,8 +335,11 @@ impl Driver {
         if let Loaded::Pairing(record) = &loaded {
             self.record = Some(record.clone());
             self.direct.load_hints(&record.room);
+            let direct_paired = record.standing == Standing::CodeOnly && record.paired_at.is_some();
             self.conn = Machine {
                 pq: record.pq,
+                direct_paired,
+                retried_as_known: direct_paired,
                 ..Machine::new(record.standing)
             };
         }
@@ -978,9 +981,7 @@ impl Driver {
         }) else {
             return;
         };
-        if self.direct.stop() {
-            self.on_session_lost();
-        }
+        self.stop_direct(false);
         let generation = self.direct.next_generation();
         let mut config = DirectConfig::new(
             url.clone(),
@@ -1003,11 +1004,17 @@ impl Driver {
             });
         self.direct.attach(url, outgoing, task);
     }
-    fn connect_relay(&mut self) {
-        let was_open = self.direct.stop();
-        if was_open {
+    fn stop_direct(&mut self, bounce_relay: bool) {
+        let pending = self.direct.is_pending();
+        if self.direct.stop() {
             self.on_session_lost();
         }
+        if bounce_relay && pending && self.conn.state.socket() {
+            self.conn_event(EventKind::Error, None);
+        }
+    }
+    fn connect_relay(&mut self) {
+        self.stop_direct(true);
         if matches!(
             self.pairing,
             pairing::State::Pairing | pairing::State::Paired
@@ -1017,9 +1024,7 @@ impl Driver {
         }
     }
     fn drop_direct(&mut self) {
-        if self.direct.stop() {
-            self.on_session_lost();
-        }
+        self.stop_direct(true);
         if matches!(
             self.pairing,
             pairing::State::Pairing | pairing::State::Paired
@@ -1035,6 +1040,10 @@ impl Driver {
         match event {
             DirectEvent::Opened { url, .. } => {
                 self.conn_event(EventKind::Stop, None);
+                if self.conn.standing == Standing::CodeOnly {
+                    self.conn.direct_paired = true;
+                    self.conn.retried_as_known = true;
+                }
                 self.direct.mark_open(url);
                 (self.notify)(Notification::Connection("Open"));
                 self.pair_event(PairEvent::SessionOpened(self.platform.now_ms()));
@@ -1080,10 +1089,7 @@ impl Driver {
             }
             DirectEvent::PqUpgradeRequired { .. } => {
                 let url = self.direct.active_url().map(str::to_owned);
-                let was_open = self.direct.stop();
-                if was_open {
-                    self.on_session_lost();
-                }
+                self.stop_direct(false);
                 self.conn.pq = true;
                 if self.persist_pq() {
                     if let Some(url) = url {

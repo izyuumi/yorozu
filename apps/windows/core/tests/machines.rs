@@ -641,3 +641,55 @@ fn token_join_flow_reset_and_handshake_retry_generations() {
         (m, vec![])
     );
 }
+#[test]
+fn direct_paired_device_keeps_keys_while_relay_allowlist_catches_up() {
+    for reason in ["unknown token", "expired token", "unknown device"] {
+        let mut start = Machine::new(Standing::CodeOnly);
+        start.direct_paired = true;
+        start.retried_as_known = true;
+        let (m, _) = step(start, E::Start, 0);
+        let (m, _) = step(m, E::SocketOpen, 0);
+        let (m, effects) = step(m, E::Nonce("n".into()), 0);
+        assert!(effects.contains(&F::Join {
+            nonce: "n".into(),
+            token: false
+        }));
+        let (m, effects) = step(
+            m,
+            E::Close {
+                code: 4001,
+                reason: reason.into(),
+            },
+            1,
+        );
+        assert_eq!(m.state, S::Backoff, "{reason}");
+        assert!(
+            !effects.iter().any(|e| matches!(e, F::Terminal(_))),
+            "{reason}"
+        );
+        let generation = m.timer_generations[Timer::Backoff.index()];
+        let (m, effects) = c::step(
+            m,
+            Event {
+                kind: E::Timer(Timer::Backoff),
+                generation: Some(generation),
+                now_ms: 2,
+            },
+        );
+        assert_eq!(m.state, S::Dialing, "{reason}");
+        assert!(effects.contains(&F::Dial));
+        let (m, _) = step(m, E::SocketOpen, 3);
+        let (m, _) = step(m, E::Nonce("n".into()), 3);
+        let (m, effects) = step(
+            m,
+            E::Joined {
+                owner_online: false,
+                flow_control: false,
+            },
+            4,
+        );
+        assert_eq!(m.state, S::Joined);
+        assert!(!m.direct_paired);
+        assert!(effects.contains(&F::PersistKnown));
+    }
+}

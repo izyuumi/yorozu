@@ -899,6 +899,118 @@ async fn driver_direct_stays_off_without_hints_and_roundtrips_over_loopback() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[tokio::test]
+async fn peer_that_stops_reading_is_reported_lost_within_the_deadline() {
+    use std::time::Duration;
+    use yorozu_core::direct::{spawn_direct, DirectEvent, DirectOutgoing};
+
+    let host = HostKeys::new([0x61; 32], [0x62; 32]);
+    let client_ed = [0x63; 32];
+    let client_x = [0x64; 32];
+    let client_ed_pub = signing_public(&client_ed);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server_host = HostKeys::new(host.ed, host.x);
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut ws = accept_hdr_async(stream, accept_no_origin).await.unwrap();
+        let probe: Value =
+            serde_json::from_str(&ws.next().await.unwrap().unwrap().into_text().unwrap()).unwrap();
+        let nonce = probe["nonce"].as_str().unwrap();
+        ws.send(Message::Text(
+            json!({
+                "type":"probe",
+                "pubkey":server_host.signing_pub_b64(),
+                "sig":sign_probe(&server_host.ed,&server_host.room,nonce),
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+        let init: Value =
+            serde_json::from_str(&ws.next().await.unwrap().unwrap().into_text().unwrap()).unwrap();
+        let (resp, mut session) = accept_classical_noise(
+            &server_host,
+            &client_ed_pub,
+            &Frame::decode(init["payload"].as_str().unwrap()).unwrap(),
+        );
+        ws.send(Message::Text(server_host.sign_frame(&resp).into()))
+            .await
+            .unwrap();
+        let peer_box = session
+            .seal(&serde_json::to_vec(&Envelope::PeerInfo(host_peer(&["direct"]))).unwrap())
+            .unwrap();
+        ws.send(Message::Text(server_host.sign_frame(&peer_box).into()))
+            .await
+            .unwrap();
+        let client_peer: Value =
+            serde_json::from_str(&ws.next().await.unwrap().unwrap().into_text().unwrap()).unwrap();
+        ws.send(Message::Text(
+            json!({"type":"accepted","sig":client_peer["sig"]})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        drop(ws);
+    });
+
+    let mut config = DirectConfig::new(
+        format!("ws://127.0.0.1:{port}"),
+        host.room.clone(),
+        host.static_pub(),
+        client_ed,
+        client_x,
+        None,
+        false,
+        PeerInfo::client("test-desktop"),
+    );
+    config.ping_interval = Duration::from_millis(100);
+    config.pong_timeout = Duration::from_millis(500);
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (outgoing, task) = spawn_direct(
+        1,
+        config,
+        Arc::new(SystemPlatform {
+            dir: std::env::temp_dir(),
+        }),
+        move |event| {
+            let _ = event_tx.send(event);
+        },
+    );
+
+    let opened = tokio::time::timeout(Duration::from_secs(5), event_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(opened, DirectEvent::Opened { .. }));
+
+    for i in 0..80 {
+        let _ = outgoing.send(DirectOutgoing::Envelope(Envelope::Message(ChatMessage {
+            conv_id: "00000000-0000-4000-8000-000000000001".into(),
+            message_id: format!("00000000-0000-4000-8000-{i:012}"),
+            text: "x".repeat(500_000),
+            attachments: None,
+        })));
+    }
+
+    let lost = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(event) = event_rx.recv().await {
+            if matches!(event, DirectEvent::Failed { .. }) {
+                return true;
+            }
+        }
+        false
+    })
+    .await;
+    assert_eq!(lost, Ok(true));
+    task.abort();
+    server.abort();
+}
+
 #[test]
 fn peer_info_client_does_not_advertise_direct_yet() {
     let peer = PeerInfo::client("test");

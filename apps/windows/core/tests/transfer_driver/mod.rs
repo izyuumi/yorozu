@@ -403,3 +403,54 @@ async fn driver_old_host_without_attachments_capability_sees_no_transfer_frames(
         );
     }
 }
+
+fn plain_host_peer() -> PeerInfo {
+    PeerInfo {
+        protocol_min: 3,
+        protocol_max: 3,
+        app: "host".into(),
+        name: Some("host".into()),
+        capabilities: vec!["unversioned-wire".into()],
+        media_max_bytes: None,
+    }
+}
+
+fn pending_direct(driver: &mut Driver) -> u64 {
+    let generation = driver.direct.next_generation();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let task = tokio::spawn(std::future::pending::<()>());
+    driver.direct.attach("ws://127.0.0.1:1".into(), tx, task);
+    generation
+}
+
+#[tokio::test]
+async fn driver_stopped_direct_attempt_ignores_late_opened() {
+    let dir = TempDir::new("direct-stale-opened");
+    let (_handle, mut driver) = paired_driver(&dir.0);
+    let _ = open_session(&mut driver, plain_host_peer());
+    let generation = pending_direct(&mut driver);
+    driver.connect_relay();
+    driver.handle_direct_event(DirectEvent::Opened {
+        generation,
+        url: "ws://127.0.0.1:1".into(),
+        peer: plain_host_peer(),
+        pq: false,
+    });
+    assert!(!driver.direct.is_open());
+    assert_ne!(driver.conn.state, State::Idle(None));
+}
+
+#[tokio::test]
+async fn driver_direct_lost_before_open_gets_a_fresh_relay_session() {
+    let dir = TempDir::new("direct-lost-before-open");
+    let (_handle, mut driver) = paired_driver(&dir.0);
+    let _ = open_session(&mut driver, plain_host_peer());
+    let generation = pending_direct(&mut driver);
+    driver.handle_direct_event(DirectEvent::Failed { generation });
+    assert_ne!(driver.conn.state, State::Open);
+    assert_eq!(driver.conn.state, State::Backoff);
+    let timer = driver.conn.timer_generations[Timer::Backoff.index()];
+    driver.conn_event(EventKind::Timer(Timer::Backoff), Some(timer));
+    let _ = open_session(&mut driver, plain_host_peer());
+    assert_eq!(driver.conn.state, State::Open);
+}
