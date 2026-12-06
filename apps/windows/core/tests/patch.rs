@@ -263,6 +263,38 @@ fn only_a_chat_the_host_has_can_be_renamed_so_a_new_draft_survives() {
 }
 
 #[test]
+fn a_reconnect_forgets_chats_the_new_host_does_not_list() {
+    let (mut m, mut o) = online(vec![conv(A), conv(B)]);
+    m.step(Event::Open(Some(A.into())), &o, 1);
+    m.step(page(A, vec![]), &o, 2);
+    assert!(m.hosted(A));
+    o.step(outbox::Event::SessionOpened);
+    o.step(outbox::Event::Send(yorozu_core::events::Message {
+        conv_id: A.into(),
+        message_id: B1.into(),
+        text: "follow-up".into(),
+    }));
+    assert!(o.pending(A, None));
+
+    m.step(Event::SessionLost, &o, 3);
+    m.step(Event::SessionOpened, &o, 4);
+    m.step(
+        Event::Live(Envelope::ConvList(ConvList {
+            raw: 1,
+            conversations: Some(vec![conv(B)]),
+        })),
+        &o,
+        5,
+    );
+    m.step(page(A, vec![]), &o, 6);
+    assert!(!m.hosted(A));
+    assert!(sent(&m.step(rename(A, "Gone"), &o, 7)).is_empty());
+    assert!(m.erased.is_empty());
+    assert!(m.list.iter().any(|c| c.conv_id == A));
+    assert!(o.rows.iter().any(|r| r.message.message_id == B1));
+}
+
+#[test]
 fn a_late_rename_error_spares_the_history_page_in_flight() {
     let (mut m, o) = online(vec![conv(A)]);
     m.step(rename(A, "Trip"), &o, 1);

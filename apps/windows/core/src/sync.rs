@@ -118,6 +118,7 @@ impl Machine {
                 self.drop_renames(&mut effects);
                 self.queue.clear();
                 self.flight = None;
+                self.hosted.clear();
                 self.queue.push_back(Request::List);
                 if let Some(o) = &self.open {
                     self.queue.push_back(Request::History {
