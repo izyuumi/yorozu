@@ -63,7 +63,6 @@ final class AppModel {
     @ObservationIgnored private var toolTurns: Set<String> = []
     @ObservationIgnored private var runningTools: [String: Set<String>] = [:]
     @ObservationIgnored private var liveTurns: [String: String] = [:]
-    @ObservationIgnored private var repliedTurns: Set<String> = []
     @ObservationIgnored private var endedTurns: [String: String] = [:]
     @ObservationIgnored private let cache: ConversationCache
     @ObservationIgnored private let storage: any PairingStorage
@@ -502,7 +501,6 @@ final class AppModel {
         toolTurns = []
         runningTools = [:]
         liveTurns = [:]
-        repliedTurns = []
         endedTurns = [:]
         for timer in stallTimers.values { timer.cancel() }
         stallTimers = [:]
@@ -1001,7 +999,6 @@ final class AppModel {
             if endedTurns[ref.convId] == ref.messageId { endedTurns[ref.convId] = nil }
             liveTurns[ref.convId] = ref.messageId
             runningTools[ref.convId] = nil
-            repliedTurns.remove(ref.convId)
             setTyping(ref.convId, true)
             hostTyping.insert(ref.convId)
             progressed(ref.convId)
@@ -1034,7 +1031,6 @@ final class AppModel {
                 }), to: reply.convId)
             if hostSignIn, reply.signIn != nil { scheduleSignInExpiry() }
             runningTools[reply.convId] = nil
-            repliedTurns.insert(reply.convId)
             if toolTurns.remove(reply.convId) != nil, !hostTyping.contains(reply.convId) { setTyping(reply.convId, false) }
             progressed(reply.convId)
             if hostSignIn, signInTitlePending {
@@ -1046,24 +1042,22 @@ final class AppModel {
         case .uploadAck, .uploadState, .chunk:
             transfers.receive(event)
         case .tool(let tool):
-            let known = conversations[tool.convId]?.items.first { $0.id == "tools:\(tool.messageId)" }?.tools?
-                .contains { $0.id == tool.callId } == true
+            let items = conversations[tool.convId]?.items ?? []
+            let known = items.first { $0.id == "tools:\(tool.messageId)" }?.tools?.contains { $0.id == tool.callId } == true
+            let live = liveTurns[tool.convId]
+            let older = items.firstIndex { $0.id == tool.messageId }.flatMap { turn in items.firstIndex { $0.id == live }.map { turn < $0 } } == true
             self.tool(tool)
             if endedTurns[tool.convId] == tool.messageId { break }
             if tool.status != .running {
                 runningTools[tool.convId]?.remove(tool.callId)
-            } else if !known {
-                if liveTurns[tool.convId] != tool.messageId {
+            } else if !known, !older {
+                if live != tool.messageId {
                     liveTurns[tool.convId] = tool.messageId
                     runningTools[tool.convId] = nil
-                    repliedTurns.remove(tool.convId)
                 }
-                if !repliedTurns.contains(tool.convId) || hostTyping.contains(tool.convId) {
-                    repliedTurns.remove(tool.convId)
-                    runningTools[tool.convId, default: []].insert(tool.callId)
-                    setTyping(tool.convId, true)
-                    toolTurns.insert(tool.convId)
-                }
+                runningTools[tool.convId, default: []].insert(tool.callId)
+                setTyping(tool.convId, true)
+                toolTurns.insert(tool.convId)
             }
             progressed(tool.convId)
         case .readCursor(let cursor):
@@ -1575,7 +1569,6 @@ final class AppModel {
             hostTyping.remove(convId)
             toolTurns.remove(convId)
             runningTools[convId] = nil
-            if repliedTurns.remove(convId) != nil { endedTurns[convId] = liveTurns[convId] }
             stallTimers.removeValue(forKey: convId)?.cancel()
             stalled.remove(convId)
             return

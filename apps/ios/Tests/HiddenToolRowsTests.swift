@@ -15,9 +15,9 @@ import YorozuWire
 
     private var convId: String { harness.convId }
 
-    private func running() async throws -> (AppModel, ScriptedTransport) {
+    private func running(after earlier: [ChatItem] = []) async throws -> (AppModel, ScriptedTransport) {
         var conversation = Conversation(id: convId, createdAt: 1, updatedAt: 1)
-        conversation.items = [ChatItem(id: messageId, kind: .user, text: "Hello", ts: start, status: .delivered)]
+        conversation.items = earlier + [ChatItem(id: messageId, kind: .user, text: "Hello", ts: start, status: .delivered)]
         harness.seed([conversation])
         let model = try await harness.openFirstSession()
         model.typingTimeout = .seconds(3600)
@@ -188,7 +188,7 @@ import YorozuWire
         #expect(model.typingTimers[convId] == nil)
     }
 
-    @Test func aLateRunningToolAfterAFinishedTurnDoesNotRaiseTyping() async throws {
+    @Test func aDuplicateRunningToolAfterAFinishedTurnDoesNotRaiseTypingAndANewOneIsBoundedByTheStall() async throws {
         let (model, transport) = try await running()
         try await tool(transport, model, "a", .running)
         try await tool(transport, model, "a", .done)
@@ -196,9 +196,49 @@ import YorozuWire
         await hostStops(transport)
         try #require(await harness.settled { !model.typing.contains(convId) })
         try await tool(transport, model, "a", .running)
-        try await tool(transport, model, "b", .running)
         #expect(!model.typing.contains(convId))
         #expect(model.typingTimers[convId] == nil)
+        try await tool(transport, model, "b", .running)
+        #expect(model.typing.contains(convId))
+        lapse(model)
+        #expect(model.typing.contains(convId))
+        model.stallTimerFired(convId)
+        model.typingTimerFired(convId)
+        #expect(!model.typing.contains(convId))
+        #expect(model.typingTimers[convId] == nil)
+        #expect(model.stallTimers[convId] == nil)
+    }
+
+    @Test func aRunningToolAfterAnEarlyHostStopAndAnInterimReplyRaisesTypingUntilTheFinalMessage() async throws {
+        let (model, transport) = try await running()
+        try await tool(transport, model, "a", .running)
+        await hostStops(transport)
+        _ = try await reply(transport, model)
+        try #require(await harness.settled { !model.typing.contains(convId) })
+        try await tool(transport, model, "b", .running)
+        #expect(model.typing.contains(convId))
+        lapse(model)
+        #expect(model.typing.contains(convId))
+        #expect(model.stallTimers[convId] != nil)
+        let final = try await reply(transport, model)
+        #expect(await harness.settled { !model.typing.contains(convId) })
+        #expect(model.conversations[convId]?.transcript.last?.id == final)
+        #expect(model.typingTimers[convId] == nil)
+        #expect(model.stallTimers[convId] == nil)
+    }
+
+    @Test func aRunningToolForAnOlderTurnThanTheLiveOneDoesNotRaiseTyping() async throws {
+        let old = WireEvent.newId()
+        let (model, transport) = try await running(after: [ChatItem(id: old, kind: .user, text: "Earlier", ts: start - 10, status: .read)])
+        _ = try await reply(transport, model)
+        await hostStops(transport)
+        try #require(await harness.settled { !model.typing.contains(convId) })
+        await transport.emit(.event(.tool(Tool(convId: convId, messageId: old, callId: "z", name: "search", status: .running))))
+        try #require(await harness.settled { model.conversations[convId]?.items.first { $0.id == "tools:\(old)" }?.tools?.count == 1 })
+        #expect(!model.typing.contains(convId))
+        #expect(model.typingTimers[convId] == nil)
+        try await tool(transport, model, "b", .running)
+        #expect(model.typing.contains(convId))
     }
 
     @Test func aFinalReplyWithALostHostStopEndsByTheTypingTimer() async throws {
@@ -211,7 +251,7 @@ import YorozuWire
         model.typingTimerFired(convId)
         #expect(!model.typing.contains(convId))
         #expect(model.typingTimers[convId] == nil)
-        try await tool(transport, model, "b", .running)
+        try await tool(transport, model, "a", .running)
         #expect(!model.typing.contains(convId))
     }
 
