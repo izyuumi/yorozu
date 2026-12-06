@@ -15,6 +15,7 @@ pub const S11: &str = "Forget this pairing first.";
 pub const S12: &str =
     "This PC's pairing can't be read (for example after a Windows password reset).";
 pub const S13: &str = "Couldn't save this pairing on this PC.";
+pub const S14: &str = "Yorozu is open on this Mac in the other app. Quit it to use this one.";
 use crate::{
     connection::Terminal,
     link::{Link, LinkError},
@@ -28,6 +29,10 @@ pub enum Removed {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum State {
     Unpaired,
+    #[cfg(target_os = "macos")]
+    ImportOffer,
+    #[cfg(target_os = "macos")]
+    Importing,
     Confirming(Link),
     Pairing,
     Paired,
@@ -37,6 +42,10 @@ impl State {
     pub fn name(&self) -> &'static str {
         match self {
             Self::Unpaired => "Unpaired",
+            #[cfg(target_os = "macos")]
+            Self::ImportOffer => "ImportOffer",
+            #[cfg(target_os = "macos")]
+            Self::Importing => "Importing",
             Self::Confirming(_) => "Confirming",
             Self::Pairing => "Pairing",
             Self::Paired => "Paired",
@@ -80,7 +89,13 @@ pub fn step(state: State, event: Event) -> (State, Vec<Effect>) {
         (S::Confirming(link), E::Confirm) => (S::Pairing, vec![F::Create(link)]),
         (S::Confirming(_), E::Cancel) => (S::Unpaired, vec![]),
         (S::Pairing, E::SessionOpened(now)) => (S::Paired, vec![F::PersistPaired(now)]),
-        (S::Pairing, E::Terminal(reason)) => (
+        (S::Pairing, E::Terminal(Terminal::Replaced)) => (S::Pairing, vec![]),
+        (
+            S::Pairing,
+            E::Terminal(
+                reason @ (Terminal::PairingFailed | Terminal::Revoked | Terminal::UpdateRequired),
+            ),
+        ) => (
             S::Unpaired,
             vec![
                 F::Stop,
@@ -89,6 +104,7 @@ pub fn step(state: State, event: Event) -> (State, Vec<Effect>) {
                     Terminal::PairingFailed => S4,
                     Terminal::Revoked => S5,
                     Terminal::UpdateRequired => S6,
+                    Terminal::Replaced => unreachable!(),
                 }),
             ],
         ),
@@ -96,7 +112,9 @@ pub fn step(state: State, event: Event) -> (State, Vec<Effect>) {
         (S::Paired, E::Terminal(Terminal::Revoked | Terminal::PairingFailed)) => {
             (S::Removed(Removed::Revoked), vec![F::Stop, F::Wipe])
         }
-        (S::Paired, E::Terminal(Terminal::UpdateRequired)) => (S::Paired, vec![]),
+        (S::Paired, E::Terminal(Terminal::UpdateRequired | Terminal::Replaced)) => {
+            (S::Paired, vec![])
+        }
         (S::Paired, E::Forget) => (S::Unpaired, vec![F::Stop, F::Wipe, F::Notice(S10)]),
         (S::Removed(_), E::PairAgain) => (S::Unpaired, vec![F::Wipe]),
         (s @ (S::Paired | S::Pairing | S::Removed(_)), E::LinkSubmitted(_)) => {

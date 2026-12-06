@@ -264,7 +264,10 @@ async fn main() {
                         "ev": "snapshot",
                         "list": snapshot.list,
                         "open": snapshot.open,
-                        "canPatch": snapshot.can_patch
+                        "canPatch": snapshot.can_patch,
+                        "replaced": snapshot.replaced,
+                        "status": snapshot.status,
+                        "pairing": snapshot.pairing,
                     });
                     if let Some(search) = snapshot.search {
                         value["search"] = json!(search);
@@ -272,6 +275,7 @@ async fn main() {
                     println!("{value}");
                     continue;
                 }
+                Some("retry") => Command::Retry,
                 Some("crons") => Command::RefreshCrons,
                 Some("focus") => Command::Focus(value.get("focused") == Some(&Value::Bool(true))),
                 Some("forget") => Command::Forget,

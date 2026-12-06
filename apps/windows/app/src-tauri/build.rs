@@ -13,6 +13,8 @@ fn main() {
         "cancel_pairing",
         "forget_pairing",
         "pair_again",
+        "import_pairing",
+        "skip_import",
         "retry_connection",
         "open_conversation",
         "new_conversation",

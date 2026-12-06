@@ -157,6 +157,9 @@ pub fn run() {
                         _ => {}
                     },
                 );
+                #[cfg(target_os = "macos")]
+                let driver =
+                    driver.with_macos_importer(yorozu_core::import_macos::Importer::production());
                 let focused = app
                     .get_webview_window("main")
                     .and_then(|w| w.is_focused().ok())
@@ -207,6 +210,8 @@ pub fn run() {
             commands::cancel_pairing,
             commands::forget_pairing,
             commands::pair_again,
+            commands::import_pairing,
+            commands::skip_import,
             commands::retry_connection,
             commands::retry_upload,
             commands::open_conversation,
