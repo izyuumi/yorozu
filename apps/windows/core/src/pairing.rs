@@ -68,7 +68,13 @@ pub enum Event {
     PairAgain,
     Joined,
     Launch(Loaded),
-    SaveFailed { initial: bool },
+    SaveFailed {
+        initial: bool,
+    },
+    #[cfg(target_os = "macos")]
+    ImportRejected,
+    #[cfg(target_os = "macos")]
+    ForgetImported,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
@@ -120,6 +126,24 @@ pub fn step(state: State, event: Event) -> (State, Vec<Effect>) {
             (S::Paired, vec![])
         }
         (S::Paired, E::Forget) => (S::Unpaired, vec![F::Stop, F::Wipe, F::Notice(S10)]),
+        #[cfg(target_os = "macos")]
+        (S::Pairing | S::Paired, E::ImportRejected) => (
+            S::Unpaired,
+            vec![
+                F::Stop,
+                F::Wipe,
+                F::Notice(crate::import_macos::NOTICE_REVOKED),
+            ],
+        ),
+        #[cfg(target_os = "macos")]
+        (S::Paired, E::ForgetImported) => (
+            S::Unpaired,
+            vec![
+                F::Stop,
+                F::Wipe,
+                F::Notice(crate::import_macos::NOTICE_FORGOTTEN),
+            ],
+        ),
         (S::Removed(_), E::PairAgain) => (S::Unpaired, vec![F::Wipe]),
         (s @ (S::Paired | S::Pairing | S::Removed(_)), E::LinkSubmitted(_)) => {
             (s, vec![F::Notice(S11)])

@@ -15,6 +15,12 @@ pub struct Snapshot {
     pub replaced: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub can_import_mac_pairing: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub can_pair_with_this_mac: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub finding_local_host: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub imported_pairing: bool,
     pub notice: Option<Notice>,
     pub list: Vec<ConvSummary>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -151,6 +157,9 @@ impl Snapshot {
             update_required: false,
             replaced: false,
             can_import_mac_pairing: false,
+            can_pair_with_this_mac: false,
+            finding_local_host: false,
+            imported_pairing: false,
             notice: None,
             list: Vec::new(),
             erased: Vec::new(),

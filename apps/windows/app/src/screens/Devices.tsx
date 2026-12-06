@@ -147,7 +147,7 @@ function AddDevice({ view, act, onDone }: { view: DevicesView; act: Act; onDone:
   </dialog>;
 }
 
-export function Devices({ view, act }: { view: DevicesView; act: Act }) {
+export function Devices({ view, imported, act }: { view: DevicesView; imported?: boolean; act: Act }) {
   const { locale: language, t } = useI18n();
   const locale = formatLocale(language);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
@@ -176,16 +176,22 @@ export function Devices({ view, act }: { view: DevicesView; act: Act }) {
       {view.error && <p className="devices-error" role="alert">{view.error}</p>}
       {view.inviteAvailable && <button type="button" disabled={!view.ready} onClick={() => setAdding(true)}>{t("Add a Device…")}</button>}
     </Section>}
-    <Section footer={t("Forget clears this device only. Revoke removes access on the host and requires a new pairing.")}>
+    <Section footer={imported
+      ? "This app uses the Yorozu Mac app’s pairing. Forget clears only this app’s copy. Revoke removes the shared device on the host and signs out both apps."
+      : t("Forget clears this device only. Revoke removes access on the host and requires a new pairing.")}>
       <button type="button" className="danger-button" onClick={() => setConfirmation({
         title: t("Forget this device?"),
-        message: t("Clears the pairing and cached chats here. It does not revoke access on the host."),
+        message: imported
+          ? "Clears this app’s copy of the pairing and cached chats here. The Yorozu Mac app stays paired, and its device stays listed on the host."
+          : t("Clears the pairing and cached chats here. It does not revoke access on the host."),
         label: t("Forget This Device"),
         run: () => act(command("forget_pairing")),
       })}>{t("Forget This Device")}</button>
       {view.available && <button type="button" className="danger-button" disabled={!view.ready || !current || view.revoke === "pending"} onClick={() => setConfirmation({
-        title: t("Revoke this device’s access?"),
-        message: t("Asks the host to revoke access. Once the host confirms, the pairing and cached chats here are cleared."),
+        title: imported ? "Revoke access for both Yorozu apps?" : t("Revoke this device’s access?"),
+        message: imported
+          ? "This app uses the Yorozu Mac app’s pairing, so revoking it signs out both apps. Once the host confirms, the pairing and cached chats here are cleared, and the Mac app has to pair again."
+          : t("Asks the host to revoke access. Once the host confirms, the pairing and cached chats here are cleared."),
         label: t("Revoke Access"),
         run: () => act(command("revoke_this_device")),
       })}>{view.revoke === "pending" ? t("Revoking…") : t("Revoke This Device’s Access")}</button>}
