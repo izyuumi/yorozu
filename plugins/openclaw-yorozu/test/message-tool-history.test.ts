@@ -124,3 +124,60 @@ test("sendText still delivers when the card store throws, and warns", async () =
     host.register = undefined;
   }
 });
+
+async function sendWithSteer(t: import("node:test").TestContext, n: number, sendBeforeSteer = false) {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const s = setup(n, external(uuid(n * 100 + 1)));
+  if (!sendBeforeSteer) s.transcript.pop();
+  const steerId = uuid(n * 100 + 5);
+  const sent: string[] = [];
+  host.sent.length = 0;
+  host.run = async () => {
+    if (sendBeforeSteer) {
+      sent.push((await sendText(s.convId, reply)).messageId);
+      s.transcript.push(toolResult(n, 2));
+    }
+    now += 1000;
+    s.transcript.push({
+      type: "message", seq: s.transcript.length, id: uuid(n * 100 + 6),
+      message: { role: "user", content: "Include the totals", timestamp: now, ...external(steerId) },
+    });
+    const text = "The total is 12.";
+    s.transcript.push({
+      type: "message", seq: s.transcript.length, id: uuid(n * 100 + 7),
+      message: { role: "assistant", content: [{ type: "toolCall", id: `call-${n + 10}`, name: "message", arguments: { action: "send", message: text } }], timestamp: now },
+    });
+    sent.push((await sendText(s.convId, text)).messageId);
+    s.transcript.push(toolResult(n + 10, s.transcript.length));
+  };
+  try {
+    await handleMessage({ cfg: {}, accountId: "default", agent: "main", presentationSdk: sdk, log } as never, { convId: s.convId, messageId: s.userId, text: "Check the report" });
+  } finally {
+    host.run = undefined;
+  }
+  return { convId: s.convId, steerId, sent };
+}
+
+test("steered turn places the reply after the steer at its tool result", async (t) => {
+  const { convId, steerId, sent } = await sendWithSteer(t, 6);
+  const { items } = await historyPage({} as never, "main", { convId });
+  assert.deepEqual(agents(items).map((item) => [item.id, item.seq]), [[sent[0], 3]]);
+  const steer = items.findIndex((item) => item.kind === "user" && item.id === steerId);
+  assert.ok(steer >= 0 && steer < items.findIndex((item) => item.id === sent[0]));
+});
+
+test("steered turn catch-up returns the live reply after the tool call", async (t) => {
+  const { convId, sent } = await sendWithSteer(t, 7);
+  assert.equal(liveReplies().at(-1)?.messageId, sent[0]);
+  const { items } = await historyPage({} as never, "main", { convId, after: 2 });
+  assert.deepEqual(agents(items).map((item) => item.id), [sent[0]]);
+});
+
+test("sends before and after a steer each anchor at their own tool result", async (t) => {
+  const { convId, sent } = await sendWithSteer(t, 8, true);
+  const { items } = await historyPage({} as never, "main", { convId });
+  assert.deepEqual(agents(items).map((item) => [item.id, item.seq]), [[sent[0], 2], [sent[1], 5]]);
+  const caughtUp = await historyPage({} as never, "main", { convId, after: 2 });
+  assert.deepEqual(agents(caughtUp.items).map((item) => item.id), [sent[1]]);
+});

@@ -247,7 +247,7 @@ export async function historyPage(
       const text = typeof card.mirrorText === "string" ? card.mirrorText : chunks.map((chunk) => chunk.text).join("");
       const matching = card.presentation || typeof card.mirrorText !== "string"
         ? findMirror(replies.filter((reply) => sameText(reply.text, text))) : undefined;
-      const seq = matching?.seq ?? anchorOf(ts, prefix) ?? turnEnd;
+      const seq = matching?.seq ?? anchorOf(ts) ?? anchorOf(ts, prefix) ?? turnEnd;
       const restored = restoreItems(card, chunks, seq);
       if (matching) replaceMirror(matching, restored);
       else extra.push({ seq, items: restored });
