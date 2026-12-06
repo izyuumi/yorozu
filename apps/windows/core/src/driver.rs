@@ -262,6 +262,7 @@ pub struct Driver {
     open_read: Option<String>,
     drop_on_accepted: Option<String>,
     direct: DriverDirect,
+    deferred_terminal: Option<connection::Terminal>,
     devices: devices::Machine,
     devices_generation: u64,
     host_reactions: bool,
@@ -318,6 +319,7 @@ impl Driver {
             open_read: None,
             drop_on_accepted: None,
             direct: DriverDirect::new(dir),
+            deferred_terminal: None,
             devices: devices::Machine::default(),
             devices_generation: 0,
             host_reactions: false,
@@ -395,13 +397,7 @@ impl Driver {
                             self.conn_event(EventKind::Start, None);
                         }
                     }
-                    Command::Drop => {
-                        if self.direct.is_open() {
-                            self.drop_direct();
-                        } else {
-                            self.conn_event(EventKind::Error, None);
-                        }
-                    }
+                    Command::Drop => self.drop_session(),
                     Command::NewConversation(id) => {
                         let id = id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
                         if valid_id(&id) {
@@ -465,9 +461,7 @@ impl Driver {
                     }
                     Command::Focus(focused) => self.focus(focused),
                     Command::RefreshDevices => self.devices_event(devices::Event::Refresh),
-                    Command::SetDevicePush { id, push } => {
-                        self.devices_event(devices::Event::SetPush { id, push })
-                    }
+                    Command::SetDevicePush { id, push } => self.set_device_push(id, push),
                     Command::RemoveDevice(id) => self.devices_event(devices::Event::Remove(id)),
                     Command::RequestInvite => {
                         self.devices_generation = self.devices_generation.wrapping_add(1);
@@ -493,16 +487,8 @@ impl Driver {
                         }
                     }
                     Command::AckErased(seq) => self.chat.acknowledge(seq),
-                    Command::RefreshCrons => {
-                        if self.conn.state == State::Open {
-                            self.send_envelope(&Envelope::CronList(Default::default()));
-                        }
-                    }
-                    Command::Rename { conv_id, title } => {
-                        if valid_id(&conv_id) && self.conn.state == State::Open {
-                            self.sync_event(sync::Event::Rename { conv_id, title });
-                        }
-                    }
+                    Command::RefreshCrons => self.refresh_crons(),
+                    Command::Rename { conv_id, title } => self.rename(conv_id, title),
                     Command::Search(query) => {
                         if query.chars().count() <= crate::search::MAX_QUERY {
                             self.search = query;
@@ -544,6 +530,35 @@ impl Driver {
         self.close();
         for (_, task) in self.timers.drain() {
             task.abort();
+        }
+    }
+    fn drop_session(&mut self) {
+        if self.direct.is_open() || self.direct.is_pending() {
+            self.drop_direct();
+        } else {
+            self.conn_event(EventKind::Error, None);
+        }
+    }
+    fn set_device_push(&mut self, id: String, push: bool) {
+        if self.direct.is_open() {
+            self.notice(direct::RELAY_ONLY);
+        } else {
+            self.devices_event(devices::Event::SetPush { id, push });
+        }
+    }
+    fn refresh_crons(&mut self) {
+        if self.conn.state == State::Open || self.direct.is_open() {
+            self.send_envelope(&Envelope::CronList(Default::default()));
+        }
+    }
+    fn rename(&mut self, conv_id: String, title: String) {
+        if !valid_id(&conv_id) {
+            return;
+        }
+        if self.direct.is_open() {
+            self.notice(direct::RELAY_ONLY);
+        } else if self.conn.state == State::Open {
+            self.sync_event(sync::Event::Rename { conv_id, title });
         }
     }
     fn start_device_code(&mut self) {
@@ -618,6 +633,7 @@ impl Driver {
                 }
                 PairEffect::Start => self.conn_event(EventKind::Start, None),
                 PairEffect::Stop => {
+                    self.deferred_terminal = None;
                     self.direct.stop();
                     self.conn_event(EventKind::Stop, None);
                 }
@@ -867,7 +883,17 @@ impl Driver {
                 self.sync_event(sync::Event::SessionOpened);
                 self.session_opened_followups();
             }
-            Effect::Terminal(terminal) => self.pair_event(PairEvent::Terminal(terminal)),
+            Effect::Terminal(terminal) => {
+                if terminal == connection::Terminal::PairingFailed
+                    && self.pairing == pairing::State::Pairing
+                    && self.direct.is_pending()
+                {
+                    self.deferred_terminal = Some(terminal);
+                } else {
+                    self.stop_direct(false);
+                    self.pair_event(PairEvent::Terminal(terminal));
+                }
+            }
             Effect::SessionLost => {
                 self.handshake = None;
                 self.session = None;
@@ -914,11 +940,7 @@ impl Driver {
         self.outbox_event(outbox::Event::Accepted(sig));
         if drop {
             self.drop_on_accepted = None;
-            if self.direct.is_open() {
-                self.drop_direct();
-            } else {
-                self.conn_event(EventKind::Error, None);
-            }
+            self.drop_session();
         }
     }
     fn handle_chat_envelope(&mut self, event: Envelope) {
@@ -974,7 +996,51 @@ impl Driver {
         };
         self.start_direct(url);
     }
+    fn mark_direct_first(&mut self) -> bool {
+        let now = self.platform.now_ms();
+        let Some(record) = &mut self.record else {
+            return false;
+        };
+        if record.standing != Standing::CodeOnly || record.paired_at.is_some() {
+            return true;
+        }
+        record.paired_at = Some(now);
+        if self.store.save(record).is_err() {
+            record.paired_at = None;
+            self.notice(pairing::S13);
+            return false;
+        }
+        true
+    }
+    fn unmark_direct_first(&mut self) {
+        if self.pairing != pairing::State::Pairing || self.conn.direct_paired {
+            return;
+        }
+        let Some(record) = &mut self.record else {
+            return;
+        };
+        if record.standing != Standing::CodeOnly {
+            return;
+        }
+        let Some(marked) = record.paired_at.take() else {
+            return;
+        };
+        if self.store.save(record).is_err() {
+            record.paired_at = Some(marked);
+        }
+    }
+    fn settle_deferred(&mut self) {
+        if self.direct.is_pending() || self.direct.is_open() {
+            return;
+        }
+        if let Some(terminal) = self.deferred_terminal.take() {
+            self.pair_event(PairEvent::Terminal(terminal));
+        }
+    }
     fn start_direct(&mut self, url: String) {
+        if !self.mark_direct_first() {
+            return;
+        }
         let Some((room, ed, x, host, secret, record_pq)) = self.record.as_ref().and_then(|r| {
             let (ed, x, host) = r.keys()?;
             Some((r.room.clone(), ed, x, host, r.secret.clone(), r.pq))
@@ -1015,6 +1081,8 @@ impl Driver {
     }
     fn connect_relay(&mut self) {
         self.stop_direct(true);
+        self.unmark_direct_first();
+        self.settle_deferred();
         if matches!(
             self.pairing,
             pairing::State::Pairing | pairing::State::Paired
@@ -1025,6 +1093,8 @@ impl Driver {
     }
     fn drop_direct(&mut self) {
         self.stop_direct(true);
+        self.unmark_direct_first();
+        self.settle_deferred();
         if matches!(
             self.pairing,
             pairing::State::Pairing | pairing::State::Paired
@@ -1038,12 +1108,15 @@ impl Driver {
             return;
         }
         match event {
-            DirectEvent::Opened { url, .. } => {
+            DirectEvent::Opened { url, peer, .. } => {
+                self.deferred_terminal = None;
                 self.conn_event(EventKind::Stop, None);
                 if self.conn.standing == Standing::CodeOnly {
                     self.conn.direct_paired = true;
                     self.conn.retried_as_known = true;
                 }
+                let unseen = peer.capabilities.iter().any(|c| c == host::AUTH_HEALTH);
+                self.host_peer = Some(peer);
                 self.direct.mark_open(url);
                 (self.notify)(Notification::Connection("Open"));
                 self.pair_event(PairEvent::SessionOpened(self.platform.now_ms()));
@@ -1051,6 +1124,9 @@ impl Driver {
                 self.read_event(reads::Event::SessionOpened);
                 self.sync_event(sync::Event::SessionOpened);
                 self.session_opened_followups();
+                if unseen {
+                    self.notice(host::DIRECT_UNSEEN);
+                }
             }
             DirectEvent::Envelope { envelope, .. } => {
                 if !self.direct.is_open() {
@@ -1101,11 +1177,12 @@ impl Driver {
                     {
                         self.conn_event(EventKind::Start, None);
                     }
+                } else if self.conn.state.socket() {
+                    self.conn_event(EventKind::Error, None);
                 } else if matches!(
                     self.pairing,
                     pairing::State::Pairing | pairing::State::Paired
-                ) && !self.conn.state.socket()
-                {
+                ) {
                     self.conn_event(EventKind::Start, None);
                 }
             }
@@ -1122,10 +1199,17 @@ impl Driver {
                 self.pair_event(PairEvent::Terminal(connection::Terminal::UpdateRequired));
             }
             DirectEvent::Closed { code, reason, .. } => {
+                if self.direct.is_open()
+                    && code == direct::CLOSE_UNAUTHORIZED
+                    && reason == "revoked"
+                {
+                    self.conn.direct_paired = false;
+                }
                 (self.notify)(Notification::Close(code, reason));
                 self.drop_direct();
             }
         }
+        self.settle_deferred();
     }
     fn outbox_event(&mut self, event: outbox::Event) {
         let before: Vec<_> = self
@@ -1175,9 +1259,11 @@ impl Driver {
                 }
                 outbox::Effect::Send(message) => {
                     if self.direct.is_open() {
-                        let _ = self
-                            .direct
-                            .send_message(message.message_id.clone(), Envelope::Message(message));
+                        let _ = self.direct.send_message(
+                            &message.conv_id.clone(),
+                            message.message_id.clone(),
+                            Envelope::Message(message),
+                        );
                         continue;
                     }
                     if self.conn.state != State::Open {
@@ -1332,6 +1418,7 @@ impl Driver {
                     self.reads.forget(&conv_id);
                     self.unread.remove(&conv_id);
                     self.outgoing.cancel(&conv_id);
+                    self.direct.cancel(&conv_id);
                 }
                 sync::Effect::Listed => (self.notify)(Notification::Chat(
                     json!({"ev":"list","convIds":self.chat.list.iter().map(|c|&c.conv_id).collect::<Vec<_>>()}),
@@ -1747,12 +1834,17 @@ impl Driver {
             .as_ref()
             .filter(|_| self.pairing == pairing::State::Paired)
             .map(|record| {
-                host::HostView::new(
+                let mut view = host::HostView::new(
                     &self.host,
                     record,
                     self.conn.state == State::Open || self.direct.is_open(),
                     self.platform.now_ms(),
-                )
+                );
+                if self.direct.is_open() {
+                    view.sign_in = None;
+                    view.sign_in_hidden_until = None;
+                }
+                view
             });
         drop(snapshot);
         *self

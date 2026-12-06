@@ -12,7 +12,15 @@ use crate::{
 };
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
+use std::{
+    future::Future,
+    pin::Pin,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 use tokio::{net::TcpStream, sync::mpsc, task::JoinHandle};
 use tokio_tungstenite::{
     connect_async_with_config,
@@ -99,7 +107,20 @@ pub enum DirectOutgoing {
     Message {
         message_id: String,
         envelope: Envelope,
+        cancelled: Arc<AtomicBool>,
     },
+}
+
+pub(crate) async fn next_outgoing(
+    rx: &mut mpsc::UnboundedReceiver<DirectOutgoing>,
+) -> Option<DirectOutgoing> {
+    loop {
+        let outgoing = rx.recv().await?;
+        let cancelled = matches!(&outgoing, DirectOutgoing::Message { cancelled, .. } if cancelled.load(Ordering::Relaxed));
+        if !cancelled {
+            return Some(outgoing);
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -694,7 +715,7 @@ where
 
         loop {
             let next_msg = tokio::select! {
-                outgoing = out_rx.recv() => {
+                outgoing = next_outgoing(&mut out_rx) => {
                     match outgoing {
                         None => {
                             let _ = tokio::time::timeout(write_timeout, channel.close()).await;
@@ -705,7 +726,7 @@ where
                                 break;
                             }
                         }
-                        Some(DirectOutgoing::Message { message_id, envelope }) => {
+                        Some(DirectOutgoing::Message { message_id, envelope, .. }) => {
                             match channel.prepare_envelope(&envelope) {
                                 Ok((encoded, sig)) => {
                                     emit(DirectEvent::FrameSent {

@@ -28,7 +28,14 @@ use crate::{
 };
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use sha2::{Digest, Sha256};
-use std::path::PathBuf;
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+};
 use tokio::{sync::mpsc, task::JoinHandle};
 
 pub const DEFAULT_PORT: u16 = 8738;
@@ -36,6 +43,7 @@ pub const CAPABILITY: &str = "direct";
 pub const CLOSE_UNAUTHORIZED: u16 = 4101;
 pub const CLOSE_REPLACED: u16 = 4102;
 pub const CLOSE_TOO_LARGE: u16 = 4103;
+pub const RELAY_ONLY: &str = "This isn’t available over a direct connection yet.";
 
 pub fn new_nonce(platform: &dyn Platform) -> String {
     let mut bytes = [0u8; 32];
@@ -86,6 +94,7 @@ pub(crate) struct DriverDirect {
     open_url: Option<String>,
     route: DirectRoute,
     outgoing: Option<mpsc::UnboundedSender<DirectOutgoing>>,
+    tokens: HashMap<String, Arc<AtomicBool>>,
     task: Option<JoinHandle<()>>,
 }
 
@@ -99,6 +108,7 @@ impl DriverDirect {
             open_url: None,
             route: DirectRoute::Relay,
             outgoing: None,
+            tokens: HashMap::new(),
             task: None,
         }
     }
@@ -183,15 +193,23 @@ impl DriverDirect {
                 .is_some_and(|tx| tx.send(DirectOutgoing::Envelope(envelope.clone())).is_ok())
     }
 
-    pub fn send_message(&self, message_id: String, envelope: Envelope) -> bool {
+    pub fn send_message(&mut self, conv_id: &str, message_id: String, envelope: Envelope) -> bool {
+        let cancelled = self.tokens.entry(conv_id.to_owned()).or_default().clone();
         self.open_url.is_some()
             && self.outgoing.as_ref().is_some_and(|tx| {
                 tx.send(DirectOutgoing::Message {
                     message_id,
                     envelope,
+                    cancelled,
                 })
                 .is_ok()
             })
+    }
+
+    pub fn cancel(&mut self, conv_id: &str) {
+        if let Some(token) = self.tokens.remove(conv_id) {
+            token.store(true, Ordering::Relaxed);
+        }
     }
 
     pub fn stop(&mut self) -> bool {
@@ -199,6 +217,7 @@ impl DriverDirect {
         self.pending_url = None;
         self.route = DirectRoute::Relay;
         self.outgoing = None;
+        self.tokens.clear();
         self.generation = self.generation.wrapping_add(1);
         if let Some(task) = self.task.take() {
             task.abort();
