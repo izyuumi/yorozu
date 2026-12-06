@@ -613,9 +613,14 @@ pub fn copy_to_destination(src: &Path, dest: &Path) -> io::Result<()> {
         }
     }
     let mut input = File::open(src)?;
-    let mut output = File::create(dest)?;
+    let parent = dest
+        .parent()
+        .ok_or_else(|| io::Error::other("Missing destination directory"))?;
+    let mut output = tempfile::NamedTempFile::new_in(parent)?;
     io::copy(&mut input, &mut output)?;
-    output.sync_all()
+    output.as_file().sync_all()?;
+    output.persist(dest)?;
+    Ok(())
 }
 
 fn create_private_dir(path: &Path) -> io::Result<()> {
@@ -890,12 +895,19 @@ pub async fn send_attachments(
         .0
         .as_ref()
         .ok_or_else(|| "connection driver unavailable".to_owned())?;
-    handle.command(Command::SendAttachments {
-        conv_id,
-        text,
-        files,
-    })?;
-    bridge.remove_staged_batch(&staged_ids);
+    admit_staged(handle, &bridge, &staged_ids, conv_id, text, files).await
+}
+
+async fn admit_staged(
+    handle: &yorozu_core::driver::Handle,
+    bridge: &AttachmentBridge,
+    staged_ids: &[String],
+    conv_id: String,
+    text: String,
+    files: Vec<OutgoingFile>,
+) -> Result<(), String> {
+    handle.send_attachments(conv_id, text, files).await?;
+    bridge.remove_staged_batch(staged_ids);
     Ok(())
 }
 
@@ -1043,6 +1055,62 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[tokio::test]
+    async fn failed_driver_admission_keeps_staged_files() {
+        use yorozu_core::{driver::Driver, platform::SystemPlatform, store::Protector};
+
+        struct NoPairing;
+        impl Protector for NoPairing {
+            fn protect(&self, _: &[u8]) -> io::Result<Vec<u8>> {
+                unreachable!()
+            }
+            fn unprotect(&self, _: &[u8]) -> io::Result<Vec<u8>> {
+                unreachable!()
+            }
+        }
+        let dir = TempDir::new("admission");
+        let bridge = AttachmentBridge::new(dir.0.clone());
+        let file = bridge
+            .stage_bytes("note.txt", "text/plain", "YWJj", 100)
+            .unwrap();
+        let ids = vec![file.id];
+        let files = bridge.load_staged_files(&ids, 100).unwrap();
+        fs::create_dir(dir.0.join("attachments/.pending-sends.json.tmp")).unwrap();
+        let (handle, driver) = Driver::new(
+            std::sync::Arc::new(SystemPlatform { dir: dir.0.clone() }),
+            Box::new(NoPairing),
+            Default::default(),
+            "test",
+            |_| {},
+        );
+        let task = tokio::spawn(driver.run());
+        let result = admit_staged(
+            &handle,
+            &bridge,
+            &ids,
+            uuid::Uuid::new_v4().to_string(),
+            "caption".into(),
+            files,
+        )
+        .await;
+        handle.command(Command::Quit).unwrap();
+        task.await.unwrap();
+        assert!(result.is_err());
+        assert_eq!(
+            bridge.load_staged_files(&ids, 100).unwrap()[0].bytes,
+            b"abc"
+        );
+    }
+
+    #[test]
+    fn failed_save_preserves_existing_destination() {
+        let dir = TempDir::new("save-failure");
+        let dest = dir.0.join("saved.txt");
+        fs::write(&dest, b"original").unwrap();
+        assert!(copy_to_destination(&dir.0, &dest).is_err());
+        assert_eq!(fs::read(dest).unwrap(), b"original");
     }
 
     #[test]

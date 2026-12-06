@@ -50,10 +50,12 @@ export function StagedAttachments({
   uploads,
   onRemoveStaged,
   onDismissUpload,
+  onRetryUpload,
 }: {
   staged: StagedAttachment[];
   uploads: TransferView[];
   onRemoveStaged: (id: string) => void;
+  onRetryUpload: () => void;
   onDismissUpload: (attachmentId: string) => void;
 }) {
   if (staged.length === 0 && uploads.length === 0) return null;
@@ -98,6 +100,7 @@ export function StagedAttachments({
         {!failed && <span className="staged-progress" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
           <span className="staged-progress-fill" style={{ width: `${pct}%` }} />
         </span>}
+        {transfer.status.state === "paused" && <button type="button" className="attachment-action-btn" onClick={onRetryUpload}>{strings.retry}</button>}
         {failed && <button
           type="button"
           className="staged-chip-remove"

@@ -160,6 +160,7 @@ export function Composer({
       uploads={uploads}
       onRemoveStaged={onRemoveStaged}
       onDismissUpload={onDismissUpload}
+      onRetryUpload={() => act(command("retry_upload"))}
     />
     {attachmentError && <div className="composer-attach-error" role="alert">
       <p>{strings.cantAttach}: {attachmentError}</p>

@@ -61,6 +61,7 @@ pub enum Command {
         text: String,
         files: Vec<transfer::OutgoingFile>,
     },
+    RetryUpload,
     FetchAttachment(Attachment),
     Focus(bool),
     RefreshDevices,
@@ -118,14 +119,37 @@ impl Handle {
             Command::SendMessage { .. }
                 | Command::RetryMessage { .. }
                 | Command::SendAttachments { .. }
-        )
-        .then(|| self.closed.lock().unwrap_or_else(|e| e.into_inner()));
+        );
+        self.enqueue(Input::Command(cmd), admission)
+    }
+    fn enqueue(&self, input: Input, admission: bool) -> Result<(), String> {
+        let admission = admission.then(|| self.closed.lock().unwrap_or_else(|e| e.into_inner()));
         if admission.as_deref() == Some(&true) {
             return Err("Yorozu is quitting, so this message was not sent".into());
         }
         self.tx
-            .send(Input::Command(cmd))
+            .send(input)
             .map_err(|_| "connection driver stopped".into())
+    }
+    pub async fn send_attachments(
+        &self,
+        conv_id: String,
+        text: String,
+        files: Vec<transfer::OutgoingFile>,
+    ) -> Result<(), String> {
+        let (reply, result) = tokio::sync::oneshot::channel();
+        self.enqueue(
+            Input::AdmitAttachments {
+                conv_id,
+                text,
+                files,
+                reply,
+            },
+            true,
+        )?;
+        result
+            .await
+            .map_err(|_| "connection driver stopped".to_owned())?
     }
     pub fn snapshot(&self) -> Snapshot {
         self.snapshot
@@ -175,6 +199,12 @@ pub struct Options {
     pub fast: bool,
 }
 enum Input {
+    AdmitAttachments {
+        conv_id: String,
+        text: String,
+        files: Vec<transfer::OutgoingFile>,
+        reply: tokio::sync::oneshot::Sender<Result<(), String>>,
+    },
     Unsent(tokio::sync::oneshot::Sender<usize>),
     Command(Command),
     Socket(u64, SocketEvent),
@@ -315,6 +345,14 @@ impl Driver {
         (self.notify)(Notification::Pairing("Unpaired"));
         let loaded = self.store.load();
         if let Loaded::Pairing(record) = &loaded {
+            match self.transfers.restore_pending() {
+                Ok(messages) => {
+                    for message in messages {
+                        self.outbox_event(outbox::Event::Send(message));
+                    }
+                }
+                Err(e) => self.notice(&e.to_string()),
+            }
             self.record = Some(record.clone());
             self.conn = Machine {
                 pq: record.pq,
@@ -326,6 +364,9 @@ impl Driver {
     }
     pub async fn run(mut self) {
         self.launch();
+        self.run_loop().await;
+    }
+    async fn run_loop(mut self) {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -350,6 +391,24 @@ impl Driver {
             };
             match input {
                 Input::Command(Command::Quit) => break,
+                Input::AdmitAttachments {
+                    conv_id,
+                    text,
+                    files,
+                    reply,
+                } => {
+                    let mut effects = Vec::new();
+                    let result = self.transfers.handle_send_files(
+                        conv_id,
+                        uuid::Uuid::new_v4().to_string(),
+                        text,
+                        files,
+                        self.platform.now_ms(),
+                        &mut effects,
+                    );
+                    self.transfer_effects(effects);
+                    let _ = reply.send(result.map_err(|e| e.to_string()));
+                }
                 Input::Unsent(reply) => {
                     let _ = reply.send(self.unsent());
                     continue;
@@ -432,6 +491,7 @@ impl Driver {
                             files,
                         });
                     }
+                    Command::RetryUpload => self.transfer_event(transfer::Event::Resume),
                     Command::FetchAttachment(attachment) => {
                         self.transfer_event(transfer::Event::Fetch(attachment));
                     }
@@ -947,6 +1007,11 @@ impl Driver {
                 .iter()
                 .any(|(id, mark)| *id == row.message.message_id && *mark == row.mark)
             {
+                if !row.mark.pending() {
+                    if let Err(e) = self.transfers.forget_pending(&row.message.message_id) {
+                        self.handle.notice(&e.to_string());
+                    }
+                }
                 let mut value = json!({"ev":"mark","convId":row.message.conv_id,"messageId":row.message.message_id,"mark":row.mark.name()});
                 if let outbox::Mark::Failed(reason) = &row.mark {
                     value["reason"] = json!(reason);
@@ -1153,7 +1218,11 @@ impl Driver {
     }
     fn transfer_event(&mut self, event: transfer::Event) {
         let now = self.platform.now_ms();
-        for effect in self.transfers.step(event, now) {
+        let effects = self.transfers.step(event, now);
+        self.transfer_effects(effects);
+    }
+    fn transfer_effects(&mut self, effects: Vec<transfer::Effect>) {
+        for effect in effects {
             match effect {
                 transfer::Effect::Send(envelope) => self.send_envelope(&envelope),
                 transfer::Effect::SendMessage(message) => {
@@ -1395,11 +1464,13 @@ impl Driver {
         }));
     }
     fn unsent(&self) -> usize {
-        self.outbox
-            .rows
-            .iter()
-            .filter(|r| r.mark == outbox::Mark::Queued)
-            .count()
+        self.transfers.pending_count()
+            + self
+                .outbox
+                .rows
+                .iter()
+                .filter(|r| r.mark == outbox::Mark::Queued)
+                .count()
     }
     fn publish(&mut self) {
         let mut snapshot = self

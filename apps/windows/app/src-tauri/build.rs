@@ -35,6 +35,7 @@ fn main() {
         "stage_pasted_attachment",
         "discard_staged_attachment",
         "send_attachments",
+        "retry_upload",
         "fetch_attachment",
         "read_attachment_preview",
         "open_attachment",

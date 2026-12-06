@@ -163,6 +163,7 @@ pub fn run() {
             commands::forget_pairing,
             commands::pair_again,
             commands::retry_connection,
+            commands::retry_upload,
             commands::open_conversation,
             commands::new_conversation,
             commands::load_older,

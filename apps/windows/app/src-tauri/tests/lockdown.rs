@@ -58,6 +58,7 @@ fn permissions_are_exact() {
         "allow-stage-pasted-attachment",
         "allow-discard-staged-attachment",
         "allow-send-attachments",
+        "allow-retry-upload",
         "allow-fetch-attachment",
         "allow-read-attachment-preview",
         "allow-open-attachment",
