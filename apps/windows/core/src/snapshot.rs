@@ -16,6 +16,12 @@ pub struct Snapshot {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub erased: Vec<Erased>,
     pub open: Option<OpenConv>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub transfers: Vec<crate::transfer::TransferView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachments_available: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub media_max_bytes: Option<u64>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub reactions: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -101,6 +107,8 @@ pub struct Item {
     pub text: String,
     pub kind: String,
     pub tools: Vec<crate::model::ToolCall>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<crate::model::Attachment>,
     pub mark: Option<crate::outbox::Mark>,
     pub run_failed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -123,6 +131,9 @@ impl Snapshot {
             list: Vec::new(),
             erased: Vec::new(),
             open: None,
+            transfers: Vec::new(),
+            attachments_available: None,
+            media_max_bytes: None,
             devices: None,
             reactions: false,
             crons: None,

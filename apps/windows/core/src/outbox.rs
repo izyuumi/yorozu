@@ -77,7 +77,9 @@ impl Machine {
     pub fn step(&mut self, event: Event) -> Vec<Effect> {
         match event {
             Event::Send(message) => {
-                if message.text.trim().is_empty() {
+                if message.text.trim().is_empty()
+                    && message.attachments.as_ref().is_none_or(Vec::is_empty)
+                {
                     return vec![];
                 }
                 if message.text.encode_utf16().count() > 60_000 {

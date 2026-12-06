@@ -202,7 +202,10 @@ fn card_only_row_keeps_its_attachment_notices() {
     let mut item = Item::live("agent", "a", &card.fallback_text(), 1);
     item.presentation = Some(card.clone());
     item.attachments = vec![Attachment {
+        id: "att-presentation".into(),
         name: "report.txt".into(),
+        mime: "application/pdf".into(),
+        size: 1,
     }];
     let (text, shown) = item.view();
     assert_eq!(text, "(Attachment: report.txt; update Yorozu to open it.)");

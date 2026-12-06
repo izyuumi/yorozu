@@ -183,6 +183,7 @@ impl Machine {
                             &row.message.text,
                             now as i64,
                         );
+                        item.attachments = row.message.attachments.clone().unwrap_or_default();
                         item.arrival = self.arrival;
                         if !o.items.iter().any(|i| i.same_key(&item)) {
                             o.items.push(item);
@@ -238,10 +239,9 @@ impl Machine {
                         deleted: false,
                     });
                 }
-                self.add(
-                    &message.conv_id,
-                    Item::live("user", &message.message_id, &message.text, now as i64),
-                );
+                let mut item = Item::live("user", &message.message_id, &message.text, now as i64);
+                item.attachments = message.attachments.unwrap_or_default();
+                self.add(&message.conv_id, item);
             }
             Event::Retried(id) => {
                 if let Some(o) = &mut self.open {
@@ -448,6 +448,7 @@ impl Machine {
                             o.typing_until = None;
                         }
                         let mut item = Item::live("agent", &r.message_id, &r.text, r.ts);
+                        item.attachments = r.attachments.unwrap_or_default();
                         item.presentation = r.presentation;
                         if item.presentation.is_some() {
                             self.arrival += 1;

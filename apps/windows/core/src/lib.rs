@@ -30,6 +30,7 @@ pub mod reactions;
 pub mod reads;
 pub mod search;
 pub mod sync;
+pub mod transfer;
 pub mod unread;
 
 pub mod crons;

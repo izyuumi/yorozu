@@ -29,6 +29,7 @@ fn message(c: &str, id: &str) -> Message {
         conv_id: c.into(),
         message_id: id.into(),
         text: "hi".into(),
+        attachments: None,
     }
 }
 struct Client {
@@ -135,6 +136,7 @@ fn late_history_page_is_dropped_and_late_reply_recreates_with_only_itself() {
         text: "late".into(),
         ts: 9,
         presentation: None,
+        attachments: None,
     }));
     assert_eq!(c.ids(), vec!["c", "other"]);
     assert!(c.chat.list[0].title.is_none());
@@ -153,6 +155,7 @@ fn card_reply(conv_id: &str, text: &str) -> Envelope {
         text: text.into(),
         ts: 2,
         presentation: Presentation::from_value(&json!({"blocks":[{"type":"text","text":text}]})),
+        attachments: None,
     })
 }
 #[test]
@@ -171,6 +174,7 @@ fn erase_purges_live_cards_so_a_late_reply_does_not_restore_them() {
         text: "late".into(),
         ts: 9,
         presentation: None,
+        attachments: None,
     }));
     c.chat.step(Event::SessionLost, &c.outbox, 10);
     c.chat.step(Event::Open(Some("c".into())), &c.outbox, 10);
