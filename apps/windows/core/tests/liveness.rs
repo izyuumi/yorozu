@@ -685,10 +685,10 @@ fn session_report_outside_open_conversation_attention_merge_and_persistence() {
     let dir = std::env::temp_dir().join(format!("yorozu-liveness-{}", uuid::Uuid::new_v4()));
     assert!(m.on_history(CONV_OTHER, &raw_items, true, 3_500));
     assert!(!m.needs_attention(CONV_OTHER));
-    m.save_file(&dir).unwrap();
+    m.save_file(&dir, "k").unwrap();
 
     let mut reloaded = Machine::default();
-    reloaded.load_file(&dir);
+    reloaded.load_file(&dir, "k").unwrap();
     let row = reloaded.error_row(CONV_OTHER, MSG).unwrap();
     assert_eq!(row.error_code.as_deref(), Some(RUN_FAILED_CODE));
     assert_eq!(row.reason.as_deref(), Some(INTERRUPTED_REASON));
@@ -705,6 +705,108 @@ fn session_report_outside_open_conversation_attention_merge_and_persistence() {
     assert!(reloaded.error_row(CONV_OTHER, MSG).is_none());
 
     Machine::wipe_file(&dir).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn open_items_for(m: &Machine, conv: &str) -> Vec<yorozu_core::Item> {
+    m.merge_open_items(conv, vec![], &[], &[], true)
+}
+
+fn temp_dir() -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("yorozu-liveness-{}", uuid::Uuid::new_v4()))
+}
+
+#[test]
+fn retried_message_drops_its_rejected_error_row_and_survives_reload() {
+    let mut m = Machine::default();
+    let rejected = chat_error(Some(CONV), Some(MSG), "bad_request", "no", None, None);
+    assert!(m.on_error(CONV, &rejected, 2_000));
+    let other = chat_error(Some(CONV_OTHER), Some(MSG), "bad_request", "no", None, None);
+    assert!(m.on_error(CONV_OTHER, &other, 2_000));
+    assert!(m.needs_attention(CONV));
+    assert_eq!(open_items_for(&m, CONV).len(), 1);
+
+    assert!(m.forget_message(CONV, MSG));
+    assert!(!m.forget_message(CONV, MSG));
+    assert!(open_items_for(&m, CONV).iter().all(|i| i.kind != "error"));
+    assert!(!m.needs_attention(CONV));
+    assert!(m.error_row(CONV_OTHER, MSG).is_some());
+
+    let dir = temp_dir();
+    m.save_file(&dir, "k").unwrap();
+    let mut reloaded = Machine::default();
+    reloaded.load_file(&dir, "k").unwrap();
+    assert!(open_items_for(&reloaded, CONV)
+        .iter()
+        .all(|i| i.kind != "error"));
+    assert!(!reloaded.needs_attention(CONV));
+    assert!(reloaded.error_row(CONV_OTHER, MSG).is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn forget_message_keeps_the_resent_source_row() {
+    let mut m = Machine::default();
+    let err = chat_error(
+        Some(CONV),
+        Some(MSG),
+        RUN_FAILED_CODE,
+        INTERRUPTED_RAW_MESSAGE,
+        Some(INTERRUPTED_REASON),
+        None,
+    );
+    assert!(m.on_error(CONV, &err, 2_000));
+    let raw = vec![user_item(MSG, "hi", 1_000, vec![], None)];
+    m.prepare_resend(CONV, MSG, &format!("error:{MSG}"), true, &raw, &[]);
+    assert!(m.error_row(CONV, MSG).unwrap().resent);
+    assert!(!m.forget_message(CONV, MSG));
+    assert!(m.error_row(CONV, MSG).is_some());
+}
+
+#[test]
+fn failed_save_returns_an_error_and_keeps_rows_in_memory() {
+    let mut m = Machine::default();
+    let err = chat_error(
+        Some(CONV),
+        Some(MSG),
+        RUN_FAILED_CODE,
+        INTERRUPTED_RAW_MESSAGE,
+        Some(INTERRUPTED_REASON),
+        None,
+    );
+    assert!(m.on_error(CONV, &err, 2_000));
+    let dir = temp_dir();
+    std::fs::write(&dir, b"not a directory").unwrap();
+    assert!(m.save_file(&dir, "k").is_err());
+    assert!(m.error_row(CONV, MSG).is_some());
+    assert!(m.needs_attention(CONV));
+    let _ = std::fs::remove_file(&dir);
+}
+
+#[test]
+fn load_reports_unreadable_data_but_not_a_missing_file() {
+    let dir = temp_dir();
+    let mut m = Machine::default();
+    assert!(m.load_file(&dir, "k").is_ok());
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("liveness.json"), b"{broken").unwrap();
+    assert!(m.load_file(&dir, "k").is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rows_saved_under_another_pairing_never_load() {
+    let mut m = Machine::default();
+    let err = chat_error(Some(CONV), Some(MSG), "bad_request", "no", None, None);
+    assert!(m.on_error(CONV, &err, 2_000));
+    let dir = temp_dir();
+    m.save_file(&dir, "old").unwrap();
+
+    let mut next = Machine::default();
+    next.load_file(&dir, "new").unwrap();
+    assert!(next.error_row(CONV, MSG).is_none());
+    assert!(!next.needs_attention(CONV));
+    assert!(!dir.join("liveness.json").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
 

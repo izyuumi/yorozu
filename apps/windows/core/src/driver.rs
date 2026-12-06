@@ -203,6 +203,14 @@ enum PendingHandshake {
     Pq(Box<PqHandshake>),
 }
 
+fn pairing_key(record: &crate::store::Pairing) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(format!("{}\n{}", record.room, record.host_key).as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 pub struct Driver {
     platform: Arc<dyn Platform>,
     store: FileStore,
@@ -296,7 +304,14 @@ impl Driver {
         let loaded = self.store.load();
         if let Loaded::Pairing(record) = &loaded {
             if record.secret.is_none() {
-                self.liveness.load_file(&self.platform.data_dir());
+                let key = pairing_key(record);
+                if self
+                    .liveness
+                    .load_file(&self.platform.data_dir(), &key)
+                    .is_err()
+                {
+                    self.notice(liveness::LOAD_FAILED);
+                }
             }
             self.record = Some(record.clone());
             self.conn = Machine {
@@ -594,7 +609,9 @@ impl Driver {
                     self.reads.reset();
                     self.liveness.clear();
                     self.host_capabilities = None;
-                    let _ = liveness::Machine::wipe_file(&self.platform.data_dir());
+                    if liveness::Machine::wipe_file(&self.platform.data_dir()).is_err() {
+                        cleanup = Some(liveness::FORGET_FAILED);
+                    }
                     if self.host.forget().is_err() {
                         cleanup = Some(host::FORGET_FAILED);
                     }
@@ -939,6 +956,12 @@ impl Driver {
             .iter()
             .map(|r| (r.message.message_id.clone(), r.mark.clone()))
             .collect();
+        let convs: HashMap<_, _> = self
+            .outbox
+            .rows
+            .iter()
+            .map(|r| (r.message.message_id.clone(), r.message.conv_id.clone()))
+            .collect();
         let effects = self.outbox.step(event);
         let added: Vec<_> = self
             .outbox
@@ -953,6 +976,11 @@ impl Driver {
             .map(|(id, _)| id.clone())
             .collect();
         for id in gone {
+            if let Some(conv) = convs.get(&id) {
+                if self.liveness.forget_message(conv, &id) {
+                    self.persist_liveness();
+                }
+            }
             self.sync_event(sync::Event::Retried(id));
         }
         for message in added {
@@ -1144,9 +1172,20 @@ impl Driver {
             self.unread.read(cursor);
         }
     }
-    fn persist_liveness(&self) {
-        if self.pairing == pairing::State::Paired && self.record.is_some() {
-            let _ = self.liveness.save_file(&self.platform.data_dir());
+    fn persist_liveness(&mut self) {
+        let Some(record) = &self.record else {
+            return;
+        };
+        if self.pairing != pairing::State::Paired {
+            return;
+        }
+        let key = pairing_key(record);
+        if self
+            .liveness
+            .save_file(&self.platform.data_dir(), &key)
+            .is_err()
+        {
+            self.notice(liveness::SAVE_FAILED);
         }
     }
     fn sync_event(&mut self, event: sync::Event) {

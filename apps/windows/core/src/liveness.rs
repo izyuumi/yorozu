@@ -20,6 +20,9 @@ pub const INTERRUPTED_RAW_MESSAGE: &str = "interrupted by a host restart";
 pub const AWAITING_WINDOW_MS: u64 = 10 * 60 * 1000;
 pub const TYPING_TIMEOUT_MS: u64 = 30 * 1000;
 pub const STALL_TIMEOUT_MS: u64 = 5 * 60 * 1000;
+pub const SAVE_FAILED: &str = "Couldn't save the agent's failed-turn state on this PC.";
+pub const LOAD_FAILED: &str = "Couldn't read the agent's failed-turn state saved on this PC.";
+pub const FORGET_FAILED: &str = "Couldn't remove the agent's failed-turn state from this PC.";
 pub const STALLED_BANNER: &str = "The agent hasn’t responded in 5 minutes.";
 
 const LIVENESS_FILE: &str = "liveness.json";
@@ -292,6 +295,8 @@ struct ConvTurn {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PersistedLiveness {
+    #[serde(default)]
+    pairing: String,
     #[serde(default)]
     errors: HashMap<String, Vec<FailedRow>>,
     #[serde(default)]
@@ -698,6 +703,19 @@ impl Machine {
         self.errors.remove(conv_id).is_some()
     }
 
+    pub fn forget_message(&mut self, conv_id: &str, message_id: &str) -> bool {
+        let Some(rows) = self.errors.get_mut(conv_id) else {
+            return false;
+        };
+        let before = rows.len();
+        rows.retain(|row| row.resent || row.failed_message_id() != Some(message_id));
+        let changed = rows.len() != before;
+        if rows.is_empty() {
+            self.errors.remove(conv_id);
+        }
+        changed
+    }
+
     pub fn without_stray_errors(&mut self, conv_id: &str, existing_ids: &HashSet<String>) -> bool {
         let Some(rows) = self.errors.get_mut(conv_id) else {
             return false;
@@ -963,22 +981,29 @@ impl Machine {
         items
     }
 
-    pub fn load_file(&mut self, dir: &Path) {
-        let Ok(bytes) = fs::read(dir.join(LIVENESS_FILE)) else {
-            return;
+    pub fn load_file(&mut self, dir: &Path, pairing: &str) -> io::Result<()> {
+        let bytes = match fs::read(dir.join(LIVENESS_FILE)) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(err),
         };
-        let Ok(persisted) = serde_json::from_slice::<PersistedLiveness>(&bytes) else {
-            return;
-        };
+        let persisted = serde_json::from_slice::<PersistedLiveness>(&bytes)
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+        if persisted.pairing != pairing {
+            let _ = Self::wipe_file(dir);
+            return Ok(());
+        }
         self.errors = persisted.errors;
         self.notices = persisted.notices;
+        Ok(())
     }
 
-    pub fn save_file(&self, dir: &Path) -> io::Result<()> {
+    pub fn save_file(&self, dir: &Path, pairing: &str) -> io::Result<()> {
         if self.errors.is_empty() && self.notices.is_empty() {
             return Self::wipe_file(dir);
         }
         let persisted = PersistedLiveness {
+            pairing: pairing.to_owned(),
             errors: self.errors.clone(),
             notices: self.notices.clone(),
         };
