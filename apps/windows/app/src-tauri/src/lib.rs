@@ -1,6 +1,7 @@
 #[cfg(any(target_os = "macos", test))]
 mod badge;
 mod commands;
+mod conversations;
 mod menu;
 mod notice;
 mod quit;
@@ -149,6 +150,8 @@ pub fn run() {
             commands::retry_message,
             commands::refresh_crons,
             commands::ack_erased,
+            conversations::rename_conversation,
+            conversations::search_conversations,
             settings::open_settings
         ])
         .build(tauri::generate_context!())

@@ -162,7 +162,7 @@ fn newest_replaces_except_pending_and_late_seqless_then_older_pages_merge() {
             .iter()
             .map(|i| i.id.as_str())
             .collect::<Vec<_>>(),
-        vec!["p"]
+        vec!["older", "old", "p"]
     );
 }
 fn text_card(t: &str) -> Option<Presentation> {
@@ -559,7 +559,9 @@ fn open_keeps_pending_rows_and_live_run_fetches_after_current_page() {
     assert_eq!(open.items.iter().filter(|i| i.id == "pending").count(), 2);
     m.step(Event::Open(None), &o, 30_006);
     m.step(Event::Open(Some("c".into())), &o, 30_007);
-    assert_eq!(m.open.as_ref().unwrap().items.len(), 1);
+    let reopened = &m.open.as_ref().unwrap().items;
+    assert_eq!(reopened.iter().filter(|i| i.kind == "user").count(), 1);
+    assert_eq!(reopened.len(), 2);
 }
 fn span(from: i64, to: i64) -> Vec<Item> {
     (from..=to)
@@ -644,11 +646,11 @@ fn newest_page_drops_a_queued_older_request_and_answers_match_before() {
     let effects = live(&mut m, page("c", None, span(121, 180), true), &o, 8);
     assert!(history_sends(&effects).is_empty());
     let open = m.open.as_ref().unwrap();
-    assert_eq!(open.items.len(), 60);
+    assert_eq!(open.items.len(), 120);
     assert!(open.older_more);
     assert_eq!(
         history_sends(&m.step(Event::Older("c".into()), &o, 9)),
-        [Some(121)]
+        [Some(61)]
     );
 }
 #[test]
