@@ -2,8 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import { command, fetchSnapshot, onChanged, type Snapshot } from "./api";
 import { Pairing } from "./screens/Pairing";
 import { Status } from "./screens/Status";
+import { Host, SignInBanner } from "./screens/Host";
 import { Removed } from "./screens/Removed";
-import { List } from "./screens/List";
+import { List, useConversationSearch } from "./screens/List";
+import { Crons } from "./screens/Crons";
+import { startAutomationChat } from "./screens/automation";
+import { forgetErased } from "./screens/erased";
 import { Devices } from "./screens/Devices";
 import { Conversation, type ConversationMemory } from "./screens/Conversation";
 import { ChatHeader, ClientIcon } from "./components/shared/ClientUI";
@@ -17,9 +21,14 @@ export function App() {
   const mobileChats = useRef<HTMLDialogElement>(null);
   const previousPairing = useRef<Snapshot["pairing"]["state"] | undefined>(undefined);
   const conversationMemory = useRef(new Map<string, ConversationMemory>());
+  const erasedSeen = useRef(0);
   const settings = useRef<HTMLDialogElement>(null);
   const [settingsSession, setSettingsSession] = useState(0);
+  const [section, setSection] = useState<"chats" | "crons">("chats");
   const act = (task: Promise<void>) => { void task.catch(e => setError(String(e))); };
+  const search = useConversationSearch(act);
+  const [target, setTarget] = useState<{ convId: string; messageId: string; nonce: number } | null>(null);
+  const reveal = (convId: string, messageId: string) => setTarget({ convId, messageId, nonce: Date.now() });
   useEffect(() => {
     let active = true;
     let request = 0;
@@ -30,10 +39,17 @@ export function App() {
     return () => { active = false; stop(); };
   }, []);
   useEffect(() => {
-    if (snapshot && snapshot.pairing.state !== "paired") conversationMemory.current.clear();
+    if (snapshot && snapshot.pairing.state !== "paired") {
+      conversationMemory.current.clear();
+      search.setQuery("");
+      setTarget(null);
+    }
     if (previousPairing.current === "paired" && snapshot?.pairing.state === "unpaired") document.getElementById("pairing-link")?.focus();
     previousPairing.current = snapshot?.pairing.state;
   }, [snapshot?.pairing.state]);
+  useEffect(() => {
+    if (snapshot?.erased?.length) act(command("ack_erased", { seq: erasedSeen.current }));
+  }, [snapshot]);
   useEffect(() => {
     const width = matchMedia("(max-width: 45rem)");
     const closeOnWide = () => { if (!width.matches) mobileChats.current?.close(); };
@@ -41,26 +57,43 @@ export function App() {
     return () => width.removeEventListener("change", closeOnWide);
   }, []);
   if (!snapshot) return <p className="app-opening" role={error ? "alert" : "status"}>{error || "Opening Yorozu…"}</p>;
-  const actions = <button className="icon-button" aria-label="Settings" title="Settings" aria-haspopup="dialog" onClick={() => { setSettingsSession(value => value + 1); settings.current?.showModal(); }}><ClientIcon name="settings" /></button>;
+  const actions = <>
+    <button aria-haspopup="dialog" onClick={() => { setSettingsSession(value => value + 1); settings.current?.showModal(); }}>Connection</button>
+    <button className="icon-button" aria-label="Settings" title="Settings" onClick={() => act(command("open_settings"))}><ClientIcon name="settings" /></button>
+  </>;
   const status = <p role="status">{snapshot.status || "Connecting…"}</p>;
   const navigation = <button className="icon-button mobile-chats-toggle" aria-label="Show chats"
     aria-haspopup="dialog" aria-controls="win-mobile-chats" onClick={() => mobileChats.current?.showModal()}><ClientIcon name="chats" /></button>;
+  erasedSeen.current = forgetErased(conversationMemory.current, snapshot.erased, erasedSeen.current);
   let memory = snapshot.open && conversationMemory.current.get(snapshot.open.convId);
   if (snapshot.open && !memory) {
     memory = { draft: "" };
     conversationMemory.current.set(snapshot.open.convId, memory);
   }
+  const crons = snapshot.crons;
+  const showCrons = section === "crons" && !!crons;
+  const chatAct = (task: Promise<void>) => { setSection("chats"); act(task); };
+  const activeId = showCrons ? undefined : snapshot.open?.convId;
+  const searchProps = { canPatch: snapshot.canPatch, search: snapshot.search, field: search, reveal };
+  const automations = (close?: () => void) => crons && ({ current: showCrons, show: () => {
+    close?.(); setSection("crons"); act(command("open_conversation", { convId: null }));
+  } });
   return <div className="app">
     <main>
+      <SignInBanner snapshot={snapshot} act={act} />
       {snapshot.notice && snapshot.notice.seq > dismissed && <div className="app-notice"><p role="status">{snapshot.notice.text}</p><button aria-label="Dismiss status" onClick={() => setDismissed(snapshot.notice!.seq)}>×</button></div>}
       {error && <div className="app-notice"><p role="alert">{error}</p><button aria-label="Dismiss error" onClick={() => setError(null)}>×</button></div>}
       {snapshot.pairing.state === "removed" ? <Removed reason={snapshot.pairing.reason} act={act} /> : snapshot.pairing.state === "paired" ? <>
         <div className="chat">
           <aside id="win-sidebar">
-            <List conversations={snapshot.list} activeId={snapshot.open?.convId} act={act} />
+            <List conversations={snapshot.list} activeId={activeId} act={chatAct} automations={automations()} {...searchProps} />
           </aside>
           <div className="chat-content">
-            {snapshot.open && memory ? <Conversation key={snapshot.open.convId} conversation={snapshot.open} memory={memory} act={act} actions={actions} status={status} navigation={navigation} /> :
+            {showCrons ? <Crons crons={crons} ready={snapshot.status === null} offline={snapshot.status || "Connecting…"}
+              open={convId => chatAct(command("open_conversation", { convId }))}
+              edit={job => chatAct(startAutomationChat(conversationMemory.current, job, () => crypto.randomUUID(), convId => command("new_conversation", { convId })))} act={act} header={{ navigation, actions }} /> :
+            snapshot.open && memory ? <Conversation key={snapshot.open.convId} conversation={snapshot.open} memory={memory} act={act} actions={actions} status={status} navigation={navigation}
+              target={target?.convId === snapshot.open.convId ? target : undefined} reached={() => setTarget(null)} /> :
               <section className="conversation">
                 <ChatHeader title="Chats" navigation={navigation} status={status} actions={actions} />
                 <div className="empty-chat"><h2>Start a chat</h2><p>Pick a recent conversation or start a new one.</p>
@@ -71,11 +104,13 @@ export function App() {
         </div>
         <dialog ref={mobileChats} id="win-mobile-chats" aria-labelledby="windows-chats">
           <header><h2 id="windows-chats">Chats</h2><form method="dialog"><button aria-label="Close chats" className="icon-button">×</button></form></header>
-          <List conversations={snapshot.list} activeId={snapshot.open?.convId} act={task => { mobileChats.current?.close(); act(task); }} />
+          <SignInBanner snapshot={snapshot} act={act} />
+          <List conversations={snapshot.list} activeId={activeId} act={task => { mobileChats.current?.close(); chatAct(task); }}
+            automations={automations(() => mobileChats.current?.close())} {...searchProps} />
         </dialog>
         <dialog ref={settings} className="settings-dialog" aria-labelledby="windows-settings">
-          <header><h2 id="windows-settings">Settings</h2><form method="dialog"><button aria-label="Close" className="icon-button">×</button></form></header>
-          <h3>Connection</h3>
+          <header><h2 id="windows-settings">Connection</h2><form method="dialog"><button aria-label="Close" className="icon-button">×</button></form></header>
+          {snapshot.host && <Host host={snapshot.host} status={snapshot.status} />}
           <Status key={settingsSession} snapshot={snapshot} act={act} />
           {snapshot.devices && <Devices key={`devices-${settingsSession}`} view={snapshot.devices} act={act} />}
           <p className="note">{strings.appName} {snapshot.version} ({snapshot.build})</p>

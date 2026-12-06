@@ -24,6 +24,12 @@
     "allow-refresh-devices",
     "allow-remove-device",
     "allow-request-invite",
-    "allow-revoke-this-device"
+    "allow-revoke-this-device",
+    "allow-dismiss-sign-in",
+    "allow-refresh-crons",
+    "allow-ack-erased",
+    "allow-rename-conversation",
+    "allow-search-conversations",
+    "allow-open-settings"
   ]
 }

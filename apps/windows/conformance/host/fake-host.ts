@@ -3,7 +3,8 @@ import { existsSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
-import type { Message, Event, HistoryItem, ConvUpdate } from "../../../../plugins/openclaw-yorozu/src/envelope.ts";
+import type { Message, Event, HistoryItem, ConvUpdate, ConvPatch, PeerInfo } from "../../../../plugins/openclaw-yorozu/src/envelope.ts";
+import type { AuthHealth } from "../../../../plugins/openclaw-yorozu/src/authhealth.ts";
 import { randomUUID } from "node:crypto";
 import type { Link } from "../../../../plugins/openclaw-yorozu/src/hub.ts";
 registerHooks({
@@ -22,7 +23,7 @@ const { startRelay } = await import("../../../relay/src/index.ts");
 const { connectMac, mintToken } = await import("../../../relay/src/testing.ts");
 const { createPrivateKey } = await import("node:crypto");
 
-export async function fakeHost() {
+export async function fakeHost(opts: { peer?: Partial<PeerInfo>; authHealth?: () => AuthHealth | undefined } = {}) {
   const relay = await startRelay(0);
   const signing = ed25519Keypair();
   const identity = { pub: b64u(signing.publicKey), priv: createPrivateKey({ key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), signing.privateKey]), format: "der", type: "pkcs8" }) };
@@ -36,12 +37,15 @@ export async function fakeHost() {
   const messages: Message[] = [];
   const store = new Map<string,{title?:string;updatedAt:number;items:HistoryItem[]}>();
   const cursors = new Map<string, Extract<Event,{kind:"read_cursor"}>["data"]>();
+  const patches: ConvPatch[] = [];
+  const crons: { answer?: Extract<Event,{kind:"cron_list"}>["data"]; asked: number } = { asked: 0 };
   let mac: Awaited<ReturnType<typeof connectMac>>;
   let link: Link;
   const announce = () => mac.send({ type: "devices", devices: [...devices.keys()] });
   const pair = pairer({ pending, put: async d => { devices.set(d.signingPub, d.staticPub); paired.set(d.signingPub, { pairedAt: Date.now(), push: true }); announce(); return []; }, forget: () => {}, allowlist: async () => [...devices.keys()], relaySend: () => null });
   const hub = new Hub({
-    keys, peerInfo: () => ({ app: "conformance", protocolMin: 3, protocolMax: 3, capabilities: ["devices", "invite", "unversioned-wire"] }),
+    keys, peerInfo: () => ({ app: "conformance", protocolMin: 3, protocolMax: 3, capabilities: ["devices", "invite", "unversioned-wire"], ...opts.peer }),
+    authHealth: opts.authHealth,
     staticKeyOf: async key => devices.get(key), pair,
     refused: pubkey => mac.send({ type: "revoke", pubkey }),
     onMessage: message => {
@@ -82,6 +86,13 @@ export async function fakeHost() {
         const old=cursors.get(event.data.convId);const data={...event.data,ts:Math.max(old?.ts ?? 0,event.data.ts)};
         cursors.set(data.convId,data);reply([{kind:"read_cursor",data}]);return true;
       }
+      if (event.kind === "conv_patch") {
+        const patch=event.data;patches.push(patch);const row=store.get(patch.convId);
+        if (!row) {hub.broadcast([{kind:"conv_update",data:{convId:patch.convId,deleted:true}}]);return true;}
+        if (patch.title!==undefined) row.title=[...patch.title.trim()].slice(0,60).join("").trim() || undefined;
+        hub.broadcast([{kind:"conv_update",data:{convId:patch.convId,...(row.title ? {title:row.title}:{})}}]);return true;
+      }
+      if (event.kind === "cron_list") { crons.asked++; if (crons.answer) reply([{kind:"cron_list",data:crons.answer}]); return true; }
       return false;
     },
     directHints: undefined, onPeer: undefined, log: undefined,
@@ -113,7 +124,7 @@ export async function fakeHost() {
   async function inviteQuery() { return pairingQuery({ relayUrl: `ws://127.0.0.1:${relay.port}`, hostStatic: keys.static.publicKey, token: await mintToken({ ...mac, next: async () => { while (true) { const value = await mac.next(); if (value.type === "token") return value; } } }), room: keys.room, secret: pending.add(Date.now() + 600_000) }); }
   await reconnect();
   return {
-    relay, hub, devices, messages, reconnect,
+    relay, hub, devices, messages, reconnect, crons, cursors, patches, store,
     broadcast(events: Event[]) {return hub.broadcast(events);},
     seed(convId: string, items: HistoryItem[]) {store.set(convId,{items,updatedAt:items.at(-1)?.ts ?? 0});},
     update(data: ConvUpdate) {
@@ -155,6 +166,11 @@ export function probe(dir: string, extra: string[] = []) {
         await new Promise<void>(resolve => { const wake = () => { clearTimeout(timer); waiters.delete(wake); resolve(); }; const timer = setTimeout(wake, Math.min(100, deadline - Date.now())); waiters.add(wake); });
       }
     },
-    async quit() { if (child.exitCode === null) child.stdin.end('{"cmd":"quit"}\n'); await exited; },
+    async quit() {
+      if (child.exitCode === null) child.stdin.end('{"cmd":"quit"}\n');
+      let timer: NodeJS.Timeout | undefined;
+      const stuck = new Promise<never>((_, reject) => { timer = setTimeout(() => { child.kill("SIGKILL"); reject(new Error(`probe ignored quit: ${stderr}`)); }, 10_000); });
+      try { await Promise.race([exited, stuck]); } finally { clearTimeout(timer); }
+    },
   };
 }

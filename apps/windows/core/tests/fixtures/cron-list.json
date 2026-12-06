@@ -1,0 +1,48 @@
+{
+  "answer": {
+    "kind": "cron_list",
+    "data": {
+      "jobs": [
+        {
+          "id": "job-brief",
+          "name": "Morning brief",
+          "enabled": true,
+          "schedule": { "kind": "cron", "expr": "0 9 * * *", "tz": "Asia/Tokyo" },
+          "scheduleText": "Daily at 09:00 (Asia/Tokyo)",
+          "nextRunAt": 1767225600000,
+          "lastRunAt": 1767139200000,
+          "lastStatus": "ok",
+          "delivery": { "channel": "yorozu", "threadId": "00000000-0000-4000-8000-0000000000c1" },
+          "futureField": { "ignored": true }
+        },
+        {
+          "id": "job-backup",
+          "name": "Nightly backup",
+          "enabled": false,
+          "schedule": { "kind": "every", "everyMs": 1800000 },
+          "scheduleText": "Every 30 minutes",
+          "lastStatus": "error",
+          "lastError": "disk full"
+        },
+        {
+          "id": "job-webhook",
+          "name": "Webhook",
+          "enabled": true,
+          "schedule": { "kind": "webhook", "path": "/hook" },
+          "scheduleText": "Cron webhook",
+          "lastStatus": "skipped",
+          "delivery": { "channel": "telegram", "threadId": "00000000-0000-4000-8000-0000000000c2" }
+        }
+      ]
+    }
+  },
+  "error": { "kind": "cron_list", "data": { "jobs": [], "error": "cron store unreadable" } },
+  "request": { "kind": "cron_list", "data": {} },
+  "invalid": [
+    { "kind": "cron_list", "data": { "jobs": [{ "id": "x", "name": "x", "enabled": "yes", "schedule": {}, "scheduleText": "" }] } },
+    { "kind": "cron_list", "data": { "jobs": [{ "id": "x", "name": "x", "enabled": true, "scheduleText": "" }] } },
+    { "kind": "cron_list", "data": { "jobs": [{ "id": "x", "name": "x", "enabled": true, "schedule": {}, "scheduleText": "", "nextRunAt": 1.5 }] } },
+    { "kind": "cron_list", "data": { "jobs": {} } },
+    { "kind": "cron_list", "data": { "jobs": [], "error": 3 } }
+  ]
+}

@@ -12,6 +12,8 @@ pub struct PeerInfo {
 pub struct ErrorInfo {
     pub code: String,
     pub message: String,
+    #[serde(rename = "convId", default, skip_serializing_if = "Option::is_none")]
+    pub conv_id: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
@@ -33,6 +35,8 @@ pub enum Envelope {
     DeviceList(crate::devices::DeviceList),
     DevicePatch(crate::devices::DevicePatch),
     PairInvite(crate::devices::PairInvite),
+    CronList(crate::crons::CronList),
+    ConvPatch(crate::patch::ConvPatch),
     #[serde(other)]
     Unknown,
 }
@@ -43,11 +47,16 @@ impl PeerInfo {
             protocol_max: 3,
             app: crate::VERSION.into(),
             name: Some(if name.is_empty() {
-                "Windows PC".into()
+                crate::platform::DEFAULT_NAME.into()
             } else {
                 name.chars().take(64).collect()
             }),
-            capabilities: vec!["devices".into(), "unversioned-wire".into()],
+            capabilities: vec![
+                "devices".into(),
+                "unversioned-wire".into(),
+                "presentation".into(),
+                crate::host::AUTH_HEALTH.into(),
+            ],
         }
     }
     pub fn compatible(&self) -> bool {
@@ -60,7 +69,9 @@ impl PeerInfo {
 
 impl Envelope {
     pub fn decode(bytes: &[u8]) -> Option<Self> {
-        let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+        Self::from_value(&serde_json::from_slice(bytes).ok()?)
+    }
+    pub fn from_value(value: &serde_json::Value) -> Option<Self> {
         let object = value.as_object()?;
         let kind = object.get("kind")?.as_str()?;
         if !matches!(
@@ -80,6 +91,8 @@ impl Envelope {
                 | "device_list"
                 | "device_patch"
                 | "pair_invite"
+                | "cron_list"
+                | "conv_patch"
         ) {
             return Some(Self::Unknown);
         }
@@ -94,6 +107,10 @@ impl Envelope {
                 }
             }
             if data.get("name").is_some_and(|v| !v.is_string())
+                || ["agent", "hostVersion"].iter().any(|key| {
+                    data.get(*key)
+                        .is_some_and(|v| !v.is_string() && !v.is_null())
+                })
                 || data
                     .get("mediaMaxBytes")
                     .is_some_and(|v| v.as_u64().is_none_or(|n| n > crate::frame::MAX_COUNTER))
@@ -155,6 +172,8 @@ impl Envelope {
                 "history" => serde_json::from_value(d).ok().map(Self::History),
                 "conv_update" => serde_json::from_value(d).ok().map(Self::ConvUpdate),
                 "read_cursor" => serde_json::from_value(d).ok().map(Self::ReadCursor),
+                "cron_list" => serde_json::from_value(d).ok().map(Self::CronList),
+                "conv_patch" => serde_json::from_value(d).ok().map(Self::ConvPatch),
                 _ => None,
             }
         }
@@ -171,7 +190,7 @@ mod tests {
         let value = serde_json::to_value(&peer).unwrap();
         assert_eq!(
             value,
-            json!({"kind":"peer_info","data":{"protocolMin":3,"protocolMax":3,"app":crate::VERSION,"name":"語".repeat(64),"capabilities":["devices","unversioned-wire"]}})
+            json!({"kind":"peer_info","data":{"protocolMin":3,"protocolMax":3,"app":crate::VERSION,"name":"語".repeat(64),"capabilities":["devices","unversioned-wire","presentation","auth-health"]}})
         );
         assert_eq!(
             Envelope::decode(&serde_json::to_vec(&value).unwrap()),
@@ -199,8 +218,11 @@ mod tests {
             Envelope::decode(br#"{"kind":"future","data":{"anything":true}}"#),
             Some(Envelope::Unknown)
         );
-        assert_eq!(Envelope::decode(br#"{"kind":"error","data":{"code":"update_required","message":"update","extra":1}}"#),Some(Envelope::Error(ErrorInfo {code:"update_required".into(),message:"update".into()})));
-        assert_eq!(PeerInfo::client("").name.as_deref(), Some("Windows PC"));
+        assert_eq!(Envelope::decode(br#"{"kind":"error","data":{"code":"update_required","message":"update","extra":1}}"#),Some(Envelope::Error(ErrorInfo {code:"update_required".into(),message:"update".into(),conv_id:None})));
+        assert_eq!(
+            PeerInfo::client("").name.as_deref(),
+            Some(crate::platform::DEFAULT_NAME)
+        );
     }
 }
 
@@ -224,6 +246,12 @@ pub struct Reply {
     pub message_id: String,
     pub text: String,
     pub ts: i64,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::presentation::lossy"
+    )]
+    pub presentation: Option<crate::presentation::Presentation>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
