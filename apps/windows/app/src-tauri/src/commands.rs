@@ -63,8 +63,8 @@ pub fn open_conversation(core: State<'_, Core>, conv_id: Option<String>) -> Resu
     send(core, Command::OpenConversation(conv_id))
 }
 #[tauri::command]
-pub fn new_conversation(core: State<'_, Core>) -> Result<(), String> {
-    send(core, Command::NewConversation)
+pub fn new_conversation(core: State<'_, Core>, conv_id: Option<String>) -> Result<(), String> {
+    send(core, Command::NewConversation(conv_id))
 }
 #[tauri::command]
 pub fn load_older(core: State<'_, Core>, conv_id: String) -> Result<(), String> {
@@ -98,4 +98,12 @@ pub fn retry_message(
 #[tauri::command]
 pub fn dismiss_sign_in(core: State<'_, Core>, ids: Vec<String>) -> Result<(), String> {
     send(core, Command::DismissSignIn(ids))
+}
+#[tauri::command]
+pub fn ack_erased(core: State<'_, Core>, seq: u64) -> Result<(), String> {
+    send(core, Command::AckErased(seq))
+}
+#[tauri::command]
+pub fn refresh_crons(core: State<'_, Core>) -> Result<(), String> {
+    send(core, Command::RefreshCrons)
 }

@@ -199,9 +199,14 @@ jobs:
             apps/windows/target
           key: windows-core-${{ runner.os }}-${{ hashFiles('apps/windows/Cargo.lock', 'apps/windows/rust-toolchain.toml') }}
           restore-keys: windows-core-${{ runner.os }}-
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: apps/windows/app/package.json
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: 26
+          cache: pnpm
+          cache-dependency-path: apps/windows/app/pnpm-lock.yaml
       - name: Create test keychain
         run: |
           umask 077

@@ -33,6 +33,7 @@ export async function fakeHost(opts: { peer?: Partial<PeerInfo>; authHealth?: ()
   const messages: Message[] = [];
   const store = new Map<string,{title?:string;updatedAt:number;items:HistoryItem[]}>();
   const cursors = new Map<string, Extract<Event,{kind:"read_cursor"}>["data"]>();
+  const crons: { answer?: Extract<Event,{kind:"cron_list"}>["data"]; asked: number } = { asked: 0 };
   let mac: Awaited<ReturnType<typeof connectMac>>;
   let link: Link;
   const announce = () => mac.send({ type: "devices", devices: [...devices.keys()] });
@@ -62,6 +63,7 @@ export async function fakeHost(opts: { peer?: Partial<PeerInfo>; authHealth?: ()
         const old=cursors.get(event.data.convId);const data={...event.data,ts:Math.max(old?.ts ?? 0,event.data.ts)};
         cursors.set(data.convId,data);reply([{kind:"read_cursor",data}]);return true;
       }
+      if (event.kind === "cron_list") { crons.asked++; if (crons.answer) reply([{kind:"cron_list",data:crons.answer}]); return true; }
       return false;
     },
     directHints: undefined, onPeer: undefined, log: undefined,
@@ -92,7 +94,7 @@ export async function fakeHost(opts: { peer?: Partial<PeerInfo>; authHealth?: ()
   }
   await reconnect();
   return {
-    relay, hub, devices, messages, reconnect,
+    relay, hub, devices, messages, reconnect, crons, cursors,
     broadcast(events: Event[]) {return hub.broadcast(events);},
     seed(convId: string, items: HistoryItem[]) {store.set(convId,{items,updatedAt:items.at(-1)?.ts ?? 0});},
     update(data: ConvUpdate) {
