@@ -154,11 +154,7 @@ final class YorozuActivities {
         }
     }
 
-    private func steps(_ convId: String) -> Int {
-        let items = model.conversations[convId]?.items ?? []
-        let start = items.lastIndex { $0.kind == .user }.map { $0 + 1 } ?? items.startIndex
-        return items[start...].filter { $0.kind == .tools }.reduce(0) { $0 + ($1.tools?.count ?? 0) }
-    }
+    private func steps(_ convId: String) -> Int { model.conversations[convId]?.turnSteps ?? 0 }
 
     private func enqueue(_ work: @escaping @MainActor () async -> Void) {
         let previous = queue
