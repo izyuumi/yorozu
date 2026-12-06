@@ -2,7 +2,9 @@ use serde_json::json;
 use yorozu_core::{
     events::{ConvList, Envelope, History, Message, ReadCursor, Reply},
     model::{Conversation, Item},
-    outbox, outgoing, reads,
+    outbox, outgoing,
+    presentation::Presentation,
+    reads,
     sync::{Effect, Event, Machine, REMOVED},
 };
 fn conv(id: &str) -> Conversation {
@@ -132,6 +134,7 @@ fn late_history_page_is_dropped_and_late_reply_recreates_with_only_itself() {
         message_id: "late".into(),
         text: "late".into(),
         ts: 9,
+        presentation: None,
     }));
     assert_eq!(c.ids(), vec!["c", "other"]);
     assert!(c.chat.list[0].title.is_none());
@@ -142,6 +145,48 @@ fn late_history_page_is_dropped_and_late_reply_recreates_with_only_itself() {
     assert_eq!(items[0].id, "late");
     assert_eq!(items[0].text, "late");
     assert_eq!(c.queued(), vec!["other"]);
+}
+fn card_reply(conv_id: &str, text: &str) -> Envelope {
+    Envelope::Reply(Reply {
+        conv_id: conv_id.into(),
+        message_id: format!("{conv_id}-card"),
+        text: text.into(),
+        ts: 2,
+        presentation: Presentation::from_value(&json!({"blocks":[{"type":"text","text":text}]})),
+    })
+}
+#[test]
+fn erase_purges_live_cards_so_a_late_reply_does_not_restore_them() {
+    let mut c = Client::new();
+    c.chat.step(Event::SessionOpened, &c.outbox, 1);
+    let erased =
+        Presentation::from_value(&json!({"blocks":[{"type":"text","text":"secret-card"}]}));
+    c.live(card_reply("c", "secret-card"));
+    c.live(card_reply("other", "kept-card"));
+    c.update(false, true);
+    c.live(history("c", "old"));
+    c.live(Envelope::Reply(Reply {
+        conv_id: "c".into(),
+        message_id: "late".into(),
+        text: "late".into(),
+        ts: 9,
+        presentation: None,
+    }));
+    c.chat.step(Event::SessionLost, &c.outbox, 10);
+    c.chat.step(Event::Open(Some("c".into())), &c.outbox, 10);
+    let items = &c.chat.open.as_ref().unwrap().items;
+    assert!(!items.iter().any(|i| i.text.contains("secret-card")));
+    assert!(!items.iter().any(|i| i.presentation == erased));
+    assert!(!items.iter().any(|i| i.presentation.is_some()));
+    assert!(!items.iter().any(|i| i.id == "old"));
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].id, "late");
+    c.chat
+        .step(Event::Open(Some("other".into())), &c.outbox, 11);
+    let items = &c.chat.open.as_ref().unwrap().items;
+    assert!(items
+        .iter()
+        .any(|i| i.text == "kept-card" && i.presentation.is_some()));
 }
 fn history(conv_id: &str, id: &str) -> Envelope {
     Envelope::History(History {
