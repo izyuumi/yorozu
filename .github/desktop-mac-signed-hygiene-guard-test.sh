@@ -13,6 +13,7 @@ check_import() {
   awk '
     /^[[:space:]]*#/ { next }
     /^[[:space:]]*security import / && / -f pkcs12/ {
+      sub(/[[:space:]]#.*$/, "")
       n++
       bad = 0; x = 0; t = 0
       for (i = 1; i <= NF; i++) {
@@ -41,6 +42,7 @@ check_cache() {
       else wrong = 1
       next
     }
+    in_cache && in_path && /^[[:space:]]*$/ { next }
     in_cache && in_path { in_path = 0 }
     END { exit !(caches == 1 && index_dir && cache_dir && git_db && !wrong) }
   ' "$1"
@@ -48,12 +50,23 @@ check_cache() {
 
 check_delete() {
   awk '
-    /^[[:space:]]*#/ { next }
-    /security delete-keychain/ {
-      n++
-      if ($0 ~ /\|\|[[:space:]]*true[[:space:]]*$/) wrong = 1
+    function flush() {
+      if (always) { cleanups++; if (!(strict && exists && del && !wrong)) bad = 1 }
+      always = 0; strict = 0; exists = 0; del = 0; wrong = 0
     }
-    END { exit !(n >= 1 && !wrong) }
+    /^[[:space:]]*#/ { next }
+    /^      - / { flush() }
+    /^        if: always\(\)$/ { always = 1 }
+    always && /^          set -euo pipefail$/ { strict = 1 }
+    always && /^[[:space:]]*set \+e/ { strict = 0 }
+    always && /^[[:space:]]*if \[ -e "\$keychain" \]; then[[:space:]]*$/ { exists = 1 }
+    always && exists && /security delete-keychain/ {
+      del = 1
+      line = $0
+      sub(/[[:space:]]#.*$/, "", line)
+      if (line ~ /\|\|/) wrong = 1
+    }
+    END { flush(); exit !(cleanups >= 1 && !bad) }
   ' "$1"
 }
 
@@ -138,6 +151,19 @@ reject check_delete "$tmp/delete-true.yml" "a security delete-keychain line endi
 
 sed '/security delete-keychain/d' "$real" >"$tmp/no-delete.yml"
 reject check_delete "$tmp/no-delete.yml" "a cleanup without security delete-keychain"
+
+sed '/Clean up signing credentials/,$ s/if \[ -e "\$keychain" \]; then/if false; then/' "$real" >"$tmp/delete-if-false.yml"
+reject check_delete "$tmp/delete-if-false.yml" "a cleanup whose delete sits behind if false"
+
+sed '/Clean up signing credentials/,$ s/set -euo pipefail/set +e/' "$real" >"$tmp/cleanup-set-plus-e.yml"
+reject check_delete "$tmp/cleanup-set-plus-e.yml" "a cleanup step that uses set +e"
+reject check_all "$tmp/cleanup-set-plus-e.yml" "a cleanup with set +e despite set -euo pipefail in an earlier step"
+
+sed '/security import "\$p12"/{s/ -x -T \/usr\/bin\/codesign//;s/$/ # -x -T \/usr\/bin\/codesign/;}' "$real" >"$tmp/flags-in-trailing-comment.yml"
+reject check_import "$tmp/flags-in-trailing-comment.yml" "flags only in a trailing comment on the import line"
+
+awk '{ print } /^            ~\/\.cargo\/git\/db$/ { print ""; print "            apps/windows/target" }' "$real" >"$tmp/cache-blank-target.yml"
+reject check_cache "$tmp/cache-blank-target.yml" "a cache path after a blank line in the path block"
 
 sed '/security set-key-partition-list/d' "$real" >"$tmp/no-partition.yml"
 reject check_kept "$tmp/no-partition.yml" "a workflow without set-key-partition-list"
