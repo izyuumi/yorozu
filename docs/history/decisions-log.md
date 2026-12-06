@@ -1255,6 +1255,10 @@ The owner's request: "Can we make it so that the user can login to chatgpt and c
 - **No credential, primary and fallback only.** A provider with no credential raises the banner only when it serves the primary or a fallback model.
 - The owner accepted that whoever approves a sign-in code binds the host to their account; the card says to approve only a sign-in the owner started.
 
+## 2026-11-30 — Parallel Tauri Mac beta (updated 2026-12-06)
+
+The owner picked "Start the parallel Tauri Mac beta" (2026-11-30): the Tauri app in `apps/windows` becomes a second Mac client next to the SwiftUI Mac app, with no switch-over until the owner's separate go. On 2026-12-06 the owner dropped the browser client and had Fable or Astra review the rewrite. The full entry, with the separate-device pairing path the owner is confirming and the proposals awaiting the owner: [OWNER_DECISIONS.md](../../OWNER_DECISIONS.md#tauri-desktop-beta).
+
 ## 2026-12-06 — Host-side AG-UI adapter
 
 Asked whether Yorozu could use AG-UI (https://docs.ag-ui.com), the owner chose the host-side adapter (2026-12-04): "That's a good point. Let's do host-side adapter." The adapter option was: the host plugin speaks AG-UI to compatible agent backends alongside OpenClaw and Hermes, with Yorozu's encrypted wire, the relay and the clients unchanged. The owner asked for the spec (2026-12-04): "Let's start by specking it. Use Fable and Astra. Have them discuss a spec and implementation, and have it as a GitHub issue that we can work on later." and then ordered the build (2026-12-06): "Implement it." Spec and plan: #811. The backend is permanent (not a test), independent of the Hermes sunset on 2026-12-31, default off, loopback and text only at first. Chat commands the host claims: `/backend agui [ID]`, `/agui approve|deny|cancel CODE`, and `/stop` in a conversation routed to an AG-UI agent.

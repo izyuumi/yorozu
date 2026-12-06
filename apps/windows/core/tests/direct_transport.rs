@@ -64,6 +64,7 @@ fn host_peer(caps: &[&str]) -> PeerInfo {
         app: "host-test".into(),
         name: Some("test-mac".into()),
         capabilities: caps.iter().map(|s| (*s).to_owned()).collect(),
+        media_max_bytes: None,
     }
 }
 
@@ -194,6 +195,7 @@ async fn loopback_tcp_noise_round_trip() {
                 conv_id: conv_id.into(),
                 message_id: msg_id.into(),
                 text: "hello direct".into(),
+                attachments: None,
             }))
         );
 
@@ -213,6 +215,8 @@ async fn loopback_tcp_noise_round_trip() {
                 message_id: reply_id.into(),
                 text: "direct reply".into(),
                 ts: 1_700_000_000_000,
+                attachments: None,
+                presentation: None,
             }),
             Envelope::DirectHints(DirectHints::new(
                 port,
@@ -269,6 +273,7 @@ async fn loopback_tcp_noise_round_trip() {
             conv_id: conv_id.into(),
             message_id: msg_id.into(),
             text: "hello direct".into(),
+            attachments: None,
         }))
         .await
         .unwrap();
@@ -287,6 +292,8 @@ async fn loopback_tcp_noise_round_trip() {
             message_id: reply_id.into(),
             text: "direct reply".into(),
             ts: 1_700_000_000_000,
+            attachments: None,
+            presentation: None,
         }))
     );
     assert_eq!(
@@ -780,6 +787,8 @@ async fn driver_direct_stays_off_without_hints_and_roundtrips_over_loopback() {
                                 message_id: reply_id.into(),
                                 text: "echo over direct".into(),
                                 ts: 1_700_000_000_001,
+                                attachments: None,
+                                presentation: None,
                             }))
                             .unwrap(),
                         )

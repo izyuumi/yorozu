@@ -25,7 +25,27 @@ impl ToolCall {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attachment {
+    pub id: String,
     pub name: String,
+    pub mime: String,
+    pub size: u64,
+}
+fn opt_attachments<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<Attachment>, D::Error> {
+    let values = Option::<Vec<serde_json::Value>>::deserialize(deserializer)?.unwrap_or_default();
+    let total = values.len();
+    let list: Vec<Attachment> = values
+        .into_iter()
+        .filter_map(|v| serde_json::from_value(v).ok())
+        .collect();
+    log_dropped_attachments(total - list.len());
+    Ok(list)
+}
+pub(crate) fn log_dropped_attachments(count: usize) {
+    if count > 0 {
+        eprintln!("yorozu: dropped {count} malformed history attachment(s)");
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -38,8 +58,16 @@ pub struct Item {
     pub text: String,
     #[serde(default)]
     pub tools: Vec<ToolCall>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "opt_attachments")]
     pub attachments: Vec<Attachment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reactions: Option<crate::reactions::Reactions>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::presentation::lossy"
+    )]
+    pub presentation: Option<crate::presentation::Presentation>,
     #[serde(skip)]
     pub arrival: u64,
     #[serde(skip)]
@@ -55,15 +83,29 @@ impl Item {
             text: text.into(),
             tools: vec![],
             attachments: vec![],
+            reactions: None,
+            presentation: None,
             arrival: 0,
             run_failed: false,
         }
     }
+    pub fn card(&self) -> Option<(crate::presentation::Presentation, bool)> {
+        self.presentation.as_ref()?.shown(&self.text)
+    }
     pub fn same_key(&self, other: &Self) -> bool {
         self.kind == other.kind && self.id == other.id
     }
+    pub fn view(&self) -> (String, Option<crate::presentation::Presentation>) {
+        match self.card() {
+            Some((card, true)) => (self.compose(""), Some(card)),
+            card => (self.display_text(), card.map(|c| c.0)),
+        }
+    }
     pub fn display_text(&self) -> String {
-        let mut text = self.text.clone();
+        self.compose(&self.text)
+    }
+    fn compose(&self, body: &str) -> String {
+        let mut text = body.to_owned();
         for a in &self.attachments {
             if !text.is_empty() {
                 text.push_str("\n\n");
