@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { registerHooks } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
-import type { Message, Event, HistoryItem, ConvUpdate, ConvPatch, PeerInfo } from "../../../../plugins/openclaw-yorozu/src/envelope.ts";
+import type { Attachment, Message, Event, HistoryItem, ConvUpdate, ConvPatch, PeerInfo, Upload, UploadStatus, Download } from "../../../../plugins/openclaw-yorozu/src/envelope.ts";
 import type { AuthHealth } from "../../../../plugins/openclaw-yorozu/src/authhealth.ts";
 import { randomUUID } from "node:crypto";
 import type { Link } from "../../../../plugins/openclaw-yorozu/src/hub.ts";
+import type { Receiver, Spool as SpoolType } from "../../../../plugins/openclaw-yorozu/src/spool.ts";
 registerHooks({
   resolve(specifier, context, next) {
     if (specifier.startsWith("./") && specifier.endsWith(".js") && context.parentURL) {
@@ -17,16 +21,26 @@ registerHooks({
   },
 });
 const { Hub } = await import("../../../../plugins/openclaw-yorozu/src/hub.ts");
+const { CHUNK_BYTES, encodeEvent } = await import("../../../../plugins/openclaw-yorozu/src/envelope.ts");
+const { Spool, receiveChunk, receiveStatus } = await import("../../../../plugins/openclaw-yorozu/src/spool.ts");
 const { pairer, PendingPairings, pairingQuery } = await import("../../../../plugins/openclaw-yorozu/src/pairing.ts");
 const { b64u, decodeFrame, ed25519Keypair, roomId, signFrame, x25519Keypair } = await import("../../../../plugins/openclaw-yorozu/src/wire.ts");
 const { startRelay } = await import("../../../relay/src/index.ts");
 const { connectMac, mintToken } = await import("../../../relay/src/testing.ts");
 const { createPrivateKey } = await import("node:crypto");
 
-type HostOptions = { peer?: Partial<PeerInfo>; authHealth?: () => AuthHealth | undefined };
+type TransferHooks = {
+  maxBytes?: number;
+  spoolDir?: string;
+  onUploadStatus?: (query: UploadStatus, reply: (events: Event[]) => void, next: (send?: (events: Event[]) => void) => Promise<void>) => Promise<void> | void;
+  onUpload?: (upload: Upload, reply: (events: Event[]) => void, next: (send?: (events: Event[]) => void) => Promise<void>) => Promise<void> | void;
+  onDownload?: (download: Download, reply: (events: Event[]) => void, next: (send?: (events: Event[]) => void) => Promise<void>) => Promise<void> | void;
+};
+type HostOptions = { peer?: Partial<PeerInfo>; authHealth?: () => AuthHealth | undefined; transfers?: TransferHooks };
 export async function fakeHost(arg: string[] | HostOptions = {}) {
   const capabilities = Array.isArray(arg) ? arg : [];
   const opts: HostOptions = Array.isArray(arg) ? {} : arg;
+  const transferHooks: TransferHooks = { ...opts.transfers };
   const relay = await startRelay(0);
   const signing = ed25519Keypair();
   const identity = { pub: b64u(signing.publicKey), priv: createPrivateKey({ key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), signing.privateKey]), format: "der", type: "pkcs8" }) };
@@ -44,12 +58,46 @@ export async function fakeHost(arg: string[] | HostOptions = {}) {
   const cursors = new Map<string, Extract<Event,{kind:"read_cursor"}>["data"]>();
   const patches: ConvPatch[] = [];
   const crons: { answer?: Extract<Event,{kind:"cron_list"}>["data"]; asked: number } = { asked: 0 };
+  const clientPeers: PeerInfo[] = [];
+  const uploads: Upload[] = [];
+  const uploadStatuses: UploadStatus[] = [];
+  const downloads: Download[] = [];
+  const storedFiles = new Map<string, Attachment & { bytes: Buffer }>();
+  let ownedSpoolDir: string | undefined;
+  let spoolDir = transferHooks.spoolDir;
+  let spool: SpoolType | undefined;
+  const ensureSpool = async (): Promise<SpoolType> => {
+    if (!spoolDir) {
+      ownedSpoolDir = await mkdtemp(join(tmpdir(), "yorozu-spool-"));
+      spoolDir = ownedSpoolDir;
+    }
+    spool ??= new Spool({ dir: spoolDir, chunkBytes: CHUNK_BYTES });
+    return spool;
+  };
+  const hostPeerInfo = (): PeerInfo => ({ app: "conformance", protocolMin: 3, protocolMax: 3, capabilities: ["devices", "invite", "unversioned-wire", ...capabilities], ...opts.peer });
+  const transferReceiver = async (): Promise<Receiver> => ({
+    spool: await ensureSpool(),
+    maxBytes: transferHooks.maxBytes ?? hostPeerInfo().mediaMaxBytes ?? 128 * 1024 * 1024,
+    isStored: async id => storedFiles.has(id),
+    store: async ({ meta, path: file }) => {
+      const bytes = await readFile(file);
+      storedFiles.set(meta.id, { id: meta.id, name: meta.name, mime: meta.mime, size: meta.size, bytes });
+    },
+  });
+  const serveDownload = (request: Download): Event => {
+    const file = storedFiles.get(request.attachmentId);
+    if (!file) return { kind: "error", data: { code: "not_found", message: "attachment no longer available", attachmentId: request.attachmentId } };
+    const count = Math.max(1, Math.ceil(file.bytes.length / CHUNK_BYTES));
+    if (request.index >= count) return { kind: "error", data: { code: "not_found", message: "attachment no longer available", attachmentId: request.attachmentId } };
+    const slice = file.bytes.subarray(request.index * CHUNK_BYTES, (request.index + 1) * CHUNK_BYTES);
+    return { kind: "chunk", data: { attachmentId: request.attachmentId, index: request.index, count, data: slice.toString("base64") } };
+  };
   let mac: Awaited<ReturnType<typeof connectMac>>;
   let link: Link;
   const announce = () => mac.send({ type: "devices", devices: [...devices.keys()] });
   const pair = pairer({ pending, put: async d => { devices.set(d.signingPub, d.staticPub); paired.set(d.signingPub, { pairedAt: Date.now(), push: true }); announce(); return []; }, forget: () => {}, allowlist: async () => [...devices.keys()], relaySend: () => null });
   const hub = new Hub({
-    keys, peerInfo: () => ({ app: "conformance", protocolMin: 3, protocolMax: 3, capabilities: ["devices", "invite", "unversioned-wire", ...capabilities], ...opts.peer }),
+    keys, peerInfo: hostPeerInfo,
     authHealth: opts.authHealth,
     staticKeyOf: async key => devices.get(key), pair,
     refused: pubkey => mac.send({ type: "revoke", pubkey }),
@@ -58,7 +106,7 @@ export async function fakeHost(arg: string[] | HostOptions = {}) {
       const row=store.get(message.convId) ?? {updatedAt:Date.now(),items:[]};
       const seq=(row.items.at(-1)?.seq ?? 0)+1,ts=Date.now();
       const reply={convId:message.convId,messageId:randomUUID(),text:"echo: "+message.text,ts};
-      row.items.push({kind:"user",id:message.messageId,seq,ts,text:message.text},{kind:"agent",id:reply.messageId,seq:seq+1,ts,text:reply.text});row.updatedAt=ts;store.set(message.convId,row);
+      row.items.push({kind:"user",id:message.messageId,seq,ts,text:message.text,...(message.attachments ? {attachments:message.attachments}:{})},{kind:"agent",id:reply.messageId,seq:seq+1,ts,text:reply.text});row.updatedAt=ts;store.set(message.convId,row);
       hub.broadcast([{kind:"run_started",data:message},{kind:"reply",data:reply}]);
     },
     dispatch: async function answer(request): Promise<boolean> {
@@ -106,9 +154,35 @@ export async function fakeHost(arg: string[] | HostOptions = {}) {
         hub.broadcast([{kind:"conv_update",data:{convId:patch.convId,...(row.title ? {title:row.title}:{})}}]);return true;
       }
       if (event.kind === "cron_list") { crons.asked++; if (crons.answer) reply([{kind:"cron_list",data:crons.answer}]); return true; }
+      if (event.kind === "upload_status") {
+        uploadStatuses.push(event.data);
+        if (!hostPeerInfo().capabilities.includes("attachments")) return false;
+        const next = async (send = reply) => { send(await receiveStatus(await transferReceiver(), event.data)); };
+        if (transferHooks.onUploadStatus) await transferHooks.onUploadStatus(event.data, reply, next);
+        else await next();
+        return true;
+      }
+      if (event.kind === "upload") {
+        uploads.push(event.data);
+        if (!hostPeerInfo().capabilities.includes("attachments")) return false;
+        const next = async (send = reply) => { send(await receiveChunk(await transferReceiver(), event.data)); };
+        if (transferHooks.onUpload) await transferHooks.onUpload(event.data, reply, next);
+        else await next();
+        return true;
+      }
+      if (event.kind === "download") {
+        downloads.push(event.data);
+        if (!hostPeerInfo().capabilities.includes("attachments")) return false;
+        const next = async (send = reply) => { send([serveDownload(event.data)]); };
+        if (transferHooks.onDownload) await transferHooks.onDownload(event.data, reply, next);
+        else await next();
+        return true;
+      }
       return false;
     },
-    directHints: undefined, onPeer: undefined, log: undefined,
+    directHints: undefined,
+    onPeer: async ({ event }) => { if (event.kind === "peer_info") clientPeers.push(event.data); },
+    log: undefined,
   });
   async function reconnect() {
     mac = await connectMac(relay.port, identity);
@@ -138,6 +212,20 @@ export async function fakeHost(arg: string[] | HostOptions = {}) {
   await reconnect();
   return {
     relay, hub, devices, messages, reactions, hold, reconnect, crons, cursors, patches, store,
+    clientPeers, uploads, uploadStatuses, downloads, storedFiles, transferHooks,
+    stageOutbound(file: { id?: string; name: string; mime: string; bytes: Buffer }): Attachment {
+      const attachment: Attachment = { id: file.id ?? randomUUID(), name: file.name, mime: file.mime, size: file.bytes.length };
+      storedFiles.set(attachment.id, { ...attachment, bytes: file.bytes });
+      return attachment;
+    },
+    sendRaw(event: Event) {
+      for (const entry of hub.served.values()) {
+        if (entry.phase !== "live") continue;
+        entry.link.send([entry.session.seal(encodeEvent(event))]);
+      }
+    },
+    resetSpool() { spool = undefined; },
+    async dropSpool(id: string) { if (spool) await spool.drop(id); },
     broadcast(events: Event[]) {return hub.broadcast(events);},
     seed(convId: string, items: HistoryItem[]) {store.set(convId,{items,updatedAt:items.at(-1)?.ts ?? 0});},
     update(data: ConvUpdate) {
@@ -150,7 +238,7 @@ export async function fakeHost(arg: string[] | HostOptions = {}) {
     async release() { held.clear(); for (const run of parked.splice(0)) await run(); },
     async link() { return "yorozu://pair?" + await inviteQuery(); },
     async close() { const closed = mac.closed; mac.ws.close(); await closed; },
-    async stop() { await relay.close(); },
+    async stop() { await relay.close(); if (ownedSpoolDir) await rm(ownedSpoolDir, { recursive: true, force: true }); },
   };
 }
 

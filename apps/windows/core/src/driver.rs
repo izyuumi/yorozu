@@ -102,6 +102,15 @@ pub enum Notification {
         has_token: bool,
         has_secret: bool,
     },
+    Reply {
+        conv_id: String,
+        title: String,
+        text: String,
+    },
+    Read {
+        conv_id: String,
+        read_up_to: Option<i64>,
+    },
 }
 #[derive(Clone)]
 pub struct Handle {
@@ -445,6 +454,12 @@ impl Driver {
                     }
                     Command::OpenConversation(id) => {
                         if id.as_deref().is_none_or(valid_id) {
+                            if let Some(conv_id) = &id {
+                                (self.notify)(Notification::Read {
+                                    conv_id: conv_id.clone(),
+                                    read_up_to: None,
+                                });
+                            }
                             self.sync_event(sync::Event::Open(id));
                         }
                     }
@@ -949,13 +964,22 @@ impl Driver {
                 self.devices_event(devices::Event::Answer(event))
             }
             Effect::Chat(event) => {
+                let mut notify_reply = None;
                 match &event {
                     Envelope::Delivered(r) => {
                         self.outbox_event(outbox::Event::Delivered(r.clone()))
                     }
                     Envelope::RunStarted(r) => self.outbox_event(outbox::Event::Read(r.clone())),
                     Envelope::MessageError(e) => self.outbox_event(outbox::Event::Error(e.clone())),
-                    Envelope::ReadCursor(c) => self.read_event(reads::Event::Answer(c.clone())),
+                    Envelope::ReadCursor(c) => {
+                        if !c.unread {
+                            (self.notify)(Notification::Read {
+                                conv_id: c.conv_id.clone(),
+                                read_up_to: Some(c.ts),
+                            });
+                        }
+                        self.read_event(reads::Event::Answer(c.clone()));
+                    }
                     Envelope::CronList(list) => {
                         if self.crons.answer(list.clone()) {
                             let view = self.crons.view();
@@ -968,11 +992,33 @@ impl Driver {
                         (self.notify)(Notification::Chat(
                             json!({"ev":"reply","convId":r.conv_id,"messageId":r.message_id,"length":r.text.encode_utf16().count(),"sha256":format!("{:x}",Sha256::digest(r.text.as_bytes())),"card":r.presentation.as_ref().and_then(|p| p.shown(&r.text)).map(|(c, only)| json!({"blocks":c.blocks.iter().map(crate::presentation::Block::kind).collect::<Vec<_>>(),"cardOnly":only}))}),
                         ));
+                        let duplicate = self.chat.open.as_ref().is_some_and(|o| {
+                            o.conv_id == r.conv_id
+                                && o.items
+                                    .iter()
+                                    .any(|i| i.kind == "agent" && i.id == r.message_id)
+                        });
+                        if !duplicate {
+                            let title = self
+                                .chat
+                                .list
+                                .iter()
+                                .find(|c| c.conv_id == r.conv_id)
+                                .map_or_else(|| "New conversation".into(), |c| self.chat.title(c));
+                            notify_reply = Some((r.conv_id.clone(), title, r.text.clone()));
+                        }
                     }
                     _ => {}
                 }
                 let reply = matches!(&event, Envelope::Reply(r) if self.chat.open.as_ref().is_some_and(|o|o.conv_id==r.conv_id));
                 self.sync_event(sync::Event::Live(event));
+                if let Some((conv_id, title, text)) = notify_reply {
+                    (self.notify)(Notification::Reply {
+                        conv_id,
+                        title,
+                        text,
+                    });
+                }
                 if reply {
                     self.advance_open();
                 }
@@ -1159,6 +1205,12 @@ impl Driver {
         if !focused {
             return;
         }
+        if let Some(open) = &self.chat.open {
+            (self.notify)(Notification::Read {
+                conv_id: open.conv_id.clone(),
+                read_up_to: None,
+            });
+        }
         let deferred = self.open_read.take();
         match self.newest_cursor() {
             Some(cursor) if deferred.as_deref() == Some(cursor.conv_id.as_str()) => {
@@ -1185,6 +1237,12 @@ impl Driver {
             self.unread.read(cursor);
         }
         for cursor in self.reads.step(event) {
+            if !cursor.unread {
+                (self.notify)(Notification::Read {
+                    conv_id: cursor.conv_id.clone(),
+                    read_up_to: Some(cursor.ts),
+                });
+            }
             self.send_for(&cursor.conv_id.clone(), &Envelope::ReadCursor(cursor));
         }
         for cursor in self.reads.pending() {

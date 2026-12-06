@@ -86,7 +86,7 @@ fn open_session(driver: &mut Driver, host_peer: PeerInfo) -> (crate::outgoing::W
         panic!("expected client peer_info");
     };
     assert!(peer.capabilities.iter().any(|cap| cap == "attachments"));
-    assert!(!peer.capabilities.iter().any(|cap| cap == "resume"));
+    assert!(peer.capabilities.iter().any(|cap| cap == "resume"));
     send_from_host(driver, &mut host, &Envelope::PeerInfo(host_peer));
     assert_eq!(driver.conn.state, State::Open);
     while let Some(env) = pop_envelope(&mut rx, &mut host) {
