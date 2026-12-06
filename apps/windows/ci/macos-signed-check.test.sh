@@ -186,7 +186,7 @@ FAKE_DVV_OUT="$no_team_dvv"$'\nTeamIdentifier=XAN5KM8QGEF' FAKE_ENT_FILE="$entit
   expect_signed 1 "rejects TeamIdentifier with extra prefix" "$tmp/good.app"
 expect_err 'TeamIdentifier must be AN5KM8QGEF' "reports prefixed TeamIdentifier"
 
-FAKE_DVV_OUT="$no_team_dvv"$'\nAuthority=Developer ID Application: Yumi Izumi (AN5KM8QGEF)' FAKE_ENT_FILE="$entitlements_file" \
+FAKE_DVV_OUT="$no_team_dvv"$'\nAuthority=Developer ID Application: Example Corp (AN5KM8QGEF)' FAKE_ENT_FILE="$entitlements_file" \
   expect_signed 1 "rejects team ID only in Authority line" "$tmp/good.app"
 expect_err 'TeamIdentifier must be AN5KM8QGEF' "reports team ID only in Authority"
 
