@@ -212,6 +212,7 @@ pub fn run() {
             commands::pair_again,
             commands::import_pairing,
             commands::skip_import,
+            commands::pair_with_this_mac,
             commands::retry_connection,
             commands::retry_upload,
             commands::open_conversation,

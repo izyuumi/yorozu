@@ -9,6 +9,7 @@ use security_framework::{
     os::macos::keychain::SecKeychain,
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{fmt, fs, io, path::Path, sync::Arc, time::Duration};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -34,6 +35,10 @@ pub const NOTICE_DENIED: &str =
     "Keychain access was denied. You can pair as a new device or try again later.";
 pub const NOTICE_TIMEOUT: &str =
     "Timed out waiting for Keychain access. You can pair as a new device or try again.";
+pub const NOTICE_REVOKED: &str =
+    "Your host no longer accepts the pairing this app copied from the Yorozu Mac app, so the copy was removed. The Mac app may have to pair again too. Pair this app as a new device.";
+pub const NOTICE_FORGOTTEN: &str =
+    "This app forgot its copy of the Yorozu Mac app's pairing. The Mac app is still paired and still listed on your host; removing that device there signs out the Mac app too.";
 pub const NOTICE_BUSY: &str =
     "This Mac hasn't finished the earlier Keychain request, so this link isn't paired yet. Confirm again in a moment; if a macOS Keychain dialog is open, dismiss it first.";
 
@@ -42,21 +47,48 @@ pub const NOTICE_BUSY: &str =
 pub enum MarkerState {
     Imported,
     Declined,
+    Revoked,
+    Forgotten,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportMarker {
     pub state: MarkerState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fp: Option<String>,
+}
+
+impl ImportMarker {
+    pub fn is_tombstone(&self) -> bool {
+        matches!(self.state, MarkerState::Revoked | MarkerState::Forgotten)
+    }
+
+    pub fn tombstones(&self, fp: &str) -> bool {
+        self.is_tombstone() && self.fp.as_deref() == Some(fp)
+    }
+}
+
+pub fn fingerprint(pairing: &Pairing) -> Option<String> {
+    let (ed, _, _) = pairing.keys()?;
+    let digest = Sha256::digest(wire::signing_public(&ed));
+    Some(digest[..8].iter().map(|b| format!("{b:02x}")).collect())
+}
+
+pub fn load_marker_record(dir: &Path) -> Option<ImportMarker> {
+    let bytes = fs::read(dir.join(MARKER_FILE)).ok()?;
+    serde_json::from_slice(&bytes).ok()
 }
 
 pub fn load_marker(dir: &Path) -> Option<MarkerState> {
-    let bytes = fs::read(dir.join(MARKER_FILE)).ok()?;
-    let marker: ImportMarker = serde_json::from_slice(&bytes).ok()?;
-    Some(marker.state)
+    load_marker_record(dir).map(|marker| marker.state)
 }
 
 pub fn save_marker(dir: &Path, state: MarkerState) -> io::Result<()> {
-    let bytes = serde_json::to_vec(&ImportMarker { state })?;
+    save_marker_record(dir, &ImportMarker { state, fp: None })
+}
+
+pub fn save_marker_record(dir: &Path, marker: &ImportMarker) -> io::Result<()> {
+    let bytes = serde_json::to_vec(marker)?;
     fs::create_dir_all(dir)?;
     let tmp = dir.join(MARKER_TMP);
     let result =
@@ -86,6 +118,7 @@ pub enum Outcome {
     InvalidRecord,
     KeychainError,
     SaveFailed,
+    Tombstoned,
 }
 
 impl Outcome {
@@ -108,6 +141,7 @@ impl Outcome {
             Self::InvalidRecord => "invalid_record",
             Self::KeychainError => "keychain_error",
             Self::SaveFailed => "save_failed",
+            Self::Tombstoned => "tombstoned",
         }
     }
 }

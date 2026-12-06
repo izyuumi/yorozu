@@ -47,6 +47,7 @@ pub enum Command {
     PairAgain,
     ImportPairing,
     SkipImport,
+    PairWithThisMac,
     Retry,
     Drop,
     Quit,
@@ -251,6 +252,8 @@ enum Input {
     ImportFinished(u64, InteractiveOutcome, Option<KeychainBytes>),
     #[cfg(target_os = "macos")]
     ImportTimeout(u64),
+    #[cfg(target_os = "macos")]
+    LocalPair(u64, Result<(crate::link::Link, String), &'static str>),
 }
 pub(crate) struct Settle {
     id: u64,
@@ -345,6 +348,16 @@ pub struct Driver {
     import_timer: Option<JoinHandle<()>>,
     #[cfg(target_os = "macos")]
     import_worker: Option<(std::time::Instant, Arc<std::sync::atomic::AtomicBool>)>,
+    #[cfg(target_os = "macos")]
+    import_marker: Option<crate::import_macos::ImportMarker>,
+    #[cfg(target_os = "macos")]
+    local_pair_port: u16,
+    #[cfg(target_os = "macos")]
+    local_pair_generation: u64,
+    #[cfg(target_os = "macos")]
+    local_pair_task: Option<JoinHandle<()>>,
+    #[cfg(target_os = "macos")]
+    local_pair: Option<(crate::link::Link, String)>,
 }
 impl Driver {
     pub fn new(
@@ -412,8 +425,23 @@ impl Driver {
             import_timer: None,
             #[cfg(target_os = "macos")]
             import_worker: None,
+            #[cfg(target_os = "macos")]
+            import_marker: None,
+            #[cfg(target_os = "macos")]
+            local_pair_port: direct::DEFAULT_PORT,
+            #[cfg(target_os = "macos")]
+            local_pair_generation: 0,
+            #[cfg(target_os = "macos")]
+            local_pair_task: None,
+            #[cfg(target_os = "macos")]
+            local_pair: None,
         };
         (handle, driver)
+    }
+    #[cfg(target_os = "macos")]
+    pub fn with_local_pair_port(mut self, port: u16) -> Self {
+        self.local_pair_port = port;
+        self
     }
     #[cfg(target_os = "macos")]
     pub fn with_macos_importer(mut self, importer: crate::import_macos::Importer) -> Self {
@@ -423,6 +451,10 @@ impl Driver {
     fn launch(&mut self) {
         (self.notify)(Notification::Pairing("Unpaired"));
         let loaded = self.store.load();
+        #[cfg(target_os = "macos")]
+        {
+            self.import_marker = crate::import_macos::load_marker_record(&self.store.dir);
+        }
         #[cfg(target_os = "macos")]
         if matches!(loaded, Loaded::Missing) && self.try_launch_import() {
             self.publish();
@@ -540,6 +572,10 @@ impl Driver {
                     Command::SkipImport => {
                         #[cfg(target_os = "macos")]
                         self.skip_import();
+                    }
+                    Command::PairWithThisMac => {
+                        #[cfg(target_os = "macos")]
+                        self.pair_with_this_mac();
                     }
                     Command::Retry => {
                         if matches!(
@@ -708,6 +744,10 @@ impl Driver {
                 }
                 #[cfg(target_os = "macos")]
                 Input::ImportTimeout(generation) => self.import_timed_out(generation),
+                #[cfg(target_os = "macos")]
+                Input::LocalPair(generation, result) => {
+                    self.local_pair_finished(generation, result)
+                }
                 Input::Socket(generation, event) => {
                     if generation != self.conn.socket_generation {
                         continue;
@@ -737,6 +777,10 @@ impl Driver {
         if let Some((_, cancelled)) = self.import_worker.take() {
             cancelled.store(true, std::sync::atomic::Ordering::Release);
         }
+        #[cfg(target_os = "macos")]
+        if let Some(task) = self.local_pair_task.take() {
+            task.abort();
+        }
         for (_, task) in self.timers.drain() {
             task.abort();
         }
@@ -753,23 +797,136 @@ impl Driver {
     }
     #[cfg(target_os = "macos")]
     fn try_launch_import(&mut self) -> bool {
-        use crate::import_macos::{load_marker, MarkerState, QuietOutcome};
+        use crate::import_macos::{fingerprint, MarkerState, Outcome, QuietOutcome};
         let Some(importer) = self.importer.clone() else {
             return false;
         };
-        if load_marker(&self.store.dir) == Some(MarkerState::Declined) {
+        let marker = self.import_marker.clone();
+        if marker
+            .as_ref()
+            .is_some_and(|m| m.state == MarkerState::Declined)
+        {
             return false;
         }
         match importer.quiet_check() {
             QuietOutcome::Ready(imported) => {
+                if fingerprint(imported.as_pairing())
+                    .is_some_and(|fp| marker.is_some_and(|m| m.tombstones(&fp)))
+                {
+                    importer.log_outcome(Outcome::Tombstoned, None);
+                    return false;
+                }
                 self.start_import(importer, Some(imported));
                 true
             }
             QuietOutcome::NeedsInteraction => {
+                if marker.is_some_and(|m| m.is_tombstone()) {
+                    importer.log_outcome(Outcome::Tombstoned, None);
+                    return false;
+                }
                 self.set_pairing_state(pairing::State::ImportOffer);
                 true
             }
             QuietOutcome::Unavailable => false,
+        }
+    }
+    #[cfg(target_os = "macos")]
+    fn write_marker(
+        &mut self,
+        state: crate::import_macos::MarkerState,
+        fp: Option<String>,
+    ) -> bool {
+        let marker = crate::import_macos::ImportMarker { state, fp };
+        let saved = crate::import_macos::save_marker_record(&self.store.dir, &marker).is_ok();
+        self.import_marker = Some(marker);
+        saved
+    }
+    #[cfg(target_os = "macos")]
+    fn decline_import(&mut self) -> bool {
+        self.import_marker
+            .as_ref()
+            .is_some_and(|m| m.is_tombstone())
+            || self.write_marker(crate::import_macos::MarkerState::Declined, None)
+    }
+    #[cfg(target_os = "macos")]
+    fn imported(&self) -> bool {
+        use crate::import_macos::{fingerprint, MarkerState};
+        match (&self.import_marker, &self.record) {
+            (Some(marker), Some(record)) if marker.state == MarkerState::Imported => {
+                marker.fp.is_none() || marker.fp == fingerprint(record)
+            }
+            _ => false,
+        }
+    }
+    #[cfg(target_os = "macos")]
+    fn bury_import(&mut self, state: crate::import_macos::MarkerState) {
+        use crate::import_macos::{fingerprint, MarkerState, Outcome};
+        let Some(marker) = &self.import_marker else {
+            return;
+        };
+        if marker.state != MarkerState::Imported {
+            return;
+        }
+        let Some(fp) = marker
+            .fp
+            .clone()
+            .or_else(|| self.record.as_ref().and_then(fingerprint))
+        else {
+            return;
+        };
+        if !self.write_marker(state, Some(fp)) {
+            if let Some(importer) = &self.importer {
+                importer.log_outcome(Outcome::SaveFailed, None);
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    fn import_event(&self, event: PairEvent) -> PairEvent {
+        if !self.imported() {
+            return event;
+        }
+        match event {
+            PairEvent::Terminal(
+                connection::Terminal::Revoked | connection::Terminal::PairingFailed,
+            ) => PairEvent::ImportRejected,
+            PairEvent::Forget => PairEvent::ForgetImported,
+            other => other,
+        }
+    }
+    #[cfg(target_os = "macos")]
+    fn pair_with_this_mac(&mut self) {
+        if self.pairing != pairing::State::Unpaired || self.local_pair_task.is_some() {
+            return;
+        }
+        self.local_pair_generation = self.local_pair_generation.wrapping_add(1);
+        let generation = self.local_pair_generation;
+        let port = self.local_pair_port;
+        let platform = self.platform.clone();
+        let tx = self.handle.tx.clone();
+        self.local_pair_task = Some(tokio::spawn(async move {
+            let result = crate::local_pair::pair(port, crate::local_pair::TIMEOUT, platform).await;
+            let _ = tx.send(Input::LocalPair(generation, result));
+        }));
+    }
+    #[cfg(target_os = "macos")]
+    fn local_pair_finished(
+        &mut self,
+        generation: u64,
+        result: Result<(crate::link::Link, String), &'static str>,
+    ) {
+        if generation != self.local_pair_generation {
+            return;
+        }
+        self.local_pair_task = None;
+        if self.pairing != pairing::State::Unpaired {
+            return;
+        }
+        match result {
+            Ok((link, url)) => {
+                self.local_pair = Some((link.clone(), url));
+                self.set_pairing_state(pairing::State::Confirming(link));
+            }
+            Err(text) => self.notice(text),
         }
     }
     #[cfg(target_os = "macos")]
@@ -850,7 +1007,7 @@ impl Driver {
     }
     #[cfg(target_os = "macos")]
     fn skip_import(&mut self) {
-        use crate::import_macos::{save_marker, MarkerState, Outcome};
+        use crate::import_macos::Outcome;
         let Some(importer) = self.importer.clone() else {
             return;
         };
@@ -867,7 +1024,7 @@ impl Driver {
         if let Some(task) = self.import_timer.take() {
             task.abort();
         }
-        if save_marker(&self.store.dir, MarkerState::Declined).is_err() {
+        if !self.decline_import() {
             importer.log_outcome(Outcome::SaveFailed, None);
         } else {
             importer.log_outcome(Outcome::Declined, None);
@@ -881,10 +1038,7 @@ impl Driver {
         outcome: InteractiveOutcome,
         wrapped: Option<KeychainBytes>,
     ) {
-        use crate::import_macos::{
-            save_marker, InteractiveOutcome, MarkerState, Outcome, NOTICE_DENIED,
-            NOTICE_UNAVAILABLE,
-        };
+        use crate::import_macos::{InteractiveOutcome, Outcome, NOTICE_DENIED, NOTICE_UNAVAILABLE};
         let Some((deadline, _)) = self.import_worker.take() else {
             return;
         };
@@ -900,7 +1054,7 @@ impl Driver {
         match outcome {
             InteractiveOutcome::Ready(imported) => self.complete_import(imported, wrapped),
             InteractiveOutcome::Denied => {
-                if save_marker(&self.store.dir, MarkerState::Declined).is_err() {
+                if !self.decline_import() {
                     if let Some(importer) = &self.importer {
                         importer.log_outcome(Outcome::SaveFailed, None);
                     }
@@ -933,7 +1087,7 @@ impl Driver {
     }
     #[cfg(target_os = "macos")]
     fn complete_import(&mut self, imported: ImportedPairing, wrapped: Option<KeychainBytes>) {
-        use crate::import_macos::{save_marker, MarkerState, Outcome};
+        use crate::import_macos::{fingerprint, MarkerState, Outcome};
         if !wrapped.is_some_and(|bytes| self.store.commit(bytes.as_slice()).is_ok()) {
             if let Some(importer) = &self.importer {
                 importer.log_outcome(Outcome::SaveFailed, None);
@@ -942,7 +1096,7 @@ impl Driver {
             self.notice(pairing::S13);
             return;
         }
-        if save_marker(&self.store.dir, MarkerState::Imported).is_err() {
+        if !self.write_marker(MarkerState::Imported, fingerprint(imported.as_pairing())) {
             if let Some(importer) = &self.importer {
                 importer.log_outcome(Outcome::SaveFailed, None);
             }
@@ -1055,6 +1209,27 @@ impl Driver {
             self.notice(crate::import_macos::NOTICE_BUSY);
             return;
         }
+        #[cfg(target_os = "macos")]
+        let event = self.import_event(event);
+        #[cfg(target_os = "macos")]
+        let burial = if matches!(event, PairEvent::ImportRejected) {
+            crate::import_macos::MarkerState::Revoked
+        } else {
+            crate::import_macos::MarkerState::Forgotten
+        };
+        #[cfg(target_os = "macos")]
+        let local_url = match (&event, &self.pairing) {
+            (PairEvent::Confirm, pairing::State::Confirming(link)) => self
+                .local_pair
+                .take()
+                .filter(|(found, _)| found == link)
+                .map(|(_, url)| url),
+            (PairEvent::Cancel | PairEvent::LinkSubmitted(_), _) => {
+                self.local_pair = None;
+                None
+            }
+            _ => None,
+        };
         let before = self.pairing.clone();
         let revoking = self.devices.revoking();
         let (state, effects) = pairing::step(self.pairing.clone(), event);
@@ -1076,6 +1251,8 @@ impl Driver {
                     self.conn_event(EventKind::Stop, None);
                 }
                 PairEffect::Wipe => {
+                    #[cfg(target_os = "macos")]
+                    self.bury_import(burial);
                     let room = self.record.as_ref().map(|r| r.room.clone());
                     self.direct.wipe(room.as_deref());
                     if self.store.wipe().is_err() {
@@ -1127,6 +1304,12 @@ impl Driver {
         }
         if let Some(failed) = cleanup {
             self.notice(failed);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(url) = local_url {
+            if self.pairing == pairing::State::Pairing && self.record.is_some() {
+                self.start_direct(url);
+            }
         }
         if revoking && self.pairing == pairing::State::Removed(pairing::Removed::Revoked) {
             self.pair_event(PairEvent::PairAgain);
@@ -2496,6 +2679,9 @@ impl Driver {
         {
             snapshot.can_import_mac_pairing =
                 self.importer.is_some() && self.pairing == pairing::State::Unpaired;
+            snapshot.can_pair_with_this_mac = self.pairing == pairing::State::Unpaired;
+            snapshot.finding_local_host = self.local_pair_task.is_some();
+            snapshot.imported_pairing = paired && self.imported();
         }
         #[cfg(not(target_os = "macos"))]
         {

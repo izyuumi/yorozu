@@ -1646,3 +1646,405 @@ fn default_stderr_log_never_leaks_sentinels() {
         );
     }
 }
+
+use yorozu_core::import_macos::{
+    fingerprint, load_marker_record, save_marker_record, NOTICE_FORGOTTEN, NOTICE_REVOKED,
+};
+
+fn expected_fp(keys: &Keys) -> String {
+    Sha256::digest(wire::signing_public(&keys.ed_priv))[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn tombstone(state: MarkerState, keys: &Keys) -> ImportMarker {
+    ImportMarker {
+        state,
+        fp: Some(expected_fp(keys)),
+    }
+}
+
+fn present_only_pairing(account: &str) -> ProbeResult {
+    if account == PAIRING_ACCOUNT {
+        ProbeResult::Present
+    } else {
+        ProbeResult::Missing
+    }
+}
+
+struct Launched {
+    handle: Handle,
+    task: tokio::task::JoinHandle<()>,
+    states: tokio::sync::mpsc::UnboundedReceiver<&'static str>,
+    logs: Arc<Mutex<Vec<String>>>,
+}
+
+impl Launched {
+    fn start(
+        dir: &std::path::Path,
+        reader: Arc<dyn KeychainReader>,
+        protector: Box<dyn Protector>,
+    ) -> Self {
+        let (logs, sink) = log_collector();
+        let (tx, states) = tokio::sync::mpsc::unbounded_channel();
+        let (handle, driver) = Driver::new(
+            Arc::new(SystemPlatform {
+                dir: dir.to_path_buf(),
+            }),
+            protector,
+            Options { fast: true },
+            "test",
+            move |n| {
+                if let Notification::Pairing(state) = n {
+                    let _ = tx.send(state);
+                }
+            },
+        );
+        let driver = driver.with_macos_importer(Importer::new(reader).with_log(sink));
+        let task = tokio::spawn(driver.run());
+        Self {
+            handle,
+            task,
+            states,
+            logs,
+        }
+    }
+
+    async fn reaches(&mut self, state: &str) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while let Some(seen) = self.states.recv().await {
+                if seen == state {
+                    return;
+                }
+            }
+            panic!("driver stopped before reaching {state}");
+        })
+        .await
+        .unwrap_or_else(|_| panic!("pairing state {state} not reached"));
+        self.handle.unsent().await.unwrap();
+    }
+
+    async fn settled(&self) -> yorozu_core::Snapshot {
+        self.handle.unsent().await.unwrap();
+        self.handle.snapshot()
+    }
+
+    async fn quit(self) {
+        self.handle.command(Command::Quit).unwrap();
+        self.task.await.unwrap();
+    }
+}
+
+struct RevokingRelay {
+    relay_url: String,
+    joins: Arc<AtomicUsize>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl RevokingRelay {
+    async fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let relay_url = format!("ws://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let joins = Arc::new(AtomicUsize::new(0));
+        let counter = joins.clone();
+        let task = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let Ok(mut ws) = accept_async(stream).await else {
+                    continue;
+                };
+                let _ = ws
+                    .send(Message::Text(
+                        json!({"type": "nonce", "nonce": "revoking-nonce"})
+                            .to_string()
+                            .into(),
+                    ))
+                    .await;
+                let Some(Ok(Message::Text(join))) = ws.next().await else {
+                    continue;
+                };
+                let join: Value = serde_json::from_str(&join).unwrap();
+                assert_eq!(join["type"], "join");
+                assert!(join.get("token").is_none());
+                counter.fetch_add(1, Ordering::SeqCst);
+                let _ = ws
+                    .close(Some(CloseFrame {
+                        code: CloseCode::from(4001),
+                        reason: "revoked".into(),
+                    }))
+                    .await;
+            }
+        });
+        Self {
+            relay_url,
+            joins,
+            task,
+        }
+    }
+}
+
+impl Drop for RevokingRelay {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+#[test]
+fn marker_fingerprint_is_first_eight_sha256_bytes_of_signing_public_key_in_hex() {
+    let keys = sample_keys(0xB1);
+    let item = swift_pairing_json(
+        &keys,
+        "wss://relay.example.invalid",
+        true,
+        true,
+        "",
+        None,
+        None,
+    );
+    let imported = parse_swift_pairing(&KeychainBytes::new(item)).unwrap();
+    let fp = fingerprint(imported.as_pairing()).unwrap();
+    assert_eq!(fp, expected_fp(&keys));
+    assert_eq!(fp.len(), 16);
+    let dir = std::env::temp_dir().join(format!("yorozu-marker-{}", uuid::Uuid::new_v4()));
+    for (state, name) in [
+        (MarkerState::Revoked, "revoked"),
+        (MarkerState::Forgotten, "forgotten"),
+    ] {
+        let marker = tombstone(state, &keys);
+        save_marker_record(&dir, &marker).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.join(MARKER_FILE)).unwrap(),
+            format!(r#"{{"state":"{name}","fp":"{fp}"}}"#)
+        );
+        assert_eq!(load_marker_record(&dir), Some(marker.clone()));
+        assert!(marker.tombstones(&fp));
+        assert!(!marker.tombstones(&expected_fp(&sample_keys(0xB5))));
+    }
+    assert!(!ImportMarker {
+        state: MarkerState::Imported,
+        fp: Some(fp.clone()),
+    }
+    .tombstones(&fp));
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn forget_writes_marker_keeps_swift_item_and_relaunch_does_not_reimport_same_fingerprint() {
+    let swift_kc = ThrowawaySwiftKeychain::new();
+    let keys = sample_keys(0xC1);
+    let host = FakeRelayHost::start(&keys).await;
+    let item = swift_pairing_json(&keys, &host.relay_url, true, true, "", None, None);
+    swift_kc.set_item(PAIRING_ACCOUNT, &item);
+    let before = swift_kc.snapshot_digest(PAIRING_ACCOUNT);
+    let dir = swift_kc.dir.clone();
+
+    let mut first = Launched::start(&dir, swift_kc.reader(), Box::new(MemoryProtector));
+    first.reaches("Paired").await;
+    assert!(first.handle.snapshot().imported_pairing);
+    assert_eq!(
+        load_marker_record(&dir),
+        Some(ImportMarker {
+            state: MarkerState::Imported,
+            fp: Some(expected_fp(&keys)),
+        })
+    );
+
+    first.handle.command(Command::Forget).unwrap();
+    first.reaches("Unpaired").await;
+    let snap = first.handle.snapshot();
+    assert!(matches!(snap.pairing, PairingView::Unpaired));
+    assert!(!snap.imported_pairing);
+    assert_eq!(snap.notice.unwrap().text, NOTICE_FORGOTTEN);
+    assert!(!dir.join("pairing.bin").exists());
+    assert_eq!(
+        load_marker_record(&dir),
+        Some(tombstone(MarkerState::Forgotten, &keys))
+    );
+    first.quit().await;
+    assert_eq!(before, swift_kc.snapshot_digest(PAIRING_ACCOUNT));
+
+    let mut second = Launched::start(&dir, swift_kc.reader(), Box::new(MemoryProtector));
+    let snap = second.settled().await;
+    assert!(matches!(snap.pairing, PairingView::Unpaired));
+    assert!(snap.can_import_mac_pairing);
+    assert!(!dir.join("pairing.bin").exists());
+    assert_eq!(
+        load_marker_record(&dir),
+        Some(tombstone(MarkerState::Forgotten, &keys))
+    );
+    assert_eq!(
+        second.logs.lock().unwrap().as_slice(),
+        &["macos_pairing_import outcome=tombstoned"]
+    );
+    assert_eq!(before, swift_kc.snapshot_digest(PAIRING_ACCOUNT));
+
+    second.handle.command(Command::ImportPairing).unwrap();
+    second.reaches("Paired").await;
+    assert_eq!(load_marker(&dir), Some(MarkerState::Imported));
+    second.quit().await;
+    assert_eq!(before, swift_kc.snapshot_digest(PAIRING_ACCOUNT));
+}
+
+#[tokio::test]
+async fn pair_again_writes_marker_keeps_swift_item_and_relaunch_does_not_reimport_same_fingerprint()
+{
+    struct Locked;
+    impl Protector for Locked {
+        fn protect(&self, data: &[u8]) -> std::io::Result<Vec<u8>> {
+            Ok(data.to_vec())
+        }
+        fn unprotect(&self, _: &[u8]) -> std::io::Result<Vec<u8>> {
+            Err(std::io::Error::other("locked"))
+        }
+    }
+    let swift_kc = ThrowawaySwiftKeychain::new();
+    let keys = sample_keys(0xC5);
+    let host = FakeRelayHost::start(&keys).await;
+    let item = swift_pairing_json(&keys, &host.relay_url, true, true, "", None, None);
+    swift_kc.set_item(PAIRING_ACCOUNT, &item);
+    let before = swift_kc.snapshot_digest(PAIRING_ACCOUNT);
+    let dir = swift_kc.dir.clone();
+
+    let mut first = Launched::start(&dir, swift_kc.reader(), Box::new(MemoryProtector));
+    first.reaches("Paired").await;
+    first.quit().await;
+
+    let mut second = Launched::start(&dir, swift_kc.reader(), Box::new(Locked));
+    second.reaches("Removed").await;
+    second.handle.command(Command::PairAgain).unwrap();
+    second.reaches("Unpaired").await;
+    assert!(!dir.join("pairing.bin").exists());
+    assert_eq!(
+        load_marker_record(&dir),
+        Some(tombstone(MarkerState::Forgotten, &keys))
+    );
+    second.quit().await;
+
+    let third = Launched::start(&dir, swift_kc.reader(), Box::new(MemoryProtector));
+    let snap = third.settled().await;
+    assert!(matches!(snap.pairing, PairingView::Unpaired));
+    assert!(!dir.join("pairing.bin").exists());
+    assert_eq!(
+        third.logs.lock().unwrap().as_slice(),
+        &["macos_pairing_import outcome=tombstoned"]
+    );
+    third.quit().await;
+    assert_eq!(before, swift_kc.snapshot_digest(PAIRING_ACCOUNT));
+}
+
+#[tokio::test]
+async fn revoked_on_first_connect_wipes_copy_writes_tombstone_shows_new_device_screen_and_stays_out(
+) {
+    let swift_kc = ThrowawaySwiftKeychain::new();
+    let keys = sample_keys(0xD1);
+    let relay = RevokingRelay::start().await;
+    let item = swift_pairing_json(&keys, &relay.relay_url, true, true, "", None, None);
+    swift_kc.set_item(PAIRING_ACCOUNT, &item);
+    let before = swift_kc.snapshot_digest(PAIRING_ACCOUNT);
+    let dir = swift_kc.dir.clone();
+
+    let mut first = Launched::start(&dir, swift_kc.reader(), Box::new(MemoryProtector));
+    first.reaches("Paired").await;
+    first.reaches("Unpaired").await;
+    let snap = first.handle.snapshot();
+    assert!(matches!(snap.pairing, PairingView::Unpaired));
+    assert!(snap.can_import_mac_pairing);
+    assert!(!snap.imported_pairing);
+    assert_eq!(snap.notice.unwrap().text, NOTICE_REVOKED);
+    assert!(!dir.join("pairing.bin").exists());
+    assert_eq!(
+        load_marker_record(&dir),
+        Some(tombstone(MarkerState::Revoked, &keys))
+    );
+    assert_eq!(relay.joins.load(Ordering::SeqCst), 1);
+    first.quit().await;
+    assert_eq!(before, swift_kc.snapshot_digest(PAIRING_ACCOUNT));
+
+    let second = Launched::start(&dir, swift_kc.reader(), Box::new(MemoryProtector));
+    let snap = second.settled().await;
+    assert!(matches!(snap.pairing, PairingView::Unpaired));
+    assert!(!dir.join("pairing.bin").exists());
+    assert_eq!(
+        load_marker_record(&dir),
+        Some(tombstone(MarkerState::Revoked, &keys))
+    );
+    assert_eq!(
+        second.logs.lock().unwrap().as_slice(),
+        &["macos_pairing_import outcome=tombstoned"]
+    );
+    assert_eq!(relay.joins.load(Ordering::SeqCst), 1);
+    second.quit().await;
+    assert_eq!(before, swift_kc.snapshot_digest(PAIRING_ACCOUNT));
+}
+
+#[tokio::test]
+async fn tombstone_blocks_only_its_own_fingerprint_so_a_repaired_swift_app_imports_again() {
+    let dir = std::env::temp_dir().join(format!("yorozu-repaired-{}", uuid::Uuid::new_v4()));
+    let old = sample_keys(0xE1);
+    let new = sample_keys(0xE5);
+    save_marker_record(&dir, &tombstone(MarkerState::Revoked, &old)).unwrap();
+    let item = swift_pairing_json(
+        &new,
+        "wss://relay.example.invalid",
+        true,
+        true,
+        "",
+        None,
+        None,
+    );
+    let reader = Arc::new(FakeReader {
+        probe_calls: AtomicUsize::new(0),
+        silent_calls: AtomicUsize::new(0),
+        interactive_calls: AtomicUsize::new(0),
+        probe_fn: Box::new(present_only_pairing),
+        silent_fn: Box::new(move |_| ReadResult::Found(KeychainBytes::new(item.clone()))),
+        interactive_fn: Box::new(|_| ReadResult::Missing),
+    });
+    let mut launched = Launched::start(&dir, reader, Box::new(MemoryProtector));
+    launched.reaches("Paired").await;
+    assert_eq!(
+        load_marker_record(&dir),
+        Some(ImportMarker {
+            state: MarkerState::Imported,
+            fp: Some(expected_fp(&new)),
+        })
+    );
+    launched.quit().await;
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn tombstone_suppresses_the_launch_offer_and_survives_skip_and_denial() {
+    let dir = std::env::temp_dir().join(format!("yorozu-quiet-{}", uuid::Uuid::new_v4()));
+    let keys = sample_keys(0xF1);
+    let marker = tombstone(MarkerState::Revoked, &keys);
+    save_marker_record(&dir, &marker).unwrap();
+    let reader = Arc::new(FakeReader {
+        probe_calls: AtomicUsize::new(0),
+        silent_calls: AtomicUsize::new(0),
+        interactive_calls: AtomicUsize::new(0),
+        probe_fn: Box::new(present_only_pairing),
+        silent_fn: Box::new(|_| ReadResult::InteractionNotAllowed),
+        interactive_fn: Box::new(|_| ReadResult::Denied(ERR_SEC_USER_CANCELED)),
+    });
+    let mut launched = Launched::start(&dir, reader.clone(), Box::new(MemoryProtector));
+    let snap = launched.settled().await;
+    assert!(matches!(snap.pairing, PairingView::Unpaired));
+    assert_eq!(reader.interactive_calls.load(Ordering::SeqCst), 0);
+
+    launched.handle.command(Command::ImportPairing).unwrap();
+    launched.reaches("ImportOffer").await;
+    launched.handle.command(Command::SkipImport).unwrap();
+    launched.reaches("Unpaired").await;
+    assert_eq!(load_marker_record(&dir), Some(marker.clone()));
+
+    launched.handle.command(Command::ImportPairing).unwrap();
+    launched.reaches("ImportOffer").await;
+    launched.handle.command(Command::ImportPairing).unwrap();
+    launched.reaches("Importing").await;
+    launched.reaches("Unpaired").await;
+    assert_eq!(reader.interactive_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(load_marker_record(&dir), Some(marker));
+    launched.quit().await;
+    let _ = fs::remove_dir_all(dir);
+}

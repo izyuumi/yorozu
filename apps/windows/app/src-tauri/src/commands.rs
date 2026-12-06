@@ -63,6 +63,10 @@ pub fn skip_import(core: State<'_, Core>) -> Result<(), String> {
     send(core, Command::SkipImport)
 }
 #[tauri::command]
+pub fn pair_with_this_mac(core: State<'_, Core>) -> Result<(), String> {
+    send(core, Command::PairWithThisMac)
+}
+#[tauri::command]
 pub fn retry_upload(core: State<'_, Core>) -> Result<(), String> {
     send(core, Command::RetryUpload)
 }

@@ -124,12 +124,12 @@ export function App() {
           <header><h2 id="windows-settings">Connection</h2><form method="dialog"><button aria-label="Close" className="icon-button">×</button></form></header>
           {snapshot.host && <Host host={snapshot.host} status={snapshot.status} />}
           <Status key={settingsSession} snapshot={snapshot} act={act} />
-          {snapshot.devices && <Devices key={`devices-${settingsSession}`} view={snapshot.devices} act={act} />}
+          {snapshot.devices && <Devices key={`devices-${settingsSession}`} view={snapshot.devices} imported={!!snapshot.importedPairing} act={act} />}
           <p className="note">{strings.appName} {snapshot.version} ({snapshot.build})</p>
         </dialog>
       </> : <>
         <div className="entry-brand client-brand"><span aria-hidden="true" />Yorozu</div>
-        <Pairing pairing={snapshot.pairing} deviceCode={snapshot.deviceCode} canImportMacPairing={!!snapshot.canImportMacPairing} act={act} />
+        <Pairing pairing={snapshot.pairing} deviceCode={snapshot.deviceCode} canImportMacPairing={!!snapshot.canImportMacPairing} canPairWithThisMac={snapshot.canPairWithThisMac} findingLocalHost={snapshot.findingLocalHost} act={act} />
         {snapshot.pairing.state === "pairing" && <Status snapshot={snapshot} act={act} />}
       </>}
     </main>

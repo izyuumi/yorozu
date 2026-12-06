@@ -5651,6 +5651,7 @@ dependencies = [
  "hmac",
  "icu_normalizer",
  "if-addrs",
+ "libc",
  "mdns-sd",
  "ml-kem",
  "rand_core 0.6.4",
