@@ -170,14 +170,21 @@ async fn main() {
                 },
                 Some("snapshot") => {
                     let snapshot = reader.snapshot();
-                    let mut value =
-                        json!({"ev":"snapshot","list":snapshot.list,"canPatch":snapshot.can_patch});
+                    let mut value = json!({
+                        "ev": "snapshot",
+                        "list": snapshot.list,
+                        "canPatch": snapshot.can_patch,
+                        "replaced": snapshot.replaced,
+                        "status": snapshot.status,
+                        "pairing": snapshot.pairing,
+                    });
                     if let Some(search) = snapshot.search {
                         value["search"] = json!(search);
                     }
                     println!("{value}");
                     continue;
                 }
+                Some("retry") => Command::Retry,
                 Some("crons") => Command::RefreshCrons,
                 Some("focus") => Command::Focus(value.get("focused") == Some(&Value::Bool(true))),
                 Some("forget") => Command::Forget,

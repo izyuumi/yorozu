@@ -55,6 +55,14 @@ pub fn pair_again(core: State<'_, Core>) -> Result<(), String> {
     send(core, Command::PairAgain)
 }
 #[tauri::command]
+pub fn import_pairing(core: State<'_, Core>) -> Result<(), String> {
+    send(core, Command::ImportPairing)
+}
+#[tauri::command]
+pub fn skip_import(core: State<'_, Core>) -> Result<(), String> {
+    send(core, Command::SkipImport)
+}
+#[tauri::command]
 pub fn retry_connection(core: State<'_, Core>) -> Result<(), String> {
     send(core, Command::Retry)
 }

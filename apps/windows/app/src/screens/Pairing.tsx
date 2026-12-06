@@ -4,15 +4,42 @@ import { strings } from "../strings";
 import { FingerprintConfirmation, PairLinkForm } from "../components/shared/ClientUI";
 import { PairingMethods, type PairMethod, type ReceiverCode } from "../components/shared/PairingQr";
 
-export function Pairing({ pairing, deviceCode, act }: { pairing: PairingView; deviceCode?: ReceiverCode | null; act: (task: Promise<void>) => void }) {
+export function Pairing({ pairing, deviceCode, canImportMacPairing, act }: { pairing: PairingView; deviceCode?: ReceiverCode | null; canImportMacPairing?: boolean; act: (task: Promise<void>) => void }) {
   const previousState = useRef<PairingView["state"]>(pairing.state);
   useEffect(() => {
     if (pairing.state === "confirming") document.getElementById("win-confirm-heading")?.focus();
-    if (pairing.state === "unpaired" && ["confirming", "pairing"].includes(previousState.current)) {
+    if (pairing.state === "importOffer" || pairing.state === "importing") {
+      document.getElementById("mac-import-heading")?.focus();
+    }
+    if (pairing.state === "unpaired" && ["confirming", "pairing", "importOffer", "importing"].includes(previousState.current)) {
       document.getElementById("pairing-link")?.focus();
     }
     previousState.current = pairing.state;
   }, [pairing.state]);
+  if (pairing.state === "importOffer") return (
+    <section className="pairing pair-card">
+      <div className="fingerprint-step">
+        <h1 id="mac-import-heading" tabIndex={-1}>Use your Mac app's pairing?</h1>
+        <p>macOS will ask you to allow it.</p>
+        <p className="note">Choosing "Allow" once is enough — Yorozu copies it into its own store and will not ask for that Keychain item again. Only one Yorozu Mac app can stay connected at a time.</p>
+        <div className="pair-actions">
+          <button type="button" onClick={() => act(command("skip_import"))}>Pair as a new device instead</button>
+          <button className="primary-button" type="button" onClick={() => act(command("import_pairing"))}>Continue</button>
+        </div>
+      </div>
+    </section>
+  );
+  if (pairing.state === "importing") return (
+    <section className="pairing pair-card">
+      <div className="fingerprint-step">
+        <h1 id="mac-import-heading" tabIndex={-1}>Waiting for Keychain access…</h1>
+        <p>Approve the macOS Keychain prompt to use your Mac app's pairing. Choosing "Allow" once is enough.</p>
+        <div className="pair-actions">
+          <button type="button" onClick={() => act(command("skip_import"))}>Pair as a new device instead</button>
+        </div>
+      </div>
+    </section>
+  );
   if (pairing.state === "confirming") return (
     <section className="pairing pair-card">
       <FingerprintConfirmation headingId="win-confirm-heading" fingerprint={pairing.fingerprint}
@@ -23,10 +50,10 @@ export function Pairing({ pairing, deviceCode, act }: { pairing: PairingView; de
     </section>
   );
   if (pairing.state === "pairing") return <section className="pairing pair-card"><h1>Pairing…</h1><button onClick={() => act(command("cancel_pairing"))}>Cancel</button></section>;
-  return <PairingInput deviceCode={deviceCode} act={act} />;
+  return <PairingInput deviceCode={deviceCode} canImportMacPairing={!!canImportMacPairing} act={act} />;
 }
 
-function PairingInput({ deviceCode, act }: { deviceCode?: ReceiverCode | null; act: (task: Promise<void>) => void }) {
+function PairingInput({ deviceCode, canImportMacPairing, act }: { deviceCode?: ReceiverCode | null; canImportMacPairing: boolean; act: (task: Promise<void>) => void }) {
   const [link, setLink] = useState("");
   const [pending, setPending] = useState(false);
   const [mode, setMode] = useState<PairMethod>(null);
@@ -81,5 +108,10 @@ function PairingInput({ deviceCode, act }: { deviceCode?: ReceiverCode | null; a
         setPending(true);
         act(submit(link).finally(() => setPending(false)));
       }} />}
+    {!mode && canImportMacPairing && (
+      <div className="import-retry">
+        <button type="button" onClick={() => act(command("import_pairing"))}>Use Mac app's pairing</button>
+      </div>
+    )}
   </section>;
 }

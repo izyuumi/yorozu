@@ -241,6 +241,8 @@ fn dpapi(data: &[u8], protect: bool) -> io::Result<Vec<u8>> {
 }
 
 #[cfg(target_os = "macos")]
+pub(crate) use keychain::lock_keychain;
+#[cfg(target_os = "macos")]
 pub use keychain::{KeychainProtector, DESKTOP_KEYCHAIN_SERVICE};
 #[cfg(target_os = "macos")]
 mod keychain {
@@ -251,6 +253,13 @@ mod keychain {
     };
     use rand_core::{OsRng, RngCore};
     use security_framework::os::macos::keychain::SecKeychain;
+    use std::sync::{Mutex, MutexGuard};
+
+    static KEYCHAIN_LOCK: Mutex<()> = Mutex::new(());
+
+    pub(crate) fn lock_keychain() -> MutexGuard<'static, ()> {
+        KEYCHAIN_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
 
     pub const DESKTOP_KEYCHAIN_SERVICE: &str = "to.yumi.yorozu.desktop";
     const ACCOUNT: &str = "pairing-key-v1";
@@ -273,6 +282,7 @@ mod keychain {
         }
 
         fn cipher(&self, create: bool) -> io::Result<ChaCha20Poly1305> {
+            let _guard = lock_keychain();
             let keychain = SecKeychain::default().map_err(io::Error::other)?;
             let find = || keychain.find_generic_password(&self.service, ACCOUNT);
             let (password, _) = match find() {

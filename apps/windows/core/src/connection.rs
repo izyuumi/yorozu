@@ -9,6 +9,7 @@ pub enum Terminal {
     Revoked,
     PairingFailed,
     UpdateRequired,
+    Replaced,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum State {
@@ -199,6 +200,9 @@ impl Machine {
     }
 }
 pub fn close_outcome(code: u16, reason: &str, standing: Standing) -> Option<Terminal> {
+    if code == 4102 {
+        return Some(Terminal::Replaced);
+    }
     if code != 4001 {
         return None;
     }

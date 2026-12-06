@@ -81,6 +81,7 @@ export function App() {
   return <div className="app">
     <main>
       <SignInBanner snapshot={snapshot} act={act} />
+      {snapshot.replaced && <div className="app-notice" role="status"><p>{snapshot.status}</p><button type="button" onClick={() => act(command("retry_connection"))}>{strings.retry}</button></div>}
       {snapshot.notice && snapshot.notice.seq > dismissed && <div className="app-notice"><p role="status">{snapshot.notice.text}</p><button aria-label="Dismiss status" onClick={() => setDismissed(snapshot.notice!.seq)}>×</button></div>}
       {error && <div className="app-notice"><p role="alert">{error}</p><button aria-label="Dismiss error" onClick={() => setError(null)}>×</button></div>}
       {snapshot.pairing.state === "removed" ? <Removed reason={snapshot.pairing.reason} act={act} /> : snapshot.pairing.state === "paired" ? <>
@@ -117,7 +118,7 @@ export function App() {
         </dialog>
       </> : <>
         <div className="entry-brand client-brand"><span aria-hidden="true" />Yorozu</div>
-        <Pairing pairing={snapshot.pairing} deviceCode={snapshot.deviceCode} act={act} />
+        <Pairing pairing={snapshot.pairing} deviceCode={snapshot.deviceCode} canImportMacPairing={!!snapshot.canImportMacPairing} act={act} />
         {snapshot.pairing.state === "pairing" && <Status snapshot={snapshot} act={act} />}
       </>}
     </main>

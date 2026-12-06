@@ -36,6 +36,8 @@ fn permissions_are_exact() {
         "allow-cancel-pairing",
         "allow-forget-pairing",
         "allow-pair-again",
+        "allow-import-pairing",
+        "allow-skip-import",
         "allow-retry-connection",
         "allow-open-conversation",
         "allow-new-conversation",
