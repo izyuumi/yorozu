@@ -29,6 +29,12 @@ pub struct Machine {
     retry_at: Option<u64>,
     owed: Vec<Owed>,
     requeued: bool,
+    buried: HashMap<String, Buried>,
+}
+#[derive(Default)]
+struct Buried {
+    rows: Vec<(String, String)>,
+    back: bool,
 }
 pub struct Open {
     pub conv_id: String,
@@ -174,6 +180,9 @@ impl Machine {
                 if self.open.as_ref().map(|o| &o.conv_id) == id.as_ref() {
                     return effects;
                 }
+                if id.as_ref().is_some_and(|id| self.gone(id)) {
+                    return effects;
+                }
                 self.rest();
                 self.owed.iter_mut().for_each(|d| d.alone = false);
                 if let Some(o) = self.open.take().filter(|o| !o.items.is_empty()) {
@@ -236,6 +245,9 @@ impl Machine {
                 }
             }
             Event::New(id) => {
+                if self.gone(&id) {
+                    return effects;
+                }
                 self.upsert(Conversation {
                     conv_id: id.clone(),
                     updated_at: now as i64,
@@ -249,10 +261,8 @@ impl Machine {
                 let Some(o) = self.open.as_ref().filter(|o| o.conv_id == id) else {
                     return effects;
                 };
-                let owed = self.retry_at.is_some()
-                    || self.owed.iter().any(|d| d.conv_id == id && now < d.until);
                 let before = o.floor.or(o.items.iter().filter_map(|i| i.seq).min());
-                if o.fresh || (owed && !o.older_more) {
+                if self.newest_due(now) {
                     if self.enqueue(Request::History {
                         conv_id: id,
                         before: None,
@@ -268,6 +278,7 @@ impl Machine {
                 }
             }
             Event::Outgoing(message) => {
+                self.revive(&message.conv_id);
                 if !self.list.iter().any(|c| c.conv_id == message.conv_id) {
                     self.upsert(Conversation {
                         conv_id: message.conv_id.clone(),
@@ -350,6 +361,7 @@ impl Machine {
                         if c.deleted {
                             self.erase(&c.conv_id, &mut effects);
                         } else {
+                            self.revive(&c.conv_id);
                             self.hosted.insert(c.conv_id.clone());
                             self.upsert(c);
                         }
@@ -368,11 +380,16 @@ impl Machine {
                         conv_id: conv_id.clone(),
                         before,
                     };
-                    let flight = self.flight.take_if(|f| f.request == asked);
+                    let dug = items.iter().any(|p| self.dug(&conv_id, &p.kind, &p.id));
+                    let flight = self
+                        .flight
+                        .take_if(|f| f.request == asked && (f.obsolete || !dug));
                     let stale = flight.as_ref().is_some_and(|f| f.obsolete);
+                    let wanted = flight.is_some();
+                    let barred = !wanted && self.buried.contains_key(&conv_id);
                     let selected = self.open.as_ref().is_some_and(|o| o.conv_id == conv_id);
-                    let live = newest && self.online && !stale && selected;
-                    let debt = if newest && self.online && !stale {
+                    let live = newest && self.online && !stale && !barred && selected;
+                    let debt = if newest && self.online && !stale && !barred {
                         self.settle(&conv_id, now)
                     } else {
                         None
@@ -402,7 +419,7 @@ impl Machine {
                         let replied = newest
                             && items.iter().any(|p| {
                                 p.kind == "agent"
-                                    && p.seq.is_none_or(|s| top.is_none_or(|t| s > t))
+                                    && (wanted || p.seq.is_none_or(|s| top.is_none_or(|t| s > t)))
                                     && !o.items.iter().any(|i| i.same_key(p))
                             });
                         if newest {
@@ -549,6 +566,7 @@ impl Machine {
                     if c.deleted {
                         self.erase(&c.conv_id, &mut effects);
                     } else if c.archived {
+                        self.revive(&c.conv_id);
                         self.list.retain(|old| old.conv_id != c.conv_id);
                         self.close(&c.conv_id, &mut effects);
                     } else {
@@ -557,12 +575,15 @@ impl Machine {
                             .iter()
                             .find(|old| old.conv_id == c.conv_id)
                             .map_or(now as i64, |old| old.updated_at);
+                        self.revive(&c.conv_id);
                         self.hosted.insert(c.conv_id.clone());
                         self.upsert(c);
                     }
                     effects.push(Effect::Listed);
                 }
+                Envelope::Reply(r) if self.dug(&r.conv_id, "agent", &r.message_id) => {}
                 Envelope::Reply(r) => {
+                    self.revive(&r.conv_id);
                     let open = self.open.as_ref().is_some_and(|o| o.conv_id == r.conv_id);
                     let listed = self.list.iter().any(|c| c.conv_id == r.conv_id);
                     if !open && (!listed || self.stash.contains_key(&r.conv_id)) {
@@ -738,6 +759,38 @@ impl Machine {
         let oldest = self.owed.iter().position(|d| d.conv_id == conv_id)?;
         Some(self.owed.remove(oldest))
     }
+    fn newest_due(&self, now: u64) -> bool {
+        self.open.as_ref().is_some_and(|o| {
+            let owed = self.retry_at.is_some()
+                || self
+                    .owed
+                    .iter()
+                    .any(|d| d.conv_id == o.conv_id && now < d.until);
+            o.fresh || (owed && !o.older_more)
+        })
+    }
+    pub fn retry(&self, now: u64) -> bool {
+        self.open.as_ref().is_some_and(|o| {
+            self.newest_due(now)
+                && self.idle(&Request::History {
+                    conv_id: o.conv_id.clone(),
+                    before: None,
+                })
+        })
+    }
+    fn gone(&self, conv_id: &str) -> bool {
+        self.buried.get(conv_id).is_some_and(|b| !b.back)
+    }
+    fn revive(&mut self, conv_id: &str) {
+        if let Some(b) = self.buried.get_mut(conv_id) {
+            b.back = true;
+        }
+    }
+    fn dug(&self, conv_id: &str, kind: &str, id: &str) -> bool {
+        self.buried
+            .get(conv_id)
+            .is_some_and(|b| b.rows.iter().any(|(k, i)| k == kind && i == id))
+    }
     fn awaits_newest(&self, conv_id: &str) -> bool {
         self.open
             .as_ref()
@@ -771,6 +824,22 @@ impl Machine {
         }
     }
     fn erase(&mut self, conv_id: &str, effects: &mut Vec<Effect>) {
+        let open = self.open.as_ref().filter(|o| o.conv_id == conv_id);
+        let cards = self.cards.iter().filter(|(id, _)| id == conv_id);
+        let rows: Vec<_> = [
+            open.map(|o| &o.items),
+            self.seen.get(conv_id),
+            self.stash.get(conv_id),
+        ]
+        .into_iter()
+        .flatten()
+        .flatten()
+        .chain(cards.map(|(_, i)| i))
+        .map(|i| (i.kind.clone(), i.id.clone()))
+        .collect();
+        let grave = self.buried.entry(conv_id.to_owned()).or_default();
+        grave.rows.extend(rows);
+        grave.back = false;
         self.list.retain(|c| c.conv_id != conv_id);
         self.close(conv_id, effects);
         self.stash.remove(conv_id);
@@ -806,16 +875,19 @@ impl Machine {
         }
     }
     fn enqueue(&mut self, request: Request) -> bool {
-        let added = self.online
-            && !self.queue.contains(&request)
-            && !self
-                .flight
-                .as_ref()
-                .is_some_and(|f| f.request == request && !f.obsolete);
+        let added = self.idle(&request);
         if added {
             self.queue.push_back(request);
         }
         added
+    }
+    fn idle(&self, request: &Request) -> bool {
+        self.online
+            && !self.queue.contains(request)
+            && !self
+                .flight
+                .as_ref()
+                .is_some_and(|f| f.request == *request && !f.obsolete)
     }
     fn upsert(&mut self, conv: Conversation) {
         self.list.retain(|c| c.conv_id != conv.conv_id);

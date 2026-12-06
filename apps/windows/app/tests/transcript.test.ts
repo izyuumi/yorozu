@@ -135,6 +135,27 @@ test("the rendered transcript shows Start a chat only for confirmed empty histor
   assert.equal(count(typing, "typing-indicator"), 1);
 });
 
+test("Load earlier messages shows whenever the core says a newest-page retry is available, even beside shown rows", () => {
+  assert.match(api, /export type OpenConv = \{[^}]*retry\?: boolean;/);
+  assert.match(conversation, /historyControls\(\{ visible: view\.rows\.length, olderMore: c\.olderMore, fresh: !!c\.fresh, typing: c\.typing, retry: c\.retry \}\)/);
+  for (const visible of [0, 2]) for (const fresh of [false, true]) for (const typing of [false, true]) {
+    assert.equal(historyControls({ visible, olderMore: false, fresh, typing, retry: true }).older, true);
+    assert.equal(historyControls({ visible, olderMore: true, fresh, typing, retry: false }).older, true);
+    assert.equal(historyControls({ visible, olderMore: false, fresh, typing, retry: false }).older, fresh && !visible);
+    assert.equal(historyControls({ visible, olderMore: false, fresh, typing }).older, fresh && !visible);
+    assert.equal(historyControls({ visible, olderMore: false, fresh, typing, retry: true }).empty, !visible && !fresh && !typing);
+  }
+  const rows = [item("u1", "user"), item("a1", "agent")];
+  const owed = markup({ items: rows, retry: true });
+  assert.equal(count(owed, "history-control"), 1);
+  assert.equal(count(owed, "disabled"), 0);
+  assert.equal(count(owed, "<li"), 2);
+  assert.equal(count(markup({ items: rows, fresh: true, retry: true }), "history-control"), 1);
+  assert.equal(count(markup({ items: rows }), "history-control"), 0);
+  assert.equal(count(markup({ items: rows, fresh: true }), "history-control"), 0);
+  assert.equal(count(markup({ items: rows, retry: false }), "history-control"), 0);
+});
+
 test("Message and Conversation render no tools row", () => {
   assert.doesNotMatch(message, /tools/);
   assert.match(message, /item: VisibleItem;/);

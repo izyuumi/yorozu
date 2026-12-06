@@ -2764,6 +2764,7 @@ impl Driver {
                 awaiting: self.liveness.is_awaiting(&o.conv_id, now),
                 stalled: self.liveness.is_stalled(&o.conv_id, now),
                 fresh: o.fresh,
+                retry: self.chat.retry(now),
             }
         });
         snapshot.transfers = self.transfers.views();

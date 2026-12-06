@@ -1353,3 +1353,147 @@ fn load_older_on_shown_rows_while_an_answer_may_be_owed_asks_for_the_newest_page
     assert!(run(&mut m, &o, 101_000, 1_000_000).is_empty());
     assert!(history_sends(&m.step(Event::Older("c".into()), &o, 1_000_001)).is_empty());
 }
+fn shown_below_a_missing_reply(c: &str) -> (Machine, outbox::Machine) {
+    let (mut m, o, sent) = cold_open(c);
+    assert_eq!(sent, [None]);
+    let first = live(
+        &mut m,
+        page(c, None, vec![user("u2", 2, "hi")], false),
+        &o,
+        1,
+    );
+    assert_eq!(replied(&first), Some(false));
+    (m, o)
+}
+fn recovered(c: &str) -> Envelope {
+    let items = vec![agent("a1", 1, "done", None), user("u2", 2, "hi")];
+    page(c, None, items, false)
+}
+#[test]
+fn the_answer_to_a_reopened_chat_with_a_reply_it_did_not_hold_ends_typing() {
+    let (mut m, o) = shown_below_a_missing_reply("c");
+    m.step(Event::Open(None), &o, 2);
+    assert_eq!(
+        history_sends(&m.step(Event::Open(Some("c".into())), &o, 3)),
+        [None]
+    );
+    let answer = live(&mut m, recovered("c"), &o, 4);
+    assert_eq!(replied(&answer), Some(true));
+    assert_eq!(ids(&m), ["a1", "u2"]);
+}
+#[test]
+fn the_catch_up_answer_of_a_new_session_with_a_reply_it_did_not_hold_ends_typing() {
+    let (mut m, o) = shown_below_a_missing_reply("c");
+    assert_eq!(replace_session(&mut m, &o, "c", 100), [None]);
+    let answer = live(&mut m, recovered("c"), &o, 200);
+    assert_eq!(replied(&answer), Some(true));
+    assert_eq!(ids(&m), ["a1", "u2"]);
+}
+#[test]
+fn the_answer_fetched_for_a_run_of_another_device_with_a_reply_it_did_not_hold_ends_typing() {
+    let (mut m, o) = shown_below_a_missing_reply("c");
+    assert_eq!(history_sends(&run_started(&mut m, &o, 2)), [None]);
+    let answer = live(&mut m, recovered("c"), &o, 3);
+    assert_eq!(replied(&answer), Some(true));
+    assert_eq!(ids(&m), ["a1", "u2"]);
+}
+#[test]
+fn the_retried_answer_after_an_error_or_a_timeout_with_a_reply_it_did_not_hold_ends_typing() {
+    for timeout in [false, true] {
+        let (mut m, o) = shown_below_a_missing_reply("c");
+        m.step(Event::Open(None), &o, 2);
+        m.step(Event::Open(Some("c".into())), &o, 3);
+        let retried = if timeout {
+            run(&mut m, &o, 1_003, 40_003)
+        } else {
+            live(&mut m, failure("c"), &o, 4);
+            run(&mut m, &o, 1_004, 1_004)
+        };
+        assert_eq!(retried.len(), 1);
+        let answer = live(&mut m, recovered("c"), &o, 50_000);
+        assert_eq!(replied(&answer), Some(true));
+        assert_eq!(ids(&m), ["a1", "u2"]);
+    }
+}
+#[test]
+fn the_answer_to_load_older_on_an_unanswered_chat_with_a_reply_it_did_not_hold_ends_typing() {
+    let (mut m, o) = shown_below_a_missing_reply("c");
+    m.step(Event::Open(None), &o, 2);
+    m.step(Event::Open(Some("c".into())), &o, 3);
+    live(&mut m, failure("c"), &o, 4);
+    assert_eq!(
+        history_sends(&m.step(Event::Older("c".into()), &o, 5)),
+        [None]
+    );
+    let answer = live(&mut m, recovered("c"), &o, 6);
+    assert_eq!(replied(&answer), Some(true));
+    assert_eq!(ids(&m), ["a1", "u2"]);
+}
+#[test]
+fn a_late_answer_nothing_waits_for_ends_typing_only_with_a_reply_above_the_shown_rows() {
+    let (mut m, o) = shown_below_a_missing_reply("c");
+    let below = live(&mut m, recovered("c"), &o, 2);
+    assert_eq!(replied(&below), Some(false));
+    let rows = vec![user("u2", 2, "hi"), agent("a3", 3, "done", None)];
+    let above = live(&mut m, page("c", None, rows.clone(), false), &o, 3);
+    assert_eq!(replied(&above), Some(true));
+    let again = live(&mut m, page("c", None, rows, false), &o, 4);
+    assert_eq!(replied(&again), Some(false));
+}
+#[test]
+fn a_requested_answer_without_a_reply_it_did_not_hold_leaves_typing_up() {
+    let (mut m, o) = shown_below_a_missing_reply("c");
+    assert_eq!(replace_session(&mut m, &o, "c", 100), [None]);
+    live(&mut m, recovered("c"), &o, 200);
+    assert_eq!(replace_session(&mut m, &o, "c", 300), [None]);
+    let rows = vec![
+        agent("a1", 1, "done", None),
+        user("u2", 2, "hi"),
+        user("u3", 3, "more"),
+    ];
+    let answer = live(&mut m, page("c", None, rows, false), &o, 400);
+    assert_eq!(replied(&answer), Some(false));
+}
+#[test]
+fn the_retry_flag_is_set_exactly_when_load_older_would_ask_for_the_newest_page() {
+    let (mut m, o, sent) = cold_open("c");
+    assert_eq!(sent, [None]);
+    assert!(!m.retry(1));
+    assert_eq!(replace_session(&mut m, &o, "c", 100), [None]);
+    assert!(!m.retry(150));
+    live(&mut m, rows("c", &["X"], false), &o, 200);
+    let open = m.open.as_ref().unwrap();
+    assert!(!open.fresh && !open.older_more && !open.items.is_empty());
+    assert!(m.retry(250));
+    assert_eq!(
+        history_sends(&m.step(Event::Older("c".into()), &o, 250)),
+        [None]
+    );
+    assert!(!m.retry(251));
+    assert!(history_sends(&m.step(Event::Older("c".into()), &o, 251)).is_empty());
+    live(&mut m, rows("c", &["X", "Y"], false), &o, 260);
+    assert_eq!(run(&mut m, &o, 1_000, 100_000), [(61_000, None)]);
+    live(&mut m, rows("c", &["X", "Y"], false), &o, 100_100);
+    assert!(!m.retry(100_101));
+    assert!(history_sends(&m.step(Event::Older("c".into()), &o, 100_102)).is_empty());
+    m.step(Event::SessionLost, &o, 100_200);
+    assert!(!m.retry(100_201));
+    let (mut paged, o, _) = cold_open("d");
+    live(&mut paged, page("d", None, span(3, 4), true), &o, 1);
+    assert!(!paged.retry(2));
+    assert_eq!(
+        history_sends(&paged.step(Event::Older("d".into()), &o, 2)),
+        [Some(3)]
+    );
+    let (mut failed, o) = shown_below_a_missing_reply("e");
+    failed.step(Event::Open(None), &o, 2);
+    failed.step(Event::Open(Some("e".into())), &o, 3);
+    assert!(!failed.retry(4));
+    live(&mut failed, failure("e"), &o, 4);
+    assert!(failed.retry(5));
+    assert_eq!(
+        history_sends(&failed.step(Event::Older("e".into()), &o, 5)),
+        [None]
+    );
+    assert!(!failed.retry(6));
+}

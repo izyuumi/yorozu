@@ -611,6 +611,20 @@ async fn an_accepted_page_with_a_new_reply_before_a_follow_up_ends_typing() {
 }
 
 #[tokio::test]
+async fn a_requested_page_with_a_new_reply_below_the_shown_rows_ends_typing() {
+    let (handle, mut driver) = confirmed_empty_chat();
+    listed(&mut driver);
+    wire(&mut driver, history(&[row("user", 2)]));
+    assert_eq!(kinds(&handle), ["user"]);
+    wire(&mut driver, typing());
+    assert!(on_screen(&handle).typing);
+    listed(&mut driver);
+    wire(&mut driver, history(&[row("agent", 1), row("user", 2)]));
+    assert_eq!(kinds(&handle), ["agent", "user"]);
+    assert!(!on_screen(&handle).typing);
+}
+
+#[tokio::test]
 async fn a_page_the_core_discards_leaves_typing_up() {
     let (handle, mut driver) = confirmed_empty_chat();
     wire(&mut driver, typing());
