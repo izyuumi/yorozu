@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 
 const root = resolve(import.meta.dirname, "../../../..");
-const verify = join(root, ".claude/skills/verify-yorozu/bin/verify.ts");
+const verify = resolve(import.meta.dirname, "../bin/verify.ts");
 const scenario = (t: TestContext, extraEnv: NodeJS.ProcessEnv = {}) => {
   const home = mkdtempSync(join(root, ".verify-test-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
@@ -57,10 +57,12 @@ export async function updateAuthProfileStoreWithLock({ stateDir, updater }) {
 import child from "node:child_process";
 import os from "node:os";
 import { syncBuiltinESMExports } from "node:module";
-import { appendFileSync, mkdirSync, readFileSync, watchFile, unwatchFile, writeFileSync } from "node:fs";
+import fs, { appendFileSync, mkdirSync, readFileSync, watchFile, unwatchFile, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const home = ${JSON.stringify(home)};
+const exists = fs.existsSync;
+fs.existsSync = (path) => path !== ${JSON.stringify(join(realpathSync(root), ".build/verify-yorozu/run.json"))} && exists(path);
 const config = ${JSON.stringify(config)};
 const run = ${JSON.stringify(run)};
 os.userInfo = () => ({ homedir: home });
@@ -112,7 +114,7 @@ function succeeded(result: ReturnType<ReturnType<typeof scenario>["invoke"]>) {
 }
 
 test("sign-in recipe and feature accept the isolated drive", (t) => {
-  const recipe = readFileSync(join(root, ".claude/skills/verify-yorozu/features/sign-in.md"), "utf8");
+  const recipe = readFileSync(resolve(import.meta.dirname, "../features/sign-in.md"), "utf8");
   assert.match(recipe, /\[login URL redacted\]/);
   assert.match(recipe, /\[login code redacted\]/);
   assert.match(recipe, /Agent was aborted/);
