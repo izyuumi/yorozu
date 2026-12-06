@@ -561,9 +561,61 @@ import YorozuWire
         pass(5)
         model.resume()
         expectAnswered(model, by: answer)
-        #expect(!model.awaitingReply.contains(convId))
+        #expect(model.awaitingReply.contains(convId))
         try await reopen(transport, model)
         expectAnswered(model, by: answer)
+        #expect(model.awaitingReply.contains(convId))
+        pass(25)
+        #expect(!model.awaitingReply.contains(convId))
+        model.setActive(false)
+        model.setActive(true)
+        expectAnswered(model, by: answer)
+    }
+
+    @Test func askYorozuKeepsWaitingWhenTheAppReturnsToTheForegroundAfterAnInterimReply() async throws {
+        let (model, transport) = try await launched()
+        let asking = Task { try await model.ask("Hello", in: convId, timeout: .seconds(10)) }
+        try #require(await harness.settled { model.conversations[convId]?.items.last?.kind == .user })
+        let sent = try #require(model.conversations[convId]?.items.last?.id)
+        await transport.emit(.event(.runStarted(MessageRef(convId: convId, messageId: sent))))
+        try await hostTypes(transport, model)
+        await transport.emit(.event(.reply(Reply(convId: convId, messageId: WireEvent.newId(), text: "Looking", ts: start + 1))))
+        try #require(await harness.settled { !shown(model) })
+        try await background(transport, model)
+        pass(5)
+        model.resume()
+        try await reopen(transport, model)
+        #expect(ended(model))
+        try await Task.sleep(for: .milliseconds(1200))
+        await transport.emit(.event(.reply(Reply(convId: convId, messageId: WireEvent.newId(), text: "Found it", ts: start + 2))))
+        try await hostStops(transport, model)
+        guard case .reply(let text) = try await asking.value else {
+            Issue.record("Ask Yorozu returned without the reply")
+            return
+        }
+        #expect(text == "Looking\n\nFound it")
+    }
+
+    @Test func theLiveActivityTurnSurvivesAReturnToTheForegroundAfterAnInterimReplyUntilTheHostStops() async throws {
+        let (model, transport) = try await running()
+        _ = try await reply(transport, model)
+        try await background(transport, model)
+        pass(5)
+        model.resume()
+        try await reopen(transport, model)
+        #expect(ended(model))
+        #expect(model.awaitingReply.contains(convId))
+        pass(10)
+        model.setActive(false)
+        model.setActive(true)
+        #expect(ended(model))
+        #expect(model.awaitingReply.contains(convId))
+        try await hostTypes(transport, model)
+        _ = try await reply(transport, model)
+        #expect(ended(model))
+        #expect(model.awaitingReply.contains(convId))
+        try await hostStops(transport, model)
+        #expect(!model.awaitingReply.contains(convId))
     }
 
     @Test func theTypingTimerFiresAtTheStoredDeadlineWhenItStartsLate() async throws {

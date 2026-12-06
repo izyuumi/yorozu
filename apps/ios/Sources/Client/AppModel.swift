@@ -1563,8 +1563,8 @@ final class AppModel {
 
     private func expireTyping(answered: Bool = false) {
         let now = clock()
-        for (convId, deadline) in typingDeadlines where deadline <= now || answered && conversations[convId]?.answered == true {
-            setTyping(convId, false)
+        for (convId, deadline) in typingDeadlines {
+            if deadline <= now { setTyping(convId, false) } else if answered, conversations[convId]?.answered == true { hideTyping(convId) }
         }
     }
 
