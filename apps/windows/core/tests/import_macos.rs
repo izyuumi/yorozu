@@ -1092,11 +1092,27 @@ async fn skip_import_remembers_decline_and_discards_late_worker_result() {
     let _ = fs::remove_dir_all(dir);
 }
 
+struct AckOnThreadExit(Option<tokio::sync::oneshot::Sender<()>>);
+
+impl Drop for AckOnThreadExit {
+    fn drop(&mut self) {
+        if let Some(ack) = self.0.take() {
+            let _ = ack.send(());
+        }
+    }
+}
+
+thread_local! {
+    static STALLED_WORKER_EXIT: std::cell::RefCell<Option<AckOnThreadExit>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 struct StalledWrap {
     dir: PathBuf,
     handle: Handle,
     task: tokio::task::JoinHandle<()>,
     release: mpsc::Sender<()>,
+    worker_exited: tokio::sync::oneshot::Receiver<()>,
     room: String,
     imported_ed_priv: String,
 }
@@ -1104,11 +1120,14 @@ struct StalledWrap {
 async fn confirm_link_behind_stalled_destination_wrap() -> StalledWrap {
     struct Stall {
         entered: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+        exited: Mutex<Option<AckOnThreadExit>>,
         release: Mutex<mpsc::Receiver<()>>,
     }
     impl Protector for Stall {
         fn protect(&self, data: &[u8]) -> std::io::Result<Vec<u8>> {
             if let Some(entered) = self.entered.lock().unwrap().take() {
+                let ack = self.exited.lock().unwrap().take();
+                STALLED_WORKER_EXIT.with(|slot| *slot.borrow_mut() = ack);
                 let _ = entered.send(());
                 let _ = self
                     .release
@@ -1150,8 +1169,10 @@ async fn confirm_link_behind_stalled_destination_wrap() -> StalledWrap {
     };
     let (entered, started) = tokio::sync::oneshot::channel();
     let (release, wait) = mpsc::channel();
+    let (exited, worker_exited) = tokio::sync::oneshot::channel();
     let protector = Stall {
         entered: Mutex::new(Some(entered)),
+        exited: Mutex::new(Some(AckOnThreadExit(Some(exited)))),
         release: Mutex::new(wait),
     };
     let (handle, driver) = Driver::new(
@@ -1193,6 +1214,7 @@ async fn confirm_link_behind_stalled_destination_wrap() -> StalledWrap {
         handle,
         task,
         release,
+        worker_exited,
         room,
         imported_ed_priv: b64(keys.ed_priv),
     }
@@ -1251,6 +1273,7 @@ async fn late_stalled_worker_completion_cannot_commit_create_or_leave_confirming
         handle,
         task,
         release,
+        worker_exited,
         room,
         imported_ed_priv,
     } = confirm_link_behind_stalled_destination_wrap().await;
@@ -1258,7 +1281,7 @@ async fn late_stalled_worker_completion_cannot_commit_create_or_leave_confirming
     let seq = handle.snapshot().notice.unwrap().seq;
 
     release.send(()).unwrap();
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    worker_exited.await.unwrap();
     handle.unsent().await.unwrap();
     assert!(matches!(
         handle.snapshot().pairing,
@@ -1281,7 +1304,6 @@ async fn late_stalled_worker_completion_cannot_commit_create_or_leave_confirming
     };
     assert_eq!(record.room, room);
     assert_ne!(record.ed_priv, imported_ed_priv);
-    tokio::time::sleep(Duration::from_millis(150)).await;
     handle.unsent().await.unwrap();
     assert_eq!(fs::read(dir.join("pairing.bin")).unwrap(), saved);
     assert_eq!(load_marker(&dir), None);
