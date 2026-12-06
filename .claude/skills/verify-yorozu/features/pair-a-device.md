@@ -2,7 +2,7 @@
 
 Pairing connects a fresh app to a host. The user opens the one-time link (or pastes it), compares the host fingerprint in the "Pair with this host?" prompt, taps Pair, and lands on the conversation list. Cancel leaves the app unpaired.
 
-Proof status: `pair-link` and `pair-fingerprint` were proven on `2b662a2a9364b68e43438233992a71f9cd47e121` (2026-11-30, Asia/Tokyo), against the isolated gateway, and against the fake host on `efc1b21261382280a484ee250da603f21fbb26e2` with this PR's skill changes (2026-12-07, Asia/Tokyo). `pair-paste`, `pair-cancel`, and fresh-device are unproven and belong in later PRs.
+Proof status: `pair-link` and `pair-fingerprint` were proven on `2b662a2a9364b68e43438233992a71f9cd47e121` (2026-11-30, Asia/Tokyo), against the isolated gateway, and against the fake host on `15821a0232e1e537e73ad28b5ac93932168f9ff3` with this PR's fix (2026-12-07, Asia/Tokyo). `pair-paste`, `pair-cancel`, and fresh-device are unproven and belong in later PRs.
 
 ## Sub-features
 
@@ -24,7 +24,7 @@ Preconditions:
 
 - **Link and fingerprint.** Run `bin/drive pair`. It runs the isolated profile's `yorozu pair`, saves the `open:` link and fingerprint, opens the link with `simctl openurl`, checks the fingerprint and loopback host in the alert, captures it, taps Pair, and waits for `conversations.new`.
 - **Link and fingerprint, fake host.** In a `bin/up --fake-host` run the same `bin/drive pair` asks the fake host for the link and the fingerprint of its static key, drives the same prompt, and then requires the host's log to show one device's session open over the relay. The steps below this one need the gateway.
-- **Get a code for manual steps.** Run `bin/drive pair-code`. Its JSON includes the link and fingerprint from the isolated profile's CLI. Read this run's UDID from `$RUN/simulator.json`.
+- **Get a code for manual steps.** Run `bin/drive pair-code`. The JSON it prints includes the link and fingerprint from the isolated profile's CLI; the saved evidence has the fingerprint and no link. Read this run's UDID from `$RUN/simulator.json`.
 - **Open the link.** Run `xcrun simctl openurl <udid> '<link>'`. The alert "Pair with this host?" appears and its message contains `<fp>` and the local relay host.
 - **Confirm.** Run `bin/drive tap Pair`. The conversation list appears (`conversations.new` exists).
 - **Host side.** `bin/drive devices` lists one device and the gateway log shows the session opening.

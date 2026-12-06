@@ -33,6 +33,7 @@ const features = new Set([
 const signInModel = "openai/gpt-6.1-sol";
 
 type Run = { id: string; root: string; starter: ProcessRecord };
+type Owned = { id: string; fake: boolean };
 type ProcessRecord = { pid: number; started: string };
 type Service = "relay" | "reply" | "gateway" | "host";
 type Endpoint = { port: number; pid: number; control?: number };
@@ -52,7 +53,8 @@ type VerificationConfig = {
 
 let run = "";
 let current: Run;
-let ownsProfile = false;
+let acquired: Owned | undefined;
+let releasing: Promise<void> | undefined;
 let fake = false;
 let simulatorPrefix = profile;
 
@@ -522,6 +524,10 @@ function build(udid: string) {
   requireThat(head() === builtHead, "HEAD changed during the simulator build");
   sim("install", udid, appPath());
   save(file("app.json"), { head: builtHead, ...appBuild(appPath()) });
+  const products = buildDir("runner-build/Build/Products");
+  if (existsSync(products)) {
+    for (const name of readdirSync(products)) if (name.endsWith(".xctestrun")) rmSync(join(products, name));
+  }
   logged("build.log", "tuist", ["generate", "--no-open", "--path", runner], { env, timeout: 300_000 });
   logged("build.log", "xcodebuild", [
     "build-for-testing", "-workspace", join(runner, "VerifyYorozu.xcworkspace"), "-scheme", "VerifyYorozu", "-configuration", "Debug",
@@ -529,10 +535,20 @@ function build(udid: string) {
   ], { env, timeout: 600_000 });
 }
 
+function ownerOf(fakeRun: boolean) {
+  const path = fakeRun ? fakeOwner : owner;
+  return existsSync(path) ? json<Run>(path) : undefined;
+}
+
+function gatewayRunHere() {
+  return existsSync(state) && (ownerOf(false)?.root ?? root) === root;
+}
+
 function prepareRun() {
   const [major, minor] = process.versions.node.split(".").map(Number);
   requireThat(major === 26 || (fake && major === 24 && minor >= 2), "Node 26 is required (a fake-host run also takes Node 24.2 or later 24)");
-  requireThat(!existsSync(fakeOwner), "This worktree already has a fake-host run. Use bin/down");
+  requireThat(!existsSync(fakeOwner), "This worktree already has a fake-host run. Nothing was started; leave that run to its owner");
+  requireThat(!fake || !gatewayRunHere(), "This worktree already has a gateway run. Nothing was started; leave that run to its owner");
   if (!fake) {
     requireThat(!existsSync(state), "Verification profile already exists. Use its worktree and bin/down");
     requireThat(listeners(port).length === 0, "Port 19422 is already in use");
@@ -548,17 +564,22 @@ function prepareRun() {
   if (fake) {
     mkdirSync(fakeBuilds, { recursive: true });
     writeFileSync(fakeOwner, JSON.stringify(current), { flag: "wx" });
+    if (gatewayRunHere()) {
+      rmSync(fakeOwner);
+      throw new Error("A gateway run started in this worktree at the same time. Nothing was started");
+    }
   } else {
     mkdirSync(state, { mode: 0o700 });
     try {
       writeFileSync(owner, JSON.stringify(current), { flag: "wx" });
+      requireThat(!existsSync(fakeOwner), "A fake-host run started in this worktree at the same time. Nothing was started");
     } catch (error) {
       rmSync(owner, { force: true });
       rmdirSync(state);
       throw error;
     }
   }
-  ownsProfile = true;
+  acquired = { id: current.id, fake };
   console.log("run id=" + current.id + "\nRUN=" + run);
   for (const dir of ["home", "tmp", "workspace"]) mkdirSync(file(dir));
 }
@@ -584,14 +605,17 @@ async function up() {
   console.log("Ready. Evidence: " + file("evidence"));
 }
 
-function loadRun() {
-  fake = existsSync(fakeOwner);
+function loadRun(want = acquired) {
+  fake = want ? want.fake : existsSync(fakeOwner);
   if (!fake) {
     requireThat(existsSync(state), "No active verification profile. Run bin/up");
     requireThat(lstatSync(state).isDirectory() && realpathSync(state) === state, "Verification profile is not a regular directory");
   }
-  current = json<Run>(fake ? fakeOwner : owner);
+  const record = ownerOf(fake);
+  requireThat(record, "No active verification run. Run bin/up");
+  current = record;
   requireThat(current.root === root && /^run-[a-zA-Z0-9]{6}$/.test(current.id), "Verification profile belongs to another worktree or run");
+  requireThat(!want || current.id === want.id, "Run " + want?.id + " no longer owns this worktree's verification record");
   run = join(base, current.id);
   requireThat(realpathSync(run) === run, "Run directory moved");
 }
@@ -725,9 +749,9 @@ function testTargets(config: Record<string, unknown>): TestTarget[] {
 
 function runUI(udid: string, steps: Step[], evidence: string, prefix: string, openURL?: string) {
   const products = buildDir("runner-build/Build/Products");
-  const template = readdirSync(products).find((name) => name.endsWith(".xctestrun") && name !== "Drive.xctestrun");
-  requireThat(template, "Missing XCUITest run configuration");
-  const config = JSON.parse(exec("plutil", "-convert", "json", "-o", "-", join(products, template)));
+  const templates = readdirSync(products).filter((name) => name.endsWith(".xctestrun") && name !== "Drive.xctestrun");
+  requireThat(templates.length === 1, "Expected the one XCUITest run configuration this run's build produced");
+  const config = JSON.parse(exec("plutil", "-convert", "json", "-o", "-", join(products, templates[0])));
   const targets = testTargets(config);
   requireThat(targets.length === 1, "Expected one XCUITest target in the run configuration");
   const variables = { YOROZU_VERIFY_STEPS: JSON.stringify(steps), YOROZU_VERIFY_UI_READY: file("ui-ready") };
@@ -862,6 +886,8 @@ async function drive([action, ...args]: string[]) {
   const actionFile = join(evidence, prefix + "-action.json");
   const details: Record<string, unknown> = { action, args, feature, udid };
   let steps: Step[] = [{ action: "observe" }];
+  let openURL: string | undefined;
+  let handout = {};
 
   try {
     switch (action) {
@@ -869,12 +895,14 @@ async function drive([action, ...args]: string[]) {
       case "pair-code": {
         requireThat(args.length === 0, "Usage: drive " + action);
         const code = fake ? await hostPairCode() : pairCode();
-        save(join(evidence, prefix + "-code.json"), code);
+        const saved = { ...code, link: "[pairing link redacted]" };
+        save(join(evidence, prefix + "-code.json"), saved);
         if (action === "pair") {
-          details.openURL = code.link;
+          openURL = code.link;
           steps = [{ action, target: loopback, text: code.fingerprint }];
         } else {
-          Object.assign(details, code);
+          Object.assign(details, saved);
+          handout = code;
         }
         break;
       }
@@ -978,7 +1006,7 @@ async function drive([action, ...args]: string[]) {
         throw new Error("Unknown drive action " + action);
     }
 
-    const ui = runUI(udid, steps, evidence, prefix, typeof details.openURL === "string" ? details.openURL : undefined);
+    const ui = runUI(udid, steps, evidence, prefix, openURL);
     details.screenshots = ui.screenshots.map(({ exportedFileName }) => exportedFileName);
     if (action === "clipboard-matches") {
       requireThat(ui.clipboardCode && /^[A-Z0-9][A-Z0-9-]{3,15}$/.test(ui.clipboardCode), "Expected a sign-in code on screen");
@@ -1037,7 +1065,7 @@ async function drive([action, ...args]: string[]) {
     }
     const result = { ok: true, evidence, ...details };
     save(actionFile, result);
-    console.log(JSON.stringify(result));
+    console.log(JSON.stringify({ ...result, ...handout }));
   } catch (error) {
     save(actionFile, { ok: false, ...details, error: String(error) });
     throw error;
@@ -1049,13 +1077,14 @@ async function drive([action, ...args]: string[]) {
   }
 }
 
-async function down() {
-  if (!existsSync(fakeOwner) && !existsSync(state)) {
+async function down(want?: Owned) {
+  if (!want && !existsSync(fakeOwner) && !existsSync(state)) {
     console.log("No active verification profile");
     return;
   }
-  loadRun();
-  requireThat(!alive(current.starter), "Wait for bin/up to finish before running bin/down");
+  loadRun(want);
+  const held = { id: current.id, fake };
+  requireThat(current.starter.pid === process.pid || !alive(current.starter), "Wait for bin/up to finish before running bin/down");
   const failures: unknown[] = [];
   for (const name of ["gateway", "relay", "reply", "host"] as const) {
     try {
@@ -1071,8 +1100,21 @@ async function down() {
   }
   console.log("Evidence: " + file("evidence"));
   if (failures.length) throw new Error(failures.map(String).join("\n"));
-  loadRun();
+  loadRun(held);
   rmSync(fake ? fakeOwner : state, { recursive: true });
+}
+
+function release() {
+  return releasing ??= (async () => {
+    if (!acquired) return;
+    try {
+      await down(acquired);
+      console.error("Released run " + acquired.id + ". Logs: " + run);
+    } catch (error) {
+      console.error("Cleanup of run " + acquired.id + " failed: " + String(error));
+      process.exitCode = 1;
+    }
+  })();
 }
 
 if (import.meta.main) {
@@ -1081,14 +1123,21 @@ if (import.meta.main) {
   try {
     switch (action) {
       case "up":
-        fake = args[0] === "--fake-host";
-        if (fake) args.shift();
+      case "ci":
+        fake = action === "ci" || args[0] === "--fake-host";
+        if (args[0] === "--fake-host") args.shift();
         if (args[0] === "--simulator-prefix") simulatorPrefix = args.splice(0, 2)[1] ?? "";
         requireThat(!args.length && /^[a-z][a-z0-9-]*$/.test(simulatorPrefix),
-          "Usage: bin/up [--fake-host] [--simulator-prefix <lowercase letters, digits, hyphens>]");
-        process.once("SIGINT", () => process.exit(130));
-        process.once("SIGTERM", () => process.exit(143));
+          "Usage: bin/up [--fake-host] [--simulator-prefix <lowercase letters, digits, hyphens>], or bin/ci [--simulator-prefix <prefix>]");
+        process.once("SIGINT", () => void release().finally(() => process.exit(130)));
+        process.once("SIGTERM", () => void release().finally(() => process.exit(143)));
         await up();
+        if (action === "ci") {
+          doctor();
+          requireThat(!process.exitCode, "bin/doctor failed");
+          await drive(["pair"]);
+          await drive(["turn"]);
+        }
         break;
       case "doctor":
         requireThat(!args.length, "Usage: bin/doctor");
@@ -1097,17 +1146,23 @@ if (import.meta.main) {
       case "drive":
         await drive(args);
         break;
-      case "down":
-        requireThat(!args.length, "Usage: bin/down");
-        await down();
+      case "down": {
+        requireThat(!args.length || (args.length === 1 && /^run-[a-zA-Z0-9]{6}$/.test(args[0])), "Usage: bin/down [run id]");
+        const mode = args.length ? [true, false].find((fakeRun) => ownerOf(fakeRun)?.id === args[0]) : undefined;
+        if (args.length && mode === undefined) {
+          console.log("Run " + args[0] + " is not this worktree's active run. Nothing stopped.");
+          break;
+        }
+        await down(mode === undefined ? undefined : { id: args[0], fake: mode });
         break;
+      }
       default:
-        throw new Error("Use bin/up, bin/doctor, bin/drive or bin/down");
+        throw new Error("Use bin/up, bin/ci, bin/doctor, bin/drive or bin/down");
     }
   } catch (error) {
     if (action === "drive" && args[0] !== "clipboard-matches") console.log(JSON.stringify({ ok: false, error: String(error) }));
     else console.error(String(error));
-    if (action === "up" && ownsProfile) console.error("Run bin/down to clean up any resources started by this run.");
     process.exitCode = 1;
   }
+  if (action === "ci" || (action === "up" && process.exitCode)) await release();
 }

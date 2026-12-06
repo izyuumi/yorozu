@@ -57,10 +57,12 @@ export async function updateAuthProfileStoreWithLock({ stateDir, updater }) {
 import child from "node:child_process";
 import os from "node:os";
 import { syncBuiltinESMExports } from "node:module";
-import { appendFileSync, mkdirSync, readFileSync, watchFile, unwatchFile, writeFileSync } from "node:fs";
+import fs, { appendFileSync, mkdirSync, readFileSync, watchFile, unwatchFile, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const home = ${JSON.stringify(home)};
+const exists = fs.existsSync;
+fs.existsSync = (path) => path !== ${JSON.stringify(join(realpathSync(root), ".build/verify-yorozu/run.json"))} && exists(path);
 const config = ${JSON.stringify(config)};
 const run = ${JSON.stringify(run)};
 os.userInfo = () => ({ homedir: home });

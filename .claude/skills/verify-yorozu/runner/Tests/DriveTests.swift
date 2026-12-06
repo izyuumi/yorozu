@@ -93,8 +93,9 @@ final class DriveTests: XCTestCase {
                 attach(XCTAttachment(screenshot: XCUIScreen.main.screenshot()), named: "typing")
                 try wait(reply, in: app, seconds: 60)
                 if step.action == "turn" {
+                    let typingWithReply = typing.exists
                     attach(XCTAttachment(screenshot: XCUIScreen.main.screenshot()), named: "reply")
-                    try expect(typing.waitForNonExistence(timeout: 3), "Typing indicator still visible after the final reply")
+                    try expect(!typingWithReply, "Typing indicator still visible with the final reply")
                     attach(XCTAttachment(screenshot: XCUIScreen.main.screenshot()), named: "typing-gone")
                     try expect(!typing.waitForExistence(timeout: step.seconds ?? 0), "Typing indicator came back after the final reply")
                     let stalled = element("The agent hasn’t responded in 5 minutes.", in: app)

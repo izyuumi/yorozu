@@ -14,7 +14,7 @@ There are two hosts, and one run uses exactly one:
 | Fake host | `bin/up --fake-host` | What the app shows for a host's wire events: pairing, send, delivered, typing, reply, and that typing is gone once the final reply is visible. | Node, Tuist, Xcode. No OpenClaw. This is the path for CI. |
 | Isolated gateway | `bin/up` | The whole stack: the plugin inside OpenClaw profile `yorozu-verify`, the shipped relay, the host transcript. | The same, plus OpenClaw with local plugin linking. |
 
-Cursor loads this same file: `.cursor/skills` is a symlink to `.claude/skills`, so there is one skill tree and one feature map.
+Cursor agents load this same tree: `.cursor/skills` is a tracked symlink to `.claude/skills`, so `.cursor/skills/verify-yorozu/SKILL.md` is this file and there is one skill tree and one feature map.
 
 ## Hard isolation rules
 
@@ -23,7 +23,7 @@ Cursor loads this same file: `.cursor/skills` is a symlink to `.claude/skills`, 
 - Ad-hoc-signed dev builds get a Keychain prompt after every rebuild, because each rebuild is a new signing identity. This skill's simulator build signs that way (`CODE_SIGN_IDENTITY=-`). Expect the prompt on a fresh install; it is not a product bug.
 - Never use `wss://relay.yumi.to`. Both paths use a relay this skill starts on a loopback port.
 - Never check out branches in the owner's main checkout. Work in your own worktree; the plugin is linked from it.
-- Run one gateway verification at a time per machine: the profile name and port are fixed. A fake-host run belongs to its worktree (`.build/verify-yorozu/run.json`), one per worktree. If `bin/doctor` reports another run's instance, stop; do not take it over.
+- Run one gateway verification at a time per machine: the profile name and port are fixed. A fake-host run belongs to its worktree (`.build/verify-yorozu/run.json`), one per worktree, and it does not start while this worktree has a gateway run, or the other way round. If `bin/up` says the worktree already has a run, nothing was started and nothing is yours to clean: leave that run to its owner and do not run `bin/down`. If `bin/doctor` reports another run's instance, stop; do not take it over.
 
 ## Launch
 
@@ -49,6 +49,8 @@ From the worktree root, pick one:
 4. Creates and boots a simulator named `yorozu-verify-<run id>` as `scripts/app_preview_capture.sh` does. Builds and installs the app with `TUIST_VOICE_INPUT=0`, `tuist generate --no-open --path apps/ios`, and `xcodebuild build -scheme YorozuIOS -destination 'generic/platform=iOS Simulator'`. Builds the standalone XCUITest runner and checks the pairing screen.
 
 Either form takes `--simulator-prefix <prefix>` last, for an orchestrator that must own the simulator's name: the device is then `<prefix>-<run id>`.
+
+An `up` that fails or is interrupted after it took the worktree releases what it started before it exits: it stops its host processes, deletes its simulator and removes its run record, then exits with the failure's status. `$RUN`, with `build.log`, the service logs and `evidence/`, stays. There is nothing to clean up after a failed `up`.
 
 `$RUN` is `${TMPDIR:-/tmp}/yorozu-verify/<run id>`. Keep the same worktree and temporary directory for all commands. The profile (gateway) or `.build/verify-yorozu/run.json` (fake host) records the active run for `doctor`, `drive` and `down`, which pick the host from that record. Evidence goes to `$RUN/evidence/` (see Evidence).
 
@@ -95,7 +97,7 @@ Both hosts:
 
 Fake host only:
 
-- `bin/drive turn [trace id]` plays one chat turn from `testdata/chat-turn/<trace id>.json` (default `final-reply-typing-stop-dropped`). It opens a new chat, sends the trace's message through the composer, and the fake host answers with the trace's wire events at the trace's pace. One XCUITest watches the whole turn: delivered mark, typing indicator visible, final reply visible, typing indicator gone within 3 seconds of the reply, and no typing indicator, a visible reply and no stall banner through the trace's quiet period after the reply (31 seconds for the default). Then the driver checks the host's log: the message arrived once, every event reached one session, the trace finished. Traces that need a second send, a lost connection, a relaunch, a `history` answer or an injected event are refused; `test/fake-host.test.ts` lists the ones accepted.
+- `bin/drive turn [trace id]` plays one chat turn from `testdata/chat-turn/<trace id>.json` (default `final-reply-typing-stop-dropped`). It opens a new chat, sends the trace's message through the composer, and the fake host answers with the trace's wire events at the trace's pace. One XCUITest watches the whole turn: delivered mark, typing indicator visible, final reply visible, typing indicator absent at the first look after the reply is seen (no grace period), and the typing indicator not coming back at any point of the trace's quiet period after the reply (31 seconds for the default). At the end of that period it checks once that the reply is still shown and the stall banner is not. Then the driver checks the host's log: the message arrived once, every event reached one session, the trace finished. Traces that need a second send, a lost connection, a relaunch, a `history` answer or an injected event are refused; `test/fake-host.test.ts` lists the ones accepted.
 
 Gateway only (a fake-host run refuses them and says so):
 
@@ -119,7 +121,7 @@ Each drive writes to `$RUN/evidence/<feature id>/`. Set `YOROZU_VERIFY_FEATURE` 
 - `transcript.json` (gateway): the isolated profile's Yorozu transcript rows from `sessions.list` and `chat.history`, called through `openclaw --profile yorozu-verify gateway call`. Compare the user transport message id with the gateway's `run started` line;
 - `relay.log` (gateway): the local relay's log for the run.
 
-Keep pairing codes private. Share the screenshots and the evidence paths for the proof.
+A pairing link carries a token and a secret, so no evidence file holds one: `NN-pair-code.json` and the action JSON keep the fingerprint and write `[pairing link redacted]` for the link. `bin/drive pair-code` prints the link once on standard output for the manual steps; keep that output private. `$RUN/evidence/` is what to share or upload; the rest of `$RUN` (logs, the private home) is not.
 
 Proof standards:
 
@@ -132,10 +134,17 @@ Proof standards:
 ## Cleanup
 
 ```sh
-.claude/skills/verify-yorozu/bin/down
+.claude/skills/verify-yorozu/bin/down <run id>
 ```
 
-Stops what this run started by the pids it recorded (never by name): the fake host, or the gateway, relay and reply backend. Deletes the run's simulator. Removes `~/.openclaw-yorozu-verify` (gateway) or `.build/verify-yorozu/run.json` (fake host; the build output beside it stays for the next run). It keeps `$RUN/evidence/` and prints its path; check that it still exists after `down`. Run `down` after every failed iteration too.
+Stops what that run started by the pids it recorded (never by name): the fake host, or the gateway, relay and reply backend. Deletes the run's simulator. Removes `~/.openclaw-yorozu-verify` (gateway) or `.build/verify-yorozu/run.json` (fake host; the build output beside it stays for the next run). It keeps `$RUN/evidence/` and prints its path; check that it still exists after `down`.
+
+Who cleans up what:
+
+- Cleanup belongs to the run that took the worktree. `down <run id>` (the id `up` printed) stops that run and nothing else: it reads the run record, checks that the record still names that id before it stops anything and again before it removes the record, and when the worktree's active run is another one it prints `Nothing stopped` and exits 0. An empty or malformed id is a usage error. Scripts always pass the id.
+- `down` without an id stops whatever run is active in this worktree. Use it only by hand, for a run you started. Never run it after an `up` that reported another run.
+- A failed `up` and `bin/ci` release their own run themselves (see Launch and CI); do not follow them with `down`.
+- A failed `drive` in a run started with `up` leaves the run alive so you can look: run `bin/doctor`, read the evidence, drive again, then `down <run id>`.
 
 ## Helpers
 
@@ -146,7 +155,8 @@ All in `.claude/skills/verify-yorozu/bin/`, executable, no comments (the repo ba
 | `up` | `bin/up [--fake-host] [--simulator-prefix <prefix>]` (prints the run id and `$RUN`) |
 | `doctor` | `bin/doctor` |
 | `drive` | `bin/drive <action> [args]`, actions above |
-| `down` | `bin/down` |
+| `down` | `bin/down [run id]` |
+| `ci` | `bin/ci [--simulator-prefix <prefix>]` (fake host: up, doctor, pair, turn, and always the cleanup) |
 
 `node --test '.claude/skills/verify-yorozu/test/*.test.ts'` checks the helpers themselves without a simulator.
 
@@ -156,14 +166,14 @@ The job a workflow needs, on a macOS runner with Xcode, an iOS simulator runtime
 
 ```sh
 pnpm install --frozen-lockfile --filter @yorozu/relay
-.claude/skills/verify-yorozu/bin/up --fake-host
-.claude/skills/verify-yorozu/bin/doctor
-.claude/skills/verify-yorozu/bin/drive pair
-.claude/skills/verify-yorozu/bin/drive turn
-.claude/skills/verify-yorozu/bin/down
+.claude/skills/verify-yorozu/bin/ci
 ```
 
-Run `down` whatever the earlier steps did, then upload `$RUN/evidence/` (the path `up` and `down` print). Cache `.build/verify-yorozu/`.
+`bin/ci` is one process that runs `up --fake-host`, `doctor`, `drive pair` and `drive turn`, stops at the first failure, and in every case (success, a failed step, SIGINT or SIGTERM) releases the run it started before it exits: host stopped, simulator deleted, run record removed. It exits 0 only when every step passed; otherwise it exits non-zero with the failing step's error printed first (130 or 143 after a signal). It never touches a run it did not start: when the worktree already has a run it fails at once and leaves that run alone. Do not add a `down` step after it.
+
+Afterwards, also when the job failed, upload `$RUN/evidence/` (the path printed as `Evidence:`; `${TMPDIR}/yorozu-verify/*/evidence` matches it on a fresh runner). It holds no pairing link (see Evidence). Cache `.build/verify-yorozu/`.
+
+A job that needs its own steps between `up` and the cleanup keeps the id from `up`'s `run id=<id>` line and ends with `bin/down "$id"` in a step that always runs. If `up` failed, the id is empty (a usage error, nothing stopped) or names a run `up` already released (`Nothing stopped`), so that step cannot stop another run.
 
 ## Keeping it honest
 
