@@ -18,6 +18,7 @@ jobs:
       web: ${{ steps.diff.outputs.web }}
       plugin: ${{ steps.diff.outputs.plugin }}
       windows_core: ${{ steps.diff.outputs.windows_core }}
+      verify_ios: ${{ steps.diff.outputs.verify_ios }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { fetch-depth: 0 }
@@ -40,6 +41,7 @@ jobs:
           # The Windows client's Rust core and its conformance test against the real Node relay; later
           # the shared wire fixtures and the plugin Hub too.
           echo "windows_core=$(match '^(apps/windows/|packages/YorozuWire/Tests/YorozuWireTests/Fixtures/|plugins/openclaw-yorozu/src/|apps/relay/src/|apps/relay/package\.json$|pnpm-lock\.yaml$|\.github/workflows/checks\.yml$)')" >> "$GITHUB_OUTPUT"
+          echo "verify_ios=$(match '^(apps/ios/|packages/YorozuWire/|packages/YorozuVoice/|testdata/chat-turn/|\.claude/skills/verify-yorozu/|\.cursor/skills|apps/windows/conformance/host/fake-host\.ts$|plugins/openclaw-yorozu/src/|apps/relay/src/|apps/relay/package\.json$|pnpm-lock\.yaml$|mise\.toml$|\.github/workflows/checks\.yml$)')" >> "$GITHUB_OUTPUT"
 
   app:
     needs: changes
@@ -233,3 +235,88 @@ jobs:
           trap 'rm -f "$RUNNER_TEMP/yorozu-core.password"' EXIT
           keychain="$RUNNER_TEMP/yorozu-core.keychain-db"
           if [[ -e "$keychain" ]]; then security delete-keychain "$keychain"; fi
+
+  verify-ios:
+    needs: changes
+    if: needs.changes.outputs.verify_ios == 'true'
+    runs-on: xcode-27
+    timeout-minutes: 25
+    env:
+      SIMULATOR_PREFIX: yorozu-ci-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
+        with: { xcode-version: '27.1' }
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+          cache: pnpm
+      - name: Install Tuist (mise.toml)
+        run: |
+          command -v mise >/dev/null || brew install mise
+          tuist=$(sed -n 's/^tuist = "\(.*\)"/\1/p' mise.toml)
+          mise use -g "tuist@$tuist"
+          mise bin-paths "tuist@$tuist" >> "$GITHUB_PATH"
+      - run: pnpm install --frozen-lockfile --filter @yorozu/relay
+      - name: Drive the app on a simulator against the fake host
+        timeout-minutes: 20
+        run: |
+          set -o pipefail
+          .claude/skills/verify-yorozu/bin/ci --simulator-prefix "$SIMULATOR_PREFIX" | tee "$RUNNER_TEMP/verify-ios.log"
+      - name: Find the evidence folder
+        id: evidence
+        if: failure()
+        run: |
+          run=$(sed -n 's/^RUN=//p' "$RUNNER_TEMP/verify-ios.log" | tail -n 1)
+          if [[ -n "$run" && -d "$run/evidence" ]]; then echo "path=$run/evidence" >> "$GITHUB_OUTPUT"; fi
+      - name: Upload evidence
+        if: failure() && steps.evidence.outputs.path != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verify-ios-evidence
+          path: ${{ steps.evidence.outputs.path }}
+          retention-days: 14
+      - name: Delete this job's simulators
+        if: always()
+        run: |
+          status=0
+          while read -r udid; do
+            xcrun simctl shutdown "$udid" 2>/dev/null || true
+            xcrun simctl delete "$udid" || status=1
+          done < <(xcrun simctl list devices | grep -F "$SIMULATOR_PREFIX-" | grep -oE '[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}' || true)
+          exit "$status"
+
+  turn-test-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0 }
+      - name: Turn or typing logic changes come with a lifecycle test or a trace
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          changed=$(git diff --name-only "$BASE" HEAD)
+          kept=$(git diff --name-only --diff-filter=AMR "$BASE" HEAD)
+          hits() { printf '%s\n' "$1" | grep -E "$2" || true; }
+          traces='^testdata/chat-turn/.'
+          status=0
+          gate() {
+            local logic tests
+            logic=$(hits "$changed" "$2")
+            if [[ -z "$logic" ]]; then echo "$1: no turn or typing logic changed"; return; fi
+            tests=$(hits "$kept" "$traces|$3")
+            if [[ -n "$tests" ]]; then
+              printf '%s: ok\n  logic:\n%s\n  tests:\n%s\n' "$1" "$logic" "$tests"
+              return
+            fi
+            printf '::error::%s turn or typing logic changed without a lifecycle test or a testdata/chat-turn trace\n' "$1"
+            printf '%s: FAIL\n  logic:\n%s\n  add or update one of: %s\n' "$1" "$logic" "$traces|$3"
+            status=1
+          }
+          gate iOS '^apps/ios/Sources/(Client/AppModel|YorozuIOS/Chat)\.swift$' \
+            '^apps/ios/Tests/(ChatTurnLifecycleTests|HiddenToolRowsTests|AppModelTurnLivenessTests)\.swift$'
+          gate Windows '^apps/windows/(core/src/liveness\.rs|app/src/screens/(Conversation\.tsx|transcript\.ts))$' \
+            '^apps/windows/(core/tests/(chat_turn/.|liveness\.rs$|liveness_conformance\.rs$|fixtures/liveness/.)|conformance/host/liveness\.test\.ts$|app/tests/transcript\.test\.ts$)'
+          exit "$status"
