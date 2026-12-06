@@ -615,7 +615,9 @@ async fn a_page_the_core_discards_leaves_typing_up() {
     let (handle, mut driver) = confirmed_empty_chat();
     wire(&mut driver, typing());
     let page = history(&[row("agent", 1)]);
-    wire(&mut driver, page.clone());
+    let mut unasked = page.clone();
+    unasked["data"]["before"] = json!(5);
+    wire(&mut driver, unasked);
     assert!(kinds(&handle).is_empty());
     assert!(on_screen(&handle).typing);
     listed(&mut driver);

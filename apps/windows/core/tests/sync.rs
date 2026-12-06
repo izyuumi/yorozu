@@ -650,16 +650,17 @@ fn newest_page_drops_a_queued_older_request_and_answers_match_before() {
     let stray = live(&mut m, page("c", Some(999), span(5, 5), false), &o, 4);
     assert!(stray.is_empty());
     let stray = live(&mut m, page("c", None, span(5, 5), false), &o, 4);
-    assert!(stray.is_empty());
-    assert_eq!(m.open.as_ref().unwrap().items.len(), 60);
+    assert!(history_sends(&stray).is_empty());
+    assert_eq!(m.open.as_ref().unwrap().items.len(), 61);
+    assert!(m.open.as_ref().unwrap().older_more);
     live(&mut m, page("c", Some(121), span(61, 120), true), &o, 5);
-    assert_eq!(m.open.as_ref().unwrap().items.len(), 120);
+    assert_eq!(m.open.as_ref().unwrap().items.len(), 121);
     assert_eq!(history_sends(&run_started(&mut m, &o, 6)), [None]);
     assert!(m.step(Event::Older("c".into()), &o, 7).is_empty());
     let effects = live(&mut m, page("c", None, span(121, 180), true), &o, 8);
     assert!(history_sends(&effects).is_empty());
     let open = m.open.as_ref().unwrap();
-    assert_eq!(open.items.len(), 120);
+    assert_eq!(open.items.len(), 121);
     assert!(open.older_more);
     assert_eq!(
         history_sends(&m.step(Event::Older("c".into()), &o, 9)),
@@ -761,7 +762,7 @@ fn a_newest_page_timeout_is_retried_and_the_answer_shows_the_rows() {
     live(&mut m, page("c", None, span(1, 2), false), &o, 40_001);
     assert!(!m.open.as_ref().unwrap().fresh);
     assert_eq!(ids(&m), ["i1", "i2"]);
-    assert!(run(&mut m, &o, 41_000, 900_000).is_empty());
+    assert_eq!(run(&mut m, &o, 41_000, 900_000), [(91_000, None)]);
 }
 #[test]
 fn newest_page_retries_are_bounded_and_load_older_always_asks_again() {
@@ -1019,7 +1020,7 @@ fn requests_that_are_never_answered_do_not_hold_back_a_later_answer() {
     );
     live(&mut m, page("c", Some(5), span(3, 4), false), &o, 302);
     assert_eq!(ids(&m), ["i3", "i4", "i5", "i6"]);
-    assert!(run(&mut m, &o, 1_000, 1_000_000).is_empty());
+    assert_eq!(run(&mut m, &o, 1_000, 1_000_000), [(61_000, None)]);
 }
 #[test]
 fn a_late_answer_cancels_the_retry_queued_behind_a_rename() {
@@ -1042,4 +1043,313 @@ fn a_late_answer_cancels_the_retry_queued_behind_a_rename() {
     assert!(m.due(35_001));
     assert!(history_sends(&m.step(Event::Tick, &o, 35_001)).is_empty());
     assert!(run(&mut m, &o, 36_000, 900_000).is_empty());
+}
+fn replace_session(m: &mut Machine, o: &outbox::Machine, c: &str, now: u64) -> Vec<Option<i64>> {
+    m.step(Event::SessionLost, o, now);
+    assert!(history_sends(&m.step(Event::SessionOpened, o, now + 1)).is_empty());
+    history_sends(&live(m, list(&[c]), o, now + 2))
+}
+fn remote(c: &str, seq: i64, more: bool) -> Envelope {
+    page(c, None, vec![user("remote", seq, "hi")], more)
+}
+fn empty(c: &str) -> Envelope {
+    page(c, None, vec![], false)
+}
+fn owed_and_empty() -> (Machine, outbox::Machine) {
+    let (mut m, o, sent) = cold_open("c");
+    assert_eq!(sent, [None]);
+    assert_eq!(replace_session(&mut m, &o, "c", 100), [None]);
+    let answer = live(&mut m, empty("c"), &o, 200);
+    assert!(history_sends(&answer).is_empty());
+    assert_eq!(opened(&answer), Some(false));
+    assert!(!confirmed_empty(&m));
+    (m, o)
+}
+#[test]
+fn the_last_of_many_owed_answers_is_shown_whatever_their_number() {
+    for replacements in [9, 10, 40] {
+        let (mut m, o, sent) = cold_open("c");
+        let mut requests = sent.len();
+        for round in 0..replacements {
+            requests += replace_session(&mut m, &o, "c", 10 + round * 10).len();
+        }
+        assert_eq!(requests as u64, replacements + 1);
+        for n in 0..replacements {
+            live(&mut m, empty("c"), &o, 1_000 + n);
+            assert!(!confirmed_empty(&m));
+        }
+        let answer = live(&mut m, remote("c", 1, false), &o, 2_000);
+        assert_eq!(opened(&answer), Some(true));
+        assert_eq!(ids(&m), ["remote"]);
+        let open = m.open.as_ref().unwrap();
+        assert!(!open.fresh && !open.older_more);
+        assert!(run(&mut m, &o, 3_000, 1_000_000).is_empty());
+        assert!(history_sends(&m.step(Event::Older("c".into()), &o, 1_000_001)).is_empty());
+        assert_eq!(ids(&m), ["remote"]);
+    }
+}
+#[test]
+fn an_old_empty_answer_during_the_list_leaves_a_failed_replacement_request_retried() {
+    let (mut m, o, sent) = cold_open("c");
+    assert_eq!(sent, [None]);
+    m.step(Event::SessionLost, &o, 2);
+    assert!(history_sends(&m.step(Event::SessionOpened, &o, 3)).is_empty());
+    assert!(history_sends(&live(&mut m, empty("c"), &o, 5)).is_empty());
+    assert!(!confirmed_empty(&m));
+    assert_eq!(history_sends(&live(&mut m, list(&["c"]), &o, 10)), [None]);
+    assert!(history_sends(&live(&mut m, failure("c"), &o, 14)).is_empty());
+    assert!(!confirmed_empty(&m));
+    assert_eq!(run(&mut m, &o, 1_014, 1_014), [(1_014, None)]);
+    assert!(!confirmed_empty(&m));
+    live(&mut m, remote("c", 1, false), &o, 1_100);
+    assert_eq!(ids(&m), ["remote"]);
+    assert!(!m.open.as_ref().unwrap().fresh);
+    assert!(run(&mut m, &o, 2_014, 1_000_014).is_empty());
+}
+#[test]
+fn an_old_empty_answer_during_the_list_leaves_a_dropped_replacement_request_retried() {
+    let (mut m, o, sent) = cold_open("c");
+    assert_eq!(sent, [None]);
+    m.step(Event::SessionLost, &o, 2);
+    assert!(history_sends(&m.step(Event::SessionOpened, &o, 3)).is_empty());
+    assert!(history_sends(&live(&mut m, empty("c"), &o, 5)).is_empty());
+    assert!(!confirmed_empty(&m));
+    assert_eq!(history_sends(&live(&mut m, list(&["c"]), &o, 10)), [None]);
+    assert_eq!(run(&mut m, &o, 1_010, 50_010), [(31_010, None)]);
+    assert!(!confirmed_empty(&m));
+    live(&mut m, remote("c", 1, false), &o, 50_100);
+    assert_eq!(ids(&m), ["remote"]);
+    assert!(!m.open.as_ref().unwrap().fresh);
+    assert_eq!(run(&mut m, &o, 51_010, 1_000_010), [(91_010, None)]);
+}
+#[test]
+fn an_old_empty_page_after_the_new_populated_page_keeps_the_older_pages_reachable() {
+    let (mut m, o, sent) = cold_open("c");
+    assert_eq!(sent, [None]);
+    assert_eq!(replace_session(&mut m, &o, "c", 100), [None]);
+    live(&mut m, remote("c", 70, true), &o, 200);
+    live(&mut m, empty("c"), &o, 300);
+    assert_eq!(ids(&m), ["remote"]);
+    let open = m.open.as_ref().unwrap();
+    assert!(!open.fresh && open.older_more);
+    assert!(run(&mut m, &o, 1_000, 1_000_000).is_empty());
+    assert_eq!(
+        history_sends(&m.step(Event::Older("c".into()), &o, 1_000_001)),
+        [Some(70)]
+    );
+    live(
+        &mut m,
+        page("c", Some(70), span(68, 69), false),
+        &o,
+        1_000_002,
+    );
+    assert_eq!(ids(&m), ["i68", "i69", "remote"]);
+    assert!(!m.open.as_ref().unwrap().older_more);
+}
+#[test]
+fn one_request_and_one_empty_answer_confirm_an_empty_chat() {
+    let (mut m, o, sent) = cold_open("c");
+    assert_eq!(sent, [None]);
+    assert!(!confirmed_empty(&m));
+    let answer = live(&mut m, empty("c"), &o, 50);
+    assert_eq!(opened(&answer), Some(true));
+    assert!(history_sends(&answer).is_empty());
+    assert!(confirmed_empty(&m));
+    assert!(run(&mut m, &o, 1_000, 1_000_000).is_empty());
+    assert!(history_sends(&m.step(Event::Older("c".into()), &o, 1_000_001)).is_empty());
+}
+#[test]
+fn an_owed_answer_that_never_arrives_delays_the_empty_confirmation_by_one_bounded_request() {
+    let (mut m, o) = owed_and_empty();
+    assert!(run(&mut m, &o, 1_000, 60_000).is_empty());
+    assert!(!confirmed_empty(&m));
+    assert_eq!(run(&mut m, &o, 61_000, 90_000), [(61_000, None)]);
+    assert!(!confirmed_empty(&m));
+    let answer = live(&mut m, empty("c"), &o, 90_500);
+    assert_eq!(opened(&answer), Some(true));
+    assert!(confirmed_empty(&m));
+    assert!(run(&mut m, &o, 91_000, 2_000_000).is_empty());
+}
+#[test]
+fn two_owed_empty_answers_are_checked_once_more_and_then_confirm_an_empty_chat() {
+    let (mut m, o) = owed_and_empty();
+    assert_eq!(history_sends(&live(&mut m, empty("c"), &o, 300)), [None]);
+    assert!(!confirmed_empty(&m));
+    assert!(history_sends(&live(&mut m, empty("c"), &o, 400)).is_empty());
+    assert!(confirmed_empty(&m));
+    assert!(run(&mut m, &o, 1_000, 2_000_000).is_empty());
+}
+#[test]
+fn a_host_that_stops_answering_gets_a_bounded_number_of_requests() {
+    let (mut m, o) = owed_and_empty();
+    assert_eq!(
+        run(&mut m, &o, 1_000, 2_000_000),
+        [
+            (61_000, None),
+            (92_000, None),
+            (127_000, None),
+            (172_000, None)
+        ]
+    );
+    assert!(m.open.as_ref().unwrap().fresh);
+    assert_eq!(
+        history_sends(&m.step(Event::Older("c".into()), &o, 2_000_001)),
+        [None]
+    );
+    assert!(history_sends(&live(&mut m, empty("c"), &o, 2_000_100)).is_empty());
+    assert!(confirmed_empty(&m));
+    assert!(run(&mut m, &o, 2_001_000, 4_000_000).is_empty());
+}
+#[test]
+fn load_older_while_an_answer_may_be_owed_asks_for_the_newest_page_once() {
+    let (mut m, o) = owed_and_empty();
+    assert_eq!(
+        history_sends(&m.step(Event::Older("c".into()), &o, 5_000)),
+        [None]
+    );
+    assert!(history_sends(&m.step(Event::Older("c".into()), &o, 5_001)).is_empty());
+    assert!(history_sends(&m.step(Event::Older("c".into()), &o, 5_002)).is_empty());
+    assert!(history_sends(&live(&mut m, empty("c"), &o, 5_100)).is_empty());
+    assert!(!confirmed_empty(&m));
+    assert_eq!(
+        history_sends(&m.step(Event::Older("c".into()), &o, 5_200)),
+        [None]
+    );
+    assert!(history_sends(&m.step(Event::Older("c".into()), &o, 5_201)).is_empty());
+    live(&mut m, remote("c", 1, false), &o, 5_300);
+    assert_eq!(ids(&m), ["remote"]);
+    assert!(!m.open.as_ref().unwrap().fresh);
+    assert_eq!(run(&mut m, &o, 6_000, 1_000_000), [(66_000, None)]);
+}
+fn replied(effects: &[Effect]) -> Option<bool> {
+    effects.iter().find_map(|e| match e {
+        Effect::Page { replied, .. } => Some(*replied),
+        _ => None,
+    })
+}
+fn rows(c: &str, ids: &[&str], more: bool) -> Envelope {
+    let items = ids.iter().zip(1..).map(|(id, n)| user(id, n, "hi"));
+    page(c, None, items.collect(), more)
+}
+#[test]
+fn an_empty_answer_from_before_a_reopen_leaves_the_reopened_request_retried() {
+    let (mut m, o, sent) = cold_open("c");
+    assert_eq!(sent, [None]);
+    assert!(history_sends(&m.step(Event::Open(None), &o, 10)).is_empty());
+    assert!(history_sends(&m.step(Event::Open(Some("c".into())), &o, 11)).is_empty());
+    assert_eq!(history_sends(&live(&mut m, empty("c"), &o, 12)), [None]);
+    let confirmed = confirmed_empty(&m);
+    assert!(history_sends(&live(&mut m, failure("c"), &o, 13)).is_empty());
+    assert_eq!(run(&mut m, &o, 1_013, 1_013), [(1_013, None)]);
+    assert!(!confirmed && !confirmed_empty(&m));
+    live(&mut m, remote("c", 1, false), &o, 1_100);
+    assert_eq!(ids(&m), ["remote"]);
+    assert!(!m.open.as_ref().unwrap().fresh);
+    assert!(run(&mut m, &o, 2_013, 1_000_013).is_empty());
+    assert!(history_sends(&m.step(Event::Older("c".into()), &o, 1_000_014)).is_empty());
+}
+#[test]
+fn a_delayed_empty_answer_after_the_recheck_keeps_the_row_of_the_recheck() {
+    let (mut m, o, sent) = cold_open("c");
+    assert_eq!(sent, [None]);
+    assert_eq!(replace_session(&mut m, &o, "c", 100), [None]);
+    live(&mut m, empty("c"), &o, 200);
+    let sent = run(&mut m, &o, 1_000, 61_000);
+    live(&mut m, empty("c"), &o, 61_100);
+    live(&mut m, remote("c", 1, false), &o, 61_200);
+    assert_eq!(ids(&m), ["remote"]);
+    assert!(!m.open.as_ref().unwrap().fresh);
+    assert_eq!(sent, [(61_000, None)]);
+    assert!(run(&mut m, &o, 62_000, 1_000_000).is_empty());
+}
+#[test]
+fn a_duplicate_empty_answer_keeps_the_row_of_the_next_request() {
+    let (mut m, o, sent) = cold_open("c");
+    assert_eq!(sent, [None]);
+    live(&mut m, empty("c"), &o, 1);
+    assert!(confirmed_empty(&m));
+    assert_eq!(replace_session(&mut m, &o, "c", 100), [None]);
+    live(&mut m, empty("c"), &o, 200);
+    live(&mut m, remote("c", 1, false), &o, 300);
+    assert_eq!(ids(&m), ["remote"]);
+    assert!(!m.open.as_ref().unwrap().fresh);
+    assert!(run(&mut m, &o, 1_000, 1_000_000).is_empty());
+}
+#[test]
+fn an_old_populated_page_leaves_a_failed_or_dropped_replacement_request_retried() {
+    for failed in [true, false] {
+        let (mut m, o, sent) = cold_open("c");
+        assert_eq!(sent, [None]);
+        assert_eq!(replace_session(&mut m, &o, "c", 100), [None]);
+        let old = live(&mut m, rows("c", &["X"], false), &o, 200);
+        assert_eq!(opened(&old), Some(true));
+        assert_eq!(ids(&m), ["X"]);
+        if failed {
+            assert!(history_sends(&live(&mut m, failure("c"), &o, 300)).is_empty());
+        }
+        let sent = run(&mut m, &o, 1_000, 61_000);
+        live(&mut m, rows("c", &["X", "Y"], false), &o, 61_100);
+        assert_eq!(ids(&m), ["X", "Y"]);
+        assert_eq!(sent, [(61_000, None)]);
+        assert!(run(&mut m, &o, 62_000, 1_000_000).is_empty());
+    }
+}
+#[test]
+fn a_stale_page_below_the_shown_rows_keeps_the_gap_and_its_cursor() {
+    let (mut m, o, sent) = cold_open("c");
+    assert_eq!(sent, [None]);
+    assert_eq!(replace_session(&mut m, &o, "c", 2_000), [None]);
+    let new = live(&mut m, page("c", None, span(3, 62), true), &o, 3_000);
+    assert_eq!(replied(&new), Some(true));
+    let stale = live(&mut m, page("c", None, span(1, 1), false), &o, 4_000);
+    assert_eq!(
+        history_sends(&m.step(Event::Older("c".into()), &o, 4_001)),
+        [Some(3)]
+    );
+    assert_eq!(replied(&stale), Some(false));
+    assert!(m.open.as_ref().unwrap().older_more);
+    let older = vec![item("i1", Some(1)), user("u2", 2, "hi")];
+    live(&mut m, page("c", Some(3), older, false), &o, 4_002);
+    assert_eq!(ids(&m)[..3], ["i1", "u2", "i3"]);
+    assert_eq!(ids(&m).len(), 62);
+    assert!(!m.open.as_ref().unwrap().older_more);
+    assert!(run(&mut m, &o, 5_000, 1_000_000).is_empty());
+}
+#[test]
+fn a_catch_up_answer_delivered_after_its_local_expiry_is_shown() {
+    let (mut m, o, sent) = cold_open("c");
+    assert_eq!(sent, [None]);
+    live(&mut m, rows("c", &["old"], false), &o, 1);
+    assert_eq!(replace_session(&mut m, &o, "c", 10), [None]);
+    live(&mut m, rows("c", &["old", "new"], false), &o, 60_013);
+    assert_eq!(ids(&m), ["old", "new"]);
+    assert!(run(&mut m, &o, 61_000, 1_000_000).is_empty());
+}
+#[test]
+fn an_empty_answer_delivered_after_its_local_expiry_is_checked_once_and_confirmed() {
+    let (mut m, o, sent) = cold_open("c");
+    assert_eq!(sent, [None]);
+    assert_eq!(history_sends(&live(&mut m, empty("c"), &o, 60_013)), [None]);
+    assert!(!confirmed_empty(&m));
+    assert!(history_sends(&live(&mut m, empty("c"), &o, 60_100)).is_empty());
+    assert!(confirmed_empty(&m));
+    assert!(run(&mut m, &o, 61_000, 1_000_000).is_empty());
+}
+#[test]
+fn load_older_on_shown_rows_while_an_answer_may_be_owed_asks_for_the_newest_page_once() {
+    let (mut m, o, sent) = cold_open("c");
+    assert_eq!(sent, [None]);
+    assert_eq!(replace_session(&mut m, &o, "c", 100), [None]);
+    live(&mut m, rows("c", &["X"], false), &o, 200);
+    assert_eq!(
+        history_sends(&m.step(Event::Older("c".into()), &o, 250)),
+        [None]
+    );
+    assert!(history_sends(&m.step(Event::Older("c".into()), &o, 251)).is_empty());
+    live(&mut m, rows("c", &["X", "Y"], false), &o, 260);
+    assert_eq!(ids(&m), ["X", "Y"]);
+    assert_eq!(run(&mut m, &o, 1_000, 100_000), [(61_000, None)]);
+    live(&mut m, rows("c", &["X", "Y"], false), &o, 100_100);
+    assert!(run(&mut m, &o, 101_000, 1_000_000).is_empty());
+    assert!(history_sends(&m.step(Event::Older("c".into()), &o, 1_000_001)).is_empty());
 }
