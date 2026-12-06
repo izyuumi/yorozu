@@ -557,7 +557,10 @@ impl Driver {
             if !self.race.prefer_direct {
                 self.race.settle();
             }
-        } else if *before == State::Open && !stopped && self.conn.state != State::Joined {
+        } else if *before == State::Open
+            && !stopped
+            && !matches!(self.conn.state, State::Joined | State::Idle(Some(_)))
+        {
             self.race_lost();
         }
         if self.pairing == pairing::State::Pairing

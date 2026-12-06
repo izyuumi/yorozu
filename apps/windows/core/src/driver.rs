@@ -491,27 +491,7 @@ impl Driver {
             let input = tokio::select! {
                 input = self.rx.recv() => match input { Some(input) => input, None => break },
                 _ = tick.tick() => {
-                    let now = self.platform.now_ms();
-                    let mut changed = false;
-                    if self.conn.state == State::Open && self.outbox.delivery_overdue(delivery_timeout) {
-                        self.conn_event(EventKind::DeliveryTimeout, None);
-                        changed = true;
-                    }
-                    if self.chat.due(now) {
-                        self.sync_event(sync::Event::Tick);
-                        changed = true;
-                    }
-                    if self.liveness.due(now) && self.liveness.tick(now) {
-                        changed = true;
-                    }
-                    if self.transfers.due(now) {
-                        self.transfer_event(transfer::Event::Tick);
-                        changed = true;
-                    }
-                    changed |= self.race_poll();
-                    if changed {
-                        self.publish();
-                    }
+                    self.tick(delivery_timeout);
                     continue;
                 }
             };
@@ -758,6 +738,28 @@ impl Driver {
         }
         for (_, task) in self.timers.drain() {
             task.abort();
+        }
+    }
+    fn tick(&mut self, delivery_timeout: Duration) {
+        let now = self.platform.now_ms();
+        let mut changed = self.race_poll();
+        if self.conn.state == State::Open && self.outbox.delivery_overdue(delivery_timeout) {
+            self.conn_event(EventKind::DeliveryTimeout, None);
+            changed = true;
+        }
+        if self.chat.due(now) {
+            self.sync_event(sync::Event::Tick);
+            changed = true;
+        }
+        if self.liveness.due(now) && self.liveness.tick(now) {
+            changed = true;
+        }
+        if self.transfers.due(now) {
+            self.transfer_event(transfer::Event::Tick);
+            changed = true;
+        }
+        if changed {
+            self.publish();
         }
     }
     fn timer_fired(&mut self, timer: Timer, generation: u64) {
@@ -3310,6 +3312,129 @@ mod replaced_and_platform_tests {
         let after = handle.snapshot();
         assert!(!after.replaced);
         assert_eq!(driver.conn.state, State::Dialing);
+        driver.close();
+        for (_, task) in driver.timers.drain() {
+            task.abort();
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    struct Polls {
+        dir: std::path::PathBuf,
+        idle: Arc<std::sync::atomic::AtomicBool>,
+        late: std::sync::atomic::AtomicUsize,
+    }
+    impl Polls {
+        fn poll(&self) {
+            if self.idle.load(std::sync::atomic::Ordering::Relaxed) {
+                self.late.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
+    impl crate::platform::Platform for Polls {
+        fn now_ms(&self) -> u64 {
+            1_000_000
+        }
+        fn random_bytes(&self, bytes: &mut [u8]) {
+            bytes.fill(7);
+        }
+        fn computer_name(&self) -> String {
+            "test".into()
+        }
+        fn data_dir(&self) -> std::path::PathBuf {
+            self.dir.clone()
+        }
+        fn sleep(
+            &self,
+            _: Duration,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+            Box::pin(std::future::pending())
+        }
+        fn interfaces(&self) -> Vec<crate::direct::LocalInterface> {
+            self.poll();
+            Vec::new()
+        }
+        fn network_kind(&self) -> &'static str {
+            self.poll();
+            "wifi"
+        }
+    }
+
+    #[tokio::test]
+    async fn a_displaced_paired_client_publishes_replaced_before_any_race_work() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let dir = std::env::temp_dir().join(format!("yorozu-displaced-{}", uuid::Uuid::new_v4()));
+        let idle = Arc::new(AtomicBool::new(false));
+        let platform = Arc::new(Polls {
+            dir: dir.clone(),
+            idle: idle.clone(),
+            late: AtomicUsize::new(0),
+        });
+        let (handle, mut driver) = Driver::new(
+            platform.clone(),
+            Box::new(Unused),
+            Options::default(),
+            "test",
+            move |notification| {
+                if matches!(notification, Notification::Connection("Idle")) {
+                    idle.store(true, Ordering::Relaxed);
+                }
+            },
+        );
+        let link = Link::parse(&format!(
+            "yorozu://pair?v=3&relay=ws://127.0.0.1:9&key={}&token=AAAA&room={}&secret=AAAA",
+            b64([0x44; 32]),
+            b64([0x55; 32]),
+        ))
+        .unwrap();
+        let mut record = Pairing::new(&link, [3; 32], [4; 32]);
+        record.standing = Standing::Known;
+        record.token = None;
+        record.secret = None;
+        driver.record = Some(record);
+        driver.pairing = pairing::State::Paired;
+        driver.conn.state = State::Open;
+        driver.outbox.step(outbox::Event::SessionOpened);
+        driver.outbox.step(outbox::Event::Send(ChatMessage {
+            conv_id: "conv".into(),
+            message_id: "message".into(),
+            text: "keep".into(),
+            attachments: None,
+            reply_to: None,
+        }));
+        driver.outbox.step(outbox::Event::Frame {
+            message_id: "message".into(),
+            sig: "sig".into(),
+        });
+        driver.handle_accepted("sig".into());
+        driver.publish();
+        let round = driver.race.round;
+
+        driver.tick(Duration::ZERO);
+
+        assert_eq!(
+            driver.conn.state,
+            State::Idle(Some(connection::Terminal::Replaced))
+        );
+        assert!(handle.snapshot().replaced);
+        assert_eq!(platform.late.load(Ordering::Relaxed), 0);
+        assert_eq!(driver.race.round, round);
+        assert_eq!(driver.unsent(), 1);
+
+        driver.tick(Duration::ZERO);
+        driver.race_recover(false);
+        assert_eq!(
+            driver.conn.state,
+            State::Idle(Some(connection::Terminal::Replaced))
+        );
+        assert_eq!(driver.race.round, round);
+        assert!(!driver.timers.contains_key(&Timer::Backoff));
+
+        driver.conn_event(EventKind::Start, None);
+        driver.publish();
+        assert!(!handle.snapshot().replaced);
+        assert_eq!(driver.conn.state, State::Dialing);
+        assert_eq!(driver.unsent(), 1);
         driver.close();
         for (_, task) in driver.timers.drain() {
             task.abort();
