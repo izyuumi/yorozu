@@ -96,6 +96,10 @@ pub fn retry_message(
     )
 }
 #[tauri::command]
+pub fn dismiss_sign_in(core: State<'_, Core>, ids: Vec<String>) -> Result<(), String> {
+    send(core, Command::DismissSignIn(ids))
+}
+#[tauri::command]
 pub fn ack_erased(core: State<'_, Core>, seq: u64) -> Result<(), String> {
     send(core, Command::AckErased(seq))
 }

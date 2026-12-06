@@ -42,6 +42,7 @@ fn permissions_are_exact() {
         "allow-load-older",
         "allow-send-message",
         "allow-retry-message",
+        "allow-dismiss-sign-in",
         "allow-refresh-crons",
         "allow-ack-erased",
         "allow-rename-conversation",

@@ -19,6 +19,7 @@ fn main() {
         "load_older",
         "send_message",
         "retry_message",
+        "dismiss_sign_in",
         "refresh_crons",
         "ack_erased",
         "rename_conversation",

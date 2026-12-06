@@ -4,6 +4,7 @@ use crate::{
     events::{Envelope, PeerInfo},
     events::{Message as ChatMessage, ReadCursor},
     frame::{b64, Frame},
+    host,
     model::valid_id,
     outbox, outgoing,
     pairing::{self, Effect as PairEffect, Event as PairEvent},
@@ -56,6 +57,7 @@ pub enum Command {
         message_id: String,
     },
     Focus(bool),
+    DismissSignIn(Vec<String>),
     RefreshCrons,
     AckErased(u64),
     Rename {
@@ -182,6 +184,7 @@ pub struct Driver {
     chat: sync::Machine,
     outbox: outbox::Machine,
     reads: reads::Machine,
+    host: host::Machine,
     unread: unread::Tally,
     open_read: Option<String>,
     drop_on_accepted: Option<String>,
@@ -204,6 +207,7 @@ impl Driver {
             closed: Default::default(),
         };
         let store = FileStore::new(platform.data_dir(), protector);
+        let host = host::Machine::load(&platform.data_dir());
         let driver = Self {
             platform,
             store,
@@ -224,6 +228,7 @@ impl Driver {
             chat: sync::Machine::default(),
             outbox: outbox::Machine::default(),
             reads: reads::Machine::default(),
+            host,
             unread: unread::Tally::default(),
             open_read: None,
             drop_on_accepted: None,
@@ -332,6 +337,16 @@ impl Driver {
                         });
                     }
                     Command::Focus(focused) => self.focus(focused),
+                    Command::DismissSignIn(shown) => {
+                        let now = self.platform.now_ms();
+                        let saved = match self.record.as_ref().and_then(host::instance) {
+                            Some(pairing) => self.host.dismiss(now, &shown, &pairing),
+                            None => Ok(()),
+                        };
+                        if saved.is_err() {
+                            self.notice(host::SAVE_FAILED);
+                        }
+                    }
                     Command::AckErased(seq) => self.chat.acknowledge(seq),
                     Command::RefreshCrons => {
                         if self.conn.state == State::Open {
@@ -426,6 +441,7 @@ impl Driver {
         if self.pairing != before {
             (self.notify)(Notification::Pairing(self.pairing.name()));
         }
+        let mut cleanup = None;
         for effect in effects {
             match effect {
                 PairEffect::Create(link) => {
@@ -460,6 +476,9 @@ impl Driver {
                     self.chat.reset();
                     self.outbox = outbox::Machine::default();
                     self.reads.reset();
+                    if self.host.forget().is_err() {
+                        cleanup = Some(host::FORGET_FAILED);
+                    }
                     self.unread.clear();
                     self.open_read = None;
                     self.drop_on_accepted = None;
@@ -467,7 +486,10 @@ impl Driver {
                     self.search.clear();
                     self.searched = None;
                 }
-                PairEffect::Notice(text) => self.notice(text),
+                PairEffect::Notice(text) => match cleanup.take() {
+                    Some(failed) => self.notice(&format!("{text} {failed}")),
+                    None => self.notice(text),
+                },
                 PairEffect::PersistKnown => {
                     if let Some(record) = &mut self.record {
                         record.standing = Standing::Known;
@@ -483,6 +505,9 @@ impl Driver {
                     self.persist();
                 }
             }
+        }
+        if let Some(failed) = cleanup {
+            self.notice(failed);
         }
     }
     fn notice(&mut self, text: &str) {
@@ -534,6 +559,7 @@ impl Driver {
         if before == State::Open && self.conn.state != State::Open {
             self.outbox_event(outbox::Event::SessionLost);
             self.read_event(reads::Event::SessionLost);
+            self.host.session_lost();
             self.sync_event(sync::Event::SessionLost);
             self.crons.session_lost();
         }
@@ -901,6 +927,7 @@ impl Driver {
         Ok(Payload::Response)
     }
     fn relay(&mut self, value: Value, generation: u64) {
+        let mut host_event = None;
         let kind = match value.get("type").and_then(Value::as_str) {
             Some("nonce") => value
                 .get("nonce")
@@ -949,7 +976,11 @@ impl Driver {
                         .session
                         .as_mut()
                         .and_then(|s| s.open(frame))
-                        .and_then(|bytes| Envelope::decode(&bytes))
+                        .and_then(|bytes| {
+                            let (envelope, event) = host::open(&bytes)?;
+                            host_event = event;
+                            Some(envelope)
+                        })
                         .map(Payload::Box)
                         .unwrap_or(Payload::Ignored),
                     _ => Payload::Ignored,
@@ -967,6 +998,9 @@ impl Driver {
         };
         if let Some(kind) = kind {
             self.conn_event(kind, Some(generation));
+        }
+        if let Some(event) = host_event {
+            self.host.step(event, self.conn.state == State::Open);
         }
     }
     fn send_frame(&self, frame: &Frame) {
@@ -1150,6 +1184,18 @@ impl Driver {
         snapshot.last_close = crate::status::last_close(&self.conn);
         snapshot.update_required =
             self.conn.state == State::Idle(Some(connection::Terminal::UpdateRequired));
+        snapshot.host = self
+            .record
+            .as_ref()
+            .filter(|_| self.pairing == pairing::State::Paired)
+            .map(|record| {
+                host::HostView::new(
+                    &self.host,
+                    record,
+                    self.conn.state == State::Open,
+                    self.platform.now_ms(),
+                )
+            });
         drop(snapshot);
         (self.notify)(Notification::Changed("pairing"));
         (self.notify)(Notification::Changed("status"));

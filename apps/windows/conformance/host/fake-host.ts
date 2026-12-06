@@ -3,7 +3,8 @@ import { existsSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
-import type { Message, Event, HistoryItem, ConvUpdate, ConvPatch } from "../../../../plugins/openclaw-yorozu/src/envelope.ts";
+import type { Message, Event, HistoryItem, ConvUpdate, ConvPatch, PeerInfo } from "../../../../plugins/openclaw-yorozu/src/envelope.ts";
+import type { AuthHealth } from "../../../../plugins/openclaw-yorozu/src/authhealth.ts";
 import { randomUUID } from "node:crypto";
 import type { Link } from "../../../../plugins/openclaw-yorozu/src/hub.ts";
 registerHooks({
@@ -22,7 +23,7 @@ const { startRelay } = await import("../../../relay/src/index.ts");
 const { connectMac, mintToken } = await import("../../../relay/src/testing.ts");
 const { createPrivateKey } = await import("node:crypto");
 
-export async function fakeHost() {
+export async function fakeHost(opts: { peer?: Partial<PeerInfo>; authHealth?: () => AuthHealth | undefined } = {}) {
   const relay = await startRelay(0);
   const signing = ed25519Keypair();
   const identity = { pub: b64u(signing.publicKey), priv: createPrivateKey({ key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), signing.privateKey]), format: "der", type: "pkcs8" }) };
@@ -39,7 +40,8 @@ export async function fakeHost() {
   const announce = () => mac.send({ type: "devices", devices: [...devices.keys()] });
   const pair = pairer({ pending, put: async d => { devices.set(d.signingPub, d.staticPub); announce(); return []; }, forget: () => {}, allowlist: async () => [...devices.keys()], relaySend: () => null });
   const hub = new Hub({
-    keys, peerInfo: () => ({ app: "conformance", protocolMin: 3, protocolMax: 3, capabilities: ["devices", "unversioned-wire"] }),
+    keys, peerInfo: () => ({ app: "conformance", protocolMin: 3, protocolMax: 3, capabilities: ["devices", "unversioned-wire"], ...opts.peer }),
+    authHealth: opts.authHealth,
     staticKeyOf: async key => devices.get(key), pair,
     refused: pubkey => mac.send({ type: "revoke", pubkey }),
     onMessage: message => {
