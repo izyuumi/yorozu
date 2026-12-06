@@ -4,6 +4,7 @@ import { strings } from "../strings";
 import { closedPicker, picker } from "./reactionPicker";
 import { ReactionChips, ReactionMenu } from "./Reactions";
 import { TextMessage } from "./shared/ClientUI";
+import { Card } from "./Card";
 export function Message({ item, convId, act, canReact = false, latest = false }: { item: Item; convId: string; act: (task: Promise<void>) => void; canReact?: boolean; latest?: boolean }) {
   const [state, dispatch] = useReducer(picker, closedPicker);
   const reacting = state.open;
@@ -16,6 +17,7 @@ export function Message({ item, convId, act, canReact = false, latest = false }:
   const react = canReact ? (emoji: string) => act(command("react", { convId, messageId: item.id, emoji })) : undefined;
   const menu = react && reacting && <ReactionMenu current={item.reactions?.user} onReact={react} onClose={refocus => dispatch({ type: "close", refocus })} />;
   return <TextMessage kind={item.kind} text={item.text} itemId={item.id}>
+    {item.presentation && <Card card={item.presentation} />}
     <ReactionChips reactions={item.reactions} onReact={react} pending={item.reactionPending} />
     {react && item.text && <div className={`message-actions${(item.kind === "agent" && latest) || reacting ? " shown" : ""}`}>
       <button ref={trigger} type="button" className="icon-button" title="React" aria-label="React" aria-haspopup="menu" aria-expanded={reacting} onMouseDown={e => e.preventDefault()} onClick={() => dispatch({ type: "toggle" })}>☺︎</button>

@@ -1,7 +1,9 @@
 mod device_code;
 mod snapshot;
 
-pub use snapshot::{ConvSummary, DeviceCodeView, Item, Notice, OpenConv, PairingView, Snapshot};
+pub use snapshot::{
+    ConvSummary, DeviceCodeView, Erased, Item, Notice, OpenConv, PairingView, Snapshot,
+};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -19,9 +21,16 @@ pub mod wire;
 
 pub mod model;
 pub mod outbox;
+pub mod outgoing;
+pub mod patch;
+pub mod presentation;
 pub mod reactions;
 pub mod reads;
+pub mod search;
 pub mod sync;
+pub mod unread;
+
+pub mod crons;
 
 #[cfg(test)]
 #[path = "../tests/pq/platform.rs"]

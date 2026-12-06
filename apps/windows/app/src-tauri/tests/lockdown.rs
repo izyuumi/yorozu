@@ -43,10 +43,41 @@ fn permissions_are_exact() {
         "allow-send-message",
         "allow-retry-message",
         "allow-react",
+        "allow-refresh-crons",
+        "allow-ack-erased",
+        "allow-rename-conversation",
+        "allow-search-conversations",
+        "allow-open-settings",
     ];
     assert_eq!(capability["permissions"], json!(want));
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
-    assert_eq!(fs::read_dir(dir).unwrap().count(), 1, "one capability file");
+    assert_eq!(
+        fs::read_dir(dir).unwrap().count(),
+        1,
+        "one capability file, so the settings window gets no commands and no snapshot"
+    );
+}
+
+#[test]
+fn settings_window_keeps_the_app_menu_for_its_shortcuts() {
+    let settings = read("src/settings.rs");
+    assert!(!settings.contains("remove_menu"));
+    assert!(!settings.contains(".menu("));
+    assert!(read("src/lib.rs").contains(".menu(menu::build)"));
+}
+
+#[test]
+fn the_gear_and_the_menu_open_the_same_settings_window() {
+    assert!(read("src/menu.rs").contains("SETTINGS => crate::settings::open(app)"));
+    assert!(
+        read("src/settings.rs").contains("pub fn open_settings(app: AppHandle) {\n    open(&app);")
+    );
+    let app = read("../src/App.tsx");
+    assert!(app.contains(
+        r#"aria-label="Settings" title="Settings" onClick={() => act(command("open_settings"))}"#
+    ));
+    assert!(app.contains(r#"<h2 id="windows-settings">Connection</h2>"#));
+    assert!(app.contains("<Status key={settingsSession} snapshot={snapshot} act={act} />"));
 }
 
 #[test]

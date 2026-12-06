@@ -1,7 +1,8 @@
 use yorozu_core::{
     events::{ChatError, ConvList, Envelope, History, Message, Reply},
-    model::{Conversation, Item},
+    model::{Attachment, Conversation, Item},
     outbox,
+    presentation::Presentation,
     sync::{Effect, Event, Machine},
 };
 fn conv(id: &str) -> Conversation {
@@ -111,6 +112,7 @@ fn newest_replaces_except_pending_and_late_seqless_then_older_pages_merge() {
             message_id: "late".into(),
             text: "late".into(),
             ts: 2,
+            presentation: None,
         }),
         &o,
         2,
@@ -160,8 +162,266 @@ fn newest_replaces_except_pending_and_late_seqless_then_older_pages_merge() {
             .iter()
             .map(|i| i.id.as_str())
             .collect::<Vec<_>>(),
-        vec!["p"]
+        vec!["older", "old", "p"]
     );
+}
+fn text_card(t: &str) -> Option<Presentation> {
+    Presentation::from_value(&serde_json::json!({"blocks":[{"type":"text","text":t}]}))
+}
+fn agent(id: &str, seq: i64, text: &str, card: Option<&str>) -> Item {
+    let mut i = Item::live("agent", id, text, 9);
+    i.seq = Some(seq);
+    i.presentation = card.and_then(text_card);
+    i
+}
+fn user(id: &str, seq: i64, text: &str) -> Item {
+    let mut i = Item::live("user", id, text, 8);
+    i.seq = Some(seq);
+    i
+}
+fn opened_machine() -> (Machine, outbox::Machine) {
+    let mut m = Machine::default();
+    let o = outbox::Machine::default();
+    m.step(Event::Open(Some("c".into())), &o, 0);
+    m.step(Event::SessionOpened, &o, 0);
+    live(&mut m, list(&["c"]), &o, 0);
+    (m, o)
+}
+fn reply(m: &mut Machine, o: &outbox::Machine, id: &str, text: &str, card: &str) {
+    reply_to(m, o, "c", id, text, card);
+}
+fn reply_to(m: &mut Machine, o: &outbox::Machine, c: &str, id: &str, text: &str, card: &str) {
+    live(
+        m,
+        Envelope::Reply(Reply {
+            conv_id: c.into(),
+            message_id: id.into(),
+            text: text.into(),
+            ts: 77,
+            presentation: text_card(card),
+        }),
+        o,
+        1,
+    );
+}
+fn request(m: &mut Machine, o: &outbox::Machine) {
+    m.step(Event::SessionOpened, o, 2);
+    live(m, list(&["c"]), o, 2);
+}
+fn refresh(m: &mut Machine, o: &outbox::Machine, rows: Vec<Item>) {
+    request(m, o);
+    live(m, page("c", None, rows, false), o, 3);
+}
+fn row<'a>(m: &'a Machine, id: &str) -> Vec<&'a Item> {
+    m.open
+        .as_ref()
+        .unwrap()
+        .items
+        .iter()
+        .filter(|i| i.id == id)
+        .collect()
+}
+fn copies(m: &Machine, card: &str) -> usize {
+    let card = text_card(card);
+    m.open
+        .as_ref()
+        .unwrap()
+        .items
+        .iter()
+        .filter(|i| i.presentation == card)
+        .count()
+}
+fn live_card_kept(m: &Machine) {
+    let live = row(m, "live-id");
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].presentation, text_card("card"));
+    assert_eq!(copies(m, "card"), 1);
+}
+#[test]
+fn an_older_same_text_reply_and_a_new_user_turn_in_history_leave_the_live_card() {
+    for newer in [false, true] {
+        let (mut m, o) = opened_machine();
+        live(
+            &mut m,
+            page("c", None, vec![agent("early", 1, "Done", None)], false),
+            &o,
+            1,
+        );
+        reply(&mut m, &o, "live-id", "Done", "card");
+        let mut rows = vec![agent("early", 1, "Done", None), user("u2", 2, "Again?")];
+        if newer {
+            rows.push(agent("transcript-id", 3, "Done", None));
+        }
+        refresh(&mut m, &o, rows);
+        assert!(row(&m, "early")[0].presentation.is_none());
+        if newer {
+            assert!(row(&m, "transcript-id")[0].presentation.is_none());
+        }
+        live_card_kept(&m);
+    }
+}
+#[test]
+fn a_card_arriving_mid_request_beside_a_plain_reply_survives_two_refreshes() {
+    let (mut m, o) = opened_machine();
+    let cached = vec![user("u1", 1, "Status?"), agent("plain", 2, "Done", None)];
+    live(&mut m, page("c", None, cached.clone(), false), &o, 1);
+    request(&mut m, &o);
+    reply(&mut m, &o, "live-id", "Done", "card");
+    let mut rows = cached;
+    rows.push(agent("transcript-id", 3, "Done", None));
+    live(&mut m, page("c", None, rows.clone(), false), &o, 3);
+    live_card_kept(&m);
+    for _ in 0..2 {
+        refresh(&mut m, &o, rows.clone());
+        assert!(row(&m, "plain")[0].presentation.is_none());
+        assert!(row(&m, "transcript-id")[0].presentation.is_none());
+        live_card_kept(&m);
+    }
+}
+#[test]
+fn a_card_only_reply_survives_an_empty_page_and_is_retired_by_its_carded_row() {
+    let (mut m, o) = opened_machine();
+    reply(&mut m, &o, "live-id", "", "card");
+    refresh(&mut m, &o, vec![]);
+    live_card_kept(&m);
+    assert_eq!(row(&m, "live-id")[0].seq, None);
+    refresh(&mut m, &o, vec![agent("live-id", 4, "", Some("card"))]);
+    live_card_kept(&m);
+    assert_eq!(row(&m, "live-id")[0].seq, Some(4));
+}
+#[test]
+fn a_same_id_history_row_without_a_card_keeps_the_live_card() {
+    let (mut m, o) = opened_machine();
+    reply(&mut m, &o, "live-id", "Done", "card");
+    let mut plain = agent("live-id", 5, "Done", None);
+    plain.attachments.push(Attachment {
+        name: "report.pdf".into(),
+    });
+    for _ in 0..2 {
+        refresh(&mut m, &o, vec![plain.clone()]);
+        live_card_kept(&m);
+        let row = row(&m, "live-id")[0];
+        assert_eq!(row.seq, Some(5));
+        assert!(row.view().0.contains("report.pdf"));
+    }
+    refresh(&mut m, &o, vec![agent("live-id", 5, "Done", Some("card"))]);
+    live_card_kept(&m);
+    assert_eq!(row(&m, "live-id")[0].seq, Some(5));
+}
+#[test]
+fn a_confirmed_card_survives_a_later_plain_same_id_row() {
+    let (mut m, o) = opened_machine();
+    reply(&mut m, &o, "live-id", "Done", "card");
+    refresh(&mut m, &o, vec![agent("live-id", 5, "Done", Some("card"))]);
+    live_card_kept(&m);
+    refresh(&mut m, &o, vec![agent("live-id", 5, "Done", None)]);
+    live_card_kept(&m);
+    refresh(&mut m, &o, vec![]);
+    live_card_kept(&m);
+}
+#[test]
+fn a_different_same_id_history_card_keeps_both_cards() {
+    let (mut m, o) = opened_machine();
+    reply(&mut m, &o, "live-id", "Done", "card");
+    for _ in 0..2 {
+        refresh(&mut m, &o, vec![agent("live-id", 5, "Done", Some("other"))]);
+        assert_eq!(copies(&m, "card"), 1);
+        assert_eq!(copies(&m, "other"), 1);
+    }
+    let mut empty = agent("live-id", 5, "Done", None);
+    empty.presentation = Presentation::from_value(&serde_json::json!({"blocks":[]}));
+    assert!(empty.presentation.is_some());
+    refresh(&mut m, &o, vec![empty]);
+    assert_eq!(copies(&m, "card"), 1);
+}
+#[test]
+fn switching_conversations_keeps_live_cards_including_background_replies() {
+    let (mut m, o) = opened_machine();
+    reply(&mut m, &o, "live-id", "Done", "card");
+    m.step(Event::Open(Some("b".into())), &o, 4);
+    reply_to(&mut m, &o, "c", "bg-id", "Later", "bg");
+    assert_eq!(copies(&m, "card"), 0);
+    assert_eq!(copies(&m, "bg"), 0);
+    m.step(Event::Open(Some("c".into())), &o, 5);
+    assert_eq!(copies(&m, "card"), 1);
+    assert_eq!(copies(&m, "bg"), 1);
+    refresh(&mut m, &o, vec![]);
+    live_card_kept(&m);
+    assert_eq!(copies(&m, "bg"), 1);
+    m.step(Event::Open(Some("b".into())), &o, 6);
+    assert_eq!(copies(&m, "card"), 0);
+}
+#[test]
+fn a_live_card_arriving_during_a_request_survives_later_refreshes() {
+    let (mut m, o) = opened_machine();
+    live(&mut m, page("c", None, vec![], false), &o, 1);
+    request(&mut m, &o);
+    reply(&mut m, &o, "live-id", "Done", "card");
+    live(
+        &mut m,
+        page("c", None, vec![agent("old", 1, "Done", None)], false),
+        &o,
+        3,
+    );
+    live_card_kept(&m);
+    refresh(&mut m, &o, vec![agent("old", 1, "Done", None)]);
+    live_card_kept(&m);
+    assert!(row(&m, "old")[0].presentation.is_none());
+}
+#[test]
+fn history_rows_without_ids_keep_the_live_card() {
+    let (mut m, o) = opened_machine();
+    reply(&mut m, &o, "live-id", "Done", "card");
+    for _ in 0..2 {
+        refresh(
+            &mut m,
+            &o,
+            vec![user("", 1, "Status?"), agent("", 2, "Done", None)],
+        );
+        live_card_kept(&m);
+    }
+}
+#[test]
+fn older_pages_never_remove_live_cards() {
+    let (mut m, o) = opened_machine();
+    live(
+        &mut m,
+        page("c", None, vec![agent("new", 10, "Hi", None)], true),
+        &o,
+        1,
+    );
+    reply(&mut m, &o, "live-id", "Done", "card");
+    m.step(Event::Older("c".into()), &o, 2);
+    live(
+        &mut m,
+        page(
+            "c",
+            Some(10),
+            vec![
+                agent("old-done", 1, "Done", None),
+                agent("live-id", 2, "Done", None),
+            ],
+            false,
+        ),
+        &o,
+        3,
+    );
+    assert!(row(&m, "old-done")[0].presentation.is_none());
+    live_card_kept(&m);
+}
+#[test]
+fn user_history_rows_drop_presentations_and_keep_their_text() {
+    let (mut m, o) = opened_machine();
+    let user: Item = serde_json::from_value(serde_json::json!({
+        "kind": "user", "id": "u", "seq": 1, "ts": 1, "text": "Hi",
+        "presentation": {"blocks": [{"type": "text", "text": "Hi"}]}
+    }))
+    .unwrap();
+    assert!(user.presentation.as_ref().unwrap().is_fallback("Hi"));
+    live(&mut m, page("c", None, vec![user], false), &o, 2);
+    let items = &m.open.as_ref().unwrap().items;
+    assert_eq!(items[0].presentation, None);
+    assert_eq!(items[0].view(), ("Hi".to_string(), None));
 }
 #[test]
 fn conv_update_full_state_unarchives_and_closes_with_notice() {
@@ -299,7 +559,9 @@ fn open_keeps_pending_rows_and_live_run_fetches_after_current_page() {
     assert_eq!(open.items.iter().filter(|i| i.id == "pending").count(), 2);
     m.step(Event::Open(None), &o, 30_006);
     m.step(Event::Open(Some("c".into())), &o, 30_007);
-    assert_eq!(m.open.as_ref().unwrap().items.len(), 1);
+    let reopened = &m.open.as_ref().unwrap().items;
+    assert_eq!(reopened.iter().filter(|i| i.kind == "user").count(), 1);
+    assert_eq!(reopened.len(), 2);
 }
 fn span(from: i64, to: i64) -> Vec<Item> {
     (from..=to)
@@ -384,11 +646,11 @@ fn newest_page_drops_a_queued_older_request_and_answers_match_before() {
     let effects = live(&mut m, page("c", None, span(121, 180), true), &o, 8);
     assert!(history_sends(&effects).is_empty());
     let open = m.open.as_ref().unwrap();
-    assert_eq!(open.items.len(), 60);
+    assert_eq!(open.items.len(), 120);
     assert!(open.older_more);
     assert_eq!(
         history_sends(&m.step(Event::Older("c".into()), &o, 9)),
-        [Some(121)]
+        [Some(61)]
     );
 }
 #[test]

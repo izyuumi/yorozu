@@ -6,6 +6,7 @@ use crate::{
     store::PlainProtector,
     wire::pq::PqError,
 };
+use futures_util::FutureExt;
 use std::fs;
 
 fn driver() -> Driver {
@@ -22,15 +23,14 @@ fn driver() -> Driver {
 
 fn join(driver: &mut Driver) -> (Value, Frame) {
     assert_eq!(driver.conn.state, State::Dialing);
-    let (tx, mut rx) = mpsc::unbounded_channel();
-    driver.outgoing = Some(tx);
+    let mut rx = driver.outgoing.open();
     let generation = driver.conn.socket_generation;
     driver.conn_event(EventKind::SocketOpen, Some(generation));
     driver.relay(json!({"type":"nonce","nonce":"abc"}), generation);
-    let join = rx.try_recv().unwrap().0;
+    let join = rx.recv().now_or_never().flatten().unwrap();
     assert_eq!(join["type"], "join");
     driver.relay(json!({"type":"joined","ownerOnline":true}), generation);
-    let init = rx.try_recv().unwrap().0;
+    let init = rx.recv().now_or_never().flatten().unwrap();
     (
         join,
         Frame::decode(init["payload"].as_str().unwrap()).unwrap(),
