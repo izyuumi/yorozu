@@ -1,3 +1,5 @@
+#[cfg(target_os = "macos")]
+use crate::import_macos::{ImportedPairing, InteractiveOutcome, KeychainBytes};
 use crate::{
     connection::{self, Effect, Event, EventKind, Machine, Payload, State, Timer},
     device_code, devices,
@@ -45,6 +47,8 @@ pub enum Command {
     Cancel,
     Forget,
     PairAgain,
+    ImportPairing,
+    SkipImport,
     Retry,
     Drop,
     Quit,
@@ -257,6 +261,10 @@ enum Input {
     DevicesLater(devices::Event),
     Reaction(u64, bool),
     Race(u64, race::RaceEvent),
+    #[cfg(target_os = "macos")]
+    ImportFinished(u64, InteractiveOutcome, Option<KeychainBytes>),
+    #[cfg(target_os = "macos")]
+    ImportTimeout(u64),
 }
 pub(crate) struct Settle {
     id: u64,
@@ -344,6 +352,14 @@ pub struct Driver {
     search: String,
     searched: Option<(String, u64)>,
     race: race::Race,
+    #[cfg(target_os = "macos")]
+    importer: Option<crate::import_macos::Importer>,
+    #[cfg(target_os = "macos")]
+    import_generation: u64,
+    #[cfg(target_os = "macos")]
+    import_timer: Option<JoinHandle<()>>,
+    #[cfg(target_os = "macos")]
+    import_worker: Option<(std::time::Instant, Arc<std::sync::atomic::AtomicBool>)>,
 }
 impl Driver {
     pub fn new(
@@ -404,12 +420,30 @@ impl Driver {
             search: String::new(),
             searched: None,
             race: race::Race::new(dir),
+            #[cfg(target_os = "macos")]
+            importer: None,
+            #[cfg(target_os = "macos")]
+            import_generation: 0,
+            #[cfg(target_os = "macos")]
+            import_timer: None,
+            #[cfg(target_os = "macos")]
+            import_worker: None,
         };
         (handle, driver)
+    }
+    #[cfg(target_os = "macos")]
+    pub fn with_macos_importer(mut self, importer: crate::import_macos::Importer) -> Self {
+        self.importer = Some(importer);
+        self
     }
     fn launch(&mut self) {
         (self.notify)(Notification::Pairing("Unpaired"));
         let loaded = self.store.load();
+        #[cfg(target_os = "macos")]
+        if matches!(loaded, Loaded::Missing) && self.try_launch_import() {
+            self.publish();
+            return;
+        }
         if let Loaded::Pairing(record) = &loaded {
             if record.secret.is_none() {
                 let key = pairing_key(record);
@@ -452,12 +486,17 @@ impl Driver {
     async fn run_loop(mut self) {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let delivery_timeout = Duration::from_secs(if self.options.fast { 1 } else { 60 });
         loop {
             let input = tokio::select! {
                 input = self.rx.recv() => match input { Some(input) => input, None => break },
                 _ = tick.tick() => {
                     let now = self.platform.now_ms();
                     let mut changed = false;
+                    if self.conn.state == State::Open && self.outbox.delivery_overdue(delivery_timeout) {
+                        self.conn_event(EventKind::DeliveryTimeout, None);
+                        changed = true;
+                    }
                     if self.chat.due(now) {
                         self.sync_event(sync::Event::Tick);
                         changed = true;
@@ -511,11 +550,25 @@ impl Driver {
                     Command::Cancel => self.pair_event(PairEvent::Cancel),
                     Command::Forget => self.pair_event(PairEvent::Forget),
                     Command::PairAgain => self.pair_event(PairEvent::PairAgain),
+                    Command::ImportPairing => {
+                        #[cfg(target_os = "macos")]
+                        self.import_pairing();
+                    }
+                    Command::SkipImport => {
+                        #[cfg(target_os = "macos")]
+                        self.skip_import();
+                    }
                     Command::Retry => {
-                        if self.pairing == pairing::State::Paired
-                            && self.conn.state
-                                == State::Idle(Some(connection::Terminal::UpdateRequired))
-                        {
+                        if matches!(
+                            self.pairing,
+                            pairing::State::Paired | pairing::State::Pairing
+                        ) && matches!(
+                            self.conn.state,
+                            State::Idle(Some(
+                                connection::Terminal::UpdateRequired
+                                    | connection::Terminal::Replaced
+                            ))
+                        ) {
                             self.conn_event(EventKind::Start, None);
                         }
                     }
@@ -667,6 +720,12 @@ impl Driver {
                 Input::DevicesLater(event) => self.devices_event(event),
                 Input::Timer(timer, generation) => self.timer_fired(timer, generation),
                 Input::Reaction(id, sent) => self.reaction_settled(id, sent),
+                #[cfg(target_os = "macos")]
+                Input::ImportFinished(generation, outcome, wrapped) => {
+                    self.import_finished(generation, outcome, wrapped)
+                }
+                #[cfg(target_os = "macos")]
+                Input::ImportTimeout(generation) => self.import_timed_out(generation),
                 Input::Socket(generation, event) => {
                     if generation != self.conn.socket_generation {
                         continue;
@@ -689,6 +748,14 @@ impl Driver {
         self.race_end();
         self.direct.stop();
         self.close();
+        #[cfg(target_os = "macos")]
+        if let Some(task) = self.import_timer.take() {
+            task.abort();
+        }
+        #[cfg(target_os = "macos")]
+        if let Some((_, cancelled)) = self.import_worker.take() {
+            cancelled.store(true, std::sync::atomic::Ordering::Release);
+        }
         for (_, task) in self.timers.drain() {
             task.abort();
         }
@@ -699,6 +766,226 @@ impl Driver {
         if waited && self.conn.state == State::Dialing {
             self.race_recover(false);
         }
+    }
+    #[cfg(target_os = "macos")]
+    fn set_pairing_state(&mut self, next: pairing::State) {
+        if self.pairing != next {
+            self.pairing = next;
+            if self.pairing != pairing::State::Unpaired {
+                self.receiver = None;
+            }
+            (self.notify)(Notification::Pairing(self.pairing.name()));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    fn try_launch_import(&mut self) -> bool {
+        use crate::import_macos::{load_marker, MarkerState, QuietOutcome};
+        let Some(importer) = self.importer.clone() else {
+            return false;
+        };
+        if load_marker(&self.store.dir) == Some(MarkerState::Declined) {
+            return false;
+        }
+        match importer.quiet_check() {
+            QuietOutcome::Ready(imported) => {
+                self.start_import(importer, Some(imported));
+                true
+            }
+            QuietOutcome::NeedsInteraction => {
+                self.set_pairing_state(pairing::State::ImportOffer);
+                true
+            }
+            QuietOutcome::Unavailable => false,
+        }
+    }
+    #[cfg(target_os = "macos")]
+    fn import_pairing(&mut self) {
+        use crate::import_macos::{QuietOutcome, NOTICE_UNAVAILABLE};
+        let Some(importer) = self.importer.clone() else {
+            return;
+        };
+        match self.pairing {
+            pairing::State::ImportOffer => self.start_import(importer, None),
+            pairing::State::Unpaired if self.import_worker.is_some() => {
+                self.notice("Dismiss the outstanding macOS Keychain dialog before trying again.");
+            }
+            pairing::State::Unpaired => {
+                self.receiver = None;
+                match importer.quiet_check() {
+                    QuietOutcome::Ready(imported) => self.start_import(importer, Some(imported)),
+                    QuietOutcome::NeedsInteraction => {
+                        self.set_pairing_state(pairing::State::ImportOffer);
+                    }
+                    QuietOutcome::Unavailable => {
+                        self.notice(NOTICE_UNAVAILABLE);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    #[cfg(target_os = "macos")]
+    fn start_import(
+        &mut self,
+        importer: crate::import_macos::Importer,
+        ready: Option<ImportedPairing>,
+    ) {
+        use crate::import_macos::{Outcome, NOTICE_UNAVAILABLE};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        self.import_generation = self.import_generation.wrapping_add(1);
+        let generation = self.import_generation;
+        let timeout = importer.timeout();
+        let deadline = std::time::Instant::now() + timeout;
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let stopped = cancelled.clone();
+        let worker = importer.clone();
+        let store = self.store.clone();
+        let tx = self.handle.tx.clone();
+        if std::thread::Builder::new()
+            .name("yorozu-keychain-import".into())
+            .spawn(move || {
+                let outcome = match ready {
+                    Some(record) => InteractiveOutcome::Ready(record),
+                    None => worker.read_interactive(),
+                };
+                let wrapped = match &outcome {
+                    InteractiveOutcome::Ready(record)
+                        if !stopped.load(Ordering::Acquire)
+                            && std::time::Instant::now() < deadline =>
+                    {
+                        store.prepare_import(record).ok().map(KeychainBytes::new)
+                    }
+                    _ => None,
+                };
+                let _ = tx.send(Input::ImportFinished(generation, outcome, wrapped));
+            })
+            .is_err()
+        {
+            importer.log_outcome(Outcome::KeychainError, None);
+            self.set_pairing_state(pairing::State::Unpaired);
+            self.notice(NOTICE_UNAVAILABLE);
+            return;
+        }
+        self.set_pairing_state(pairing::State::Importing);
+        self.import_worker = Some((deadline, cancelled));
+        let tx = self.handle.tx.clone();
+        self.import_timer = Some(tokio::spawn(async move {
+            tokio::time::sleep_until(deadline.into()).await;
+            let _ = tx.send(Input::ImportTimeout(generation));
+        }));
+    }
+    #[cfg(target_os = "macos")]
+    fn skip_import(&mut self) {
+        use crate::import_macos::{save_marker, MarkerState, Outcome};
+        let Some(importer) = self.importer.clone() else {
+            return;
+        };
+        if !matches!(
+            self.pairing,
+            pairing::State::ImportOffer | pairing::State::Importing
+        ) {
+            return;
+        }
+        if let Some((_, cancelled)) = &self.import_worker {
+            cancelled.store(true, std::sync::atomic::Ordering::Release);
+        }
+        self.import_generation = self.import_generation.wrapping_add(1);
+        if let Some(task) = self.import_timer.take() {
+            task.abort();
+        }
+        if save_marker(&self.store.dir, MarkerState::Declined).is_err() {
+            importer.log_outcome(Outcome::SaveFailed, None);
+        } else {
+            importer.log_outcome(Outcome::Declined, None);
+        }
+        self.set_pairing_state(pairing::State::Unpaired);
+    }
+    #[cfg(target_os = "macos")]
+    fn import_finished(
+        &mut self,
+        generation: u64,
+        outcome: InteractiveOutcome,
+        wrapped: Option<KeychainBytes>,
+    ) {
+        use crate::import_macos::{
+            save_marker, InteractiveOutcome, MarkerState, Outcome, NOTICE_DENIED,
+            NOTICE_UNAVAILABLE,
+        };
+        let Some((deadline, _)) = self.import_worker.take() else {
+            return;
+        };
+        if std::time::Instant::now() >= deadline {
+            self.import_timed_out(generation);
+        }
+        if generation != self.import_generation || self.pairing != pairing::State::Importing {
+            return;
+        }
+        if let Some(task) = self.import_timer.take() {
+            task.abort();
+        }
+        match outcome {
+            InteractiveOutcome::Ready(imported) => self.complete_import(imported, wrapped),
+            InteractiveOutcome::Denied => {
+                if save_marker(&self.store.dir, MarkerState::Declined).is_err() {
+                    if let Some(importer) = &self.importer {
+                        importer.log_outcome(Outcome::SaveFailed, None);
+                    }
+                }
+                self.set_pairing_state(pairing::State::Unpaired);
+                self.notice(NOTICE_DENIED);
+            }
+            InteractiveOutcome::Failed => {
+                self.set_pairing_state(pairing::State::Unpaired);
+                self.notice(NOTICE_UNAVAILABLE);
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    fn import_timed_out(&mut self, generation: u64) {
+        use crate::import_macos::{Outcome, NOTICE_TIMEOUT};
+        if generation != self.import_generation || self.pairing != pairing::State::Importing {
+            return;
+        }
+        if let Some((_, cancelled)) = &self.import_worker {
+            cancelled.store(true, std::sync::atomic::Ordering::Release);
+        }
+        self.import_generation = self.import_generation.wrapping_add(1);
+        self.import_timer = None;
+        if let Some(importer) = &self.importer {
+            importer.log_outcome(Outcome::Timeout, None);
+        }
+        self.set_pairing_state(pairing::State::Unpaired);
+        self.notice(NOTICE_TIMEOUT);
+    }
+    #[cfg(target_os = "macos")]
+    fn complete_import(&mut self, imported: ImportedPairing, wrapped: Option<KeychainBytes>) {
+        use crate::import_macos::{save_marker, MarkerState, Outcome};
+        if !wrapped.is_some_and(|bytes| self.store.commit(bytes.as_slice()).is_ok()) {
+            if let Some(importer) = &self.importer {
+                importer.log_outcome(Outcome::SaveFailed, None);
+            }
+            self.set_pairing_state(pairing::State::Unpaired);
+            self.notice(pairing::S13);
+            return;
+        }
+        if save_marker(&self.store.dir, MarkerState::Imported).is_err() {
+            if let Some(importer) = &self.importer {
+                importer.log_outcome(Outcome::SaveFailed, None);
+            }
+        }
+        if let Some(importer) = &self.importer {
+            importer.log_outcome(Outcome::Imported, None);
+        }
+        let record = imported.into_inner();
+        self.record = Some(record.clone());
+        self.conn = Machine {
+            pq: record.pq,
+            socket_generation: self.conn.socket_generation,
+            timer_generations: self.conn.timer_generations,
+            ..Machine::new(record.standing)
+        };
+        self.file_notice();
+        self.pair_event(PairEvent::Launch(Loaded::Pairing(record)));
     }
     fn drop_session(&mut self) {
         if self.direct.is_open() || self.direct.is_pending() {
@@ -765,7 +1052,38 @@ impl Driver {
             device_code::Outcome::Expired => self.notice("This pairing code expired. Show a new code to try again."),
         }
     }
+    fn create_pairing(&mut self, link: crate::link::Link) {
+        let mut ed = [0; 32];
+        let mut x = [0; 32];
+        self.platform.random_bytes(&mut ed);
+        self.platform.random_bytes(&mut x);
+        let record = Pairing::new(&link, ed, x);
+        if self.store.save(&record).is_err() {
+            self.pair_event(PairEvent::SaveFailed { initial: true });
+            return;
+        }
+        if let Some(hints) = link.hints {
+            self.direct.save_hints(&record.room, *hints);
+        }
+        self.record = Some(record);
+        self.conn = Machine {
+            pq: link.pq,
+            socket_generation: self.conn.socket_generation,
+            timer_generations: self.conn.timer_generations,
+            ..Machine::new(Standing::CodeOnly)
+        };
+        self.file_notice();
+        self.race_start(false);
+    }
     fn pair_event(&mut self, event: PairEvent) {
+        #[cfg(target_os = "macos")]
+        if matches!(event, PairEvent::Confirm)
+            && matches!(self.pairing, pairing::State::Confirming(_))
+            && self.import_worker.is_some()
+        {
+            self.notice(crate::import_macos::NOTICE_BUSY);
+            return;
+        }
         let before = self.pairing.clone();
         let revoking = self.devices.revoking();
         let (state, effects) = pairing::step(self.pairing.clone(), event);
@@ -779,29 +1097,7 @@ impl Driver {
         let mut cleanup = None;
         for effect in effects {
             match effect {
-                PairEffect::Create(link) => {
-                    let mut ed = [0; 32];
-                    let mut x = [0; 32];
-                    self.platform.random_bytes(&mut ed);
-                    self.platform.random_bytes(&mut x);
-                    let record = Pairing::new(&link, ed, x);
-                    if self.store.save(&record).is_err() {
-                        self.pair_event(PairEvent::SaveFailed { initial: true });
-                        continue;
-                    }
-                    if let Some(hints) = link.hints {
-                        self.direct.save_hints(&record.room, *hints);
-                    }
-                    self.record = Some(record);
-                    self.conn = Machine {
-                        pq: link.pq,
-                        socket_generation: self.conn.socket_generation,
-                        timer_generations: self.conn.timer_generations,
-                        ..Machine::new(Standing::CodeOnly)
-                    };
-                    self.file_notice();
-                    self.race_start(false);
-                }
+                PairEffect::Create(link) => self.create_pairing(link),
                 PairEffect::Start => self.race_start(false),
                 PairEffect::Stop => {
                     self.deferred_terminal = None;
@@ -2242,6 +2538,10 @@ impl Driver {
         snapshot.devices = paired.then(|| self.devices.view(self.conn.state == State::Open));
         snapshot.pairing = match &self.pairing {
             pairing::State::Unpaired => PairingView::Unpaired,
+            #[cfg(target_os = "macos")]
+            pairing::State::ImportOffer => PairingView::ImportOffer,
+            #[cfg(target_os = "macos")]
+            pairing::State::Importing => PairingView::Importing,
             pairing::State::Confirming(link) => PairingView::Confirming {
                 fingerprint: link.fingerprint(),
                 relay_host: link.relay_host(),
@@ -2265,6 +2565,16 @@ impl Driver {
             snapshot.last_close = crate::status::last_close(&self.conn);
             snapshot.update_required =
                 self.conn.state == State::Idle(Some(connection::Terminal::UpdateRequired));
+        }
+        snapshot.replaced = self.conn.state == State::Idle(Some(connection::Terminal::Replaced));
+        #[cfg(target_os = "macos")]
+        {
+            snapshot.can_import_mac_pairing =
+                self.importer.is_some() && self.pairing == pairing::State::Unpaired;
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            snapshot.can_import_mac_pairing = false;
         }
         snapshot.host = self
             .record
@@ -2893,3 +3203,141 @@ mod transfer_driver_tests;
 #[cfg(test)]
 #[path = "../tests/race_driver/mod.rs"]
 mod race_driver_tests;
+
+#[cfg(test)]
+mod replaced_and_platform_tests {
+    use super::*;
+    use crate::{link::Link, platform::SystemPlatform};
+
+    struct Unused;
+    impl Protector for Unused {
+        fn protect(&self, _: &[u8]) -> std::io::Result<Vec<u8>> {
+            Err(std::io::Error::other("unused"))
+        }
+        fn unprotect(&self, _: &[u8]) -> std::io::Result<Vec<u8>> {
+            Err(std::io::Error::other("unused"))
+        }
+    }
+
+    #[tokio::test]
+    async fn relay_acceptance_without_host_delivery_requeues_and_stops() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let (handle, mut driver) = Driver::new(
+            Arc::new(SystemPlatform { dir: dir.clone() }),
+            Box::new(Unused),
+            Options {
+                fast: true,
+                ..Options::default()
+            },
+            "test",
+            |_| {},
+        );
+        driver.conn.state = State::Open;
+        driver.outbox.step(outbox::Event::SessionOpened);
+        driver.outbox.step(outbox::Event::Send(ChatMessage {
+            conv_id: "conv".into(),
+            message_id: "message".into(),
+            text: "keep".into(),
+            attachments: None,
+            reply_to: None,
+        }));
+        driver.outbox.step(outbox::Event::Frame {
+            message_id: "message".into(),
+            sig: "sig".into(),
+        });
+        driver.handle_accepted("sig".into());
+        let task = tokio::spawn(driver.run());
+        tokio::time::timeout(Duration::from_secs(4), async {
+            while !handle.snapshot().replaced {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(handle.unsent().await, Some(1));
+        handle.command(Command::Quit).unwrap();
+        task.await.unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn replaced_4102_stops_reconnect_loop_and_retry_starts_dialing() {
+        let dir = std::env::temp_dir().join(format!("yorozu-4102-{}", uuid::Uuid::new_v4()));
+        let (handle, mut driver) = Driver::new(
+            Arc::new(SystemPlatform { dir: dir.clone() }),
+            Box::new(Unused),
+            Options::default(),
+            "test",
+            |_| {},
+        );
+        let link = Link::parse(&format!(
+            "yorozu://pair?v=3&relay=ws://127.0.0.1:9&key={}&token=AAAA&room={}&secret=AAAA",
+            b64([0x44; 32]),
+            b64([0x55; 32]),
+        ))
+        .unwrap();
+        let mut record = Pairing::new(&link, [3; 32], [4; 32]);
+        record.standing = Standing::Known;
+        record.token = None;
+        record.secret = None;
+        driver.record = Some(record);
+        driver.pairing = pairing::State::Paired;
+        driver.conn.state = State::Open;
+        driver.publish();
+
+        driver.conn_event(
+            EventKind::Close {
+                code: 4102,
+                reason: "replaced".into(),
+            },
+            None,
+        );
+        driver.publish();
+
+        let snap = handle.snapshot();
+        assert!(matches!(snap.pairing, PairingView::Paired));
+        assert!(snap.replaced);
+        assert_eq!(snap.status.as_deref(), Some(pairing::S14));
+        assert_eq!(
+            driver.conn.state,
+            State::Idle(Some(connection::Terminal::Replaced))
+        );
+        assert!(!driver.timers.contains_key(&Timer::Backoff));
+        assert!(driver.socket.is_none());
+
+        driver.conn_event(EventKind::Start, None);
+        driver.publish();
+        let after = handle.snapshot();
+        assert!(!after.replaced);
+        assert_eq!(driver.conn.state, State::Dialing);
+        driver.close();
+        for (_, task) in driver.timers.drain() {
+            task.abort();
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[tokio::test]
+    async fn non_macos_has_no_importer_and_import_commands_are_noops() {
+        let dir = std::env::temp_dir().join(format!("yorozu-nonmac-{}", uuid::Uuid::new_v4()));
+        let (handle, driver) = Driver::new(
+            Arc::new(SystemPlatform { dir: dir.clone() }),
+            Box::new(Unused),
+            Options::default(),
+            "test",
+            |_| {},
+        );
+        let task = tokio::spawn(driver.run());
+        handle.command(Command::ImportPairing).unwrap();
+        handle.command(Command::SkipImport).unwrap();
+        let _ = handle.unsent().await;
+        let snap = handle.snapshot();
+        assert!(matches!(snap.pairing, PairingView::Unpaired));
+        assert!(!snap.can_import_mac_pairing);
+        assert!(!dir.join("import.json").exists());
+        handle.command(Command::Quit).unwrap();
+        task.await.unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

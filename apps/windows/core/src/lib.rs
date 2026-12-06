@@ -15,6 +15,8 @@ pub mod events;
 pub mod flow;
 pub mod frame;
 pub mod host;
+#[cfg(target_os = "macos")]
+pub mod import_macos;
 pub mod link;
 pub mod liveness;
 pub mod local_network;
