@@ -119,6 +119,24 @@ async fn main() {
                     },
                     _ => continue,
                 },
+                Some("host") => {
+                    let snapshot = reader.snapshot();
+                    println!(
+                        "{}",
+                        json!({"ev":"host","host":snapshot.host,"notice":snapshot.notice})
+                    );
+                    continue;
+                }
+                Some("dismiss") => Command::DismissSignIn(
+                    value
+                        .get("ids")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect(),
+                ),
                 Some("rename") => match (
                     value.get("convId").and_then(Value::as_str),
                     value.get("title").and_then(Value::as_str),

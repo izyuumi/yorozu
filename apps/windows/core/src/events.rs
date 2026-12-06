@@ -53,6 +53,7 @@ impl PeerInfo {
                 "unversioned-wire".into(),
                 "presentation".into(),
                 crate::reactions::CAPABILITY.into(),
+                crate::host::AUTH_HEALTH.into(),
             ],
         }
     }
@@ -66,7 +67,9 @@ impl PeerInfo {
 
 impl Envelope {
     pub fn decode(bytes: &[u8]) -> Option<Self> {
-        let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+        Self::from_value(&serde_json::from_slice(bytes).ok()?)
+    }
+    pub fn from_value(value: &serde_json::Value) -> Option<Self> {
         let object = value.as_object()?;
         let kind = object.get("kind")?.as_str()?;
         if !matches!(
@@ -101,6 +104,10 @@ impl Envelope {
                 }
             }
             if data.get("name").is_some_and(|v| !v.is_string())
+                || ["agent", "hostVersion"].iter().any(|key| {
+                    data.get(*key)
+                        .is_some_and(|v| !v.is_string() && !v.is_null())
+                })
                 || data
                     .get("mediaMaxBytes")
                     .is_some_and(|v| v.as_u64().is_none_or(|n| n > crate::frame::MAX_COUNTER))
@@ -180,7 +187,7 @@ mod tests {
         let value = serde_json::to_value(&peer).unwrap();
         assert_eq!(
             value,
-            json!({"kind":"peer_info","data":{"protocolMin":3,"protocolMax":3,"app":crate::VERSION,"name":"語".repeat(64),"capabilities":["unversioned-wire","presentation","reactions"]}})
+            json!({"kind":"peer_info","data":{"protocolMin":3,"protocolMax":3,"app":crate::VERSION,"name":"語".repeat(64),"capabilities":["unversioned-wire","presentation","reactions","auth-health"]}})
         );
         assert_eq!(
             Envelope::decode(&serde_json::to_vec(&value).unwrap()),

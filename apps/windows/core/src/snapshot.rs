@@ -26,6 +26,8 @@ pub struct Snapshot {
     pub search: Option<crate::search::Results>,
     pub version: String,
     pub build: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<crate::host::HostView>,
     #[serde(skip)]
     pub unread: u32,
 }
@@ -125,6 +127,7 @@ impl Snapshot {
             search: None,
             version: version.to_owned(),
             build: build.to_owned(),
+            host: None,
             unread: 0,
         }
     }
