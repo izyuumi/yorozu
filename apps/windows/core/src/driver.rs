@@ -1463,8 +1463,10 @@ impl Driver {
             .collect();
         let retried = match &event {
             outbox::Event::Retry {
-                message_id, new_id, ..
-            } => Some((message_id.clone(), new_id.clone())),
+                conv_id,
+                message_id,
+                new_id,
+            } => Some((conv_id.clone(), message_id.clone(), new_id.clone())),
             _ => None,
         };
         let effects = self.outbox.step(event);
@@ -1490,8 +1492,10 @@ impl Driver {
             })
             .map(|(conv, id, _)| (conv.clone(), id.clone()))
             .collect();
-        if let Some((old, new)) = retried.filter(|(old, _)| gone.iter().any(|(_, id)| id == old)) {
-            if let Err(e) = self.transfers.retry_pending(&old, &new) {
+        if let Some((conv, old, new)) =
+            retried.filter(|(conv, old, _)| gone.iter().any(|(c, id)| c == conv && id == old))
+        {
+            if let Err(e) = self.transfers.retry_pending(&conv, &old, &new) {
                 self.handle.notice(&e.to_string());
             }
         }
@@ -1534,12 +1538,14 @@ impl Driver {
                     _ => {}
                 }
                 let journal = match &row.mark {
-                    outbox::Mark::Delivered | outbox::Mark::Read => {
-                        self.transfers.forget_pending(&row.message.message_id)
-                    }
-                    outbox::Mark::Failed(reason) => {
-                        self.transfers.fail_pending(&row.message.message_id, reason)
-                    }
+                    outbox::Mark::Delivered | outbox::Mark::Read => self
+                        .transfers
+                        .forget_pending(&row.message.conv_id, &row.message.message_id),
+                    outbox::Mark::Failed(reason) => self.transfers.fail_pending(
+                        &row.message.conv_id,
+                        &row.message.message_id,
+                        reason,
+                    ),
                     outbox::Mark::Queued | outbox::Mark::Sent => Ok(()),
                 };
                 if let Err(e) = journal {

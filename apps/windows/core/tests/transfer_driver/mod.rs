@@ -582,6 +582,15 @@ fn finish_captioned_upload(
     rx: &mut crate::outgoing::Writer,
     host: &mut Session,
 ) -> crate::events::MessageRef {
+    finish_captioned_upload_in(driver, rx, host, CONVERSATION)
+}
+
+fn finish_captioned_upload_in(
+    driver: &mut Driver,
+    rx: &mut crate::outgoing::Writer,
+    host: &mut Session,
+    conv_id: &str,
+) -> crate::events::MessageRef {
     let Some(Envelope::Upload(upload)) = pop_envelope(rx, host) else {
         panic!("missing queued upload");
     };
@@ -599,7 +608,7 @@ fn finish_captioned_upload(
         panic!("missing captioned message");
     };
     assert_eq!(message.text, "caption");
-    assert_eq!(message.conv_id, CONVERSATION);
+    assert_eq!(message.conv_id, conv_id);
     assert_eq!(message.attachments.unwrap()[0].id, upload.attachment_id);
     crate::events::MessageRef {
         conv_id: message.conv_id,
@@ -803,6 +812,121 @@ async fn rejected_attachment_send_survives_restart_as_failed_and_retries() {
     let (_, mut finished) = new_driver(&dir.0);
     finished.launch();
     assert!(finished.outbox.rows.is_empty());
+}
+
+fn fail_captioned(
+    driver: &mut Driver,
+    rx: &mut crate::outgoing::Writer,
+    host: &mut Session,
+    conv_id: &str,
+) -> Vec<Attachment> {
+    driver.transfer_event(transfer::Event::SendFiles {
+        conv_id: conv_id.into(),
+        message_id: SHARED_ID.into(),
+        text: "caption".into(),
+        files: vec![notes_file()],
+    });
+    let sent = finish_captioned_upload_in(driver, rx, host, conv_id);
+    assert_eq!(sent.message_id, SHARED_ID);
+    reject(driver, conv_id, SHARED_ID);
+    let row = outbox_row(driver, conv_id, SHARED_ID).expect("rejected attachment row");
+    assert_eq!(row.mark, outbox::Mark::Failed("nope".into()));
+    row.message.attachments.clone().unwrap()
+}
+
+fn outbox_row<'a>(driver: &'a Driver, conv_id: &str, message_id: &str) -> Option<&'a outbox::Row> {
+    driver
+        .outbox
+        .rows
+        .iter()
+        .find(|r| r.message.conv_id == conv_id && r.message.message_id == message_id)
+}
+
+fn assert_failed_caption(driver: &Driver, conv_id: &str, attachment: &[Attachment]) {
+    let row = outbox_row(driver, conv_id, SHARED_ID).expect("failed attachment row lost");
+    assert_eq!(row.mark, outbox::Mark::Failed("nope".into()));
+    assert_eq!(row.message.text, "caption");
+    assert_eq!(row.message.attachments.as_deref(), Some(attachment));
+}
+
+fn deliver_retry_a(driver: &mut Driver, host: &mut Session) {
+    send_from_host(
+        driver,
+        host,
+        &Envelope::Delivered(crate::events::MessageRef {
+            conv_id: CONV_A.into(),
+            message_id: RETRY_ID.into(),
+        }),
+    );
+    assert_eq!(
+        outbox_row(driver, CONV_A, RETRY_ID).map(|r| r.mark.clone()),
+        Some(outbox::Mark::Delivered)
+    );
+}
+
+#[tokio::test]
+async fn retrying_one_conversation_keeps_another_conversations_failed_attachment_with_the_same_id()
+{
+    let dir = TempDir::new("retry-shared-journal");
+    let (_, mut driver) = paired_driver(&dir.0);
+    let (mut rx, mut host) = open_session(&mut driver, attachment_host());
+    let attachment = fail_captioned(&mut driver, &mut rx, &mut host, CONV_B);
+    queue_message(&mut driver, CONV_A, SHARED_ID);
+    reject(&mut driver, CONV_A, SHARED_ID);
+    retry_a(&mut driver);
+    deliver_retry_a(&mut driver, &mut host);
+    assert_failed_caption(&driver, CONV_B, &attachment);
+    drop(driver);
+
+    let (handle, mut relaunched) = new_driver(&dir.0);
+    relaunched.launch();
+    assert_failed_caption(&relaunched, CONV_B, &attachment);
+    assert!(outbox_row(&relaunched, CONV_B, RETRY_ID).is_none());
+    assert!(outbox_row(&relaunched, CONV_A, SHARED_ID).is_none());
+    relaunched.sync_event(sync::Event::Open(Some(CONV_B.into())));
+    relaunched.publish();
+    let open = handle.snapshot().open.unwrap();
+    let item = open
+        .items
+        .iter()
+        .find(|i| i.id == SHARED_ID)
+        .expect("failed row in the conversation");
+    assert_eq!(item.mark, Some(outbox::Mark::Failed("nope".into())));
+    assert_eq!(item.text, "caption");
+    assert_eq!(
+        item.attachments.iter().map(|a| &a.id).collect::<Vec<_>>(),
+        attachment.iter().map(|a| &a.id).collect::<Vec<_>>()
+    );
+}
+
+#[tokio::test]
+async fn retrying_a_failed_attachment_rekeys_only_its_own_conversations_journal_entry() {
+    let dir = TempDir::new("retry-own-journal");
+    let (_, mut driver) = paired_driver(&dir.0);
+    let (mut rx, mut host) = open_session(&mut driver, attachment_host());
+    let a = fail_captioned(&mut driver, &mut rx, &mut host, CONV_A);
+    let b = fail_captioned(&mut driver, &mut rx, &mut host, CONV_B);
+    assert_ne!(a[0].id, b[0].id);
+    retry_a(&mut driver);
+    drop(driver);
+
+    let (_, mut retrying) = new_driver(&dir.0);
+    retrying.launch();
+    assert!(outbox_row(&retrying, CONV_A, SHARED_ID).is_none());
+    let row = outbox_row(&retrying, CONV_A, RETRY_ID).expect("retried attachment row lost");
+    assert_eq!(row.mark, outbox::Mark::Queued);
+    assert_eq!(row.message.text, "caption");
+    assert_eq!(row.message.attachments.as_ref(), Some(&a));
+    assert_failed_caption(&retrying, CONV_B, &b);
+    assert_eq!(retrying.outbox.rows.len(), 2);
+    let (_, mut host) = open_session(&mut retrying, attachment_host());
+    deliver_retry_a(&mut retrying, &mut host);
+    drop(retrying);
+
+    let (_, mut finished) = new_driver(&dir.0);
+    finished.launch();
+    assert_eq!(finished.outbox.rows.len(), 1);
+    assert_failed_caption(&finished, CONV_B, &b);
 }
 
 fn answer_history(
