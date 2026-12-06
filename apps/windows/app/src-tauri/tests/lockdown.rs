@@ -44,6 +44,7 @@ fn permissions_are_exact() {
         "allow-load-older",
         "allow-send-message",
         "allow-retry-message",
+        "allow-resend-message",
         "allow-refresh-devices",
         "allow-remove-device",
         "allow-request-invite",

@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { command, type SearchResults, type Snapshot } from "../api";
+import { strings } from "../strings";
 import { CronIcon } from "./Crons";
 import { SEARCH_DELAY, SEARCH_MAX, highlightParts, hitTime, searchTerms } from "./search";
 import "../components/conversations.css";
@@ -87,8 +88,11 @@ export function List({ conversations, activeId, act, automations, canPatch = fal
         onClick={automations.show}><CronIcon name="clock" />Automations</button>}
       <h2>{automations ? "Chats" : "Recent chats"}</h2>
       {conversations.length === 0 && <p>No chats yet.</p>}
-      <ul>{conversations.map(c => <li key={c.convId}><button aria-current={activeId === c.convId ? "true" : undefined} aria-haspopup="menu"
-        title={c.title} onClick={() => open(c.convId)} onContextMenu={showMenu(c)}>{c.title || "Untitled chat"}</button></li>)}</ul>
+      <ul>{conversations.map(c => <li key={c.convId}><button className="conv-item" aria-current={activeId === c.convId ? "true" : undefined} aria-haspopup="menu"
+        title={c.title} onClick={() => open(c.convId)} onContextMenu={showMenu(c)}>
+        <span className="conv-title">{c.title || "Untitled chat"}</span>
+        {c.needsAttention && <span className="attention-dot" role="img" aria-label={strings.needsAttention} title={strings.needsAttention} />}
+      </button></li>)}</ul>
     </>}
     {menu && <RenameMenu conv={menu.conv} x={menu.x} y={menu.y} enabled={renamable(menu.conv)} close={closeMenu}
       rename={() => { setTitle(menu.conv.name ?? ""); setRenaming(menu.conv); }} />}

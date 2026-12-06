@@ -197,6 +197,8 @@ fn connection_state_event_grid_every_row_and_default() {
             message: "upgrade".into(),
             conv_id: None,
             message_id: Some("m".into()),
+            reason: None,
+            provider: None,
         })),
         frame(Envelope::Unknown),
         E::RelayFrame {

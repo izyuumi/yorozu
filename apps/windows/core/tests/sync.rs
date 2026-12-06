@@ -46,6 +46,7 @@ fn list_drop_rule_and_three_exceptions() {
         message_id: "p".into(),
         text: "p".into(),
         attachments: None,
+        reply_to: None,
     }));
     m.step(Event::Open(Some("open".into())), &o, 0);
     m.step(Event::SessionOpened, &o, 0);
@@ -97,6 +98,7 @@ fn newest_replaces_except_pending_and_late_seqless_then_older_pages_merge() {
         message_id: "p".into(),
         text: "pending".into(),
         attachments: None,
+        reply_to: None,
     }));
     m.step(
         Event::Outgoing(Message {
@@ -104,6 +106,7 @@ fn newest_replaces_except_pending_and_late_seqless_then_older_pages_merge() {
             message_id: "p".into(),
             text: "pending".into(),
             attachments: None,
+            reply_to: None,
         }),
         &o,
         2,
@@ -304,6 +307,8 @@ fn a_same_id_history_row_without_a_card_keeps_the_live_card() {
         name: "report.pdf".into(),
         mime: "application/pdf".into(),
         size: 1,
+        uploaded: None,
+        failure: None,
     });
     for _ in 0..2 {
         refresh(&mut m, &o, vec![plain.clone()]);
@@ -468,7 +473,9 @@ fn queue_releases_on_answer_unscoped_error_timeout_and_loss() {
             code: "bad_request".into(),
             message: "bad".into(),
             conv_id: None,
-            message_id: Some("p".into())
+            message_id: Some("p".into()),
+            reason: None,
+            provider: None,
         }),
         &o,
         1
@@ -509,6 +516,7 @@ fn open_keeps_pending_rows_and_live_run_fetches_after_current_page() {
         message_id: "pending".into(),
         text: "First line\nsecond".into(),
         attachments: None,
+        reply_to: None,
     }));
     m.step(Event::Open(Some("c".into())), &o, 0);
     assert_eq!(m.open.as_ref().unwrap().items.len(), 1);
@@ -683,12 +691,20 @@ fn history_request_wire_shape_and_retried_item_removal() {
                 message_id: id.into(),
                 text: "text".into(),
                 attachments: None,
+                reply_to: None,
             }),
             &o,
             3,
         );
     }
-    m.step(Event::Retried("old".into()), &o, 4);
+    m.step(
+        Event::Retried {
+            conv_id: "c".into(),
+            message_id: "old".into(),
+        },
+        &o,
+        4,
+    );
     let open = m.open.as_ref().unwrap();
     let ids: Vec<_> = open.items.iter().map(|i| i.id.as_str()).collect();
     assert_eq!(ids, ["kept"]);

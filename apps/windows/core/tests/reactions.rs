@@ -113,6 +113,25 @@ fn history_items_carry_reactions_and_bad_ones_drop_the_item() {
 }
 
 #[test]
+fn a_history_item_without_reactions_omits_the_key() {
+    let item = Item::live("user", MSG, "hi", 1);
+    let encoded = serde_json::to_string(&item).unwrap();
+    assert!(!encoded.contains("\"reactions\":null"), "{encoded}");
+    assert!(serde_json::to_value(&item)
+        .unwrap()
+        .get("reactions")
+        .is_none());
+    let history = serde_json::to_string(&Envelope::History(History {
+        conv_id: CONV.into(),
+        items: Some(vec![item]),
+        more: false,
+        before: None,
+    }))
+    .unwrap();
+    assert!(!history.contains("\"reactions\":null"), "{history}");
+}
+
+#[test]
 fn history_reactions_must_be_a_keyed_object() {
     let event = Envelope::decode(
         &serde_json::to_vec(

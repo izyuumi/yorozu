@@ -21,6 +21,7 @@ fn main() {
         "load_older",
         "send_message",
         "retry_message",
+        "resend_message",
         "refresh_devices",
         "remove_device",
         "request_invite",

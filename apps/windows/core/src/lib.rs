@@ -18,6 +18,7 @@ pub mod host;
 #[cfg(target_os = "macos")]
 pub mod import_macos;
 pub mod link;
+pub mod liveness;
 pub mod pairing;
 pub mod platform;
 pub mod status;

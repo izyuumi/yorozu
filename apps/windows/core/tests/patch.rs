@@ -188,6 +188,7 @@ fn stranded() -> (Machine, outbox::Machine) {
         message_id: B1.into(),
         text: "/login".into(),
         attachments: None,
+        reply_to: None,
     }));
     o.step(outbox::Event::Delivered(yorozu_core::events::MessageRef {
         conv_id: B.into(),
@@ -202,6 +203,8 @@ fn stranded() -> (Machine, outbox::Machine) {
         message_id: Some(B1.into()),
         code: "run_failed".into(),
         message: "failed".into(),
+        provider: None,
+        reason: None,
     };
     o.step(outbox::Event::Error(error.clone()));
     m.step(Event::Live(Envelope::MessageError(error)), &o, 5);
@@ -277,6 +280,7 @@ fn a_reconnect_forgets_chats_the_new_host_does_not_list() {
         message_id: B1.into(),
         text: "follow-up".into(),
         attachments: None,
+        reply_to: None,
     }));
     assert!(o.pending(A, None));
 

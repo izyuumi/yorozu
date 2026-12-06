@@ -196,6 +196,7 @@ async fn loopback_tcp_noise_round_trip() {
                 message_id: msg_id.into(),
                 text: "hello direct".into(),
                 attachments: None,
+                reply_to: None,
             }))
         );
 
@@ -274,6 +275,7 @@ async fn loopback_tcp_noise_round_trip() {
             message_id: msg_id.into(),
             text: "hello direct".into(),
             attachments: None,
+            reply_to: None,
         }))
         .await
         .unwrap();
@@ -994,6 +996,7 @@ async fn peer_that_stops_reading_is_reported_lost_within_the_deadline() {
             message_id: format!("00000000-0000-4000-8000-{i:012}"),
             text: "x".repeat(500_000),
             attachments: None,
+            reply_to: None,
         })));
     }
 

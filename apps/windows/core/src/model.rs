@@ -29,6 +29,37 @@ pub struct Attachment {
     pub name: String,
     pub mime: String,
     pub size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uploaded: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<String>,
+}
+impl Attachment {
+    pub fn to_wire(&self) -> Option<Attachment> {
+        if self.id.is_empty() {
+            return None;
+        }
+        let name = self.name.trim();
+        let name = if name.is_empty() {
+            "file".to_owned()
+        } else {
+            name.chars().take(255).collect()
+        };
+        let mime = self.mime.trim();
+        let mime = if mime.is_empty() || mime.chars().count() > 255 {
+            "application/octet-stream".to_owned()
+        } else {
+            mime.to_owned()
+        };
+        Some(Attachment {
+            id: self.id.clone(),
+            name,
+            mime,
+            size: self.size,
+            uploaded: None,
+            failure: None,
+        })
+    }
 }
 fn opt_attachments<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
@@ -61,6 +92,8 @@ pub struct Item {
     #[serde(default, deserialize_with = "opt_attachments")]
     pub attachments: Vec<Attachment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<crate::liveness::ReplyTo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reactions: Option<crate::reactions::Reactions>,
     #[serde(
         default,
@@ -83,6 +116,7 @@ impl Item {
             text: text.into(),
             tools: vec![],
             attachments: vec![],
+            reply_to: None,
             reactions: None,
             presentation: None,
             arrival: 0,
