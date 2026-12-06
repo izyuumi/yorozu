@@ -1,5 +1,6 @@
 import { useEffect, useReducer, useRef } from "react";
-import { command, type Item, type TransferView } from "../api";
+import { command, type TransferView } from "../api";
+import type { VisibleItem } from "../screens/transcript";
 import { useI18n } from "../i18n";
 import { FailedTurnRow } from "./FailedTurnRow";
 import { MessageAttachments } from "./Attachments";
@@ -22,7 +23,7 @@ export function Message({
   transfers = EMPTY_TRANSFERS,
   attachmentsAvailable = true,
 }: {
-  item: Item;
+  item: VisibleItem;
   convId: string;
   act: (task: Promise<void>) => void;
   canReact?: boolean;
@@ -38,7 +39,6 @@ export function Message({
   useEffect(() => { dispatch({ type: "available", canReact }); }, [canReact]);
   useEffect(() => { if (state.refocus) trigger.current?.focus(); }, [state]);
   if (item.kind === "reset") return <li className="session-divider">{t("New session")}</li>;
-  if (item.kind === "tools") return <li className="tools"><ul>{item.tools.map(tool => <li key={tool.callId}>{tool.name}: {tool.status}</li>)}</ul></li>;
   if (item.kind === "error") return <FailedTurnRow item={item} convId={convId} act={act} />;
   const mark = item.mark;
   const react = canReact ? (emoji: string) => act(command("react", { convId, messageId: item.id, emoji })) : undefined;

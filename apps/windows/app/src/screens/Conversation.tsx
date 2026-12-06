@@ -17,6 +17,7 @@ import { ChatHeader } from "../components/shared/ClientUI";
 import "../components/liveness.css";
 import { useI18n } from "../i18n";
 import { seekStep } from "./search";
+import { transcript } from "./transcript";
 
 type ReadingPosition = { id?: string; offset: number; top: number; follows: boolean };
 export type ConversationMemory = { draft: string; draftListeners?: Set<() => void>; scroll?: ReadingPosition; automation?: CronJob; attachments?: StagedAttachment[]; attachmentError?: string; sending?: boolean };
@@ -35,6 +36,7 @@ export function Conversation({ conversation: c, canReact, transfers, attachments
   const [dragging, setDragging] = useState(false);
   const anchor = useRef<{ id: string; top: number } | undefined>(undefined);
   const pageTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const view = transcript(c.items, c.typing);
   useEffect(() => () => clearTimeout(pageTimer.current), []);
   useEffect(() => {
     if (!attachmentsAvailable) {
@@ -101,7 +103,7 @@ export function Conversation({ conversation: c, canReact, transfers, attachments
     act(command("load_older", { convId: c.convId }).catch(error => { finishPage(); throw error; }));
   };
   const storeReadingPosition = (node: HTMLDivElement) => {
-    if (!c.items.length) return;
+    if (!view.rows.length) return;
     const edge = node.getBoundingClientRect().top;
     const row = Array.from(node.querySelectorAll<HTMLElement>("[data-message-anchor]")).find(el => el.getBoundingClientRect().bottom > edge);
     memory.scroll = { id: row?.dataset.messageAnchor, offset: row ? row.getBoundingClientRect().top - edge : 0,
@@ -110,7 +112,7 @@ export function Conversation({ conversation: c, canReact, transfers, attachments
   useLayoutEffect(() => {
     const node = scroll.current;
     if (!node) return;
-    const first = c.items[0]?.id, last = c.items.at(-1)?.id;
+    const first = view.pageEdge, last = view.last;
     const old = previous.current;
     if (!opened.current && first) {
       opened.current = true;
@@ -131,13 +133,11 @@ export function Conversation({ conversation: c, canReact, transfers, attachments
     setShowLatest(distance >= 140);
     storeReadingPosition(node);
   }, [c.items, c.olderMore, c.typing]);
-  const errorTargets = new Set(c.items.filter(i => i.kind === "error" && i.failure).map(i => i.failure!.originalMessageId));
-  const lastAgent = c.typing ? undefined : [...c.items].reverse().find(item => item.kind === "agent");
   useLayoutEffect(() => {
     const node = scroll.current;
     if (!target || !node) return;
     const row = Array.from(node.querySelectorAll<HTMLElement>("[data-message-anchor]")).find(el => el.dataset.messageAnchor === target.messageId);
-    const first = `${target.nonce}:${c.items[0]?.id}`;
+    const first = `${target.nonce}:${view.pageEdge}`;
     const step = seekStep({ items: c.items.length, found: !!row, fresh: !!c.fresh, olderMore: c.olderMore, loading, stalled: seekFrom.current === first });
     if (row && step.startsWith("scroll")) row.scrollIntoView({ block: "center" });
     if (step === "scroll-done" || step === "done") reached?.();
@@ -164,8 +164,8 @@ export function Conversation({ conversation: c, canReact, transfers, attachments
     }}>
       <div className="reading-column">
         {c.olderMore && <div className="history-control"><button disabled={loading} onClick={loadEarlier}>{loading ? t("Loading earlier messages…") : t("Load earlier messages")}</button></div>}
-        {c.items.length === 0 && <div className="empty-chat"><h2>{t("Start a chat")}</h2><p>{t("Write a message to your Yorozu assistant.")}</p></div>}
-        <ol aria-label={t("Messages")}>{c.items.map(item => <Message key={`${item.kind}:${item.id}`} item={item} convId={c.convId} act={act} canReact={canReact} latest={item === lastAgent} hasErrorRow={item.kind === "user" && errorTargets.has(item.id)} transfers={transfers} attachmentsAvailable={attachmentsAvailable} />)}</ol>
+        {view.empty && <div className="empty-chat"><h2>{t("Start a chat")}</h2><p>{t("Write a message to your Yorozu assistant.")}</p></div>}
+        <ol aria-label={t("Messages")}>{view.rows.map(item => <Message key={`${item.kind}:${item.id}`} item={item} convId={c.convId} act={act} canReact={canReact} latest={item === view.latestAgent} hasErrorRow={item.kind === "user" && view.errorTargets.has(item.id)} transfers={transfers} attachmentsAvailable={attachmentsAvailable} />)}</ol>
         {c.typing && <p className="typing-indicator" role="status">{t("Typing…")}</p>}
       </div>
     </div>
