@@ -45,6 +45,8 @@ fn permissions_are_exact() {
         "allow-dismiss-sign-in",
         "allow-refresh-crons",
         "allow-ack-erased",
+        "allow-rename-conversation",
+        "allow-search-conversations",
         "allow-open-settings",
     ];
     assert_eq!(capability["permissions"], json!(want));

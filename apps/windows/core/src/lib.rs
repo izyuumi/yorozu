@@ -23,8 +23,10 @@ pub mod wire;
 pub mod model;
 pub mod outbox;
 pub mod outgoing;
+pub mod patch;
 pub mod presentation;
 pub mod reads;
+pub mod search;
 pub mod sync;
 pub mod unread;
 

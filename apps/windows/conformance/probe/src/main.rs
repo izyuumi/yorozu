@@ -125,6 +125,30 @@ async fn main() {
                         .map(str::to_owned)
                         .collect(),
                 ),
+                Some("rename") => match (
+                    value.get("convId").and_then(Value::as_str),
+                    value.get("title").and_then(Value::as_str),
+                ) {
+                    (Some(id), Some(title)) => Command::Rename {
+                        conv_id: id.into(),
+                        title: title.into(),
+                    },
+                    _ => continue,
+                },
+                Some("search") => match value.get("query").and_then(Value::as_str) {
+                    Some(query) => Command::Search(query.into()),
+                    None => continue,
+                },
+                Some("snapshot") => {
+                    let snapshot = reader.snapshot();
+                    let mut value =
+                        json!({"ev":"snapshot","list":snapshot.list,"canPatch":snapshot.can_patch});
+                    if let Some(search) = snapshot.search {
+                        value["search"] = json!(search);
+                    }
+                    println!("{value}");
+                    continue;
+                }
                 Some("crons") => Command::RefreshCrons,
                 Some("focus") => Command::Focus(value.get("focused") == Some(&Value::Bool(true))),
                 Some("forget") => Command::Forget,
