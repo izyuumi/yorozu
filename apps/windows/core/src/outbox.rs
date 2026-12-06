@@ -41,6 +41,7 @@ pub struct Machine {
 }
 pub enum Event {
     Send(Message),
+    Restore(Message, String),
     SessionOpened,
     SessionLost,
     Frame {
@@ -74,6 +75,13 @@ impl Machine {
                 && r.mark.pending()
         })
     }
+    pub fn failed(&self, conv_id: &str, id: &str) -> bool {
+        self.rows.iter().any(|r| {
+            r.message.conv_id == conv_id
+                && r.message.message_id == id
+                && matches!(r.mark, Mark::Failed(_))
+        })
+    }
     pub fn step(&mut self, event: Event) -> Vec<Effect> {
         match event {
             Event::Send(message) => {
@@ -96,6 +104,15 @@ impl Machine {
                 } else {
                     vec![]
                 }
+            }
+            Event::Restore(message, reason) => {
+                self.rows.push(Row {
+                    message,
+                    mark: Mark::Failed(reason),
+                    sig: None,
+                    run_failed: false,
+                });
+                vec![]
             }
             Event::Retry {
                 conv_id,
