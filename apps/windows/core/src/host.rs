@@ -14,6 +14,7 @@ pub const DISMISS_FILE: &str = "sign-in-dismiss.json";
 pub const DISMISS_TMP: &str = "sign-in-dismiss.json.tmp";
 pub const SAVE_FAILED: &str = "Couldn't save the sign-in warning's dismissal on this PC.";
 pub const FORGET_FAILED: &str = "Couldn't remove the sign-in warning's dismissal from this PC.";
+pub const DIRECT_UNSEEN: &str = "Sign-in warnings aren't shown over a direct connection.";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -36,6 +36,7 @@ pub enum Envelope {
     History(History),
     ConvUpdate(crate::model::Conversation),
     ReadCursor(ReadCursor),
+    DirectHints(crate::direct::DirectHints),
     Upload(crate::transfer::Upload),
     UploadAck(crate::transfer::UploadAck),
     UploadStatus(crate::transfer::UploadStatus),
@@ -102,6 +103,7 @@ impl Envelope {
                 | "history"
                 | "conv_update"
                 | "read_cursor"
+                | "direct_hints"
                 | "device_list"
                 | "device_patch"
                 | "pair_invite"
@@ -158,6 +160,8 @@ impl Envelope {
                     serde_json::from_value(object.get("data")?.clone()).ok()?,
                 ))
             }
+        } else if kind == "direct_hints" {
+            crate::direct::DirectHints::decode_value(object.get("data")?).map(Self::DirectHints)
         } else if crate::transfer::is_transfer_kind(kind) {
             crate::transfer::decode_envelope(kind, object.get("data")?.clone())
         } else {
