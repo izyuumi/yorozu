@@ -68,6 +68,7 @@ impl PeerInfo {
                 "presentation".into(),
                 crate::reactions::CAPABILITY.into(),
                 crate::host::AUTH_HEALTH.into(),
+                crate::transfer::RESUME_CAPABILITY.into(),
             ],
             media_max_bytes: None,
         }
@@ -223,17 +224,17 @@ mod tests {
     use super::*;
     use serde_json::json;
     #[test]
-    fn client_hello_does_not_advertise_attachments_or_resume_until_the_ui_ships() {
+    fn client_hello_does_not_advertise_attachments_until_the_ui_ships() {
         let capabilities = PeerInfo::client("x").capabilities;
-        for omitted in [
-            crate::transfer::CAPABILITY,
-            crate::transfer::RESUME_CAPABILITY,
-            "attachments",
-            "resume",
-        ] {
+        for omitted in [crate::transfer::CAPABILITY, "attachments"] {
             assert!(!capabilities.iter().any(|cap| cap == omitted), "{omitted}");
         }
-        for advertised in ["presentation", "reactions"] {
+        for advertised in [
+            "presentation",
+            "reactions",
+            crate::transfer::RESUME_CAPABILITY,
+            "resume",
+        ] {
             assert!(
                 capabilities.iter().any(|cap| cap == advertised),
                 "{advertised}"
@@ -247,7 +248,7 @@ mod tests {
         let value = serde_json::to_value(&peer).unwrap();
         assert_eq!(
             value,
-            json!({"kind":"peer_info","data":{"protocolMin":3,"protocolMax":3,"app":crate::VERSION,"name":"語".repeat(64),"capabilities":["devices","unversioned-wire","presentation","reactions","auth-health"]}})
+            json!({"kind":"peer_info","data":{"protocolMin":3,"protocolMax":3,"app":crate::VERSION,"name":"語".repeat(64),"capabilities":["devices","unversioned-wire","presentation","reactions","auth-health","resume"]}})
         );
         assert_eq!(
             Envelope::decode(&serde_json::to_vec(&value).unwrap()),

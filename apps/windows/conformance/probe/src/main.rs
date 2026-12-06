@@ -1,14 +1,18 @@
 mod pq;
+mod transfer_wire;
 use serde_json::{json, Value};
 use std::{
+    fs,
     io::{self, BufRead},
     path::PathBuf,
     sync::Arc,
 };
 use yorozu_core::{
     driver::{Command, Driver, Notification, Options},
+    model::Attachment,
     platform::SystemPlatform,
     store::{PlainProtector, Standing},
+    transfer::OutgoingFile,
 };
 #[tokio::main]
 async fn main() {
@@ -16,6 +20,12 @@ async fn main() {
     if let [_, mode, host, room] = args.as_slice() {
         if mode == "--pq-wire" {
             pq::run(host, room);
+            return;
+        }
+    }
+    if let [_, mode, fixtures_dir] = args.as_slice() {
+        if mode == "--transfer-wire" {
+            transfer_wire::run(fixtures_dir);
             return;
         }
     }
@@ -107,6 +117,70 @@ async fn main() {
                     },
                     _ => continue,
                 },
+                Some("send_files") => {
+                    let Some(conv_id) = value.get("convId").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    let text = value
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    let Some(raw_files) = value.get("files").and_then(Value::as_array) else {
+                        continue;
+                    };
+                    let mut files = Vec::with_capacity(raw_files.len());
+                    for entry in raw_files {
+                        let name = entry
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned();
+                        let mime = entry
+                            .get("mime")
+                            .and_then(Value::as_str)
+                            .unwrap_or("application/octet-stream")
+                            .to_owned();
+                        let bytes = if let Some(path) = entry.get("path").and_then(Value::as_str) {
+                            match fs::read(path) {
+                                Ok(bytes) => bytes,
+                                Err(_) => continue,
+                            }
+                        } else if let Some(inline) = entry.get("text").and_then(Value::as_str) {
+                            inline.as_bytes().to_vec()
+                        } else {
+                            Vec::new()
+                        };
+                        files.push(OutgoingFile { name, mime, bytes });
+                    }
+                    Command::SendAttachments {
+                        conv_id: conv_id.into(),
+                        text: text.into(),
+                        files,
+                    }
+                }
+                Some("fetch") => {
+                    let Some(raw) = value.get("attachment") else {
+                        continue;
+                    };
+                    let Ok(attachment) = serde_json::from_value::<Attachment>(raw.clone()) else {
+                        continue;
+                    };
+                    Command::FetchAttachment(attachment)
+                }
+                Some("transfers") => {
+                    let snapshot = reader.snapshot();
+                    println!(
+                        "{}",
+                        json!({
+                            "ev": "transfers",
+                            "transfers": snapshot.transfers,
+                            "attachmentsAvailable": snapshot.attachments_available,
+                            "mediaMaxBytes": snapshot.media_max_bytes,
+                            "open": snapshot.open,
+                        })
+                    );
+                    continue;
+                }
                 Some("devices") => Command::RefreshDevices,
                 Some("invite") => Command::RequestInvite,
                 Some("remove") => match value.get("id").and_then(Value::as_str) {
