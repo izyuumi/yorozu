@@ -33,7 +33,6 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            apps/windows/target
           key: desktop-mac-signed-${{ runner.os }}-${{ hashFiles('apps/windows/Cargo.lock', 'apps/windows/rust-toolchain.toml') }}
           restore-keys: desktop-mac-signed-${{ runner.os }}-
       - name: Install Rust toolchain
@@ -91,7 +90,7 @@ jobs:
           security set-keychain-settings -lut 21600 "$keychain"
           security unlock-keychain -p "$keychain_password" "$keychain"
           printf '%s' "$DEVELOPER_ID_P12" | base64 -d > "$p12"
-          security import "$p12" -P "$DEVELOPER_ID_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+          security import "$p12" -P "$DEVELOPER_ID_PASSWORD" -x -T /usr/bin/codesign -t cert -f pkcs12 -k "$keychain"
           rm -f "$p12"
           curl -fsSL -o "$ca" https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
           if ! ca_out=$(security import "$ca" -t cert -k "$keychain" 2>&1); then
@@ -213,5 +212,5 @@ jobs:
           rm -f "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/DeveloperIDG2CA.cer" "$RUNNER_TEMP/AuthKey.p8"
           keychain="$RUNNER_TEMP/desktop-signing.keychain-db"
           if [ -e "$keychain" ]; then
-            security delete-keychain "$keychain" || true
+            security delete-keychain "$keychain"
           fi
