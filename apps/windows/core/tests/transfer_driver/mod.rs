@@ -42,20 +42,16 @@ impl Drop for TempDir {
     }
 }
 
-fn open_session(
-    driver: &mut Driver,
-    host_peer: PeerInfo,
-) -> (mpsc::UnboundedReceiver<Value>, Session) {
+fn open_session(driver: &mut Driver, host_peer: PeerInfo) -> (crate::outgoing::Writer, Session) {
     assert_eq!(driver.conn.state, State::Dialing);
-    let (tx, mut rx) = mpsc::unbounded_channel();
-    driver.outgoing = Some(tx);
+    let mut rx = driver.outgoing.open();
     let generation = driver.conn.socket_generation;
     driver.conn_event(EventKind::SocketOpen, Some(generation));
     driver.relay(json!({"type":"nonce","nonce":"abc"}), generation);
-    let join = rx.try_recv().unwrap();
+    let join = rx.try_recv_settled().unwrap().0;
     assert_eq!(join["type"], "join");
     driver.relay(json!({"type":"joined","ownerOnline":true}), generation);
-    let init_val = rx.try_recv().unwrap();
+    let init_val = rx.try_recv_settled().unwrap().0;
     let Frame::Init { signing, message } =
         Frame::decode(init_val["payload"].as_str().unwrap()).unwrap()
     else {
@@ -106,15 +102,18 @@ fn send_from_host(driver: &mut Driver, host: &mut Session, envelope: &Envelope) 
     );
 }
 
-fn pop_envelope(rx: &mut mpsc::UnboundedReceiver<Value>, host: &mut Session) -> Option<Envelope> {
-    while let Ok(val) = rx.try_recv() {
+fn pop_envelope(rx: &mut crate::outgoing::Writer, host: &mut Session) -> Option<Envelope> {
+    while let Some((val, _)) = rx.try_recv_settled() {
         if val.get("type").and_then(Value::as_str) != Some("frame") {
             continue;
         }
         let payload = val.get("payload")?.as_str()?;
         let frame = Frame::decode(payload)?;
         let bytes = host.open(&frame)?;
-        return Envelope::decode(&bytes);
+        match Envelope::decode(&bytes) {
+            Some(Envelope::CronList(_)) => continue,
+            other => return other,
+        }
     }
     None
 }
@@ -299,6 +298,7 @@ async fn driver_resumable_upload_and_download_over_encrypted_session() {
             text: "here".into(),
             ts: 500,
             attachments: Some(vec![reply_att.clone()]),
+            presentation: None,
         }),
     );
     driver.publish();
@@ -385,5 +385,13 @@ async fn driver_old_host_without_attachments_capability_sees_no_transfer_frames(
         mime: "text/plain".into(),
         size: 2,
     }));
-    assert!(pop_envelope(&mut rx, &mut host).is_none());
+    while let Some(env) = pop_envelope(&mut rx, &mut host) {
+        assert!(
+            !matches!(
+                env,
+                Envelope::Upload(_) | Envelope::UploadStatus(_) | Envelope::Download(_)
+            ),
+            "transfer frame sent to a host without the attachments capability: {env:?}"
+        );
+    }
 }

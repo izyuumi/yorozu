@@ -1,16 +1,17 @@
 use crate::{
     connection::{self, Effect, Event, EventKind, Machine, Payload, State, Timer},
-    device_code,
+    device_code, devices,
     events::{Envelope, PeerInfo},
     events::{Message as ChatMessage, ReadCursor},
     frame::{b64, Frame},
+    host,
     model::{valid_id, Attachment},
-    outbox,
+    outbox, outgoing,
     pairing::{self, Effect as PairEffect, Event as PairEvent},
     platform::Platform,
     reads,
     store::{FileStore, Loaded, Pairing, Protector, Standing},
-    sync, transfer,
+    sync, transfer, unread,
     wire::{
         self,
         pq::{PqError, PqHandshake},
@@ -43,7 +44,7 @@ pub enum Command {
     Retry,
     Drop,
     Quit,
-    NewConversation,
+    NewConversation(Option<String>),
     OpenConversation(Option<String>),
     LoadOlder(String),
     SendMessage {
@@ -62,6 +63,27 @@ pub enum Command {
     },
     FetchAttachment(Attachment),
     Focus(bool),
+    RefreshDevices,
+    SetDevicePush {
+        id: String,
+        push: bool,
+    },
+    RemoveDevice(String),
+    RequestInvite,
+    RevokeThisDevice,
+    React {
+        conv_id: String,
+        message_id: String,
+        emoji: String,
+    },
+    DismissSignIn(Vec<String>),
+    RefreshCrons,
+    AckErased(u64),
+    Rename {
+        conv_id: String,
+        title: String,
+    },
+    Search(String),
 }
 #[derive(Clone, Debug)]
 pub enum Notification {
@@ -84,9 +106,21 @@ pub enum Notification {
 pub struct Handle {
     tx: mpsc::UnboundedSender<Input>,
     snapshot: Arc<RwLock<Snapshot>>,
+    closed: Arc<std::sync::Mutex<bool>>,
 }
 impl Handle {
+    pub fn close_sends(&self) {
+        *self.closed.lock().unwrap_or_else(|e| e.into_inner()) = true;
+    }
     pub fn command(&self, cmd: Command) -> Result<(), String> {
+        let admission = matches!(
+            cmd,
+            Command::SendMessage { .. } | Command::RetryMessage { .. }
+        )
+        .then(|| self.closed.lock().unwrap_or_else(|e| e.into_inner()));
+        if admission.as_deref() == Some(&true) {
+            return Err("Yorozu is quitting, so this message was not sent".into());
+        }
         self.tx
             .send(Input::Command(cmd))
             .map_err(|_| "connection driver stopped".into())
@@ -114,16 +148,56 @@ impl Handle {
     pub fn fetch_attachment(&self, attachment: Attachment) -> Result<(), String> {
         self.command(Command::FetchAttachment(attachment))
     }
+    pub fn notice(&self, text: &str) {
+        let mut snapshot = self.snapshot.write().unwrap_or_else(|e| e.into_inner());
+        let seq = snapshot.notice.as_ref().map_or(1, |n| n.seq + 1);
+        snapshot.notice = Some(Notice {
+            seq,
+            text: text.into(),
+        });
+    }
+    pub fn unread(&self) -> u32 {
+        self.snapshot
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .unread
+    }
+    pub async fn unsent(&self) -> Option<usize> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.tx.send(Input::Unsent(tx)).ok()?;
+        rx.await.ok()
+    }
 }
 #[derive(Clone, Copy, Default)]
 pub struct Options {
     pub fast: bool,
 }
 enum Input {
+    Unsent(tokio::sync::oneshot::Sender<usize>),
     Command(Command),
     Socket(u64, SocketEvent),
     DeviceCode(u64, device_code::Outcome),
     Timer(Timer, u64),
+    DevicesLater(devices::Event),
+    Reaction(u64, bool),
+}
+pub(crate) struct Settle {
+    id: u64,
+    tx: mpsc::UnboundedSender<Input>,
+    done: bool,
+}
+impl Settle {
+    fn finish(mut self, sent: bool) {
+        self.done = true;
+        let _ = self.tx.send(Input::Reaction(self.id, sent));
+    }
+}
+impl Drop for Settle {
+    fn drop(&mut self) {
+        if !self.done {
+            let _ = self.tx.send(Input::Reaction(self.id, false));
+        }
+    }
 }
 enum SocketEvent {
     Open,
@@ -159,7 +233,7 @@ pub struct Driver {
     conn: Machine,
     record: Option<Pairing>,
     socket: Option<JoinHandle<()>>,
-    outgoing: Option<mpsc::UnboundedSender<Value>>,
+    outgoing: outgoing::Queue,
     timers: HashMap<Timer, JoinHandle<()>>,
     handshake: Option<PendingHandshake>,
     session: Option<Session>,
@@ -168,7 +242,18 @@ pub struct Driver {
     outbox: outbox::Machine,
     reads: reads::Machine,
     transfers: transfer::Machine,
+    host: host::Machine,
+    unread: unread::Tally,
+    open_read: Option<String>,
     drop_on_accepted: Option<String>,
+    devices: devices::Machine,
+    devices_generation: u64,
+    host_reactions: bool,
+    reactions_pending: Vec<(u64, String, String)>,
+    reaction_seq: u64,
+    crons: crate::crons::State,
+    search: String,
+    searched: Option<(String, u64)>,
 }
 impl Driver {
     pub fn new(
@@ -182,9 +267,11 @@ impl Driver {
         let handle = Handle {
             tx,
             snapshot: Arc::new(RwLock::new(Snapshot::initial(crate::VERSION, build))),
+            closed: Default::default(),
         };
         let store = FileStore::new(platform.data_dir(), protector);
         let transfers = transfer::Machine::new(platform.data_dir());
+        let host = host::Machine::load(&platform.data_dir());
         let driver = Self {
             platform,
             store,
@@ -198,7 +285,7 @@ impl Driver {
             conn: Machine::new(Standing::CodeOnly),
             record: None,
             socket: None,
-            outgoing: None,
+            outgoing: Default::default(),
             timers: HashMap::new(),
             handshake: None,
             session: None,
@@ -207,7 +294,18 @@ impl Driver {
             outbox: outbox::Machine::default(),
             reads: reads::Machine::default(),
             transfers,
+            host,
+            unread: unread::Tally::default(),
+            open_read: None,
             drop_on_accepted: None,
+            devices: devices::Machine::default(),
+            devices_generation: 0,
+            host_reactions: false,
+            reactions_pending: Vec::new(),
+            reaction_seq: 0,
+            crons: Default::default(),
+            search: String::new(),
+            searched: None,
         };
         (handle, driver)
     }
@@ -250,6 +348,10 @@ impl Driver {
             };
             match input {
                 Input::Command(Command::Quit) => break,
+                Input::Unsent(reply) => {
+                    let _ = reply.send(self.unsent());
+                    continue;
+                }
                 Input::Command(cmd) => match cmd {
                     Command::SubmitLink(link) => {
                         self.receiver = None;
@@ -270,10 +372,12 @@ impl Driver {
                         }
                     }
                     Command::Drop => self.conn_event(EventKind::Error, None),
-                    Command::NewConversation => {
-                        let id = uuid::Uuid::new_v4().to_string();
-                        self.sync_event(sync::Event::New(id.clone()));
-                        (self.notify)(Notification::Chat(json!({"ev":"conv","convId":id})));
+                    Command::NewConversation(id) => {
+                        let id = id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+                        if valid_id(&id) {
+                            self.sync_event(sync::Event::New(id.clone()));
+                            (self.notify)(Notification::Chat(json!({"ev":"conv","convId":id})));
+                        }
                     }
                     Command::OpenConversation(id) => {
                         if id.as_deref().is_none_or(valid_id) {
@@ -329,15 +433,61 @@ impl Driver {
                     Command::FetchAttachment(attachment) => {
                         self.transfer_event(transfer::Event::Fetch(attachment));
                     }
-                    Command::Focus(focused) => self.read_event(reads::Event::Focus(focused)),
+                    Command::Focus(focused) => self.focus(focused),
+                    Command::RefreshDevices => self.devices_event(devices::Event::Refresh),
+                    Command::SetDevicePush { id, push } => {
+                        self.devices_event(devices::Event::SetPush { id, push })
+                    }
+                    Command::RemoveDevice(id) => self.devices_event(devices::Event::Remove(id)),
+                    Command::RequestInvite => {
+                        self.devices_generation = self.devices_generation.wrapping_add(1);
+                        self.devices_event(devices::Event::RequestInvite(self.devices_generation))
+                    }
+                    Command::RevokeThisDevice => {
+                        self.devices_generation = self.devices_generation.wrapping_add(1);
+                        self.devices_event(devices::Event::RevokeSelf(self.devices_generation))
+                    }
+                    Command::React {
+                        conv_id,
+                        message_id,
+                        emoji,
+                    } => self.react(conv_id, message_id, emoji),
+                    Command::DismissSignIn(shown) => {
+                        let now = self.platform.now_ms();
+                        let saved = match self.record.as_ref().and_then(host::instance) {
+                            Some(pairing) => self.host.dismiss(now, &shown, &pairing),
+                            None => Ok(()),
+                        };
+                        if saved.is_err() {
+                            self.notice(host::SAVE_FAILED);
+                        }
+                    }
+                    Command::AckErased(seq) => self.chat.acknowledge(seq),
+                    Command::RefreshCrons => {
+                        if self.conn.state == State::Open {
+                            self.send_envelope(&Envelope::CronList(Default::default()));
+                        }
+                    }
+                    Command::Rename { conv_id, title } => {
+                        if valid_id(&conv_id) && self.conn.state == State::Open {
+                            self.sync_event(sync::Event::Rename { conv_id, title });
+                        }
+                    }
+                    Command::Search(query) => {
+                        if query.chars().count() <= crate::search::MAX_QUERY {
+                            self.search = query;
+                        }
+                    }
                     Command::Quit => unreachable!(),
                 },
                 Input::DeviceCode(generation, result) => {
                     self.device_code_finished(generation, result)
                 }
+                Input::DevicesLater(event) => self.devices_event(event),
                 Input::Timer(timer, generation) => {
                     self.conn_event(EventKind::Timer(timer), Some(generation))
                 }
+                Input::Reaction(id, sent) => self.reaction_settled(id, sent),
                 Input::Socket(generation, event) => {
                     if generation != self.conn.socket_generation {
                         continue;
@@ -400,6 +550,7 @@ impl Driver {
     }
     fn pair_event(&mut self, event: PairEvent) {
         let before = self.pairing.clone();
+        let revoking = self.devices.revoking();
         let (state, effects) = pairing::step(self.pairing.clone(), event);
         self.pairing = state;
         if self.pairing != pairing::State::Unpaired {
@@ -408,6 +559,7 @@ impl Driver {
         if self.pairing != before {
             (self.notify)(Notification::Pairing(self.pairing.name()));
         }
+        let mut cleanup = None;
         for effect in effects {
             match effect {
                 PairEffect::Create(link) => {
@@ -440,13 +592,25 @@ impl Driver {
                     self.host_peer = None;
                     self.conn.pq = false;
                     self.conn.pq_error = None;
-                    self.chat = sync::Machine::default();
+                    self.chat.reset();
                     self.outbox = outbox::Machine::default();
                     self.reads.reset();
                     self.transfers.wipe();
+                    if self.host.forget().is_err() {
+                        cleanup = Some(host::FORGET_FAILED);
+                    }
+                    self.unread.clear();
+                    self.open_read = None;
                     self.drop_on_accepted = None;
+                    self.devices = devices::Machine::default();
+                    self.crons = Default::default();
+                    self.search.clear();
+                    self.searched = None;
                 }
-                PairEffect::Notice(text) => self.notice(text),
+                PairEffect::Notice(text) => match cleanup.take() {
+                    Some(failed) => self.notice(&format!("{text} {failed}")),
+                    None => self.notice(text),
+                },
                 PairEffect::PersistKnown => {
                     if let Some(record) = &mut self.record {
                         record.standing = Standing::Known;
@@ -463,19 +627,15 @@ impl Driver {
                 }
             }
         }
+        if let Some(failed) = cleanup {
+            self.notice(failed);
+        }
+        if revoking && self.pairing == pairing::State::Removed(pairing::Removed::Revoked) {
+            self.pair_event(PairEvent::PairAgain);
+        }
     }
     fn notice(&mut self, text: &str) {
-        let mut snapshot = self
-            .handle
-            .snapshot
-            .write()
-            .unwrap_or_else(|e| e.into_inner());
-        let seq = snapshot.notice.as_ref().map_or(1, |n| n.seq + 1);
-        snapshot.notice = Some(Notice {
-            seq,
-            text: text.into(),
-        });
-        drop(snapshot);
+        self.handle.notice(text);
         (self.notify)(Notification::Notice {
             state: self.pairing.name(),
             text: text.into(),
@@ -535,11 +695,19 @@ impl Driver {
         if before == State::Open && self.conn.state != State::Open {
             self.outbox_event(outbox::Event::SessionLost);
             self.read_event(reads::Event::SessionLost);
+            self.host.session_lost();
             self.sync_event(sync::Event::SessionLost);
             self.transfer_event(transfer::Event::SessionLost);
+            self.crons.session_lost();
         }
         for effect in effects {
             self.execute(effect);
+        }
+        if before == State::Open && self.conn.state != State::Open {
+            self.devices_event(devices::Event::Lost);
+        }
+        if before != State::Open && self.conn.state == State::Open {
+            self.devices_event(devices::Event::Refresh);
         }
     }
     fn persist_pq(&mut self) -> bool {
@@ -561,6 +729,7 @@ impl Driver {
     fn start_handshake(&mut self) {
         self.session = None;
         self.handshake = None;
+        self.host_reactions = false;
         let Some(record) = &self.record else { return };
         let Some((ed, x, host)) = record.keys() else {
             return;
@@ -679,6 +848,7 @@ impl Driver {
                     resumable,
                     media_max_bytes,
                 });
+                self.send_envelope(&Envelope::CronList(Default::default()));
             }
             Effect::Terminal(terminal) => self.pair_event(PairEvent::Terminal(terminal)),
             Effect::SessionLost => {
@@ -698,42 +868,50 @@ impl Driver {
                     self.conn_event(EventKind::Error, None);
                 }
             }
-            Effect::Chat(event) => match event {
-                Envelope::UploadAck(ack) => self.transfer_event(transfer::Event::UploadAck(ack)),
-                Envelope::UploadState(state) => {
-                    self.transfer_event(transfer::Event::UploadState(state))
-                }
-                Envelope::Chunk(chunk) => self.transfer_event(transfer::Event::Chunk(chunk)),
-                Envelope::TransferError(err) => self.transfer_event(transfer::Event::Error(err)),
-                event => {
-                    match &event {
-                        Envelope::Delivered(r) => {
-                            self.outbox_event(outbox::Event::Delivered(r.clone()))
-                        }
-                        Envelope::RunStarted(r) => {
-                            self.outbox_event(outbox::Event::Read(r.clone()))
-                        }
-                        Envelope::MessageError(e) => {
-                            self.outbox_event(outbox::Event::Error(e.clone()))
-                        }
-                        Envelope::ReadCursor(c) => self.read_event(reads::Event::Answer(c.clone())),
-                        Envelope::Reply(r) => {
-                            use sha2::{Digest, Sha256};
-                            (self.notify)(Notification::Chat(
-                                json!({"ev":"reply","convId":r.conv_id,"messageId":r.message_id,"length":r.text.encode_utf16().count(),"sha256":format!("{:x}",Sha256::digest(r.text.as_bytes()))}),
-                            ));
-                        }
-                        _ => {}
+            Effect::Chat(Envelope::UploadAck(ack)) => {
+                self.transfer_event(transfer::Event::UploadAck(ack))
+            }
+            Effect::Chat(Envelope::UploadState(state)) => {
+                self.transfer_event(transfer::Event::UploadState(state))
+            }
+            Effect::Chat(Envelope::Chunk(chunk)) => {
+                self.transfer_event(transfer::Event::Chunk(chunk))
+            }
+            Effect::Chat(Envelope::TransferError(err)) => {
+                self.transfer_event(transfer::Event::Error(err))
+            }
+            Effect::Chat(event) if devices::answer(&event) => {
+                self.devices_event(devices::Event::Answer(event))
+            }
+            Effect::Chat(event) => {
+                match &event {
+                    Envelope::Delivered(r) => {
+                        self.outbox_event(outbox::Event::Delivered(r.clone()))
                     }
-                    let reply = matches!(&event, Envelope::Reply(r) if self.chat.open.as_ref().is_some_and(|o|o.conv_id==r.conv_id));
-                    self.sync_event(sync::Event::Live(event));
-                    if reply {
-                        if let Some(cursor) = self.newest_cursor() {
-                            self.read_event(reads::Event::Reply(cursor));
+                    Envelope::RunStarted(r) => self.outbox_event(outbox::Event::Read(r.clone())),
+                    Envelope::MessageError(e) => self.outbox_event(outbox::Event::Error(e.clone())),
+                    Envelope::ReadCursor(c) => self.read_event(reads::Event::Answer(c.clone())),
+                    Envelope::CronList(list) => {
+                        if self.crons.answer(list.clone()) {
+                            let view = self.crons.view();
+                            (self.notify)(Notification::Chat(json!({"ev":"crons","view":view})));
                         }
                     }
+                    Envelope::Reply(r) => {
+                        self.unread.reply(&r.conv_id, &r.message_id, r.ts);
+                        use sha2::{Digest, Sha256};
+                        (self.notify)(Notification::Chat(
+                            json!({"ev":"reply","convId":r.conv_id,"messageId":r.message_id,"length":r.text.encode_utf16().count(),"sha256":format!("{:x}",Sha256::digest(r.text.as_bytes())),"card":r.presentation.as_ref().and_then(|p| p.shown(&r.text)).map(|(c, only)| json!({"blocks":c.blocks.iter().map(crate::presentation::Block::kind).collect::<Vec<_>>(),"cardOnly":only}))}),
+                        ));
+                    }
+                    _ => {}
                 }
-            },
+                let reply = matches!(&event, Envelope::Reply(r) if self.chat.open.as_ref().is_some_and(|o|o.conv_id==r.conv_id));
+                self.sync_event(sync::Event::Live(event));
+                if reply {
+                    self.advance_open();
+                }
+            }
         }
     }
     fn outbox_event(&mut self, event: outbox::Event) {
@@ -799,7 +977,7 @@ impl Driver {
                                         sig: sig.into(),
                                     });
                                 }
-                                self.send(value);
+                                self.outgoing.send_for(&message.conv_id, value);
                             } else {
                                 self.outbox_event(outbox::Event::RefusedFrame(message.message_id));
                             }
@@ -819,9 +997,110 @@ impl Driver {
             unread: false,
         })
     }
+    fn devices_event(&mut self, event: devices::Event) {
+        let open = self.conn.state == State::Open && self.pairing == pairing::State::Paired;
+        let mut lost = false;
+        for effect in self.devices.step(event, open) {
+            match effect {
+                devices::Effect::Send(envelope) => lost |= !self.transmit(&envelope),
+                devices::Effect::Changed => {
+                    (self.notify)(Notification::Chat(self.devices.redacted()))
+                }
+                devices::Effect::After(seconds, event) => {
+                    let tx = self.handle.tx.clone();
+                    let platform = self.platform.clone();
+                    tokio::spawn(async move {
+                        platform.sleep(Duration::from_secs(seconds)).await;
+                        let _ = tx.send(Input::DevicesLater(event));
+                    });
+                }
+            }
+        }
+        if lost {
+            self.devices_event(devices::Event::Lost);
+        }
+    }
+    fn react(&mut self, conv_id: String, message_id: String, emoji: String) {
+        if !valid_id(&conv_id) || !valid_id(&message_id) || !crate::reactions::emoji_fits(&emoji) {
+            return;
+        }
+        if self.conn.state != State::Open {
+            self.notice(crate::reactions::NOT_SENT);
+            return;
+        }
+        if !self.host_reactions {
+            return;
+        }
+        let open = self.chat.open.as_mut();
+        let Some(item) = open.and_then(|o| o.message_mut(&conv_id, &message_id)) else {
+            return;
+        };
+        let current = item.reactions.as_ref().and_then(|r| r.user.clone());
+        let reaction = crate::reactions::Reaction {
+            conv_id: conv_id.clone(),
+            message_id: message_id.clone(),
+            remove: (current.as_deref() == Some(emoji.as_str())).then_some(true),
+            emoji,
+            by: None,
+        };
+        let Some(value) = self
+            .seal(&Envelope::Reaction(reaction))
+            .and_then(|frame| self.frame_value(&frame))
+        else {
+            self.notice(crate::reactions::NOT_SENT);
+            return;
+        };
+        self.reaction_seq += 1;
+        let id = self.reaction_seq;
+        self.reactions_pending.push((id, conv_id, message_id));
+        let settle = Settle {
+            id,
+            tx: self.handle.tx.clone(),
+            done: false,
+        };
+        self.queue(value, Some(settle));
+    }
+    fn reaction_settled(&mut self, id: u64, sent: bool) {
+        self.reactions_pending.retain(|(seq, ..)| *seq != id);
+        if !sent {
+            self.notice(crate::reactions::NOT_SENT);
+        }
+    }
+    fn focus(&mut self, focused: bool) {
+        self.read_event(reads::Event::Focus(focused));
+        if !focused {
+            return;
+        }
+        let deferred = self.open_read.take();
+        match self.newest_cursor() {
+            Some(cursor) if deferred.as_deref() == Some(cursor.conv_id.as_str()) => {
+                self.read_event(reads::Event::Opened(cursor));
+            }
+            _ => self.advance_open(),
+        }
+    }
+    fn advance_open(&mut self) {
+        let Some(mut cursor) = self.newest_cursor() else {
+            return;
+        };
+        if !self.unread.behind(&cursor.conv_id, cursor.ts) {
+            return;
+        }
+        cursor.unread = self
+            .unread
+            .cursor(&cursor.conv_id)
+            .is_some_and(|c| c.unread);
+        self.read_event(reads::Event::Reply(cursor));
+    }
     fn read_event(&mut self, event: reads::Event) {
+        if let reads::Event::Answer(cursor) = &event {
+            self.unread.read(cursor);
+        }
         for cursor in self.reads.step(event) {
-            self.send_envelope(&Envelope::ReadCursor(cursor));
+            self.send_for(&cursor.conv_id.clone(), &Envelope::ReadCursor(cursor));
+        }
+        for cursor in self.reads.pending() {
+            self.unread.read(cursor);
         }
     }
     fn sync_event(&mut self, event: sync::Event) {
@@ -829,23 +1108,42 @@ impl Driver {
             match effect {
                 sync::Effect::Send(e) => self.send_envelope(&e),
                 sync::Effect::Notice(text) => self.notice(text),
+                sync::Effect::Erased(conv_id) => {
+                    self.outbox.forget(&conv_id);
+                    self.reads.forget(&conv_id);
+                    self.unread.remove(&conv_id);
+                    self.outgoing.cancel(&conv_id);
+                }
                 sync::Effect::Listed => (self.notify)(Notification::Chat(
                     json!({"ev":"list","convIds":self.chat.list.iter().map(|c|&c.conv_id).collect::<Vec<_>>()}),
                 )),
+                sync::Effect::Reacted {
+                    conv_id,
+                    message_id,
+                    reactions,
+                } => {
+                    (self.notify)(Notification::Chat(
+                        json!({"ev":"reaction","convId":conv_id,"messageId":message_id,"reactions":reactions}),
+                    ));
+                }
                 sync::Effect::Page {
                     conv_id,
                     items,
                     more,
+                    newest,
                     opened,
-                    ..
                 } => {
                     (self.notify)(Notification::Chat(
-                        json!({"ev":"history","convId":conv_id,"items":items,"more":more}),
+                        json!({"ev":"history","convId":conv_id,"items":items,"more":more,"cards":self.chat.open.as_ref().filter(|o| o.conv_id == conv_id).map_or(0, |o| o.items.iter().filter(|i| i.presentation.as_ref().is_some_and(|p| p.renders())).count())}),
                     ));
-                    if opened {
+                    if opened && !self.reads.focused() {
+                        self.open_read = Some(conv_id);
+                    } else if opened {
                         if let Some(cursor) = self.newest_cursor() {
                             self.read_event(reads::Event::Opened(cursor));
                         }
+                    } else if newest {
+                        self.advance_open();
                     }
                 }
             }
@@ -886,12 +1184,18 @@ impl Driver {
         }
     }
     fn send_envelope(&mut self, envelope: &Envelope) {
-        if let Some(frame) = serde_json::to_vec(envelope)
+        self.transmit(envelope);
+    }
+    fn transmit(&mut self, envelope: &Envelope) -> bool {
+        self.seal(envelope)
+            .and_then(|frame| self.frame_value(&frame))
+            .filter(|value| value.to_string().len() <= 1_048_576)
+            .is_some_and(|value| self.outgoing.try_send(value))
+    }
+    fn seal(&mut self, envelope: &Envelope) -> Option<Frame> {
+        serde_json::to_vec(envelope)
             .ok()
             .and_then(|bytes| self.session.as_mut().and_then(|s| s.seal(&bytes)))
-        {
-            self.send_frame(&frame);
-        }
     }
     fn frame_value(&self, frame: &Frame) -> Option<Value> {
         let (ed, _, _) = self.record.as_ref().and_then(Pairing::keys)?;
@@ -917,6 +1221,7 @@ impl Driver {
         Ok(Payload::Response)
     }
     fn relay(&mut self, value: Value, generation: u64) {
+        let mut host_event = None;
         let kind = match value.get("type").and_then(Value::as_str) {
             Some("nonce") => value
                 .get("nonce")
@@ -965,11 +1270,27 @@ impl Driver {
                         .session
                         .as_mut()
                         .and_then(|s| s.open(frame))
-                        .and_then(|bytes| Envelope::decode(&bytes))
+                        .and_then(|bytes| {
+                            let (envelope, event) = host::open(&bytes)?;
+                            host_event = event;
+                            Some(envelope)
+                        })
+                        .inspect(|envelope| {
+                            if let Envelope::PeerInfo(peer) = envelope {
+                                self.host_reactions = peer
+                                    .capabilities
+                                    .iter()
+                                    .any(|c| c == crate::reactions::CAPABILITY);
+                            }
+                        })
                         .map(Payload::Box)
                         .unwrap_or(Payload::Ignored),
                     _ => Payload::Ignored,
                 };
+                if let Payload::Box(Envelope::PeerInfo(peer)) = &payload {
+                    let capabilities = peer.capabilities.clone();
+                    self.devices_event(devices::Event::Peer(capabilities));
+                }
                 if payload == Payload::Ignored {
                     None
                 } else {
@@ -984,6 +1305,9 @@ impl Driver {
         if let Some(kind) = kind {
             self.conn_event(kind, Some(generation));
         }
+        if let Some(event) = host_event {
+            self.host.step(event, self.conn.state == State::Open);
+        }
     }
     fn send_frame(&self, frame: &Frame) {
         if let Some(value) = self.frame_value(frame) {
@@ -991,14 +1315,28 @@ impl Driver {
         }
     }
     fn send(&self, value: Value) {
+        self.queue(value, None);
+    }
+    fn queue(&self, value: Value, settle: Option<Settle>) {
         if value.to_string().len() <= 1_048_576 {
-            if let Some(tx) = &self.outgoing {
-                let _ = tx.send(value);
+            match settle {
+                Some(settle) => self.outgoing.send_settled(value, settle),
+                None => self.outgoing.send(value),
             }
         }
     }
+    fn send_for(&mut self, conv_id: &str, envelope: &Envelope) {
+        if let Some(value) = serde_json::to_vec(envelope)
+            .ok()
+            .and_then(|bytes| self.session.as_mut().and_then(|s| s.seal(&bytes)))
+            .and_then(|frame| self.frame_value(&frame))
+            .filter(|v| v.to_string().len() <= 1_048_576)
+        {
+            self.outgoing.send_for(conv_id, value);
+        }
+    }
     fn close(&mut self) {
-        self.outgoing = None;
+        self.outgoing.close();
         if let Some(task) = self.socket.take() {
             task.abort();
         }
@@ -1022,8 +1360,7 @@ impl Driver {
             .append_pair("room", &record.room);
         let generation = self.conn.socket_generation;
         let tx = self.handle.tx.clone();
-        let (outgoing, mut rx) = mpsc::unbounded_channel::<Value>();
-        self.outgoing = Some(outgoing);
+        let mut rx = self.outgoing.open();
         static TLS_PROVIDER: std::sync::Once = std::sync::Once::new();
         TLS_PROVIDER.call_once(|| {
             let _ = rustls::crypto::ring::default_provider().install_default();
@@ -1042,7 +1379,8 @@ impl Driver {
             let (mut write, mut read) = socket.split();
             loop {
                 tokio::select! {
-                    value=rx.recv()=>match value { Some(value)=>if write.send(Message::Text(value.to_string().into())).await.is_err() { break; },None=>break },
+                    value=rx.recv_settled()=>match value { Some((value,settle))=>{ let sent=write.send(Message::Text(value.to_string().into())).await.is_ok(); if let Some(settle)=settle { settle.finish(sent); }
+                        if !sent { break; } },None=>break },
                     incoming=read.next()=>match incoming {
                         Some(Ok(Message::Text(text)))=>if let Ok(value)=serde_json::from_str(&text) { let _=tx.send(Input::Socket(generation,SocketEvent::Json(value))); },
                         Some(Ok(Message::Close(close)))=> { let (code,reason)=close.map_or((1005,String::new()),|c|(u16::from(c.code),c.reason.to_string()));let _=tx.send(Input::Socket(generation,SocketEvent::Close(code,reason)));return; },
@@ -1054,12 +1392,25 @@ impl Driver {
             let _ = tx.send(Input::Socket(generation, SocketEvent::Error));
         }));
     }
-    fn publish(&self) {
+    fn unsent(&self) -> usize {
+        self.outbox
+            .rows
+            .iter()
+            .filter(|r| r.mark == outbox::Mark::Queued)
+            .count()
+    }
+    fn publish(&mut self) {
         let mut snapshot = self
             .handle
             .snapshot
             .write()
             .unwrap_or_else(|e| e.into_inner());
+        let key = (self.search.clone(), self.chat.revision());
+        if self.searched.as_ref() != Some(&key) {
+            snapshot.search = crate::search::run(&self.chat, &self.search);
+            self.searched = Some(key);
+        }
+        snapshot.can_patch = self.conn.state == State::Open && self.session.is_some();
         snapshot.list = self
             .chat
             .list
@@ -1067,6 +1418,17 @@ impl Driver {
             .map(|c| crate::ConvSummary {
                 conv_id: c.conv_id.clone(),
                 title: self.chat.title(c),
+                name: c.title.clone(),
+                renamable: self.chat.hosted(&c.conv_id),
+            })
+            .collect();
+        snapshot.erased = self
+            .chat
+            .erased
+            .iter()
+            .map(|(seq, conv_id)| crate::Erased {
+                seq: *seq,
+                conv_id: conv_id.clone(),
             })
             .collect();
         snapshot.open = self.chat.open.as_ref().map(|o| crate::OpenConv {
@@ -1080,10 +1442,12 @@ impl Driver {
             items: o
                 .items
                 .iter()
-                .map(|i| crate::Item {
+                .map(|i| (i, i.view()))
+                .map(|(i, (text, presentation))| crate::Item {
+                    presentation,
                     id: i.id.clone(),
                     kind: i.kind.clone(),
-                    text: i.display_text(),
+                    text,
                     tools: i.tools.clone(),
                     attachments: i.attachments.clone(),
                     mark: self
@@ -1103,10 +1467,16 @@ impl Driver {
                                 && r.message.message_id == i.id
                                 && r.run_failed
                         }),
+                    reactions: i.reactions.clone(),
+                    reaction_pending: self
+                        .reactions_pending
+                        .iter()
+                        .any(|(_, c, m)| *c == o.conv_id && *m == i.id),
                 })
                 .collect(),
             older_more: o.older_more,
             typing: o.typing_until.is_some(),
+            fresh: o.fresh,
         });
         snapshot.transfers = self.transfers.views();
         if self.pairing == pairing::State::Paired {
@@ -1116,7 +1486,14 @@ impl Driver {
             snapshot.attachments_available = None;
             snapshot.media_max_bytes = None;
         }
+        snapshot.reactions = self.host_reactions && self.conn.state == State::Open;
+        if snapshot.crons.as_ref() != self.crons.view() {
+            snapshot.crons = self.crons.view().cloned();
+        }
+        snapshot.unread = self.unread.total();
         snapshot.device_code = self.receiver.as_ref().map(|receiver| receiver.view.clone());
+        let paired = self.pairing == pairing::State::Paired;
+        snapshot.devices = paired.then(|| self.devices.view(self.conn.state == State::Open));
         snapshot.pairing = match &self.pairing {
             pairing::State::Unpaired => PairingView::Unpaired,
             pairing::State::Confirming(link) => PairingView::Confirming {
@@ -1137,6 +1514,18 @@ impl Driver {
         snapshot.last_close = crate::status::last_close(&self.conn);
         snapshot.update_required =
             self.conn.state == State::Idle(Some(connection::Terminal::UpdateRequired));
+        snapshot.host = self
+            .record
+            .as_ref()
+            .filter(|_| self.pairing == pairing::State::Paired)
+            .map(|record| {
+                host::HostView::new(
+                    &self.host,
+                    record,
+                    self.conn.state == State::Open,
+                    self.platform.now_ms(),
+                )
+            });
         drop(snapshot);
         (self.notify)(Notification::Changed("pairing"));
         (self.notify)(Notification::Changed("status"));
@@ -1216,6 +1605,510 @@ mod device_code_tests {
         assert!(snapshot.device_code.is_none());
         assert!(driver.record.is_none());
         assert!(driver.socket.is_none());
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::*;
+    use crate::{model::Conversation, platform::SystemPlatform};
+
+    struct Unused;
+    impl Protector for Unused {
+        fn protect(&self, _: &[u8]) -> std::io::Result<Vec<u8>> {
+            Err(std::io::Error::other("unused"))
+        }
+        fn unprotect(&self, _: &[u8]) -> std::io::Result<Vec<u8>> {
+            Err(std::io::Error::other("unused"))
+        }
+    }
+    fn chat(driver: &mut Driver, id: &str, title: &str) {
+        driver.chat.list.push(Conversation {
+            conv_id: id.into(),
+            updated_at: 1,
+            title: Some(title.into()),
+            archived: false,
+            deleted: false,
+        });
+    }
+    #[tokio::test]
+    async fn forgetting_the_pairing_clears_the_search_before_the_next_host() {
+        let dir = std::env::temp_dir().join(format!("yorozu-search-{}", uuid::Uuid::new_v4()));
+        let (handle, mut driver) = Driver::new(
+            Arc::new(SystemPlatform { dir }),
+            Box::new(Unused),
+            Options::default(),
+            "test",
+            |_| {},
+        );
+        driver.pairing = pairing::State::Paired;
+        chat(
+            &mut driver,
+            "00000000-0000-4000-8000-00000000000a",
+            "Blue tent",
+        );
+        driver.search = "blue".into();
+        driver.publish();
+        let snapshot = handle.snapshot();
+        assert_eq!(snapshot.search.unwrap().groups.len(), 1);
+        assert_eq!(snapshot.list[0].name.as_deref(), Some("Blue tent"));
+        assert!(!snapshot.can_patch);
+
+        driver.pair_event(PairEvent::Forget);
+        driver.publish();
+        assert!(handle.snapshot().search.is_none());
+        assert!(handle.snapshot().list.is_empty());
+
+        driver.pairing = pairing::State::Paired;
+        chat(
+            &mut driver,
+            "00000000-0000-4000-8000-00000000000b",
+            "Blue sky",
+        );
+        driver.publish();
+        assert!(handle.snapshot().search.is_none());
+        assert_eq!(handle.snapshot().list.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod desktop_tests {
+    use super::*;
+    use crate::{events::Reply, platform::SystemPlatform};
+
+    struct Refuses;
+    impl Protector for Refuses {
+        fn protect(&self, _: &[u8]) -> std::io::Result<Vec<u8>> {
+            Err(std::io::Error::other("no store in this test"))
+        }
+        fn unprotect(&self, _: &[u8]) -> std::io::Result<Vec<u8>> {
+            Err(std::io::Error::other("no store in this test"))
+        }
+    }
+    const A: &str = "aaaaaaaa-0000-4000-8000-000000000001";
+    const B: &str = "bbbbbbbb-0000-4000-8000-000000000002";
+    fn driver() -> (Handle, Driver) {
+        Driver::new(
+            Arc::new(SystemPlatform {
+                dir: std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()),
+            }),
+            Box::new(Refuses),
+            Options::default(),
+            "test",
+            |_| {},
+        )
+    }
+    fn reply(driver: &mut Driver, conv_id: &str, message_id: &str, ts: i64) {
+        driver.execute(Effect::Chat(Envelope::Reply(Reply {
+            conv_id: conv_id.into(),
+            message_id: message_id.into(),
+            text: "hi".into(),
+            ts,
+            presentation: None,
+            attachments: None,
+        })));
+        driver.publish();
+    }
+    fn cursor(driver: &mut Driver, conv_id: &str, message_id: &str, ts: i64, unread: bool) {
+        driver.execute(Effect::Chat(Envelope::ReadCursor(ReadCursor {
+            conv_id: conv_id.into(),
+            message_id: message_id.into(),
+            ts,
+            unread,
+        })));
+        driver.publish();
+    }
+    fn update(driver: &mut Driver, conv_id: &str, archived: bool, deleted: bool) {
+        driver.execute(Effect::Chat(Envelope::ConvUpdate(
+            crate::model::Conversation {
+                conv_id: conv_id.into(),
+                updated_at: 0,
+                title: None,
+                archived,
+                deleted,
+            },
+        )));
+        driver.publish();
+    }
+
+    #[tokio::test]
+    async fn unread_total_follows_replies_and_read_cursors_across_conversations() {
+        let (handle, mut driver) = driver();
+        reply(&mut driver, A, "a1", 10);
+        reply(&mut driver, A, "a2", 20);
+        reply(&mut driver, B, "b1", 15);
+        assert_eq!(handle.unread(), 3);
+
+        cursor(&mut driver, A, "a2", 20, false);
+        assert_eq!(handle.unread(), 1);
+
+        driver.focus(true);
+        driver.sync_event(sync::Event::Open(Some(B.into())));
+        reply(&mut driver, B, "b2", 30);
+        assert_eq!(handle.unread(), 0);
+
+        driver.focus(false);
+        reply(&mut driver, B, "b3", 40);
+        assert_eq!(handle.unread(), 1);
+
+        cursor(&mut driver, A, "a2", 20, true);
+        assert_eq!(handle.unread(), 2);
+        cursor(&mut driver, B, "b3", 40, false);
+        cursor(&mut driver, A, "a2", 20, false);
+        assert_eq!(handle.unread(), 0);
+    }
+
+    #[tokio::test]
+    async fn deleting_a_conversation_erases_its_count_and_pending_cursor() {
+        let (handle, mut driver) = driver();
+        driver.focus(true);
+        driver.sync_event(sync::Event::Open(Some(B.into())));
+        reply(&mut driver, B, "b1", 10);
+        cursor(&mut driver, B, "b1", 10, true);
+        reply(&mut driver, B, "b2", 20);
+        reply(&mut driver, A, "a1", 10);
+        assert_eq!(handle.unread(), 2);
+        assert!(driver.reads.pending().iter().any(|c| c.conv_id == B));
+
+        update(&mut driver, B, false, true);
+        assert_eq!(handle.unread(), 1);
+        assert!(!driver.reads.pending().iter().any(|c| c.conv_id == B));
+    }
+
+    #[tokio::test]
+    async fn archiving_keeps_the_count_and_deleting_removes_it() {
+        let (handle, mut driver) = driver();
+        reply(&mut driver, A, "a1", 10);
+        update(&mut driver, A, true, false);
+        assert_eq!(handle.unread(), 1);
+        update(&mut driver, A, false, false);
+        assert_eq!(handle.unread(), 1);
+        update(&mut driver, A, false, true);
+        assert_eq!(handle.unread(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_focused_reply_keeps_mark_as_unread_from_another_device() {
+        let (handle, mut driver) = driver();
+        driver.focus(true);
+        driver.sync_event(sync::Event::Open(Some(B.into())));
+        reply(&mut driver, B, "b1", 10);
+        assert_eq!(handle.unread(), 0);
+        cursor(&mut driver, B, "b1", 10, true);
+        assert_eq!(handle.unread(), 1);
+
+        reply(&mut driver, B, "b2", 20);
+        let sent = driver.reads.pending().last().cloned().unwrap();
+        assert_eq!((sent.message_id.as_str(), sent.unread), ("b2", true));
+        assert_eq!(handle.unread(), 1);
+    }
+
+    #[tokio::test]
+    async fn refocusing_the_chat_reads_a_reply_that_arrived_behind_settings() {
+        let (handle, mut driver) = driver();
+        driver.focus(true);
+        driver.sync_event(sync::Event::Open(Some(B.into())));
+        driver.focus(false);
+        reply(&mut driver, B, "b1", 10);
+        assert_eq!(handle.unread(), 1);
+        assert!(driver.reads.pending().is_empty());
+
+        driver.focus(true);
+        driver.publish();
+        assert_eq!(handle.unread(), 0);
+        let sent = driver.reads.pending().last().cloned().unwrap();
+        assert_eq!((sent.message_id.as_str(), sent.unread), ("b1", false));
+    }
+
+    #[tokio::test]
+    async fn a_first_page_behind_settings_reads_only_after_refocus() {
+        let (handle, mut driver) = driver();
+        driver.focus(true);
+        driver.sync_event(sync::Event::Open(Some(B.into())));
+        driver.read_event(reads::Event::SessionOpened);
+        driver.sync_event(sync::Event::SessionOpened);
+        driver.execute(Effect::Chat(Envelope::ConvList(crate::events::ConvList {
+            conversations: Some(vec![]),
+            raw: 0,
+        })));
+        driver.focus(false);
+        reply(&mut driver, B, "b1", 10);
+        driver.execute(Effect::Chat(Envelope::History(crate::events::History {
+            conv_id: B.into(),
+            items: Some(vec![crate::model::Item::live("agent", "b1", "hi", 10)]),
+            more: false,
+            before: None,
+        })));
+        driver.publish();
+        reply(&mut driver, B, "b2", 20);
+        assert_eq!(handle.unread(), 2);
+        assert!(driver.reads.pending().is_empty());
+
+        driver.focus(true);
+        driver.publish();
+        assert_eq!(handle.unread(), 0);
+        let sent: Vec<_> = driver
+            .reads
+            .pending()
+            .iter()
+            .map(|c| (c.message_id.as_str(), c.unread))
+            .collect();
+        assert_eq!(sent, [("b2", false)]);
+    }
+
+    #[tokio::test]
+    async fn unread_counts_stay_in_memory() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let (handle, mut driver) = Driver::new(
+            Arc::new(SystemPlatform { dir: dir.clone() }),
+            Box::new(Refuses),
+            Options::default(),
+            "test",
+            |_| {},
+        );
+        driver.launch();
+        reply(&mut driver, A, "a1", 10);
+        cursor(&mut driver, B, "b1", 10, true);
+        assert_eq!(handle.unread(), 2);
+        let files: Vec<_> = std::fs::read_dir(&dir)
+            .map(|entries| entries.flatten().map(|e| e.file_name()).collect())
+            .unwrap_or_default();
+        assert!(files.is_empty(), "{files:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn unsent_sees_a_send_enqueued_just_before() {
+        let (handle, driver) = driver();
+        let task = tokio::spawn(driver.run());
+        assert_eq!(handle.unsent().await, Some(0));
+        handle
+            .command(Command::SendMessage {
+                conv_id: A.into(),
+                text: "hello".into(),
+                drop_on_accepted: false,
+            })
+            .unwrap();
+        assert_eq!(handle.unsent().await, Some(1));
+        handle.command(Command::Quit).unwrap();
+        task.await.unwrap();
+        assert_eq!(handle.unsent().await, None);
+    }
+}
+
+#[cfg(test)]
+mod reaction_tests {
+    use super::*;
+    use crate::{
+        link::Link,
+        model::Item,
+        platform::SystemPlatform,
+        reactions::{By, Reaction, NOT_SENT},
+    };
+
+    const CONV: &str = "00000000-0000-4000-8000-000000000001";
+    const OTHER: &str = "00000000-0000-4000-8000-000000000003";
+    const MSG: &str = "00000000-0000-4000-8000-000000000002";
+
+    struct NoStore;
+    impl Protector for NoStore {
+        fn protect(&self, _: &[u8]) -> std::io::Result<Vec<u8>> {
+            panic!("reactions must not touch the store")
+        }
+        fn unprotect(&self, _: &[u8]) -> std::io::Result<Vec<u8>> {
+            panic!("reactions must not touch the store")
+        }
+    }
+
+    type Writer = crate::outgoing::Writer;
+
+    fn open() -> (Handle, Driver, Writer) {
+        let (handle, mut driver) = Driver::new(
+            Arc::new(SystemPlatform {
+                dir: std::env::temp_dir(),
+            }),
+            Box::new(NoStore),
+            Options::default(),
+            "test",
+            |_| {},
+        );
+        let link = Link::parse(&format!(
+            "yorozu://pair?v=3&relay=wss%3A%2F%2Frelay.example.invalid&key={}&token=AAAA&room={}&secret=AAAA",
+            b64([0x44; 32]),
+            b64([0x55; 32]),
+        ))
+        .unwrap();
+        driver.record = Some(Pairing::new(&link, [3; 32], [4; 32]));
+        driver.session = Some(Session::new([1; 8], [2; 32], [3; 32]));
+        let rx = driver.outgoing.open();
+        driver.conn.state = State::Open;
+        driver.host_reactions = true;
+        driver.sync_event(sync::Event::Open(Some(CONV.into())));
+        let open = driver.chat.open.as_mut().unwrap();
+        open.items = vec![Item::live("agent", MSG, "hi", 1)];
+        open.fresh = false;
+        (handle, driver, rx)
+    }
+
+    fn pick(driver: &mut Driver, emoji: &str) {
+        driver.react(CONV.into(), MSG.into(), emoji.into());
+    }
+
+    fn echo(driver: &mut Driver, emoji: &str, by: By) {
+        driver.execute(Effect::Chat(Envelope::Reaction(Reaction {
+            conv_id: CONV.into(),
+            message_id: MSG.into(),
+            emoji: emoji.into(),
+            remove: None,
+            by: Some(by),
+        })));
+    }
+
+    fn notices(handle: &Handle) -> u64 {
+        handle.snapshot().notice.map_or(0, |n| n.seq)
+    }
+
+    fn take(rx: &mut Writer) -> Settle {
+        let (value, settle) = rx.try_recv_settled().unwrap();
+        assert_eq!(value["type"], "frame");
+        settle.unwrap()
+    }
+
+    fn write(rx: &mut Writer) {
+        while let Some((_, settle)) = rx.try_recv_settled() {
+            settle.unwrap().finish(true);
+        }
+    }
+
+    fn settle(driver: &mut Driver) {
+        while let Ok(input) = driver.rx.try_recv() {
+            if let Input::Reaction(id, sent) = input {
+                driver.reaction_settled(id, sent);
+            }
+        }
+        driver.publish();
+    }
+
+    fn pending(handle: &Handle) -> bool {
+        handle.snapshot().open.unwrap().items[0].reaction_pending
+    }
+
+    #[tokio::test]
+    async fn written_picks_never_report_failure_and_echoes_update_chips() {
+        let (handle, mut driver, mut rx) = open();
+        pick(&mut driver, "👍");
+        pick(&mut driver, "❤️");
+        settle(&mut driver);
+        assert!(pending(&handle));
+        write(&mut rx);
+        settle(&mut driver);
+        assert!(!pending(&handle));
+        echo(&mut driver, "🎉", By::Agent);
+        echo(&mut driver, "👍", By::User);
+        let chips = |d: &Driver| d.chat.open.as_ref().unwrap().items[0].reactions.clone();
+        let got = chips(&driver).unwrap();
+        assert_eq!(
+            (got.user.as_deref(), got.agent.as_deref()),
+            (Some("👍"), Some("🎉"))
+        );
+        driver.sync_event(sync::Event::Open(Some(OTHER.into())));
+        echo(&mut driver, "❤️", By::User);
+        driver.conn_event(EventKind::Stop, None);
+        settle(&mut driver);
+        assert_ne!(driver.conn.state, State::Open);
+        assert_eq!(notices(&handle), 0);
+    }
+
+    #[tokio::test]
+    async fn a_write_in_flight_across_session_loss_that_completes_is_not_reported() {
+        for lost in [EventKind::Stop, EventKind::Error] {
+            let (handle, mut driver, mut rx) = open();
+            pick(&mut driver, "👍");
+            let in_flight = take(&mut rx);
+            driver.conn_event(lost, None);
+            assert_ne!(driver.conn.state, State::Open);
+            settle(&mut driver);
+            assert_eq!(notices(&handle), 0);
+            assert!(pending(&handle));
+            in_flight.finish(true);
+            settle(&mut driver);
+            assert_eq!(notices(&handle), 0);
+            assert!(!pending(&handle));
+        }
+    }
+
+    #[tokio::test]
+    async fn two_identical_picks_before_one_echo_are_not_reported_after_disconnect() {
+        let (handle, mut driver, mut rx) = open();
+        pick(&mut driver, "👍");
+        pick(&mut driver, "👍");
+        write(&mut rx);
+        echo(&mut driver, "👍", By::User);
+        driver.conn_event(EventKind::Stop, None);
+        settle(&mut driver);
+        assert_eq!(notices(&handle), 0);
+    }
+
+    #[tokio::test]
+    async fn a_failed_write_reports_failure_despite_a_matching_broadcast() {
+        let (handle, mut driver, mut rx) = open();
+        pick(&mut driver, "👍");
+        echo(&mut driver, "👍", By::User);
+        let got = driver.chat.open.as_ref().unwrap().items[0]
+            .reactions
+            .clone();
+        assert_eq!(got.unwrap().user.as_deref(), Some("👍"));
+        take(&mut rx).finish(false);
+        settle(&mut driver);
+        assert_eq!(notices(&handle), 1);
+        assert_eq!(handle.snapshot().notice.unwrap().text, NOT_SENT);
+        assert!(!pending(&handle));
+    }
+
+    #[tokio::test]
+    async fn an_abandoned_write_reports_failure_after_earlier_picks_were_written() {
+        let (handle, mut driver, mut rx) = open();
+        pick(&mut driver, "👍");
+        write(&mut rx);
+        pick(&mut driver, "❤️");
+        echo(&mut driver, "👍", By::Agent);
+        driver.conn_event(EventKind::Stop, None);
+        settle(&mut driver);
+        assert_eq!(notices(&handle), 0);
+        drop(rx);
+        settle(&mut driver);
+        assert_eq!(notices(&handle), 1);
+        assert_eq!(handle.snapshot().notice.unwrap().text, NOT_SENT);
+        assert!(!pending(&handle));
+    }
+
+    #[tokio::test]
+    async fn a_write_cancelled_mid_send_reports_failure() {
+        let (handle, mut driver, mut rx) = open();
+        pick(&mut driver, "👍");
+        let in_flight = take(&mut rx);
+        settle(&mut driver);
+        assert!(pending(&handle));
+        drop(in_flight);
+        settle(&mut driver);
+        assert_eq!(notices(&handle), 1);
+        assert!(!pending(&handle));
+    }
+
+    #[tokio::test]
+    async fn picks_that_cannot_be_written_report_failure() {
+        let (handle, mut driver, _rx) = open();
+        driver.outgoing.close();
+        pick(&mut driver, "👍");
+        settle(&mut driver);
+        assert_eq!(notices(&handle), 1);
+        let (handle, mut driver, _rx) = open();
+        driver.conn_event(EventKind::Stop, None);
+        pick(&mut driver, "👍");
+        assert_eq!(notices(&handle), 1);
+        assert_eq!(handle.snapshot().notice.unwrap().text, NOT_SENT);
+        driver.react("x".into(), MSG.into(), "👍".into());
+        assert_eq!(notices(&handle), 1);
     }
 }
 

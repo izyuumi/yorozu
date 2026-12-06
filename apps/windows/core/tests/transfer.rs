@@ -432,6 +432,7 @@ fn transfer_envelopes_seal_and_open_through_yorozu_wire_fixtures() {
             text: String::new(),
             ts: 42,
             attachments: Some(vec![attachment]),
+            presentation: None,
         }),
         Envelope::TransferError(AttachmentError {
             code: HASH_MISMATCH_CODE.into(),
