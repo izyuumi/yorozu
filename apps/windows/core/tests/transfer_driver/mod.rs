@@ -662,6 +662,118 @@ async fn rejected_attachment_send_survives_restart_as_failed_and_retries() {
     assert!(finished.outbox.rows.is_empty());
 }
 
+fn answer_history(
+    driver: &mut Driver,
+    rx: &mut crate::outgoing::Writer,
+    host: &mut Session,
+    items: Vec<crate::model::Item>,
+) {
+    loop {
+        match pop_envelope(rx, host) {
+            Some(Envelope::History(h)) => {
+                assert_eq!(h.conv_id, CONVERSATION);
+                assert_eq!(h.before, None);
+                break;
+            }
+            Some(Envelope::Message(m)) => panic!("failed send resent: {m:?}"),
+            Some(_) => {}
+            None => panic!("missing history request"),
+        }
+    }
+    send_from_host(
+        driver,
+        host,
+        &Envelope::History(crate::events::History {
+            conv_id: CONVERSATION.into(),
+            before: None,
+            items: Some(items),
+            more: false,
+        }),
+    );
+}
+
+#[tokio::test]
+async fn failed_attachment_send_stays_visible_through_history_until_the_host_has_it() {
+    let dir = TempDir::new("failed-history");
+    let (_, mut driver) = paired_driver(&dir.0);
+    let (mut rx, mut host) = open_session(&mut driver, attachment_host());
+    driver.transfer_event(transfer::Event::SendFiles {
+        conv_id: CONVERSATION.into(),
+        message_id: uuid::Uuid::new_v4().to_string(),
+        text: "caption".into(),
+        files: vec![notes_file()],
+    });
+    let sent = finish_captioned_upload(&mut driver, &mut rx, &mut host);
+    let attachment = driver.outbox.rows[0].message.attachments.clone().unwrap();
+    send_from_host(
+        &mut driver,
+        &mut host,
+        &Envelope::MessageError(crate::events::ChatError {
+            conv_id: Some(sent.conv_id.clone()),
+            message_id: Some(sent.message_id.clone()),
+            code: "bad_request".into(),
+            message: "refused".into(),
+        }),
+    );
+    drop(driver);
+
+    let (handle, mut relaunched) = new_driver(&dir.0);
+    relaunched.launch();
+    relaunched.sync_event(sync::Event::Open(Some(CONVERSATION.into())));
+    let (mut rx, mut host) = open_session(&mut relaunched, attachment_host());
+    send_from_host(
+        &mut relaunched,
+        &mut host,
+        &Envelope::ConvList(crate::events::ConvList {
+            conversations: Some(vec![Conversation {
+                conv_id: CONVERSATION.into(),
+                updated_at: 1,
+                title: None,
+                archived: false,
+                deleted: false,
+            }]),
+            raw: 1,
+        }),
+    );
+    let earlier_id = uuid::Uuid::new_v4().to_string();
+    let mut earlier = crate::model::Item::live("agent", &earlier_id, "hello", 1);
+    earlier.seq = Some(1);
+    answer_history(&mut relaunched, &mut rx, &mut host, vec![earlier]);
+    relaunched.publish();
+    let open = handle.snapshot().open.unwrap();
+    assert!(open.items.iter().any(|i| i.id == earlier_id));
+    let rows: Vec<_> = open
+        .items
+        .iter()
+        .filter(|i| i.id == sent.message_id)
+        .collect();
+    assert_eq!(rows.len(), 1, "failed row dropped by the history page");
+    assert_eq!(rows[0].mark, Some(outbox::Mark::Failed("refused".into())));
+    assert_eq!(rows[0].text, "caption");
+    assert_eq!(rows[0].attachments, attachment);
+    assert_eq!(
+        relaunched.outbox.rows[0].mark,
+        outbox::Mark::Failed("refused".into())
+    );
+
+    relaunched.sync_event(sync::Event::Open(None));
+    relaunched.sync_event(sync::Event::Open(Some(CONVERSATION.into())));
+    let mut hosted = crate::model::Item::live("user", &sent.message_id, "caption", 2);
+    hosted.seq = Some(2);
+    hosted.attachments = attachment.clone();
+    answer_history(&mut relaunched, &mut rx, &mut host, vec![hosted]);
+    relaunched.publish();
+    let open = handle.snapshot().open.unwrap();
+    assert_eq!(
+        open.items
+            .iter()
+            .filter(|i| i.id == sent.message_id)
+            .count(),
+        1,
+        "hosted copy duplicated the failed row"
+    );
+}
+
 fn plain_host_peer() -> PeerInfo {
     PeerInfo {
         protocol_min: 3,

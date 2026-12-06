@@ -75,6 +75,13 @@ impl Machine {
                 && r.mark.pending()
         })
     }
+    pub fn failed(&self, conv_id: &str, id: &str) -> bool {
+        self.rows.iter().any(|r| {
+            r.message.conv_id == conv_id
+                && r.message.message_id == id
+                && matches!(r.mark, Mark::Failed(_))
+        })
+    }
     pub fn step(&mut self, event: Event) -> Vec<Effect> {
         match event {
             Event::Send(message) => {

@@ -320,7 +320,7 @@ impl Machine {
                                     self.queue.retain(|r| !matches!(r, Request::History {conv_id:id,before:Some(_)} if *id==conv_id));
                                     o.items.retain(|i| {
                                         i.seq.is_some()
-                                        || (i.kind=="user" && outbox.pending(&conv_id,Some(&i.id)))
+                                        || (i.kind=="user" && (outbox.pending(&conv_id,Some(&i.id)) || outbox.failed(&conv_id,&i.id)))
                                         || (i.arrival>flight.arrival && !items.iter().any(|p|p.same_key(i)))
                                     });
                                 }
