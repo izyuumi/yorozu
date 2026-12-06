@@ -266,7 +266,7 @@ impl Harness {
                 expect_resent_ids,
             } => {
                 self.online = true;
-                self.liveness.on_session_opened(capabilities.clone(), *now);
+                self.liveness.on_session_opened(capabilities.clone());
                 let effects = self.outbox.step(outbox::Event::SessionOpened);
                 let resent: Vec<String> = effects
                     .into_iter()
@@ -286,7 +286,7 @@ impl Harness {
             }
             Step::SessionLost { now } => {
                 self.online = false;
-                self.liveness.on_session_lost(*now);
+                self.liveness.on_session_lost();
                 self.outbox.step(outbox::Event::SessionLost);
                 self.sync.step(sync::Event::SessionLost, &self.outbox, *now);
             }
@@ -341,7 +341,8 @@ impl Harness {
                     reply_to: reply_to.clone(),
                 };
                 self.outbox.step(outbox::Event::Send(msg.clone()));
-                self.liveness.on_outgoing(&msg, attachments.as_deref());
+                self.liveness
+                    .on_outgoing(&msg, attachments.as_deref(), *now);
                 self.sync
                     .step(sync::Event::Outgoing(msg.clone()), &self.outbox, *now);
                 let mut item = model::Item::live("user", message_id, text, *now as i64);
@@ -385,7 +386,7 @@ impl Harness {
                         self.liveness.on_tool(&t.conv_id, *now);
                     }
                     Envelope::Reply(r) => {
-                        self.liveness.on_reply(&r.conv_id, *now);
+                        self.liveness.on_reply(&r.conv_id);
                         let item = model::Item::live("agent", &r.message_id, &r.text, r.ts);
                         self.push_item(&r.conv_id, item);
                     }
@@ -414,7 +415,7 @@ impl Harness {
                             self.liveness.on_error(&conv_id, e, *now);
                             if e.code == "bad_request" {
                                 if let Some(mid) = e.message_id.as_deref() {
-                                    self.liveness.on_rejected(&conv_id, mid);
+                                    self.liveness.on_rejected(&conv_id, mid, *now);
                                 }
                             }
                         }
@@ -422,8 +423,8 @@ impl Harness {
                     }
                     Envelope::History(h) => {
                         if let Some(items) = &h.items {
-                            self.liveness
-                                .on_history(&h.conv_id, items, h.before.is_none(), *now);
+                            let newest = h.before.is_none();
+                            self.liveness.on_history(&h.conv_id, items, newest, *now);
                             for item in items {
                                 self.push_item(&h.conv_id, item.clone());
                             }
@@ -437,8 +438,19 @@ impl Harness {
                     }
                     _ => {}
                 }
-                self.sync
-                    .step(sync::Event::Live(decoded), &self.outbox, *now);
+                for effect in self
+                    .sync
+                    .step(sync::Event::Live(decoded), &self.outbox, *now)
+                {
+                    if let sync::Effect::Page {
+                        conv_id,
+                        replied: true,
+                        ..
+                    } = effect
+                    {
+                        self.liveness.on_typing(&conv_id, false, *now);
+                    }
+                }
             }
             Step::SeedLegacyError { conv_id, row } => {
                 fs::create_dir_all(&self.dir).unwrap();
@@ -528,7 +540,7 @@ impl Harness {
                             );
                         }
                         self.outbox.step(outbox::Event::Send(msg.clone()));
-                        self.liveness.on_outgoing(&msg, None);
+                        self.liveness.on_outgoing(&msg, None, *now);
                         self.sync
                             .step(sync::Event::Outgoing(msg.clone()), &self.outbox, *now);
                         let mut item =
@@ -575,7 +587,7 @@ impl Harness {
         }
         if let Some(typing) = check.typing {
             assert_eq!(
-                self.liveness.is_typing(conv),
+                self.liveness.is_typing(conv, check.now),
                 typing,
                 "{scenario_id} step {idx}: is_typing mismatch"
             );
@@ -590,7 +602,7 @@ impl Harness {
         }
         if let Some(stalled) = check.stalled {
             assert_eq!(
-                self.liveness.is_stalled(conv),
+                self.liveness.is_stalled(conv, check.now),
                 stalled,
                 "{scenario_id} step {idx}: is_stalled mismatch"
             );

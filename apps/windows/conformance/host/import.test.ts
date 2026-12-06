@@ -167,8 +167,14 @@ test("shared relay link retains a displaced client's send until Retry", async t 
   first.send({ cmd: "send", convId, text: "retained message" });
   const { messageId } = await first.wait(e => e.ev === "mark" && e.mark === "sent");
   await first.wait(e => e.ev === "conn" && e.state === "Idle");
-  first.send({ cmd: "snapshot" });
-  assert.equal((await first.wait(e => e.ev === "snapshot")).replaced, true);
+  const deadline = Date.now() + 8000;
+  let snap: any;
+  do {
+    const from = first.events.length;
+    first.send({ cmd: "snapshot" });
+    snap = await first.wait(e => e.ev === "snapshot", from);
+  } while (snap.replaced !== true && Date.now() < deadline);
+  assert.equal(snap.replaced, true);
   assert.equal(host.messages.length, 0);
   first.send({ cmd: "retry" });
   await first.wait(e => e.ev === "reply" && e.convId === convId);

@@ -67,6 +67,7 @@ type BootOptions = {
   capabilities?: string[];
   mode?: TurnMode;
   dropOutboundBox?: boolean;
+  omitTypingStop?: boolean;
   turnStatusOverride?: TurnStatus;
   seenOverride?: "found" | "missing" | "unreadable";
 };
@@ -96,6 +97,7 @@ async function livenessHost(initial: BootOptions = {}) {
   let failState: RunState | undefined;
   let mode: TurnMode = initial.mode ?? "echo";
   let dropOutboundBox = initial.dropOutboundBox ?? false;
+  const omitTypingStop = initial.omitTypingStop ?? false;
   let capabilities = initial.capabilities ?? DEFAULT_CAPS;
   let turnStatusOverride: TurnStatus | undefined = initial.turnStatusOverride;
   let seenOverride: "found" | "missing" | "unreadable" | undefined = initial.seenOverride;
@@ -203,10 +205,8 @@ async function livenessHost(initial: BootOptions = {}) {
     const reply = appendAgent(message.convId, "echo: " + message.text);
     ledger.turnEnded(message.messageId, message.convId, { parked: false, queued: false });
     await ledger.idle();
-    hub.broadcast([
-      { kind: "reply", data: reply },
-      { kind: "typing", data: { convId: message.convId, active: false } },
-    ]);
+    const stop: Event = { kind: "typing", data: { convId: message.convId, active: false } };
+    hub.broadcast([{ kind: "reply", data: reply }, ...(omitTypingStop ? [] : [stop])]);
   }
 
   async function boot(opts: BootOptions, sweep: boolean) {
@@ -671,6 +671,30 @@ test("F2 over the wire: never-held message requeued by host sweep runs once with
   assert.equal(done.open.typing, false);
   assert.equal(done.open.awaiting, undefined);
   assert.equal(done.open.items.filter((i: any) => i.kind === "error").length, 0);
+});
+
+test("a visible agent reply ends typing when the host never sends typing false", async t => {
+  const host = await livenessHost({ bootId: "A", mode: "echo", omitTypingStop: true });
+  t.after(() => host.stop());
+  const dir = await mkdtemp(join(tmpdir(), "yorozu-live-nostop-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const p = probe(dir);
+  t.after(() => p.quit());
+
+  p.send({ cmd: "pair", link: await host.link() });
+  await p.wait(e => e.ev === "conn" && e.state === "Open");
+  p.send({ cmd: "new" });
+  const { convId } = await p.wait(e => e.ev === "conv");
+  p.send({ cmd: "send", convId, text: "No stop follows this reply" });
+  await p.wait(e => e.ev === "reply" && e.convId === convId);
+
+  const shown = await snapshot(
+    p,
+    s => s.open?.convId === convId && s.open.items.some((i: any) => i.kind === "agent"),
+  );
+  assert.equal(shown.open.typing, false);
+  assert.equal(shown.open.awaiting, undefined);
+  assert.equal(shown.open.stalled, undefined);
 });
 
 test("F1b3 and F2b3 over the wire: 3-boot crash loop reports Interrupted once and owed Interrupted survives a second restart", async t => {

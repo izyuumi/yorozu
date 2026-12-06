@@ -1321,7 +1321,7 @@ impl Driver {
                     self.race_forget(room.as_deref());
                     self.direct.wipe(room.as_deref());
                     if self.store.wipe().is_err() {
-                        self.notice(pairing::S13);
+                        self.notice_key(pairing::S13);
                     }
                     self.record = None;
                     self.host_peer = None;
@@ -1408,7 +1408,7 @@ impl Driver {
     fn persist(&mut self) {
         if let Some(record) = &self.record {
             if self.store.save(record).is_err() {
-                self.notice(pairing::S13);
+                self.notice_key(pairing::S13);
             } else {
                 self.file_notice();
             }
@@ -1472,7 +1472,7 @@ impl Driver {
         record.pq = true;
         if self.store.save(record).is_err() {
             record.pq = false;
-            self.notice(pairing::S13);
+            self.notice_key(pairing::S13);
             return false;
         }
         self.file_notice();
@@ -1583,10 +1583,9 @@ impl Driver {
             }
             Effect::Ping => self.send(json!({"type":"ping"})),
             Effect::SessionOpened => {
-                let now = self.platform.now_ms();
-                self.pair_event(PairEvent::SessionOpened(now));
+                self.pair_event(PairEvent::SessionOpened(self.platform.now_ms()));
                 self.liveness
-                    .on_session_opened(self.host_capabilities.clone(), now);
+                    .on_session_opened(self.host_capabilities.clone());
                 self.outbox_event(outbox::Event::SessionOpened);
                 self.read_event(reads::Event::SessionOpened);
                 self.sync_event(sync::Event::SessionOpened);
@@ -1633,11 +1632,19 @@ impl Driver {
     }
     fn on_session_lost(&mut self) {
         self.host_capabilities = None;
-        self.liveness.on_session_lost(self.platform.now_ms());
+        self.liveness.on_session_lost();
         self.outbox_event(outbox::Event::SessionLost);
         self.read_event(reads::Event::SessionLost);
         self.host.session_lost();
+        let failed = self
+            .chat
+            .open
+            .as_ref()
+            .is_some_and(|o| !o.fresh && !self.liveness.errors(&o.conv_id).is_empty());
         self.sync_event(sync::Event::SessionLost);
+        if let Some(o) = self.chat.open.as_mut().filter(|_| failed) {
+            o.fresh = false;
+        }
         self.transfer_event(transfer::Event::SessionLost);
         self.crons.session_lost();
     }
@@ -1728,10 +1735,9 @@ impl Driver {
             }
             Envelope::History(h) => {
                 if let Some(items) = &h.items {
+                    let newest = h.before.is_none();
                     if valid_id(&h.conv_id)
-                        && self
-                            .liveness
-                            .on_history(&h.conv_id, items, h.before.is_none(), now)
+                        && self.liveness.on_history(&h.conv_id, items, newest, now)
                     {
                         self.persist_liveness();
                     }
@@ -1745,7 +1751,7 @@ impl Driver {
             }
             Envelope::Reply(r) => {
                 self.unread.reply(&r.conv_id, &r.message_id, r.ts);
-                self.liveness.on_reply(&r.conv_id, now);
+                self.liveness.on_reply(&r.conv_id);
                 use sha2::{Digest, Sha256};
                 (self.notify)(Notification::Chat(
                     json!({"ev":"reply","convId":r.conv_id,"messageId":r.message_id,"length":r.text.encode_utf16().count(),"sha256":format!("{:x}",Sha256::digest(r.text.as_bytes())),"card":r.presentation.as_ref().and_then(|p| p.shown(&r.text)).map(|(c, only)| json!({"blocks":c.blocks.iter().map(crate::presentation::Block::kind).collect::<Vec<_>>(),"cardOnly":only}))}),
@@ -1804,7 +1810,7 @@ impl Driver {
         record.paired_at = Some(now);
         if self.store.save(record).is_err() {
             record.paired_at = None;
-            self.notice(pairing::S13);
+            self.notice_key(pairing::S13);
             return false;
         }
         true
@@ -2105,13 +2111,13 @@ impl Driver {
                 message_id,
             });
         }
+        let now = self.platform.now_ms();
         for message in added {
-            if self.liveness.on_outgoing(&message, local) {
+            if self.liveness.on_outgoing(&message, local, now) {
                 self.persist_liveness();
             }
             self.sync_event(sync::Event::Outgoing(message));
         }
-        let now = self.platform.now_ms();
         for row in &self.outbox.rows {
             if !before.iter().any(|(conv, id, mark)| {
                 *conv == row.message.conv_id && *id == row.message.message_id && *mark == row.mark
@@ -2129,8 +2135,11 @@ impl Driver {
                         );
                     }
                     outbox::Mark::Failed(_) => {
-                        self.liveness
-                            .on_rejected(&row.message.conv_id, &row.message.message_id);
+                        self.liveness.on_rejected(
+                            &row.message.conv_id,
+                            &row.message.message_id,
+                            now,
+                        );
                     }
                     _ => {}
                 }
@@ -2376,7 +2385,12 @@ impl Driver {
                     more,
                     newest,
                     opened,
+                    replied,
                 } => {
+                    if replied {
+                        self.liveness
+                            .on_typing(&conv_id, false, self.platform.now_ms());
+                    }
                     (self.notify)(Notification::Chat(
                         json!({"ev":"history","convId":conv_id,"items":items,"more":more,"cards":self.chat.open.as_ref().filter(|o| o.conv_id == conv_id).map_or(0, |o| o.items.iter().filter(|i| i.presentation.as_ref().is_some_and(|p| p.renders())).count())}),
                     ));
@@ -2746,9 +2760,9 @@ impl Driver {
                     ),
                 items,
                 older_more: o.older_more,
-                typing: self.liveness.is_typing(&o.conv_id),
+                typing: self.liveness.is_typing(&o.conv_id, now),
                 awaiting: self.liveness.is_awaiting(&o.conv_id, now),
-                stalled: self.liveness.is_stalled(&o.conv_id),
+                stalled: self.liveness.is_stalled(&o.conv_id, now),
                 fresh: o.fresh,
             }
         });
@@ -3439,6 +3453,10 @@ mod transfer_driver_tests;
 #[cfg(test)]
 #[path = "../tests/race_driver/mod.rs"]
 mod race_driver_tests;
+
+#[cfg(test)]
+#[path = "../tests/chat_turn/mod.rs"]
+mod chat_turn_tests;
 
 #[cfg(test)]
 mod replaced_and_platform_tests {

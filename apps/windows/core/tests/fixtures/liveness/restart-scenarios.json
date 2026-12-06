@@ -263,7 +263,7 @@
     },
     {
       "id": "typing-survives-offline-gap-and-lapses-when-silent",
-      "title": "Typing stays held across an offline gap and lapses after a silent ready session",
+      "title": "Typing lapses 30 s after the last host frame during an offline gap and a new session does not raise it",
       "category": "typing-liveness",
       "swiftTest": {
         "file": "apps/ios/Tests/AppModelTurnLivenessTests.swift",
@@ -327,16 +327,31 @@
         },
         {
           "op": "tick",
-          "now": 1030000,
-          "expectDue": true,
+          "now": 1029999,
+          "expectDue": false,
           "expectChanged": false
         },
         {
           "op": "assert",
           "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
-          "now": 1030000,
+          "now": 1029999,
           "typing": true,
           "awaiting": true,
+          "hostReady": false
+        },
+        {
+          "op": "tick",
+          "now": 1030000,
+          "expectDue": true,
+          "expectChanged": true
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 1030000,
+          "state": "idle",
+          "typing": false,
+          "awaiting": false,
           "hostReady": false
         },
         {
@@ -347,8 +362,8 @@
         {
           "op": "tick",
           "now": 1070000,
-          "expectDue": true,
-          "expectChanged": true
+          "expectDue": false,
+          "expectChanged": false
         },
         {
           "op": "assert",
@@ -362,7 +377,7 @@
     },
     {
       "id": "keepalive-after-reconnect-long-turn-and-reply-chunks",
-      "title": "Reply chunks, long turns past 10 minutes, and post-reconnect typing keepalives keep one turn alive",
+      "title": "Each reply chunk clears typing, a keepalive raises it again, it lapses in an offline gap and the keepalive after reconnect raises it",
       "category": "typing-liveness",
       "swiftTest": {
         "file": "apps/ios/Tests/AppModelTurnLivenessTests.swift",
@@ -459,9 +474,10 @@
           "op": "assert",
           "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
           "now": 1931000,
-          "typing": true,
-          "awaiting": true,
-          "stalled": true
+          "state": "replied",
+          "typing": false,
+          "awaiting": false,
+          "stalled": false
         },
         {
           "op": "sessionOpen",
@@ -525,7 +541,7 @@
     },
     {
       "id": "held-typing-stall-banner-and-awaiting-window-expiry",
-      "title": "Stall banner appears while typing is held offline and held typing ends after the 10-minute awaiting window",
+      "title": "Typing is not held offline: it lapses 30 s after the last host frame, with no stall banner and no awaiting-window hold",
       "category": "typing-liveness",
       "swiftTest": {
         "file": "apps/ios/Tests/AppModelTurnLivenessTests.swift",
@@ -571,16 +587,17 @@
           "op": "assert",
           "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
           "now": 1301000,
-          "typing": true,
-          "awaiting": true,
-          "stalled": true,
+          "state": "idle",
+          "typing": false,
+          "awaiting": false,
+          "stalled": false,
           "hostReady": false
         },
         {
           "op": "tick",
           "now": 1601001,
-          "expectDue": true,
-          "expectChanged": true
+          "expectDue": false,
+          "expectChanged": false
         },
         {
           "op": "assert",

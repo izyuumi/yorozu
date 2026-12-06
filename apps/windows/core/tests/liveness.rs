@@ -87,17 +87,14 @@ fn user_item(
 fn sent_to_awaiting_to_reply_transition() {
     let mut m = Machine::with_locale(Locale::En);
     let now = 1_000_000;
-    m.on_session_opened(
-        Some(vec![
-            FAILURE_REASONS_CAPABILITY.into(),
-            SESSION_REPORT_CAPABILITY.into(),
-        ]),
-        now,
-    );
+    m.on_session_opened(Some(vec![
+        FAILURE_REASONS_CAPABILITY.into(),
+        SESSION_REPORT_CAPABILITY.into(),
+    ]));
     assert_eq!(m.state(CONV), TurnState::Idle);
     assert!(!m.is_awaiting(CONV, now));
 
-    m.on_outgoing(&plain_message(CONV, MSG, "Hello"), None);
+    m.on_outgoing(&plain_message(CONV, MSG, "Hello"), None, now);
     assert_eq!(m.state(CONV), TurnState::Sent);
     assert!(!m.is_awaiting(CONV, now));
 
@@ -109,7 +106,7 @@ fn sent_to_awaiting_to_reply_transition() {
     assert_eq!(m.state(CONV), TurnState::Awaiting);
     assert!(m.is_awaiting(CONV, now + 50));
 
-    m.on_reply(CONV, now + 200);
+    m.on_reply(CONV);
     assert_eq!(m.state(CONV), TurnState::Replied);
     assert!(!m.is_awaiting(CONV, now + 200));
 }
@@ -136,36 +133,30 @@ fn sent_to_awaiting_window_expires_without_start() {
 fn sent_to_awaiting_to_interrupted_on_host_restart() {
     let mut m = Machine::with_locale(Locale::En);
     let start = 10_000;
-    m.on_session_opened(
-        Some(vec![
-            FAILURE_REASONS_CAPABILITY.into(),
-            SESSION_REPORT_CAPABILITY.into(),
-        ]),
-        start,
-    );
+    m.on_session_opened(Some(vec![
+        FAILURE_REASONS_CAPABILITY.into(),
+        SESSION_REPORT_CAPABILITY.into(),
+    ]));
     assert!(m.host_supports(SESSION_REPORT_CAPABILITY));
     assert!(m.host_supports(FAILURE_REASONS_CAPABILITY));
 
     let msg = plain_message(CONV, MSG, "Summarise the file");
-    m.on_outgoing(&msg, None);
+    m.on_outgoing(&msg, None, start);
     m.on_sent(CONV, MSG, start);
     m.on_delivered(CONV, MSG, start + 10);
     m.on_run_started(CONV, MSG, start + 20);
     assert_eq!(m.state(CONV), TurnState::Running);
-    assert!(m.is_typing(CONV));
+    assert!(m.is_typing(CONV, start + 20));
     assert!(m.is_awaiting(CONV, start + 20));
 
-    m.on_session_lost(start + 1_000);
-    assert!(m.is_typing(CONV));
+    m.on_session_lost();
+    assert!(m.is_typing(CONV, start + 5_000));
     assert!(m.is_awaiting(CONV, start + 5_000));
 
-    m.on_session_opened(
-        Some(vec![
-            FAILURE_REASONS_CAPABILITY.into(),
-            SESSION_REPORT_CAPABILITY.into(),
-        ]),
-        start + 6_000,
-    );
+    m.on_session_opened(Some(vec![
+        FAILURE_REASONS_CAPABILITY.into(),
+        SESSION_REPORT_CAPABILITY.into(),
+    ]));
     let err = chat_error(
         Some(CONV),
         Some(MSG),
@@ -176,7 +167,7 @@ fn sent_to_awaiting_to_interrupted_on_host_restart() {
     );
     assert!(m.on_error(CONV, &err, start + 6_100));
     assert_eq!(m.state(CONV), TurnState::Interrupted);
-    assert!(!m.is_typing(CONV));
+    assert!(!m.is_typing(CONV, start + 6_100));
     assert!(!m.is_awaiting(CONV, start + 6_100));
     assert!(m.needs_attention(CONV));
 
@@ -567,81 +558,88 @@ fn resend_guards_offline_missing_original_empty_payload_and_observed_derived_id(
 }
 
 #[test]
-fn typing_hold_across_offline_gap_stall_banner_and_reply_chunks() {
+fn typing_follows_host_frames_alone_and_lapses_30_s_after_the_last_one() {
     let mut m = Machine::with_locale(Locale::En);
     let t0 = 1_000_000;
-    m.on_session_opened(None, t0);
+    m.on_session_opened(None);
     m.on_sent(CONV, MSG, t0);
     m.on_run_started(CONV, MSG, t0 + 10);
-    assert!(m.is_typing(CONV));
+    assert!(m.is_typing(CONV, t0 + 10));
     assert!(m.is_awaiting(CONV, t0 + 10));
-    assert!(!m.is_stalled(CONV));
+    assert!(!m.is_stalled(CONV, t0 + 10));
 
-    m.on_reply(CONV, t0 + 1_000);
-    m.on_reply(CONV, t0 + 2_000);
+    m.on_reply(CONV);
+    assert!(!m.is_typing(CONV, t0 + 1_000));
+    assert!(!m.is_awaiting(CONV, t0 + 1_000));
+    assert_eq!(m.state(CONV), TurnState::Replied);
+    m.on_tool(CONV, t0 + 1_500);
+    assert!(!m.is_typing(CONV, t0 + 1_500));
     m.on_typing(CONV, true, t0 + 3_000);
-    assert!(m.is_typing(CONV));
-    assert!(m.is_awaiting(CONV, t0 + 3_000));
+    assert!(m.is_typing(CONV, t0 + 3_000));
+    assert_eq!(m.state(CONV), TurnState::Running);
+    m.on_reply(CONV);
+    assert!(!m.is_typing(CONV, t0 + 4_000));
+    assert!(!m.due(t0 + 4_000 + TYPING_TIMEOUT_MS));
 
-    let long_time = t0 + 15 * 60 * 1000;
-    m.on_typing(CONV, true, long_time);
-    m.on_session_lost(long_time + 100);
-    assert!(m.is_typing(CONV));
-
-    let half_gap = long_time + 100 + AWAITING_WINDOW_MS / 2;
-    assert!(m.due(half_gap));
-    m.tick(half_gap);
-    assert!(m.is_typing(CONV));
-    assert!(m.is_awaiting(CONV, half_gap));
-    assert!(m.is_stalled(CONV));
-
-    let past_gap = long_time + 100 + AWAITING_WINDOW_MS;
-    assert!(m.due(past_gap));
-    assert!(m.tick(past_gap));
-    assert!(!m.is_typing(CONV));
-    assert!(!m.is_awaiting(CONV, past_gap));
-    assert!(!m.is_stalled(CONV));
-
-    let t1 = past_gap + 10_000;
-    m.on_session_opened(None, t1);
-    m.on_run_started(CONV, MSG, t1);
-    m.on_session_lost(t1 + 1_000);
-    m.tick(t1 + 1_000 + TYPING_TIMEOUT_MS);
-    assert!(m.is_typing(CONV));
-
-    let reconnect = t1 + 50_000;
-    m.on_session_opened(None, reconnect);
-    m.on_typing(CONV, true, reconnect + 10_000);
-    assert!(m.is_typing(CONV));
-    m.tick(reconnect + 10_000 + TYPING_TIMEOUT_MS - 1);
-    assert!(m.is_typing(CONV));
-
-    m.on_tool(CONV, reconnect + 10_000 + STALL_TIMEOUT_MS - 1);
-    assert!(!m.is_stalled(CONV));
-
-    let lapse = reconnect + 10_000 + TYPING_TIMEOUT_MS;
+    let t1 = t0 + 60_000;
+    m.on_typing(CONV, true, t1);
+    m.on_session_lost();
+    m.on_session_opened(None);
+    m.on_tool(CONV, t1 + 20_000);
+    let lapse = t1 + TYPING_TIMEOUT_MS;
+    assert!(m.is_typing(CONV, lapse - 1));
+    assert!(!m.due(lapse - 1));
+    assert!(!m.is_typing(CONV, lapse));
+    assert!(!m.is_awaiting(CONV, lapse));
+    assert!(m.due(lapse));
     assert!(m.tick(lapse));
-    assert!(!m.is_typing(CONV));
-    assert!(!m.is_stalled(CONV));
+    assert_eq!(m.state(CONV), TurnState::Replied);
+    assert!(!m.due(lapse + 1));
 
-    m.on_run_started(CONV, MSG, lapse + 100);
-    assert!(m.is_typing(CONV));
+    let t2 = t1 + 100_000;
+    m.on_run_started(CONV, MSG, t2);
+    m.on_session_lost();
+    assert!(m.is_typing(CONV, t2 + TYPING_TIMEOUT_MS - 1));
+    assert!(m.tick(t2 + TYPING_TIMEOUT_MS));
+    assert!(!m.is_typing(CONV, t2 + TYPING_TIMEOUT_MS));
+    assert!(!m.is_stalled(CONV, t2 + TYPING_TIMEOUT_MS));
+    assert!(!m.due(t2 + AWAITING_WINDOW_MS));
+    m.on_session_opened(None);
+    assert!(!m.is_typing(CONV, t2 + TYPING_TIMEOUT_MS + 1));
+
+    let t3 = t2 + AWAITING_WINDOW_MS;
+    m.on_run_started(CONV, MSG, t3);
+    let stall = t3 + STALL_TIMEOUT_MS;
+    let mut keepalive = t3;
+    while keepalive + 8_000 < stall {
+        keepalive += 8_000;
+        m.on_typing(CONV, true, keepalive);
+        assert!(!m.tick(keepalive));
+    }
+    assert!(!m.is_stalled(CONV, stall - 1));
+    assert!(m.tick(stall));
+    assert!(m.is_typing(CONV, stall));
+    assert!(m.is_stalled(CONV, stall));
+    m.on_tool(CONV, stall + 1_000);
+    assert!(!m.is_stalled(CONV, stall + 1_000));
+    assert!(m.is_typing(CONV, stall + 1_000));
+    assert!(!m.is_typing(CONV, keepalive + TYPING_TIMEOUT_MS));
+
+    m.on_run_started(CONV, MSG, stall + 2_000);
+    assert!(m.is_typing(CONV, stall + 2_000));
     m.clear();
-    assert!(!m.is_typing(CONV));
-    assert!(!m.is_stalled(CONV));
-    assert!(!m.is_awaiting(CONV, lapse + 100));
+    assert!(!m.is_typing(CONV, stall + 2_000));
+    assert!(!m.is_stalled(CONV, stall + 2_000));
+    assert!(!m.is_awaiting(CONV, stall + 2_000));
 }
 
 #[test]
 fn session_report_outside_open_conversation_attention_merge_and_persistence() {
     let mut m = Machine::with_locale(Locale::En);
-    m.on_session_opened(
-        Some(vec![
-            FAILURE_REASONS_CAPABILITY.into(),
-            SESSION_REPORT_CAPABILITY.into(),
-        ]),
-        1_000,
-    );
+    m.on_session_opened(Some(vec![
+        FAILURE_REASONS_CAPABILITY.into(),
+        SESSION_REPORT_CAPABILITY.into(),
+    ]));
 
     let err = chat_error(
         Some(CONV_OTHER),
@@ -863,7 +861,7 @@ fn decode_yorozuwire_session_report_and_failure_reason_fixtures() {
         panic!("expected peer_info");
     };
     let mut old_machine = Machine::with_locale(Locale::En);
-    old_machine.on_session_opened(Some(old_host.capabilities), 1_000);
+    old_machine.on_session_opened(Some(old_host.capabilities));
     assert!(!old_machine.host_supports(SESSION_REPORT_CAPABILITY));
     assert!(!old_machine.host_supports(FAILURE_REASONS_CAPABILITY));
     old_machine.on_sent(CONV, MSG, 1_000);
