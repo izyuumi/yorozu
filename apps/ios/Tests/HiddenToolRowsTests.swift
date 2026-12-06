@@ -129,12 +129,15 @@ import YorozuWire
 
         let answer = try await reply(transport, model)
         #expect(ended(model))
-        #expect(!model.awaitingReply.contains(convId))
+        #expect(model.awaitingReply.contains(convId))
         #expect(model.conversations[convId]?.transcript.map(\.id) == [messageId, answer])
         try await tool(transport, model, "b", .done)
         await transport.emit(.event(.tool(Tool(convId: convId, messageId: messageId, callId: "a", name: "search", status: .running))))
         try await tool(transport, model, "c", .running)
         #expect(calls(model).map(\.status) == [.done, .done, .running])
+        #expect(ended(model))
+        await transport.emit(.event(.typing(Typing(convId: convId, active: false))))
+        #expect(await harness.settled { !model.awaitingReply.contains(convId) })
         #expect(ended(model))
     }
 
@@ -270,5 +273,22 @@ import YorozuWire
         conversation.merge([ChatItem(HistoryItem(kind: .tools, id: "u2", seq: 4, ts: 4,
             tools: try historyCalls(#"[{"callId":"x","name":"read","status":"done"},{"callId":"y","name":"read","status":"done"}]"#)))])
         #expect(conversation.turnSteps == 2)
+    }
+
+    @Test func progressOfAnEarlierTurnDoesNotClearTheStallBannerOfTheRunningTurn() async throws {
+        let old = WireEvent.newId()
+        let (model, transport) = try await running(after: [ChatItem(id: old, kind: .user, text: "Earlier", ts: start - 10, status: .read)])
+        try await tool(transport, model, "a", .running)
+        model.stallTimerFired(convId)
+        #expect(model.stalled.contains(convId))
+        for status in [Tool.Status.running, .done] {
+            await transport.emit(.event(.tool(Tool(convId: convId, messageId: old, callId: "z", name: "search", status: status))))
+            try #require(await harness.settled { calls(model, of: old) == [ToolCall(id: "z", name: "search", status: status)] })
+            try await hostTypes(transport, model)
+            #expect(model.stalled.contains(convId))
+        }
+        try await tool(transport, model, "a", .done)
+        #expect(!model.stalled.contains(convId))
+        #expect(model.typing.contains(convId))
     }
 }

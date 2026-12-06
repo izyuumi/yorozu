@@ -157,7 +157,7 @@ import YorozuWire
         #expect(!model.typing.contains(convId))
         #expect(model.typingTimers[convId] == nil)
         #expect(model.stallTimers[convId] == nil)
-        #expect(!model.awaitingReply.contains(convId))
+        #expect(model.awaitingReply.contains(convId))
         try await hostTypes(transport, model)
         #expect(model.awaitingReply.contains(convId))
         #expect(model.stallTimers[convId] != nil)

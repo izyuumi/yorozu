@@ -169,6 +169,8 @@ import YorozuWire
         #expect(shown(model))
         let answer = try await reply(transport, model)
         expectAnswered(model, by: answer)
+        #expect(model.awaitingReply.contains(convId))
+        pass(30)
         #expect(!model.awaitingReply.contains(convId))
         #expect(model.conversations[convId]?.items.contains { $0.kind == .tools } == true)
         try await expectAnsweredAfterRelaunch(by: answer)
@@ -342,6 +344,8 @@ import YorozuWire
         try await page(transport, model, [answerRow(answer, seq: 9)], more: true)
         #expect(rows(model).map(\.id) == [answer])
         #expect(ended(model))
+        #expect(model.awaitingReply.contains(convId))
+        pass(30)
         #expect(!model.awaitingReply.contains(convId))
     }
 
@@ -546,5 +550,80 @@ import YorozuWire
         expectAnswered(relaunched, by: answer)
         try await replay(next, relaunched, "a", .done, name: "grep")
         expectAnswered(relaunched, by: answer)
+    }
+
+    @Test func returningToTheForegroundOnAnAnsweredCacheStartsWithTypingOff() async throws {
+        let (model, transport) = try await running()
+        let answer = try await reply(transport, model)
+        try await hostTypes(transport, model)
+        try await background(transport, model)
+        #expect(shown(model))
+        pass(5)
+        model.resume()
+        expectAnswered(model, by: answer)
+        #expect(!model.awaitingReply.contains(convId))
+        try await reopen(transport, model)
+        expectAnswered(model, by: answer)
+    }
+
+    @Test func theTypingTimerFiresAtTheStoredDeadlineWhenItStartsLate() async throws {
+        final class LateStart {
+            var reads = 0
+            var late = Duration.zero
+        }
+        let (model, transport) = try await opened()
+        let clock = LateStart()
+        model.clock = {
+            defer {
+                clock.reads += 1
+                clock.late = .seconds(30) - .milliseconds(200)
+            }
+            return ContinuousClock.now + clock.late
+        }
+        await transport.emit(.event(.typing(Typing(convId: convId, active: true))))
+        try #require(await harness.settled { clock.reads > 0 })
+        #expect(await harness.settled { clock.reads > 1 && ended(model) })
+    }
+
+    @Test func askYorozuWaitsThroughAnInterimReplyForTheHostToStop() async throws {
+        let (model, transport) = try await launched()
+        let asking = Task { try await model.ask("Hello", in: convId, timeout: .seconds(10)) }
+        try #require(await harness.settled { model.conversations[convId]?.items.last?.kind == .user })
+        let sent = try #require(model.conversations[convId]?.items.last?.id)
+        await transport.emit(.event(.runStarted(MessageRef(convId: convId, messageId: sent))))
+        try await hostTypes(transport, model)
+        await transport.emit(.event(.reply(Reply(convId: convId, messageId: WireEvent.newId(), text: "Looking", ts: start + 1))))
+        try #require(await harness.settled { !shown(model) })
+        try await Task.sleep(for: .milliseconds(1200))
+        await transport.emit(.event(.reply(Reply(convId: convId, messageId: WireEvent.newId(), text: "Found it", ts: start + 2))))
+        try await hostStops(transport, model)
+        guard case .reply(let text) = try await asking.value else {
+            Issue.record("Ask Yorozu returned without the reply")
+            return
+        }
+        #expect(text == "Looking\n\nFound it")
+    }
+
+    @Test func theLiveActivityTurnOutlastsAnInterimReplyAndEndsWhenTheHostStops() async throws {
+        let (model, transport) = try await running()
+        try await tool(transport, model, "a", .done)
+        _ = try await reply(transport, model)
+        #expect(!shown(model))
+        #expect(model.awaitingReply.contains(convId))
+        try await hostTypes(transport, model)
+        _ = try await reply(transport, model)
+        #expect(model.awaitingReply.contains(convId))
+        try await hostStops(transport, model)
+        #expect(!model.awaitingReply.contains(convId))
+    }
+
+    @Test func theLiveActivityTurnEndsThirtySecondsAfterTheLastHostFrameWhenTheStopIsLost() async throws {
+        let (model, transport) = try await running()
+        _ = try await reply(transport, model)
+        pass(29)
+        #expect(model.awaitingReply.contains(convId))
+        pass(1)
+        #expect(ended(model))
+        #expect(!model.awaitingReply.contains(convId))
     }
 }
