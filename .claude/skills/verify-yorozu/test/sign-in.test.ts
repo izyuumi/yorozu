@@ -55,6 +55,7 @@ export async function updateAuthProfileStoreWithLock({ stateDir, updater }) {
   const preload = join(home, "preload.mjs");
   writeFileSync(preload, `
 import child from "node:child_process";
+import { EventEmitter } from "node:events";
 import os from "node:os";
 import { syncBuiltinESMExports } from "node:module";
 import fs, { appendFileSync, mkdirSync, readFileSync, watchFile, unwatchFile, writeFileSync } from "node:fs";
@@ -74,10 +75,6 @@ child.spawnSync = (exe, args, options) => {
   if (exe === "which" && args[0] === "openclaw") return ok(${JSON.stringify(join(fixtureSdk, "openclaw.mjs"))});
   if (exe === "openclaw") return ok('{"sessions":[]}');
   if (exe === "plutil") return ok('{"TestConfigurations":[{"TestTargets":[{}]}]}');
-  if (exe === "xcodebuild") {
-    mkdirSync(args[args.indexOf("-resultBundlePath") + 1]);
-    return ok();
-  }
   if (exe === "xcrun") {
     if (args[1] === "list") return ok(${JSON.stringify(JSON.stringify({ devices: { fixture: [simulator] } }))});
     if (args[1] === "pbpaste") return ok(process.env.TEST_CLIPBOARD ?? "FAKE-123");
@@ -94,6 +91,14 @@ child.spawnSync = (exe, args, options) => {
     throw new Error("Unexpected xcrun command");
   }
   return original(exe, args, options);
+};
+const spawn = child.spawn;
+child.spawn = (exe, args, options) => {
+  if (exe !== "xcodebuild") return spawn(exe, args, options);
+  mkdirSync(args[args.indexOf("-resultBundlePath") + 1]);
+  const done = new EventEmitter();
+  setImmediate(() => done.emit("close", 0, null));
+  return done;
 };
 syncBuiltinESMExports();
 watchFile(config, { interval: 50, persistent: false }, () => {
