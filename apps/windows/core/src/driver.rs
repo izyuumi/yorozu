@@ -1636,7 +1636,15 @@ impl Driver {
         self.outbox_event(outbox::Event::SessionLost);
         self.read_event(reads::Event::SessionLost);
         self.host.session_lost();
+        let failed = self
+            .chat
+            .open
+            .as_ref()
+            .is_some_and(|o| !o.fresh && !self.liveness.errors(&o.conv_id).is_empty());
         self.sync_event(sync::Event::SessionLost);
+        if let Some(o) = self.chat.open.as_mut().filter(|_| failed) {
+            o.fresh = false;
+        }
         self.transfer_event(transfer::Event::SessionLost);
         self.crons.session_lost();
     }
@@ -1728,23 +1736,10 @@ impl Driver {
             Envelope::History(h) => {
                 if let Some(items) = &h.items {
                     let newest = h.before.is_none();
-                    let shown = self.chat.items(&h.conv_id);
-                    let brings_reply = newest
-                        && items
-                            .iter()
-                            .rev()
-                            .find(|item| item.kind != "tools")
-                            .is_some_and(|last| {
-                                last.kind == "agent"
-                                    && !shown.iter().any(|i| i.kind == "agent" && i.id == last.id)
-                            });
                     if valid_id(&h.conv_id)
                         && self.liveness.on_history(&h.conv_id, items, newest, now)
                     {
                         self.persist_liveness();
-                    }
-                    if brings_reply {
-                        self.liveness.on_typing(&h.conv_id, false, now);
                     }
                 }
             }
@@ -2390,7 +2385,12 @@ impl Driver {
                     more,
                     newest,
                     opened,
+                    replied,
                 } => {
+                    if replied {
+                        self.liveness
+                            .on_typing(&conv_id, false, self.platform.now_ms());
+                    }
                     (self.notify)(Notification::Chat(
                         json!({"ev":"history","convId":conv_id,"items":items,"more":more,"cards":self.chat.open.as_ref().filter(|o| o.conv_id == conv_id).map_or(0, |o| o.items.iter().filter(|i| i.presentation.as_ref().is_some_and(|p| p.renders())).count())}),
                     ));

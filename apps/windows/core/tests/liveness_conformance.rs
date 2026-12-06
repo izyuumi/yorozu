@@ -424,22 +424,7 @@ impl Harness {
                     Envelope::History(h) => {
                         if let Some(items) = &h.items {
                             let newest = h.before.is_none();
-                            let shown = self.items.get(&h.conv_id).map_or(&[][..], Vec::as_slice);
-                            let brings_reply = newest
-                                && items
-                                    .iter()
-                                    .rev()
-                                    .find(|item| item.kind != "tools")
-                                    .is_some_and(|last| {
-                                        last.kind == "agent"
-                                            && !shown
-                                                .iter()
-                                                .any(|i| i.kind == "agent" && i.id == last.id)
-                                    });
                             self.liveness.on_history(&h.conv_id, items, newest, *now);
-                            if brings_reply {
-                                self.liveness.on_typing(&h.conv_id, false, *now);
-                            }
                             for item in items {
                                 self.push_item(&h.conv_id, item.clone());
                             }
@@ -453,8 +438,19 @@ impl Harness {
                     }
                     _ => {}
                 }
-                self.sync
-                    .step(sync::Event::Live(decoded), &self.outbox, *now);
+                for effect in self
+                    .sync
+                    .step(sync::Event::Live(decoded), &self.outbox, *now)
+                {
+                    if let sync::Effect::Page {
+                        conv_id,
+                        replied: true,
+                        ..
+                    } = effect
+                    {
+                        self.liveness.on_typing(&conv_id, false, *now);
+                    }
+                }
             }
             Step::SeedLegacyError { conv_id, row } => {
                 fs::create_dir_all(&self.dir).unwrap();

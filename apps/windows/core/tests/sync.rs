@@ -906,3 +906,58 @@ fn a_chat_with_rows_keeps_its_paging_state_across_session_loss() {
         [Some(3)]
     );
 }
+#[test]
+fn a_late_answer_to_a_timed_out_newest_page_keeps_the_retry_answer_visible() {
+    let (mut m, o, sent) = cold_open("c");
+    assert_eq!(sent, [None]);
+    assert_eq!(run(&mut m, &o, 0, 31_000), [(31_000, None)]);
+    live(&mut m, page("c", None, vec![], false), &o, 32_000);
+    live(
+        &mut m,
+        page("c", None, vec![user("remote", 1, "hi")], false),
+        &o,
+        33_000,
+    );
+    assert_eq!(m.items("c").len(), 1);
+    assert_eq!(ids(&m), ["remote"]);
+    assert!(!m.open.as_ref().unwrap().fresh);
+    assert!(run(&mut m, &o, 34_000, 1_000_000).is_empty());
+    live(&mut m, page("c", None, vec![], false), &o, 1_000_001);
+    assert_eq!(ids(&m), ["remote"]);
+}
+#[test]
+fn a_late_answer_during_the_backoff_is_merged_and_ends_the_retries() {
+    let (mut m, o, _) = cold_open("c");
+    assert!(run(&mut m, &o, 0, 30_000).is_empty());
+    assert!(m.due(31_000));
+    let answer = live(&mut m, page("c", None, span(1, 2), false), &o, 30_500);
+    assert_eq!(opened(&answer), Some(true));
+    assert_eq!(ids(&m), ["i1", "i2"]);
+    assert!(run(&mut m, &o, 31_000, 900_000).is_empty());
+}
+#[test]
+fn a_late_answer_from_a_previous_selection_or_session_is_not_merged() {
+    let (mut m, o, _) = cold_open("c");
+    assert!(run(&mut m, &o, 0, 30_000).is_empty());
+    m.step(Event::Open(Some("d".into())), &o, 30_100);
+    live(&mut m, page("d", None, vec![], false), &o, 30_200);
+    assert_eq!(
+        history_sends(&m.step(Event::Open(Some("c".into())), &o, 30_300)),
+        [None]
+    );
+    live(&mut m, page("c", None, span(1, 2), false), &o, 30_400);
+    live(&mut m, page("c", None, vec![], false), &o, 30_500);
+    assert_eq!(ids(&m), ["i1", "i2"]);
+
+    let (mut m, o, _) = cold_open("c");
+    assert!(run(&mut m, &o, 0, 30_000).is_empty());
+    m.step(Event::SessionLost, &o, 30_100);
+    m.step(Event::SessionOpened, &o, 30_200);
+    assert_eq!(
+        history_sends(&live(&mut m, list(&["c"]), &o, 30_300)),
+        [None]
+    );
+    live(&mut m, page("c", None, span(1, 2), false), &o, 30_400);
+    live(&mut m, page("c", None, vec![], false), &o, 30_500);
+    assert_eq!(ids(&m), ["i1", "i2"]);
+}

@@ -500,7 +500,7 @@ fn replay(path: &Path) -> Result<Vec<String>, String> {
 async fn every_shared_chat_turn_trace_reaches_its_end_state() {
     let mut paths: Vec<PathBuf> = std::fs::read_dir(TRACES)
         .expect("testdata/chat-turn is readable")
-        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .map(|entry| entry.expect("read chat-turn directory entry").path())
         .filter(|path| path.extension().is_some_and(|e| e == "json"))
         .collect();
     paths.sort();
@@ -528,4 +528,113 @@ async fn every_shared_chat_turn_trace_reaches_its_end_state() {
         paths.len(),
         failures.join("\n")
     );
+}
+
+const CHAT: &str = "00000000-0000-4000-8000-00000000c001";
+
+fn wire(driver: &mut Driver, event: Value) {
+    let envelope = Envelope::from_value(&event).expect("the core decodes the event");
+    driver.execute(Effect::Chat(envelope));
+    driver.publish();
+}
+
+fn row(kind: &str, seq: u64) -> Value {
+    let id = format!("00000000-0000-4000-8000-0000000000a{seq}");
+    json!({"kind":kind,"id":id,"seq":seq,"ts":seq,"text":"text"})
+}
+
+fn history(items: &[Value]) -> Value {
+    json!({"kind":"history","data":{"convId":CHAT,"items":items,"more":false}})
+}
+
+fn typing() -> Value {
+    json!({"kind":"typing","data":{"convId":CHAT,"active":true}})
+}
+
+fn listed(driver: &mut Driver) {
+    driver.sync_event(sync::Event::SessionOpened);
+    wire(
+        driver,
+        json!({"kind":"conv_list","data":{"conversations":[]}}),
+    );
+}
+
+fn on_screen(handle: &Handle) -> crate::OpenConv {
+    handle
+        .snapshot()
+        .open
+        .expect("the conversation is on screen")
+}
+
+fn kinds(handle: &Handle) -> Vec<String> {
+    on_screen(handle)
+        .items
+        .into_iter()
+        .map(|i| i.kind)
+        .collect()
+}
+
+fn confirmed_empty_chat() -> (Handle, Driver) {
+    let clock = Arc::new(Clock {
+        dir: std::env::temp_dir().join(format!("yorozu-chat-turn-{}", uuid::Uuid::new_v4())),
+        now: AtomicU64::new(1_000),
+    });
+    let (handle, mut driver) = Driver::new(
+        clock,
+        Box::new(Plain),
+        Options {
+            fast: false,
+            direct_enabled: false,
+        },
+        "test",
+        |_| {},
+    );
+    driver.focus(true);
+    driver.sync_event(sync::Event::New(CHAT.into()));
+    listed(&mut driver);
+    wire(&mut driver, history(&[]));
+    let open = on_screen(&handle);
+    assert!(open.items.is_empty() && !open.fresh && !open.typing);
+    (handle, driver)
+}
+
+#[tokio::test]
+async fn an_accepted_page_with_a_new_reply_before_a_follow_up_ends_typing() {
+    let (handle, mut driver) = confirmed_empty_chat();
+    wire(&mut driver, typing());
+    assert!(on_screen(&handle).typing);
+    listed(&mut driver);
+    assert!(on_screen(&handle).typing);
+    wire(&mut driver, history(&[row("agent", 1), row("user", 2)]));
+    assert_eq!(kinds(&handle), ["agent", "user"]);
+    assert!(!on_screen(&handle).typing);
+}
+
+#[tokio::test]
+async fn a_page_the_core_discards_leaves_typing_up() {
+    let (handle, mut driver) = confirmed_empty_chat();
+    wire(&mut driver, typing());
+    let page = history(&[row("agent", 1)]);
+    wire(&mut driver, page.clone());
+    assert!(kinds(&handle).is_empty());
+    assert!(on_screen(&handle).typing);
+    listed(&mut driver);
+    wire(&mut driver, page);
+    assert_eq!(kinds(&handle), ["agent"]);
+    assert!(!on_screen(&handle).typing);
+}
+
+#[tokio::test]
+async fn an_error_only_chat_stays_confirmed_across_session_loss() {
+    let (handle, mut driver) = confirmed_empty_chat();
+    wire(
+        &mut driver,
+        json!({"kind":"error","data":{"code":"run_failed","message":"no answer","convId":CHAT,"messageId":"00000000-0000-4000-8000-0000000000a1"}}),
+    );
+    assert_eq!(kinds(&handle), ["error"]);
+    driver.on_session_lost();
+    driver.publish();
+    assert_eq!(kinds(&handle), ["error"]);
+    let open = on_screen(&handle);
+    assert!(!open.fresh && !open.older_more);
 }

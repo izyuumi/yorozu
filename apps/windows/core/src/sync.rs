@@ -27,6 +27,7 @@ pub struct Machine {
     cards: Vec<(String, Item)>,
     retries: usize,
     retry_at: Option<u64>,
+    late: VecDeque<Flight>,
 }
 pub struct Open {
     pub conv_id: String,
@@ -89,6 +90,7 @@ pub enum Effect {
         more: bool,
         newest: bool,
         opened: bool,
+        replied: bool,
     },
     Reacted {
         conv_id: String,
@@ -305,7 +307,7 @@ impl Machine {
             }
             Event::Tick => {
                 if self.flight.as_ref().is_some_and(|f| now >= f.deadline) {
-                    self.fail(now);
+                    self.fail(now, true);
                 }
                 if self.retry_at.is_some_and(|at| now >= at) {
                     self.retry_at = None;
@@ -323,6 +325,15 @@ impl Machine {
                 }
             }
             Event::Live(event) => {
+                let parked = match &event {
+                    Envelope::History(History {
+                        conv_id,
+                        before: None,
+                        items: Some(_),
+                        ..
+                    }) => self.recall(conv_id),
+                    _ => None,
+                };
                 match event {
                     Envelope::ConvList(ConvList {
                         conversations: Some(rows),
@@ -362,6 +373,7 @@ impl Machine {
                             let newest = before.is_none();
                             if let Some(o) = self.open.as_mut().filter(|o|o.conv_id==conv_id && !flight.obsolete) {
                                 let opened = newest && std::mem::take(&mut o.fresh);
+                                let replied = newest && items.iter().any(|p| p.kind=="agent" && !o.items.iter().any(|i|i.same_key(p)));
                                 if newest {
                                     self.retries = 0;
                                     self.retry_at = None;
@@ -390,7 +402,7 @@ impl Machine {
                                     o.items.push(item);
                                 }
                                 o.older_more=more;
-                                effects.push(Effect::Page {conv_id:conv_id.clone(),items:items.len(),more,newest,opened});
+                                effects.push(Effect::Page {conv_id:conv_id.clone(),items:items.len(),more,newest,opened,replied});
                             }
                             if !items.is_empty() && !flight.obsolete {
                                 self.hosted.insert(conv_id);
@@ -423,7 +435,7 @@ impl Machine {
                                 self.flight = None;
                             }
                             Some(Request::History { conv_id, .. }) if scoped(conv_id) => {
-                                self.fail(now);
+                                self.fail(now, false);
                             }
                             _ if e.conv_id.is_none() => self.flight = None,
                             _ => {}
@@ -553,6 +565,9 @@ impl Machine {
                     }
                     _ => {}
                 }
+                if parked.is_some() {
+                    self.flight = parked;
+                }
             }
         }
         if let Some(o) = &mut self.open {
@@ -623,13 +638,23 @@ impl Machine {
     fn rest(&mut self) {
         self.retries = 0;
         self.retry_at = None;
+        self.late.clear();
+    }
+    fn recall(&mut self, conv_id: &str) -> Option<Flight> {
+        if self.open.as_ref().is_none_or(|o| o.conv_id != conv_id) {
+            return None;
+        }
+        let due = self.late.pop_front()?;
+        let own = self.flight.take_if(|f| f.request == due.request);
+        self.late.extend(own);
+        self.flight.replace(due)
     }
     fn awaits_newest(&self, conv_id: &str) -> bool {
         self.open
             .as_ref()
             .is_some_and(|o| o.fresh && o.conv_id == conv_id)
     }
-    fn fail(&mut self, now: u64) {
+    fn fail(&mut self, now: u64, silent: bool) {
         let Some(flight) = self.flight.take() else {
             return;
         };
@@ -639,6 +664,10 @@ impl Machine {
                 self.retries += 1;
                 self.retry_at = Some(now + delay);
             }
+        }
+        let open = matches!(&flight.request, Request::History { conv_id, before: None } if self.open.as_ref().is_some_and(|o| o.conv_id == *conv_id));
+        if silent && open && !flight.obsolete {
+            self.late.push_back(flight);
         }
     }
     pub fn reset(&mut self) {
