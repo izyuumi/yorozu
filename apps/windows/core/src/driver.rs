@@ -36,6 +36,8 @@ use tokio_tungstenite::{
     tungstenite::{protocol::WebSocketConfig, Message},
 };
 
+mod race;
+
 #[derive(Clone, Debug)]
 pub enum Command {
     SubmitLink(String),
@@ -98,6 +100,8 @@ pub enum Command {
         title: String,
     },
     Search(String),
+    SetLocalNetwork(bool),
+    ExplainLocalNetwork,
 }
 #[derive(Clone, Debug)]
 pub enum Notification {
@@ -228,9 +232,18 @@ impl Handle {
         rx.await.ok()
     }
 }
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct Options {
     pub fast: bool,
+    pub direct_enabled: bool,
+}
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            fast: false,
+            direct_enabled: direct::DIRECT_ENABLED,
+        }
+    }
 }
 enum Input {
     AdmitAttachments {
@@ -247,6 +260,7 @@ enum Input {
     Timer(Timer, u64),
     DevicesLater(devices::Event),
     Reaction(u64, bool),
+    Race(u64, race::RaceEvent),
     #[cfg(target_os = "macos")]
     ImportFinished(u64, InteractiveOutcome, Option<KeychainBytes>),
     #[cfg(target_os = "macos")]
@@ -337,6 +351,7 @@ pub struct Driver {
     crons: crate::crons::State,
     search: String,
     searched: Option<(String, u64)>,
+    race: race::Race,
     #[cfg(target_os = "macos")]
     importer: Option<crate::import_macos::Importer>,
     #[cfg(target_os = "macos")]
@@ -394,7 +409,7 @@ impl Driver {
             unread: unread::Tally::default(),
             open_read: None,
             drop_on_accepted: None,
-            direct: DriverDirect::new(dir),
+            direct: DriverDirect::new(dir.clone(), options.direct_enabled),
             deferred_terminal: None,
             devices: devices::Machine::default(),
             devices_generation: 0,
@@ -404,6 +419,7 @@ impl Driver {
             crons: Default::default(),
             search: String::new(),
             searched: None,
+            race: race::Race::new(dir),
             #[cfg(target_os = "macos")]
             importer: None,
             #[cfg(target_os = "macos")]
@@ -475,26 +491,7 @@ impl Driver {
             let input = tokio::select! {
                 input = self.rx.recv() => match input { Some(input) => input, None => break },
                 _ = tick.tick() => {
-                    let now = self.platform.now_ms();
-                    let mut changed = false;
-                    if self.conn.state == State::Open && self.outbox.delivery_overdue(delivery_timeout) {
-                        self.conn_event(EventKind::DeliveryTimeout, None);
-                        changed = true;
-                    }
-                    if self.chat.due(now) {
-                        self.sync_event(sync::Event::Tick);
-                        changed = true;
-                    }
-                    if self.liveness.due(now) && self.liveness.tick(now) {
-                        changed = true;
-                    }
-                    if self.transfers.due(now) {
-                        self.transfer_event(transfer::Event::Tick);
-                        changed = true;
-                    }
-                    if changed {
-                        self.publish();
-                    }
+                    self.tick(delivery_timeout);
                     continue;
                 }
             };
@@ -691,16 +688,17 @@ impl Driver {
                     }
                     Command::ConnectDirect(url) => self.connect_direct(url),
                     Command::ConnectRelay => self.connect_relay(),
+                    Command::SetLocalNetwork(allowed) => self.set_local_network(allowed),
+                    Command::ExplainLocalNetwork => self.explain_local_network(),
                     Command::Quit => unreachable!(),
                 },
+                Input::Race(round, event) => self.race_event(round, event),
                 Input::Direct(event) => self.handle_direct_event(event),
                 Input::DeviceCode(generation, result) => {
                     self.device_code_finished(generation, result)
                 }
                 Input::DevicesLater(event) => self.devices_event(event),
-                Input::Timer(timer, generation) => {
-                    self.conn_event(EventKind::Timer(timer), Some(generation))
-                }
+                Input::Timer(timer, generation) => self.timer_fired(timer, generation),
                 Input::Reaction(id, sent) => self.reaction_settled(id, sent),
                 #[cfg(target_os = "macos")]
                 Input::ImportFinished(generation, outcome, wrapped) => {
@@ -727,6 +725,7 @@ impl Driver {
             }
             self.publish();
         }
+        self.race_end();
         self.direct.stop();
         self.close();
         #[cfg(target_os = "macos")]
@@ -739,6 +738,35 @@ impl Driver {
         }
         for (_, task) in self.timers.drain() {
             task.abort();
+        }
+    }
+    fn tick(&mut self, delivery_timeout: Duration) {
+        let now = self.platform.now_ms();
+        let mut changed = self.race_poll();
+        if self.conn.state == State::Open && self.outbox.delivery_overdue(delivery_timeout) {
+            self.conn_event(EventKind::DeliveryTimeout, None);
+            changed = true;
+        }
+        if self.chat.due(now) {
+            self.sync_event(sync::Event::Tick);
+            changed = true;
+        }
+        if self.liveness.due(now) && self.liveness.tick(now) {
+            changed = true;
+        }
+        if self.transfers.due(now) {
+            self.transfer_event(transfer::Event::Tick);
+            changed = true;
+        }
+        if changed {
+            self.publish();
+        }
+    }
+    fn timer_fired(&mut self, timer: Timer, generation: u64) {
+        let waited = timer == Timer::Backoff && self.conn.state == State::Backoff;
+        self.conn_event(EventKind::Timer(timer), Some(generation));
+        if waited && self.conn.state == State::Dialing {
+            self.race_recover(false);
         }
     }
     #[cfg(target_os = "macos")]
@@ -1036,6 +1064,9 @@ impl Driver {
             self.pair_event(PairEvent::SaveFailed { initial: true });
             return;
         }
+        if let Some(hints) = link.hints {
+            self.direct.save_hints(&record.room, *hints);
+        }
         self.record = Some(record);
         self.conn = Machine {
             pq: link.pq,
@@ -1044,7 +1075,7 @@ impl Driver {
             ..Machine::new(Standing::CodeOnly)
         };
         self.file_notice();
-        self.conn_event(EventKind::Start, None);
+        self.race_start(false);
     }
     fn pair_event(&mut self, event: PairEvent) {
         #[cfg(target_os = "macos")]
@@ -1069,14 +1100,16 @@ impl Driver {
         for effect in effects {
             match effect {
                 PairEffect::Create(link) => self.create_pairing(link),
-                PairEffect::Start => self.conn_event(EventKind::Start, None),
+                PairEffect::Start => self.race_start(false),
                 PairEffect::Stop => {
                     self.deferred_terminal = None;
                     self.direct.stop();
+                    self.race_end();
                     self.conn_event(EventKind::Stop, None);
                 }
                 PairEffect::Wipe => {
                     let room = self.record.as_ref().map(|r| r.room.clone());
+                    self.race_forget(room.as_deref());
                     self.direct.wipe(room.as_deref());
                     if self.store.wipe().is_err() {
                         self.notice(pairing::S13);
@@ -1159,6 +1192,7 @@ impl Driver {
     }
     fn conn_event(&mut self, kind: EventKind, generation: Option<u64>) {
         let before = self.conn.state.clone();
+        let stopping = kind == EventKind::Stop;
         let peer = match &kind {
             EventKind::RelayFrame {
                 payload: Payload::Box(Envelope::PeerInfo(peer)),
@@ -1193,6 +1227,7 @@ impl Driver {
         if before == State::Open && self.conn.state != State::Open {
             self.on_session_lost();
         }
+        self.race_relay_changed(&before, stopping);
         for effect in effects {
             self.execute(effect);
         }
@@ -1309,7 +1344,11 @@ impl Driver {
                 }
             }
             Effect::PersistKnown => self.pair_event(PairEvent::Joined),
-            Effect::Init => self.start_handshake(),
+            Effect::Init => {
+                if !self.race_defers_relay() {
+                    self.start_handshake();
+                }
+            }
             Effect::PeerInfo => self.send_envelope(&Envelope::PeerInfo(PeerInfo::client(
                 &self.platform.computer_name(),
             ))),
@@ -1455,6 +1494,7 @@ impl Driver {
             Envelope::DirectHints(hints) => {
                 if let Some(record) = &self.record {
                     self.direct.save_hints(&record.room, hints.clone());
+                    self.race_hints();
                 }
             }
             Envelope::ConvUpdate(c) if c.archived || c.deleted => {
@@ -1568,31 +1608,14 @@ impl Driver {
         }
     }
     fn start_direct(&mut self, url: String) {
-        if !self.mark_direct_first() {
+        if !self.direct.enabled() || !self.mark_direct_first() {
             return;
         }
-        let Some((room, ed, x, host, secret, record_pq)) = self.record.as_ref().and_then(|r| {
-            let (ed, x, host) = r.keys()?;
-            Some((r.room.clone(), ed, x, host, r.secret.clone(), r.pq))
-        }) else {
+        let Some(config) = self.direct_config(&url) else {
             return;
         };
         self.stop_direct(false);
         let generation = self.direct.next_generation();
-        let mut config = DirectConfig::new(
-            url.clone(),
-            room,
-            host,
-            ed,
-            x,
-            secret,
-            self.conn.pq || record_pq,
-            PeerInfo::client(&self.platform.computer_name()),
-        );
-        if self.options.fast {
-            config.connect_timeout = Duration::from_secs(2);
-            config.handshake_timeout = Duration::from_secs(2);
-        }
         let tx = self.handle.tx.clone();
         let (outgoing, task) =
             direct::spawn_direct(generation, config, self.platform.clone(), move |event| {
@@ -1600,12 +1623,40 @@ impl Driver {
             });
         self.direct.attach(url, outgoing, task);
     }
+    fn direct_config(&self, url: &str) -> Option<DirectConfig> {
+        let record = self.record.as_ref()?;
+        let (ed, x, host) = record.keys()?;
+        let mut config = DirectConfig::new(
+            url,
+            record.room.clone(),
+            host,
+            ed,
+            x,
+            record.secret.clone(),
+            self.conn.pq || record.pq,
+            PeerInfo::client(&self.platform.computer_name()),
+        );
+        if self.options.fast {
+            config.connect_timeout = Duration::from_secs(2);
+            config.handshake_timeout = Duration::from_secs(2);
+        }
+        Some(config)
+    }
     fn stop_direct(&mut self, bounce_relay: bool) {
         let pending = self.direct.is_pending();
+        let raced = self.race_release();
         if self.direct.stop() {
             self.on_session_lost();
         }
-        if bounce_relay && pending && self.conn.state.socket() {
+        let relay_stale = match raced {
+            Some(true) if self.conn.state == (State::Handshaking { keys: false }) => {
+                self.start_handshake();
+                false
+            }
+            Some(_) => matches!(self.conn.state, State::Handshaking { .. } | State::Open),
+            None => self.conn.state.socket(),
+        };
+        if bounce_relay && pending && relay_stale {
             self.conn_event(EventKind::Error, None);
         }
     }
@@ -1622,22 +1673,30 @@ impl Driver {
         }
     }
     fn drop_direct(&mut self) {
+        let lost = self.direct.is_open();
         self.stop_direct(true);
         self.unmark_direct_first();
         self.settle_deferred();
+        if lost {
+            self.race_lost();
+            return;
+        }
+        self.race_next();
         if matches!(
             self.pairing,
             pairing::State::Pairing | pairing::State::Paired
         ) && self.conn.state == State::Idle(None)
+            && self.race_idle()
         {
             self.conn_event(EventKind::Start, None);
         }
     }
     fn handle_direct_event(&mut self, event: DirectEvent) {
-        if event.generation() != self.direct.generation() {
+        if self.race_leg_event(&event) || event.generation() != self.direct.generation() {
             return;
         }
         match event {
+            DirectEvent::Ready { .. } => {}
             DirectEvent::Opened { url, peer, .. } => {
                 self.deferred_terminal = None;
                 self.conn_event(EventKind::Stop, None);
@@ -1647,7 +1706,8 @@ impl Driver {
                 }
                 let unseen = peer.capabilities.iter().any(|c| c == host::AUTH_HEALTH);
                 self.host_peer = Some(peer);
-                self.direct.mark_open(url);
+                self.race_direct_won(&url);
+                self.direct.mark_open(url, self.race.network);
                 (self.notify)(Notification::Connection("Open"));
                 self.pair_event(PairEvent::SessionOpened(self.platform.now_ms()));
                 self.outbox_event(outbox::Event::SessionOpened);
@@ -1695,17 +1755,29 @@ impl Driver {
             }
             DirectEvent::PqUpgradeRequired { .. } => {
                 let url = self.direct.active_url().map(str::to_owned);
-                self.stop_direct(false);
+                let raced = self.race.granted == Some(self.direct.generation());
                 self.conn.pq = true;
-                if self.persist_pq() {
-                    if let Some(url) = url {
-                        self.start_direct(url);
-                    } else if matches!(
-                        self.pairing,
-                        pairing::State::Pairing | pairing::State::Paired
-                    ) && !self.conn.state.socket()
-                    {
-                        self.conn_event(EventKind::Start, None);
+                let pinned = self.persist_pq();
+                if !pinned {
+                    self.race.relay_deferred = false;
+                }
+                self.stop_direct(false);
+                if pinned {
+                    match url {
+                        Some(url) if raced => {
+                            if !self.race_launch(url) {
+                                self.drop_direct();
+                            }
+                        }
+                        Some(url) => self.start_direct(url),
+                        None if matches!(
+                            self.pairing,
+                            pairing::State::Pairing | pairing::State::Paired
+                        ) && !self.conn.state.socket() =>
+                        {
+                            self.conn_event(EventKind::Start, None);
+                        }
+                        None => {}
                     }
                 } else if self.conn.state.socket() {
                     self.conn_event(EventKind::Error, None);
@@ -1717,6 +1789,7 @@ impl Driver {
                 }
             }
             DirectEvent::PqFailed { .. } | DirectEvent::Failed { .. } => {
+                self.race_record_failure();
                 self.drop_direct();
             }
             DirectEvent::UpdateRequired { .. } => {
@@ -1736,6 +1809,7 @@ impl Driver {
                     self.conn.direct_paired = false;
                 }
                 (self.notify)(Notification::Close(code, reason));
+                self.race_record_failure();
                 self.drop_direct();
             }
         }
@@ -1980,6 +2054,9 @@ impl Driver {
         self.read_event(reads::Event::Focus(focused));
         if !focused {
             return;
+        }
+        if !self.recheck_local_network() {
+            self.race_recover(false);
         }
         if let Some(open) = &self.chat.open {
             (self.notify)(Notification::Read {
@@ -2518,6 +2595,9 @@ impl Driver {
                 }
                 view
             });
+        snapshot.local_network = self.local_network_view();
+        snapshot.route =
+            (self.conn.state == State::Open || self.direct.is_open()).then(|| self.direct.route());
         drop(snapshot);
         *self
             .handle
@@ -3123,6 +3203,10 @@ mod pq_tests;
 mod transfer_driver_tests;
 
 #[cfg(test)]
+#[path = "../tests/race_driver/mod.rs"]
+mod race_driver_tests;
+
+#[cfg(test)]
 mod replaced_and_platform_tests {
     use super::*;
     use crate::{link::Link, platform::SystemPlatform};
@@ -3143,7 +3227,10 @@ mod replaced_and_platform_tests {
         let (handle, mut driver) = Driver::new(
             Arc::new(SystemPlatform { dir: dir.clone() }),
             Box::new(Unused),
-            Options { fast: true },
+            Options {
+                fast: true,
+                ..Options::default()
+            },
             "test",
             |_| {},
         );
@@ -3225,6 +3312,129 @@ mod replaced_and_platform_tests {
         let after = handle.snapshot();
         assert!(!after.replaced);
         assert_eq!(driver.conn.state, State::Dialing);
+        driver.close();
+        for (_, task) in driver.timers.drain() {
+            task.abort();
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    struct Polls {
+        dir: std::path::PathBuf,
+        idle: Arc<std::sync::atomic::AtomicBool>,
+        late: std::sync::atomic::AtomicUsize,
+    }
+    impl Polls {
+        fn poll(&self) {
+            if self.idle.load(std::sync::atomic::Ordering::Relaxed) {
+                self.late.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
+    impl crate::platform::Platform for Polls {
+        fn now_ms(&self) -> u64 {
+            1_000_000
+        }
+        fn random_bytes(&self, bytes: &mut [u8]) {
+            bytes.fill(7);
+        }
+        fn computer_name(&self) -> String {
+            "test".into()
+        }
+        fn data_dir(&self) -> std::path::PathBuf {
+            self.dir.clone()
+        }
+        fn sleep(
+            &self,
+            _: Duration,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+            Box::pin(std::future::pending())
+        }
+        fn interfaces(&self) -> Vec<crate::direct::LocalInterface> {
+            self.poll();
+            Vec::new()
+        }
+        fn network_kind(&self) -> &'static str {
+            self.poll();
+            "wifi"
+        }
+    }
+
+    #[tokio::test]
+    async fn a_displaced_paired_client_publishes_replaced_before_any_race_work() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let dir = std::env::temp_dir().join(format!("yorozu-displaced-{}", uuid::Uuid::new_v4()));
+        let idle = Arc::new(AtomicBool::new(false));
+        let platform = Arc::new(Polls {
+            dir: dir.clone(),
+            idle: idle.clone(),
+            late: AtomicUsize::new(0),
+        });
+        let (handle, mut driver) = Driver::new(
+            platform.clone(),
+            Box::new(Unused),
+            Options::default(),
+            "test",
+            move |notification| {
+                if matches!(notification, Notification::Connection("Idle")) {
+                    idle.store(true, Ordering::Relaxed);
+                }
+            },
+        );
+        let link = Link::parse(&format!(
+            "yorozu://pair?v=3&relay=ws://127.0.0.1:9&key={}&token=AAAA&room={}&secret=AAAA",
+            b64([0x44; 32]),
+            b64([0x55; 32]),
+        ))
+        .unwrap();
+        let mut record = Pairing::new(&link, [3; 32], [4; 32]);
+        record.standing = Standing::Known;
+        record.token = None;
+        record.secret = None;
+        driver.record = Some(record);
+        driver.pairing = pairing::State::Paired;
+        driver.conn.state = State::Open;
+        driver.outbox.step(outbox::Event::SessionOpened);
+        driver.outbox.step(outbox::Event::Send(ChatMessage {
+            conv_id: "conv".into(),
+            message_id: "message".into(),
+            text: "keep".into(),
+            attachments: None,
+            reply_to: None,
+        }));
+        driver.outbox.step(outbox::Event::Frame {
+            message_id: "message".into(),
+            sig: "sig".into(),
+        });
+        driver.handle_accepted("sig".into());
+        driver.publish();
+        let round = driver.race.round;
+
+        driver.tick(Duration::ZERO);
+
+        assert_eq!(
+            driver.conn.state,
+            State::Idle(Some(connection::Terminal::Replaced))
+        );
+        assert!(handle.snapshot().replaced);
+        assert_eq!(platform.late.load(Ordering::Relaxed), 0);
+        assert_eq!(driver.race.round, round);
+        assert_eq!(driver.unsent(), 1);
+
+        driver.tick(Duration::ZERO);
+        driver.race_recover(false);
+        assert_eq!(
+            driver.conn.state,
+            State::Idle(Some(connection::Terminal::Replaced))
+        );
+        assert_eq!(driver.race.round, round);
+        assert!(!driver.timers.contains_key(&Timer::Backoff));
+
+        driver.conn_event(EventKind::Start, None);
+        driver.publish();
+        assert!(!handle.snapshot().replaced);
+        assert_eq!(driver.conn.state, State::Dialing);
+        assert_eq!(driver.unsent(), 1);
         driver.close();
         for (_, task) in driver.timers.drain() {
             task.abort();

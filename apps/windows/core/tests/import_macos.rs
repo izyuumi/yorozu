@@ -456,7 +456,10 @@ async fn valid_throwaway_item_reaches_paired_through_fake_host_and_leaves_item_i
             dir: swift_kc.dir.clone(),
         }),
         Box::new(desktop_kc.protector()),
-        Options { fast: true },
+        Options {
+            fast: true,
+            ..Options::default()
+        },
         "test",
         move |n| {
             ev_sink.lock().unwrap().push(format!("{n:?}"));
@@ -601,7 +604,10 @@ async fn malformed_throwaway_items_fall_back_and_leave_items_byte_identical() {
                 dir: swift_kc.dir.clone(),
             }),
             Box::new(MemoryProtector),
-            Options { fast: true },
+            Options {
+                fast: true,
+                ..Options::default()
+            },
             "test",
             |_| {},
         );
@@ -700,7 +706,10 @@ async fn needs_interaction_shows_card_and_waits_for_continue() {
     let (handle, driver) = Driver::new(
         Arc::new(SystemPlatform { dir: dir.clone() }),
         Box::new(MemoryProtector),
-        Options { fast: true },
+        Options {
+            fast: true,
+            ..Options::default()
+        },
         "test",
         |_| {},
     );
@@ -779,7 +788,10 @@ async fn timeout_falls_back_within_deadline_discards_late_success_and_keeps_item
             dir: swift_kc.dir.clone(),
         }),
         Box::new(MemoryProtector),
-        Options { fast: true },
+        Options {
+            fast: true,
+            ..Options::default()
+        },
         "test",
         |_| {},
     );
@@ -889,7 +901,10 @@ async fn denial_falls_back_is_remembered_leaves_item_identical_and_retries_on_de
                 dir: swift_kc.dir.clone(),
             }),
             Box::new(MemoryProtector),
-            Options { fast: true },
+            Options {
+                fast: true,
+                ..Options::default()
+            },
             "test",
             |_| {},
         );
@@ -941,7 +956,10 @@ async fn denial_falls_back_is_remembered_leaves_item_identical_and_retries_on_de
                 dir: swift_kc.dir.clone(),
             }),
             Box::new(MemoryProtector),
-            Options { fast: true },
+            Options {
+                fast: true,
+                ..Options::default()
+            },
             "test",
             |_| {},
         );
@@ -1021,7 +1039,10 @@ async fn skip_import_remembers_decline_and_discards_late_worker_result() {
     let (handle, driver) = Driver::new(
         Arc::new(SystemPlatform { dir: dir.clone() }),
         Box::new(MemoryProtector),
-        Options { fast: true },
+        Options {
+            fast: true,
+            ..Options::default()
+        },
         "test",
         |_| {},
     );
@@ -1378,7 +1399,10 @@ async fn sentinel_secrets_never_leak_into_logs_debug_display_notices_snapshots_e
     let (handle_bad, driver_bad) = Driver::new(
         Arc::new(SystemPlatform { dir: dir.clone() }),
         Box::new(MemoryProtector),
-        Options { fast: true },
+        Options {
+            fast: true,
+            ..Options::default()
+        },
         "test",
         move |event: Notification| {
             notify_sink.lock().unwrap().push(format!("{event:?}"));
@@ -1418,7 +1442,10 @@ async fn sentinel_secrets_never_leak_into_logs_debug_display_notices_snapshots_e
     let (handle_good, driver_good) = Driver::new(
         Arc::new(SystemPlatform { dir: dir.clone() }),
         Box::new(MemoryProtector),
-        Options { fast: true },
+        Options {
+            fast: true,
+            ..Options::default()
+        },
         "test",
         move |event: Notification| {
             notify_sink2.lock().unwrap().push(format!("{event:?}"));
@@ -1483,7 +1510,10 @@ async fn close_4102_on_live_session_stops_reconnect_and_retry_reconnects() {
             dir: swift_kc.dir.clone(),
         }),
         Box::new(MemoryProtector),
-        Options { fast: true },
+        Options {
+            fast: true,
+            ..Options::default()
+        },
         "test",
         |_| {},
     );
