@@ -41,6 +41,7 @@ pub struct Machine {
 }
 pub enum Event {
     Send(Message),
+    Restore(Message, String),
     SessionOpened,
     SessionLost,
     Frame {
@@ -96,6 +97,15 @@ impl Machine {
                 } else {
                     vec![]
                 }
+            }
+            Event::Restore(message, reason) => {
+                self.rows.push(Row {
+                    message,
+                    mark: Mark::Failed(reason),
+                    sig: None,
+                    run_failed: false,
+                });
+                vec![]
             }
             Event::Retry {
                 conv_id,

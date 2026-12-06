@@ -541,3 +541,105 @@ async fn paused_upload_retries_on_the_open_session() {
     assert_eq!(sent.text, "caption");
     assert_eq!(sent.attachments.unwrap()[0].id, first.attachment_id);
 }
+
+#[tokio::test]
+async fn rejected_attachment_send_survives_restart_as_failed_and_retries() {
+    let dir = TempDir::new("rejected-restart");
+    let (_, mut driver) = paired_driver(&dir.0);
+    let (mut rx, mut host) = open_session(&mut driver, attachment_host());
+    driver.transfer_event(transfer::Event::SendFiles {
+        conv_id: CONVERSATION.into(),
+        message_id: uuid::Uuid::new_v4().to_string(),
+        text: "caption".into(),
+        files: vec![notes_file()],
+    });
+    let sent = finish_captioned_upload(&mut driver, &mut rx, &mut host);
+    let attachment = driver.outbox.rows[0].message.attachments.clone().unwrap();
+    send_from_host(
+        &mut driver,
+        &mut host,
+        &Envelope::MessageError(crate::events::ChatError {
+            conv_id: Some(sent.conv_id.clone()),
+            message_id: Some(sent.message_id.clone()),
+            code: "bad_request".into(),
+            message: "refused".into(),
+        }),
+    );
+    assert_eq!(
+        driver.outbox.rows[0].mark,
+        outbox::Mark::Failed("refused".into())
+    );
+    drop(driver);
+
+    let (handle, mut relaunched) = new_driver(&dir.0);
+    relaunched.launch();
+    assert_eq!(relaunched.unsent(), 0);
+    assert_eq!(
+        relaunched.outbox.rows.len(),
+        1,
+        "rejected caption missing after relaunch"
+    );
+    let row = &relaunched.outbox.rows[0];
+    assert_eq!(row.mark, outbox::Mark::Failed("refused".into()));
+    assert_eq!(row.message.conv_id, CONVERSATION);
+    assert_eq!(row.message.message_id, sent.message_id);
+    assert_eq!(row.message.text, "caption");
+    assert_eq!(row.message.attachments.as_ref(), Some(&attachment));
+    relaunched.sync_event(sync::Event::Open(Some(CONVERSATION.into())));
+    relaunched.publish();
+    let open = handle.snapshot().open.unwrap();
+    let item = open
+        .items
+        .iter()
+        .find(|i| i.id == sent.message_id)
+        .expect("failed row in the conversation");
+    assert_eq!(item.mark, Some(outbox::Mark::Failed("refused".into())));
+    assert_eq!(item.attachments, attachment);
+    let (mut rx, mut host) = open_session(&mut relaunched, attachment_host());
+    while let Some(env) = pop_envelope(&mut rx, &mut host) {
+        assert!(
+            !matches!(env, Envelope::Message(_)),
+            "failed send resent on restore: {env:?}"
+        );
+    }
+    assert!(relaunched.outbox.rows[0].sig.is_none());
+    assert_eq!(
+        relaunched.outbox.rows[0].mark,
+        outbox::Mark::Failed("refused".into())
+    );
+
+    let new_id = uuid::Uuid::new_v4().to_string();
+    relaunched.outbox_event(outbox::Event::Retry {
+        conv_id: CONVERSATION.into(),
+        message_id: sent.message_id.clone(),
+        new_id: new_id.clone(),
+    });
+    let Some(Envelope::Message(retried)) = pop_envelope(&mut rx, &mut host) else {
+        panic!("missing retried message");
+    };
+    assert_eq!(retried.message_id, new_id);
+    assert_eq!(retried.attachments.as_ref(), Some(&attachment));
+    drop(relaunched);
+
+    let (_, mut retrying) = new_driver(&dir.0);
+    retrying.launch();
+    assert_eq!(retrying.unsent(), 1);
+    assert_eq!(retrying.outbox.rows.len(), 1);
+    assert_eq!(retrying.outbox.rows[0].message.message_id, new_id);
+    assert_eq!(retrying.outbox.rows[0].mark, outbox::Mark::Queued);
+    let (_, mut host) = open_session(&mut retrying, attachment_host());
+    send_from_host(
+        &mut retrying,
+        &mut host,
+        &Envelope::Delivered(crate::events::MessageRef {
+            conv_id: CONVERSATION.into(),
+            message_id: new_id,
+        }),
+    );
+    assert_eq!(retrying.outbox.rows[0].mark, outbox::Mark::Delivered);
+    drop(retrying);
+
+    let (_, mut finished) = new_driver(&dir.0);
+    finished.launch();
+    assert!(finished.outbox.rows.is_empty());
+}

@@ -931,11 +931,14 @@ struct PendingUploadItem {
 enum PendingSend {
     Uploading(Message),
     Uploaded(Message),
+    Failed(Message, String),
 }
 impl PendingSend {
     fn message(&self) -> &Message {
         match self {
-            Self::Uploading(message) | Self::Uploaded(message) => message,
+            Self::Uploading(message) | Self::Uploaded(message) | Self::Failed(message, _) => {
+                message
+            }
         }
     }
 }
@@ -1247,6 +1250,27 @@ impl Machine {
         self.update_pending(id, None)
     }
 
+    pub(crate) fn fail_pending(&self, id: &str, reason: &str) -> io::Result<()> {
+        let pending = self.pending_messages()?;
+        match pending.into_iter().find(|p| p.message().message_id == id) {
+            Some(PendingSend::Uploaded(message)) => {
+                self.update_pending(id, Some(PendingSend::Failed(message, reason.to_owned())))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    pub(crate) fn retry_pending(&self, id: &str, new_id: &str) -> io::Result<()> {
+        let pending = self.pending_messages()?;
+        match pending.into_iter().find(|p| p.message().message_id == id) {
+            Some(PendingSend::Failed(mut message, _)) => {
+                message.message_id = new_id.to_owned();
+                self.update_pending(id, Some(PendingSend::Uploaded(message)))
+            }
+            _ => Ok(()),
+        }
+    }
+
     fn update_pending(&self, id: &str, send: Option<PendingSend>) -> io::Result<()> {
         let mut messages = self.pending_messages()?;
         match (
@@ -1269,7 +1293,7 @@ impl Machine {
         Ok(())
     }
 
-    pub(crate) fn restore_pending(&mut self) -> io::Result<Vec<Message>> {
+    pub(crate) fn restore_pending(&mut self) -> io::Result<Vec<(Message, Option<String>)>> {
         let mut ready = Vec::new();
         for pending in self.pending_messages()? {
             let message = pending.message();
@@ -1286,7 +1310,11 @@ impl Machine {
             }
             let message = match pending {
                 PendingSend::Uploaded(message) => {
-                    ready.push(message);
+                    ready.push((message, None));
+                    continue;
+                }
+                PendingSend::Failed(message, reason) => {
+                    ready.push((message, Some(reason)));
                     continue;
                 }
                 PendingSend::Uploading(message) => message,

@@ -347,8 +347,11 @@ impl Driver {
         if let Loaded::Pairing(record) = &loaded {
             match self.transfers.restore_pending() {
                 Ok(messages) => {
-                    for message in messages {
-                        self.outbox_event(outbox::Event::Send(message));
+                    for (message, failed) in messages {
+                        self.outbox_event(match failed {
+                            None => outbox::Event::Send(message),
+                            Some(reason) => outbox::Event::Restore(message, reason),
+                        });
                     }
                 }
                 Err(e) => self.notice(&e.to_string()),
@@ -983,6 +986,12 @@ impl Driver {
             .iter()
             .map(|r| (r.message.message_id.clone(), r.mark.clone()))
             .collect();
+        let retried = match &event {
+            outbox::Event::Retry {
+                message_id, new_id, ..
+            } => Some((message_id.clone(), new_id.clone())),
+            _ => None,
+        };
         let effects = self.outbox.step(event);
         let added: Vec<_> = self
             .outbox
@@ -996,6 +1005,11 @@ impl Driver {
             .filter(|(id, _)| !self.outbox.rows.iter().any(|r| r.message.message_id == *id))
             .map(|(id, _)| id.clone())
             .collect();
+        if let Some((old, new)) = retried.filter(|(old, _)| gone.contains(old)) {
+            if let Err(e) = self.transfers.retry_pending(&old, &new) {
+                self.handle.notice(&e.to_string());
+            }
+        }
         for id in gone {
             self.sync_event(sync::Event::Retried(id));
         }
@@ -1007,10 +1021,17 @@ impl Driver {
                 .iter()
                 .any(|(id, mark)| *id == row.message.message_id && *mark == row.mark)
             {
-                if !row.mark.pending() {
-                    if let Err(e) = self.transfers.forget_pending(&row.message.message_id) {
-                        self.handle.notice(&e.to_string());
+                let journal = match &row.mark {
+                    outbox::Mark::Delivered | outbox::Mark::Read => {
+                        self.transfers.forget_pending(&row.message.message_id)
                     }
+                    outbox::Mark::Failed(reason) => {
+                        self.transfers.fail_pending(&row.message.message_id, reason)
+                    }
+                    outbox::Mark::Queued | outbox::Mark::Sent => Ok(()),
+                };
+                if let Err(e) = journal {
+                    self.handle.notice(&e.to_string());
                 }
                 let mut value = json!({"ev":"mark","convId":row.message.conv_id,"messageId":row.message.message_id,"mark":row.mark.name()});
                 if let outbox::Mark::Failed(reason) = &row.mark {
