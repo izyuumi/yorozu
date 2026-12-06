@@ -30,6 +30,7 @@ fn message(c: &str, id: &str) -> Message {
         message_id: id.into(),
         text: "hi".into(),
         attachments: None,
+        reply_to: None,
     }
 }
 struct Client {

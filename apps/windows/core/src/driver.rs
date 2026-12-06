@@ -6,6 +6,7 @@ use crate::{
     events::{Message as ChatMessage, ReadCursor},
     frame::{b64, Frame},
     host,
+    liveness::{self, ResendOutcome},
     model::{valid_id, Attachment},
     outbox, outgoing,
     pairing::{self, Effect as PairEffect, Event as PairEvent},
@@ -56,6 +57,11 @@ pub enum Command {
     RetryMessage {
         conv_id: String,
         message_id: String,
+    },
+    ResendMessage {
+        conv_id: String,
+        original_message_id: String,
+        item_id: String,
     },
     SendAttachments {
         conv_id: String,
@@ -132,6 +138,7 @@ impl Handle {
             cmd,
             Command::SendMessage { .. }
                 | Command::RetryMessage { .. }
+                | Command::ResendMessage { .. }
                 | Command::SendAttachments { .. }
         );
         self.enqueue(Input::Command(cmd), admission)
@@ -276,6 +283,14 @@ enum PendingHandshake {
     Pq(Box<PqHandshake>),
 }
 
+fn pairing_key(record: &crate::store::Pairing) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(format!("{}\n{}", record.room, record.host_key).as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 pub struct Driver {
     platform: Arc<dyn Platform>,
     store: FileStore,
@@ -297,6 +312,8 @@ pub struct Driver {
     chat: sync::Machine,
     outbox: outbox::Machine,
     reads: reads::Machine,
+    liveness: liveness::Machine,
+    host_capabilities: Option<Vec<String>>,
     transfers: transfer::Machine,
     host: host::Machine,
     unread: unread::Tally,
@@ -354,6 +371,8 @@ impl Driver {
             chat: sync::Machine::default(),
             outbox: outbox::Machine::default(),
             reads: reads::Machine::default(),
+            liveness: liveness::Machine::default(),
+            host_capabilities: None,
             transfers,
             host,
             unread: unread::Tally::default(),
@@ -376,6 +395,16 @@ impl Driver {
         (self.notify)(Notification::Pairing("Unpaired"));
         let loaded = self.store.load();
         if let Loaded::Pairing(record) = &loaded {
+            if record.secret.is_none() {
+                let key = pairing_key(record);
+                if self
+                    .liveness
+                    .load_file(&self.platform.data_dir(), &key)
+                    .is_err()
+                {
+                    self.notice(liveness::LOAD_FAILED);
+                }
+            }
             match self.transfers.restore_pending() {
                 Ok(messages) => {
                     for (message, failed) in messages {
@@ -415,6 +444,9 @@ impl Driver {
                     let mut changed = false;
                     if self.chat.due(now) {
                         self.sync_event(sync::Event::Tick);
+                        changed = true;
+                    }
+                    if self.liveness.due(now) && self.liveness.tick(now) {
                         changed = true;
                     }
                     if self.transfers.due(now) {
@@ -509,6 +541,7 @@ impl Driver {
                                 message_id: id,
                                 text,
                                 attachments: None,
+                                reply_to: None,
                             }));
                         }
                     }
@@ -521,6 +554,35 @@ impl Driver {
                             message_id,
                             new_id: uuid::Uuid::new_v4().to_string(),
                         });
+                    }
+                    Command::ResendMessage {
+                        conv_id,
+                        original_message_id,
+                        item_id,
+                    } => {
+                        if valid_id(&conv_id) && valid_id(&original_message_id) {
+                            let open_items: &[crate::model::Item] = self
+                                .chat
+                                .open
+                                .as_ref()
+                                .filter(|o| o.conv_id == conv_id)
+                                .map_or(&[], |o| o.items.as_slice());
+                            match self.liveness.prepare_resend(
+                                &conv_id,
+                                &original_message_id,
+                                &item_id,
+                                self.conn.state == State::Open,
+                                open_items,
+                                &self.outbox.rows,
+                            ) {
+                                ResendOutcome::Ignored => {}
+                                ResendOutcome::CollapsedOnly => self.persist_liveness(),
+                                ResendOutcome::Send(message) => {
+                                    self.persist_liveness();
+                                    self.outbox_event(outbox::Event::Send(message));
+                                }
+                            }
+                        }
                     }
                     Command::SendAttachments {
                         conv_id,
@@ -730,6 +792,11 @@ impl Driver {
                     self.chat.reset();
                     self.outbox = outbox::Machine::default();
                     self.reads.reset();
+                    self.liveness.clear();
+                    self.host_capabilities = None;
+                    if liveness::Machine::wipe_file(&self.platform.data_dir()).is_err() {
+                        cleanup = Some(liveness::FORGET_FAILED);
+                    }
                     self.transfers.wipe();
                     if self.host.forget().is_err() {
                         cleanup = Some(host::FORGET_FAILED);
@@ -957,7 +1024,10 @@ impl Driver {
             }
             Effect::Ping => self.send(json!({"type":"ping"})),
             Effect::SessionOpened => {
-                self.pair_event(PairEvent::SessionOpened(self.platform.now_ms()));
+                let now = self.platform.now_ms();
+                self.pair_event(PairEvent::SessionOpened(now));
+                self.liveness
+                    .on_session_opened(self.host_capabilities.clone(), now);
                 self.outbox_event(outbox::Event::SessionOpened);
                 self.read_event(reads::Event::SessionOpened);
                 self.sync_event(sync::Event::SessionOpened);
@@ -1003,6 +1073,8 @@ impl Driver {
         self.send_envelope(&Envelope::CronList(Default::default()));
     }
     fn on_session_lost(&mut self) {
+        self.host_capabilities = None;
+        self.liveness.on_session_lost(self.platform.now_ms());
         self.outbox_event(outbox::Event::SessionLost);
         self.read_event(reads::Event::SessionLost);
         self.host.session_lost();
@@ -1036,12 +1108,46 @@ impl Driver {
         }
     }
     fn handle_chat_event(&mut self, event: Envelope) {
+        let now = self.platform.now_ms();
         let mut notify_reply = None;
         match &event {
-            Envelope::Delivered(r) => self.outbox_event(outbox::Event::Delivered(r.clone())),
-            Envelope::RunStarted(r) => self.outbox_event(outbox::Event::Read(r.clone())),
-            Envelope::MessageError(e) => self.outbox_event(outbox::Event::Error(e.clone())),
+            Envelope::Delivered(r) => {
+                self.liveness.on_delivered(&r.conv_id, &r.message_id, now);
+                self.outbox_event(outbox::Event::Delivered(r.clone()));
+            }
+            Envelope::RunStarted(r) => {
+                if self.liveness.on_run_started(&r.conv_id, &r.message_id, now) {
+                    self.persist_liveness();
+                }
+                self.outbox_event(outbox::Event::Read(r.clone()));
+            }
+            Envelope::Typing(t) => self.liveness.on_typing(&t.conv_id, t.active, now),
+            Envelope::Tool(t) if t.call.known() => self.liveness.on_tool(&t.conv_id, now),
+            Envelope::MessageError(e) => {
+                let resolved = e.conv_id.clone().or_else(|| {
+                    let mid = e.message_id.as_deref()?;
+                    self.outbox
+                        .rows
+                        .iter()
+                        .find(|r| r.message.message_id == mid)
+                        .map(|r| r.message.conv_id.clone())
+                        .or_else(|| {
+                            self.chat
+                                .open
+                                .as_ref()
+                                .filter(|o| o.items.iter().any(|i| i.kind == "user" && i.id == mid))
+                                .map(|o| o.conv_id.clone())
+                        })
+                });
+                if let Some(conv_id) = resolved.filter(|c| valid_id(c)) {
+                    if self.liveness.on_error(&conv_id, e, now) {
+                        self.persist_liveness();
+                    }
+                }
+                self.outbox_event(outbox::Event::Error(e.clone()));
+            }
             Envelope::ReadCursor(c) => {
+                self.liveness.on_read_cursor(c);
                 if !c.unread {
                     (self.notify)(Notification::Read {
                         conv_id: c.conv_id.clone(),
@@ -1055,6 +1161,22 @@ impl Driver {
                     self.direct.save_hints(&record.room, hints.clone());
                 }
             }
+            Envelope::ConvUpdate(c) if c.archived || c.deleted => {
+                if self.liveness.forget_conversation(&c.conv_id) {
+                    self.persist_liveness();
+                }
+            }
+            Envelope::History(h) => {
+                if let Some(items) = &h.items {
+                    if valid_id(&h.conv_id)
+                        && self
+                            .liveness
+                            .on_history(&h.conv_id, items, h.before.is_none(), now)
+                    {
+                        self.persist_liveness();
+                    }
+                }
+            }
             Envelope::CronList(list) => {
                 if self.crons.answer(list.clone()) {
                     let view = self.crons.view();
@@ -1063,6 +1185,7 @@ impl Driver {
             }
             Envelope::Reply(r) => {
                 self.unread.reply(&r.conv_id, &r.message_id, r.ts);
+                self.liveness.on_reply(&r.conv_id, now);
                 use sha2::{Digest, Sha256};
                 (self.notify)(Notification::Chat(
                     json!({"ev":"reply","convId":r.conv_id,"messageId":r.message_id,"length":r.text.encode_utf16().count(),"sha256":format!("{:x}",Sha256::digest(r.text.as_bytes())),"card":r.presentation.as_ref().and_then(|p| p.shown(&r.text)).map(|(c, only)| json!({"blocks":c.blocks.iter().map(crate::presentation::Block::kind).collect::<Vec<_>>(),"cardOnly":only}))}),
@@ -1323,16 +1446,27 @@ impl Driver {
         self.settle_deferred();
     }
     fn outbox_event(&mut self, event: outbox::Event) {
+        self.outbox_step(event, None);
+    }
+    fn outbox_step(&mut self, event: outbox::Event, local: Option<&[Attachment]>) {
         let before: Vec<_> = self
             .outbox
             .rows
             .iter()
-            .map(|r| (r.message.message_id.clone(), r.mark.clone()))
+            .map(|r| {
+                (
+                    r.message.conv_id.clone(),
+                    r.message.message_id.clone(),
+                    r.mark.clone(),
+                )
+            })
             .collect();
         let retried = match &event {
             outbox::Event::Retry {
-                message_id, new_id, ..
-            } => Some((message_id.clone(), new_id.clone())),
+                conv_id,
+                message_id,
+                new_id,
+            } => Some((conv_id.clone(), message_id.clone(), new_id.clone())),
             _ => None,
         };
         let effects = self.outbox.step(event);
@@ -1340,37 +1474,78 @@ impl Driver {
             .outbox
             .rows
             .iter()
-            .filter(|r| !before.iter().any(|(id, _)| *id == r.message.message_id))
+            .filter(|r| {
+                !before
+                    .iter()
+                    .any(|(conv, id, _)| *conv == r.message.conv_id && *id == r.message.message_id)
+            })
             .map(|r| r.message.clone())
             .collect();
         let gone: Vec<_> = before
             .iter()
-            .filter(|(id, _)| !self.outbox.rows.iter().any(|r| r.message.message_id == *id))
-            .map(|(id, _)| id.clone())
+            .filter(|(conv, id, _)| {
+                !self
+                    .outbox
+                    .rows
+                    .iter()
+                    .any(|r| r.message.conv_id == *conv && r.message.message_id == *id)
+            })
+            .map(|(conv, id, _)| (conv.clone(), id.clone()))
             .collect();
-        if let Some((old, new)) = retried.filter(|(old, _)| gone.contains(old)) {
-            if let Err(e) = self.transfers.retry_pending(&old, &new) {
+        if let Some((conv, old, new)) =
+            retried.filter(|(conv, old, _)| gone.iter().any(|(c, id)| c == conv && id == old))
+        {
+            if let Err(e) = self.transfers.retry_pending(&conv, &old, &new) {
                 self.handle.notice(&e.to_string());
             }
         }
-        for id in gone {
-            self.sync_event(sync::Event::Retried(id));
+        for (conv_id, message_id) in gone {
+            if self.liveness.forget_message(&conv_id, &message_id) {
+                self.persist_liveness();
+            }
+            self.sync_event(sync::Event::Retried {
+                conv_id,
+                message_id,
+            });
         }
         for message in added {
+            if self.liveness.on_outgoing(&message, local) {
+                self.persist_liveness();
+            }
             self.sync_event(sync::Event::Outgoing(message));
         }
+        let now = self.platform.now_ms();
         for row in &self.outbox.rows {
-            if !before
-                .iter()
-                .any(|(id, mark)| *id == row.message.message_id && *mark == row.mark)
-            {
+            if !before.iter().any(|(conv, id, mark)| {
+                *conv == row.message.conv_id && *id == row.message.message_id && *mark == row.mark
+            }) {
+                match &row.mark {
+                    outbox::Mark::Sent => {
+                        self.liveness
+                            .on_sent(&row.message.conv_id, &row.message.message_id, now);
+                    }
+                    outbox::Mark::Delivered => {
+                        self.liveness.on_delivered(
+                            &row.message.conv_id,
+                            &row.message.message_id,
+                            now,
+                        );
+                    }
+                    outbox::Mark::Failed(_) => {
+                        self.liveness
+                            .on_rejected(&row.message.conv_id, &row.message.message_id);
+                    }
+                    _ => {}
+                }
                 let journal = match &row.mark {
-                    outbox::Mark::Delivered | outbox::Mark::Read => {
-                        self.transfers.forget_pending(&row.message.message_id)
-                    }
-                    outbox::Mark::Failed(reason) => {
-                        self.transfers.fail_pending(&row.message.message_id, reason)
-                    }
+                    outbox::Mark::Delivered | outbox::Mark::Read => self
+                        .transfers
+                        .forget_pending(&row.message.conv_id, &row.message.message_id),
+                    outbox::Mark::Failed(reason) => self.transfers.fail_pending(
+                        &row.message.conv_id,
+                        &row.message.message_id,
+                        reason,
+                    ),
                     outbox::Mark::Queued | outbox::Mark::Sent => Ok(()),
                 };
                 if let Err(e) = journal {
@@ -1542,6 +1717,7 @@ impl Driver {
             self.unread.read(cursor);
         }
         for cursor in self.reads.step(event) {
+            self.liveness.on_read_cursor(&cursor);
             if !cursor.unread {
                 (self.notify)(Notification::Read {
                     conv_id: cursor.conv_id.clone(),
@@ -1552,6 +1728,22 @@ impl Driver {
         }
         for cursor in self.reads.pending() {
             self.unread.read(cursor);
+        }
+    }
+    fn persist_liveness(&mut self) {
+        let Some(record) = &self.record else {
+            return;
+        };
+        if self.pairing != pairing::State::Paired {
+            return;
+        }
+        let key = pairing_key(record);
+        if self
+            .liveness
+            .save_file(&self.platform.data_dir(), &key)
+            .is_err()
+        {
+            self.notice(liveness::SAVE_FAILED);
         }
     }
     fn sync_event(&mut self, event: sync::Event) {
@@ -1610,8 +1802,8 @@ impl Driver {
         for effect in effects {
             match effect {
                 transfer::Effect::Send(envelope) => self.send_envelope(&envelope),
-                transfer::Effect::SendMessage(message) => {
-                    self.outbox_event(outbox::Event::Send(message));
+                transfer::Effect::SendMessage(message, local) => {
+                    self.outbox_step(outbox::Event::Send(message), Some(&local));
                 }
                 transfer::Effect::Notice(text) => self.notice(&text),
                 transfer::Effect::Completed {
@@ -1740,6 +1932,7 @@ impl Driver {
                                     .capabilities
                                     .iter()
                                     .any(|c| c == crate::reactions::CAPABILITY);
+                                self.host_capabilities = Some(peer.capabilities.clone());
                             }
                         })
                         .map(Payload::Box)
@@ -1861,6 +2054,8 @@ impl Driver {
                 .count()
     }
     fn publish(&mut self) {
+        let now = self.platform.now_ms();
+        let host_ready = self.conn.state == State::Open;
         let mut snapshot = self
             .handle
             .snapshot
@@ -1879,6 +2074,7 @@ impl Driver {
             .map(|c| crate::ConvSummary {
                 conv_id: c.conv_id.clone(),
                 title: self.chat.title(c),
+                needs_attention: self.liveness.needs_attention(&c.conv_id),
                 name: c.title.clone(),
                 renamable: self.chat.hosted(&c.conv_id),
             })
@@ -1892,15 +2088,8 @@ impl Driver {
                 conv_id: conv_id.clone(),
             })
             .collect();
-        snapshot.open = self.chat.open.as_ref().map(|o| crate::OpenConv {
-            conv_id: o.conv_id.clone(),
-            title: self
-                .chat
-                .list
-                .iter()
-                .find(|c| c.conv_id == o.conv_id)
-                .map_or_else(|| "New conversation".into(), |c| self.chat.title(c)),
-            items: o
+        snapshot.open = self.chat.open.as_ref().map(|o| {
+            let base_items: Vec<crate::Item> = o
                 .items
                 .iter()
                 .map(|i| (i, i.body_view()))
@@ -1933,11 +2122,32 @@ impl Driver {
                         .reactions_pending
                         .iter()
                         .any(|(_, c, m)| *c == o.conv_id && *m == i.id),
+                    notice: None,
+                    failure: None,
                 })
-                .collect(),
-            older_more: o.older_more,
-            typing: o.typing_until.is_some(),
-            fresh: o.fresh,
+                .collect();
+            let items = self.liveness.merge_open_items(
+                &o.conv_id,
+                base_items,
+                &o.items,
+                &self.outbox.rows,
+                host_ready,
+            );
+            crate::OpenConv {
+                conv_id: o.conv_id.clone(),
+                title: self
+                    .chat
+                    .list
+                    .iter()
+                    .find(|c| c.conv_id == o.conv_id)
+                    .map_or_else(|| "New conversation".into(), |c| self.chat.title(c)),
+                items,
+                older_more: o.older_more,
+                typing: self.liveness.is_typing(&o.conv_id),
+                awaiting: self.liveness.is_awaiting(&o.conv_id, now),
+                stalled: self.liveness.is_stalled(&o.conv_id),
+                fresh: o.fresh,
+            }
         });
         snapshot.transfers = self.transfers.views();
         if self.pairing == pairing::State::Paired {

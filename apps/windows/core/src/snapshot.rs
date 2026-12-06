@@ -75,6 +75,8 @@ pub struct Notice {
 pub struct ConvSummary {
     pub conv_id: String,
     pub title: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub needs_attention: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -97,6 +99,10 @@ pub struct OpenConv {
     pub title: String,
     pub typing: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub awaiting: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub stalled: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub fresh: bool,
 }
 
@@ -111,6 +117,10 @@ pub struct Item {
     pub attachments: Vec<crate::model::Attachment>,
     pub mark: Option<crate::outbox::Mark>,
     pub run_failed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure: Option<crate::liveness::FailedRowView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reactions: Option<crate::reactions::Reactions>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -171,6 +181,7 @@ mod tests {
         snapshot.list.push(ConvSummary {
             conv_id: "c".to_owned(),
             title: "t".to_owned(),
+            needs_attention: false,
             name: None,
             renamable: false,
         });
@@ -180,6 +191,8 @@ mod tests {
             older_more: true,
             title: "t".into(),
             typing: false,
+            awaiting: false,
+            stalled: false,
             fresh: false,
         });
         let got = serde_json::to_string(&snapshot).unwrap();

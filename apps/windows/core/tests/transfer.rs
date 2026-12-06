@@ -384,6 +384,8 @@ fn transfer_envelopes_seal_and_open_through_yorozu_wire_fixtures() {
         name: "photo.png".into(),
         mime: "image/png".into(),
         size: 3,
+        failure: None,
+        uploaded: None,
     };
     let envelopes = vec![
         Envelope::UploadStatus(UploadStatus {
@@ -427,6 +429,7 @@ fn transfer_envelopes_seal_and_open_through_yorozu_wire_fixtures() {
             message_id: MSG_ID.into(),
             text: String::new(),
             attachments: Some(vec![attachment.clone()]),
+            reply_to: None,
         }),
         Envelope::Reply(Reply {
             conv_id: CONV_ID.into(),
@@ -1078,7 +1081,7 @@ fn machine_resumable_upload_reconnect_relaunch_and_done_short_circuit() {
     )));
     assert!(final_effects.iter().any(|e| matches!(
         e,
-        Effect::SendMessage(msg)
+        Effect::SendMessage(msg, _)
             if msg.conv_id == CONV_ID
                 && msg.message_id == MSG_ID
                 && msg.text == "check this"
@@ -1102,6 +1105,8 @@ fn machine_resumable_upload_reconnect_relaunch_and_done_short_circuit() {
         name: "report.bin".into(),
         mime: "application/octet-stream".into(),
         size: data.len() as u64,
+        failure: None,
+        uploaded: None,
     };
     let effects = m2.enqueue_staged_upload(existing, 210).unwrap();
     assert!(matches!(
@@ -1203,7 +1208,7 @@ fn machine_upload_hash_mismatch_retries_once_then_refuses() {
     )));
     assert!(second.iter().any(|e| matches!(
         e,
-        Effect::SendMessage(msg) if msg.text == "still send text" && msg.attachments.is_none()
+        Effect::SendMessage(msg, _) if msg.text == "still send text" && msg.attachments.is_none()
     )));
 }
 
@@ -1314,7 +1319,7 @@ fn machine_capability_gating_old_host_sees_no_change() {
     )));
     assert!(opened.iter().any(|e| matches!(
         e,
-        Effect::SendMessage(msg) if msg.text == "hello offline" && msg.attachments.is_none()
+        Effect::SendMessage(msg, _) if msg.text == "hello offline" && msg.attachments.is_none()
     )));
 
     let send_blocked = m.step(
@@ -1345,6 +1350,8 @@ fn machine_capability_gating_old_host_sees_no_change() {
             name: "a.txt".into(),
             mime: "text/plain".into(),
             size: 10,
+            failure: None,
+            uploaded: None,
         }),
         4,
     );
@@ -1369,6 +1376,8 @@ fn machine_resumable_download_out_of_order_relaunch_and_errors() {
         name: "image.png".into(),
         mime: "image/png".into(),
         size: data.len() as u64,
+        failure: None,
+        uploaded: None,
     };
     let make_chunk = |index: u64| {
         let start = (index as usize) * CHUNK_BYTES;
@@ -1483,6 +1492,8 @@ fn machine_resumable_download_out_of_order_relaunch_and_errors() {
         name: "empty.txt".into(),
         mime: "text/plain".into(),
         size: 0,
+        failure: None,
+        uploaded: None,
     };
     let req = m2.step(Event::Fetch(empty_att.clone()), 160);
     assert_eq!(
@@ -1516,6 +1527,8 @@ fn machine_resumable_download_out_of_order_relaunch_and_errors() {
         name: "gone.bin".into(),
         mime: "application/octet-stream".into(),
         size: 50,
+        failure: None,
+        uploaded: None,
     };
     m2.step(Event::Fetch(missing_att.clone()), 180);
     let nf = m2.step(

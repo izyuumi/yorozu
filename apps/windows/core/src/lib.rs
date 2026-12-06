@@ -16,6 +16,7 @@ pub mod flow;
 pub mod frame;
 pub mod host;
 pub mod link;
+pub mod liveness;
 pub mod pairing;
 pub mod platform;
 pub mod status;
