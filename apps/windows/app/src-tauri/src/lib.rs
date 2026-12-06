@@ -2,6 +2,7 @@
 mod badge;
 mod commands;
 mod conversations;
+mod local_network;
 mod menu;
 mod notice;
 pub mod notify;
@@ -202,7 +203,10 @@ pub fn run() {
             commands::ack_erased,
             conversations::rename_conversation,
             conversations::search_conversations,
-            settings::open_settings
+            settings::open_settings,
+            local_network::set_local_network,
+            local_network::explain_local_network,
+            local_network::open_local_network_settings
         ])
         .build(tauri::generate_context!())
         .expect("failed to run Yorozu")

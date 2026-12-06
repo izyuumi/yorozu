@@ -36,6 +36,10 @@ pub struct Snapshot {
     pub build: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub host: Option<crate::host::HostView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_network: Option<crate::local_network::LocalNetworkView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route: Option<crate::direct::DirectRoute>,
     #[serde(skip)]
     pub unread: u32,
 }
@@ -142,6 +146,8 @@ impl Snapshot {
             version: version.to_owned(),
             build: build.to_owned(),
             host: None,
+            local_network: None,
+            route: None,
             unread: 0,
         }
     }

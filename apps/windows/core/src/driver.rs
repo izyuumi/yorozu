@@ -33,6 +33,8 @@ use tokio_tungstenite::{
     tungstenite::{protocol::WebSocketConfig, Message},
 };
 
+mod race;
+
 #[derive(Clone, Debug)]
 pub enum Command {
     SubmitLink(String),
@@ -87,6 +89,8 @@ pub enum Command {
         title: String,
     },
     Search(String),
+    SetLocalNetwork(bool),
+    ExplainLocalNetwork,
 }
 #[derive(Clone, Debug)]
 pub enum Notification {
@@ -204,6 +208,7 @@ enum Input {
     Timer(Timer, u64),
     DevicesLater(devices::Event),
     Reaction(u64, bool),
+    Race(u64, race::RaceEvent),
 }
 pub(crate) struct Settle {
     id: u64,
@@ -280,6 +285,7 @@ pub struct Driver {
     crons: crate::crons::State,
     search: String,
     searched: Option<(String, u64)>,
+    race: race::Race,
 }
 impl Driver {
     pub fn new(
@@ -327,7 +333,7 @@ impl Driver {
             unread: unread::Tally::default(),
             open_read: None,
             drop_on_accepted: None,
-            direct: DriverDirect::new(dir),
+            direct: DriverDirect::new(dir.clone()),
             deferred_terminal: None,
             devices: devices::Machine::default(),
             devices_generation: 0,
@@ -337,6 +343,7 @@ impl Driver {
             crons: Default::default(),
             search: String::new(),
             searched: None,
+            race: race::Race::new(dir),
         };
         (handle, driver)
     }
@@ -511,8 +518,11 @@ impl Driver {
                     }
                     Command::ConnectDirect(url) => self.connect_direct(url),
                     Command::ConnectRelay => self.connect_relay(),
+                    Command::SetLocalNetwork(allowed) => self.set_local_network(allowed),
+                    Command::ExplainLocalNetwork => self.explain_local_network(),
                     Command::Quit => unreachable!(),
                 },
+                Input::Race(round, event) => self.race_event(round, event),
                 Input::Direct(event) => self.handle_direct_event(event),
                 Input::DeviceCode(generation, result) => {
                     self.device_code_finished(generation, result)
@@ -541,6 +551,7 @@ impl Driver {
             }
             self.publish();
         }
+        self.race_end();
         self.direct.stop();
         self.close();
         for (_, task) in self.timers.drain() {
@@ -644,16 +655,18 @@ impl Driver {
                         ..Machine::new(Standing::CodeOnly)
                     };
                     self.file_notice();
-                    self.conn_event(EventKind::Start, None);
+                    self.race_start(false);
                 }
-                PairEffect::Start => self.conn_event(EventKind::Start, None),
+                PairEffect::Start => self.race_start(false),
                 PairEffect::Stop => {
                     self.deferred_terminal = None;
                     self.direct.stop();
+                    self.race_end();
                     self.conn_event(EventKind::Stop, None);
                 }
                 PairEffect::Wipe => {
                     let room = self.record.as_ref().map(|r| r.room.clone());
+                    self.race_forget(room.as_deref());
                     self.direct.wipe(room.as_deref());
                     if self.store.wipe().is_err() {
                         self.notice(pairing::S13);
@@ -731,6 +744,7 @@ impl Driver {
     }
     fn conn_event(&mut self, kind: EventKind, generation: Option<u64>) {
         let before = self.conn.state.clone();
+        let stopping = kind == EventKind::Stop;
         let peer = match &kind {
             EventKind::RelayFrame {
                 payload: Payload::Box(Envelope::PeerInfo(peer)),
@@ -765,6 +779,7 @@ impl Driver {
         if before == State::Open && self.conn.state != State::Open {
             self.on_session_lost();
         }
+        self.race_relay_changed(&before, stopping);
         for effect in effects {
             self.execute(effect);
         }
@@ -881,7 +896,11 @@ impl Driver {
                 }
             }
             Effect::PersistKnown => self.pair_event(PairEvent::Joined),
-            Effect::Init => self.start_handshake(),
+            Effect::Init => {
+                if !self.race_defers_relay() {
+                    self.start_handshake();
+                }
+            }
             Effect::PeerInfo => self.send_envelope(&Envelope::PeerInfo(PeerInfo::client(
                 &self.platform.computer_name(),
             ))),
@@ -988,6 +1007,7 @@ impl Driver {
             Envelope::DirectHints(hints) => {
                 if let Some(record) = &self.record {
                     self.direct.save_hints(&record.room, hints.clone());
+                    self.race_hints();
                 }
             }
             Envelope::CronList(list) => {
@@ -1087,28 +1107,11 @@ impl Driver {
         if !self.mark_direct_first() {
             return;
         }
-        let Some((room, ed, x, host, secret, record_pq)) = self.record.as_ref().and_then(|r| {
-            let (ed, x, host) = r.keys()?;
-            Some((r.room.clone(), ed, x, host, r.secret.clone(), r.pq))
-        }) else {
+        let Some(config) = self.direct_config(&url) else {
             return;
         };
         self.stop_direct(false);
         let generation = self.direct.next_generation();
-        let mut config = DirectConfig::new(
-            url.clone(),
-            room,
-            host,
-            ed,
-            x,
-            secret,
-            self.conn.pq || record_pq,
-            PeerInfo::client(&self.platform.computer_name()),
-        );
-        if self.options.fast {
-            config.connect_timeout = Duration::from_secs(2);
-            config.handshake_timeout = Duration::from_secs(2);
-        }
         let tx = self.handle.tx.clone();
         let (outgoing, task) =
             direct::spawn_direct(generation, config, self.platform.clone(), move |event| {
@@ -1116,12 +1119,40 @@ impl Driver {
             });
         self.direct.attach(url, outgoing, task);
     }
+    fn direct_config(&self, url: &str) -> Option<DirectConfig> {
+        let record = self.record.as_ref()?;
+        let (ed, x, host) = record.keys()?;
+        let mut config = DirectConfig::new(
+            url,
+            record.room.clone(),
+            host,
+            ed,
+            x,
+            record.secret.clone(),
+            self.conn.pq || record.pq,
+            PeerInfo::client(&self.platform.computer_name()),
+        );
+        if self.options.fast {
+            config.connect_timeout = Duration::from_secs(2);
+            config.handshake_timeout = Duration::from_secs(2);
+        }
+        Some(config)
+    }
     fn stop_direct(&mut self, bounce_relay: bool) {
         let pending = self.direct.is_pending();
+        let raced = self.race_release();
         if self.direct.stop() {
             self.on_session_lost();
         }
-        if bounce_relay && pending && self.conn.state.socket() {
+        let relay_stale = match raced {
+            Some(true) if self.conn.state == (State::Handshaking { keys: false }) => {
+                self.start_handshake();
+                false
+            }
+            Some(_) => matches!(self.conn.state, State::Handshaking { .. } | State::Open),
+            None => self.conn.state.socket(),
+        };
+        if bounce_relay && pending && relay_stale {
             self.conn_event(EventKind::Error, None);
         }
     }
@@ -1138,22 +1169,30 @@ impl Driver {
         }
     }
     fn drop_direct(&mut self) {
+        let lost = self.direct.is_open();
         self.stop_direct(true);
         self.unmark_direct_first();
         self.settle_deferred();
+        if lost {
+            self.race_lost();
+            return;
+        }
+        self.race_next();
         if matches!(
             self.pairing,
             pairing::State::Pairing | pairing::State::Paired
         ) && self.conn.state == State::Idle(None)
+            && self.race_idle()
         {
             self.conn_event(EventKind::Start, None);
         }
     }
     fn handle_direct_event(&mut self, event: DirectEvent) {
-        if event.generation() != self.direct.generation() {
+        if self.race_leg_event(&event) || event.generation() != self.direct.generation() {
             return;
         }
         match event {
+            DirectEvent::Ready { .. } => {}
             DirectEvent::Opened { url, peer, .. } => {
                 self.deferred_terminal = None;
                 self.conn_event(EventKind::Stop, None);
@@ -1163,7 +1202,8 @@ impl Driver {
                 }
                 let unseen = peer.capabilities.iter().any(|c| c == host::AUTH_HEALTH);
                 self.host_peer = Some(peer);
-                self.direct.mark_open(url);
+                self.race_direct_won(&url);
+                self.direct.mark_open(url, self.race.network);
                 (self.notify)(Notification::Connection("Open"));
                 self.pair_event(PairEvent::SessionOpened(self.platform.now_ms()));
                 self.outbox_event(outbox::Event::SessionOpened);
@@ -1233,6 +1273,7 @@ impl Driver {
                 }
             }
             DirectEvent::PqFailed { .. } | DirectEvent::Failed { .. } => {
+                self.race_record_failure();
                 self.drop_direct();
             }
             DirectEvent::UpdateRequired { .. } => {
@@ -1252,6 +1293,7 @@ impl Driver {
                     self.conn.direct_paired = false;
                 }
                 (self.notify)(Notification::Close(code, reason));
+                self.race_record_failure();
                 self.drop_direct();
             }
         }
@@ -1422,6 +1464,7 @@ impl Driver {
         if !focused {
             return;
         }
+        self.recheck_local_network();
         if let Some(open) = &self.chat.open {
             (self.notify)(Notification::Read {
                 conv_id: open.conv_id.clone(),
@@ -1904,6 +1947,9 @@ impl Driver {
                 }
                 view
             });
+        snapshot.local_network = self.local_network_view();
+        snapshot.route =
+            (self.conn.state == State::Open || self.direct.is_open()).then(|| self.direct.route());
         drop(snapshot);
         *self
             .handle
@@ -2507,3 +2553,7 @@ mod pq_tests;
 #[cfg(test)]
 #[path = "../tests/transfer_driver/mod.rs"]
 mod transfer_driver_tests;
+
+#[cfg(test)]
+#[path = "../tests/race_driver/mod.rs"]
+mod race_driver_tests;

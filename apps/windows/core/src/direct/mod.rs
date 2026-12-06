@@ -15,9 +15,9 @@ pub use hints::{
     DirectHints, IpBytes, LanHint, TailscaleHint, MAX_LINK_LAN, MAX_LINK_TAILSCALE,
 };
 pub use transport::{
-    spawn_direct, DirectChannel, DirectConfig, DirectError, DirectEvent, DirectIncoming,
-    DirectOutgoing, CONNECT_TIMEOUT, HANDSHAKE_TIMEOUT, MAX_FRAME_BYTES, PING_INTERVAL,
-    PONG_TIMEOUT,
+    spawn_direct, spawn_direct_gated, DirectChannel, DirectConfig, DirectError, DirectEvent,
+    DirectIncoming, DirectOutgoing, DirectProbe, CONNECT_TIMEOUT, HANDSHAKE_TIMEOUT,
+    MAX_FRAME_BYTES, PING_INTERVAL, PONG_TIMEOUT,
 };
 
 use crate::{
@@ -90,6 +90,7 @@ pub(crate) struct DriverDirect {
     store: DirectHintStore,
     hints: Option<DirectHints>,
     generation: u64,
+    issued: u64,
     pending_url: Option<String>,
     open_url: Option<String>,
     route: DirectRoute,
@@ -104,6 +105,7 @@ impl DriverDirect {
             store: DirectHintStore::new(dir),
             hints: None,
             generation: 0,
+            issued: 0,
             pending_url: None,
             open_url: None,
             route: DirectRoute::Relay,
@@ -146,26 +148,49 @@ impl DriverDirect {
         self.generation
     }
 
-    pub fn select_candidate(&self, explicit: Option<String>, lan_allowed: bool) -> Option<String> {
-        if let Some(url) = explicit {
-            return validate_direct_url(&url);
-        }
-        let hints = self.hints.as_ref()?;
-        let planned = plan(
+    pub fn candidates(&self, lan_allowed: bool, lan_denied: bool) -> Vec<String> {
+        let Some(hints) = &self.hints else {
+            return Vec::new();
+        };
+        plan(
             Some(hints),
             &LocalInterface::current(),
             cfg!(target_os = "macos"),
             lan_allowed,
-            false,
+            lan_denied,
             DEFAULT_PORT,
-        );
-        planned.candidates.into_iter().next()
+        )
+        .candidates
+    }
+
+    pub fn select_candidate(&self, explicit: Option<String>, lan_allowed: bool) -> Option<String> {
+        if let Some(url) = explicit {
+            return validate_direct_url(&url);
+        }
+        self.candidates(lan_allowed, false).into_iter().next()
+    }
+
+    pub fn reserve(&mut self) -> u64 {
+        self.issued = self.issued.wrapping_add(1);
+        self.issued
     }
 
     pub fn next_generation(&mut self) -> u64 {
         self.stop();
-        self.generation = self.generation.wrapping_add(1);
+        self.generation = self.reserve();
         self.generation
+    }
+
+    pub fn adopt(
+        &mut self,
+        generation: u64,
+        url: String,
+        outgoing: mpsc::UnboundedSender<DirectOutgoing>,
+        task: JoinHandle<()>,
+    ) {
+        self.stop();
+        self.generation = generation;
+        self.attach(url, outgoing, task);
     }
 
     pub fn attach(
@@ -179,9 +204,9 @@ impl DriverDirect {
         self.task = Some(task);
     }
 
-    pub fn mark_open(&mut self, url: String) {
+    pub fn mark_open(&mut self, url: String, network: &str) {
         self.pending_url = None;
-        self.route = DirectRoute::of(Some(&url), "other");
+        self.route = DirectRoute::of(Some(&url), network);
         self.open_url = Some(url);
     }
 
@@ -218,7 +243,7 @@ impl DriverDirect {
         self.route = DirectRoute::Relay;
         self.outgoing = None;
         self.tokens.clear();
-        self.generation = self.generation.wrapping_add(1);
+        self.generation = self.reserve();
         if let Some(task) = self.task.take() {
             task.abort();
         }

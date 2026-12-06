@@ -31,6 +31,9 @@
     "allow-ack-erased",
     "allow-rename-conversation",
     "allow-search-conversations",
-    "allow-open-settings"
+    "allow-open-settings",
+    "allow-set-local-network",
+    "allow-explain-local-network",
+    "allow-open-local-network-settings"
   ]
 }

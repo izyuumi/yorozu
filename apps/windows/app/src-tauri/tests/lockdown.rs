@@ -53,6 +53,9 @@ fn permissions_are_exact() {
         "allow-rename-conversation",
         "allow-search-conversations",
         "allow-open-settings",
+        "allow-set-local-network",
+        "allow-explain-local-network",
+        "allow-open-local-network-settings",
     ];
     assert_eq!(capability["permissions"], json!(want));
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");

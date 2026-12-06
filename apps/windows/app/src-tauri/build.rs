@@ -30,6 +30,9 @@ fn main() {
         "rename_conversation",
         "search_conversations",
         "open_settings",
+        "set_local_network",
+        "explain_local_network",
+        "open_local_network_settings",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))
         .expect("tauri-build failed");

@@ -21,7 +21,11 @@ use std::{
     },
     time::Duration,
 };
-use tokio::{net::TcpStream, sync::mpsc, task::JoinHandle};
+use tokio::{
+    net::TcpStream,
+    sync::{mpsc, oneshot},
+    task::JoinHandle,
+};
 use tokio_tungstenite::{
     connect_async_with_config,
     tungstenite::{protocol::WebSocketConfig, Bytes, Message},
@@ -125,6 +129,9 @@ pub(crate) async fn next_outgoing(
 
 #[derive(Clone, Debug)]
 pub enum DirectEvent {
+    Ready {
+        generation: u64,
+    },
     Opened {
         generation: u64,
         url: String,
@@ -176,6 +183,7 @@ impl DirectEvent {
             | Self::Accepted { generation, .. }
             | Self::FrameSent { generation, .. }
             | Self::FrameRefused { generation, .. }
+            | Self::Ready { generation }
             | Self::PqUpgradeRequired { generation }
             | Self::PqFailed { generation, .. }
             | Self::UpdateRequired { generation }
@@ -202,6 +210,40 @@ enum RawRead {
     Ignore,
 }
 
+pub struct DirectProbe {
+    url: String,
+    host_signing: [u8; 32],
+    socket: WebSocketStream<MaybeTlsStream<TcpStream>>,
+}
+
+impl DirectProbe {
+    pub async fn connect(
+        config: &DirectConfig,
+        platform: &dyn Platform,
+    ) -> Result<Self, DirectError> {
+        let url = validate_direct_url(&config.url).ok_or(DirectError::InvalidUrl)?;
+        let ws_config = WebSocketConfig::default()
+            .max_message_size(Some(2 * MAX_FRAME_BYTES))
+            .max_frame_size(Some(2 * MAX_FRAME_BYTES));
+        let (mut socket, _) = tokio::time::timeout(
+            config.connect_timeout,
+            connect_async_with_config(url.as_str(), Some(ws_config), false),
+        )
+        .await
+        .map_err(|_| DirectError::Timeout)?
+        .map_err(|_| DirectError::Connect)?;
+
+        let host_signing =
+            probe_socket(&mut socket, &config.room, config.connect_timeout, platform).await?;
+
+        Ok(Self {
+            url,
+            host_signing,
+            socket,
+        })
+    }
+}
+
 pub struct DirectChannel {
     url: String,
     ed_priv: [u8; 32],
@@ -217,26 +259,20 @@ impl DirectChannel {
         config: DirectConfig,
         platform: Arc<dyn Platform>,
     ) -> Result<Self, DirectError> {
-        let url = validate_direct_url(&config.url).ok_or(DirectError::InvalidUrl)?;
-        let ws_config = WebSocketConfig::default()
-            .max_message_size(Some(2 * MAX_FRAME_BYTES))
-            .max_frame_size(Some(2 * MAX_FRAME_BYTES));
-        let (mut socket, _) = tokio::time::timeout(
-            config.connect_timeout,
-            connect_async_with_config(url.as_str(), Some(ws_config), false),
-        )
-        .await
-        .map_err(|_| DirectError::Timeout)?
-        .map_err(|_| DirectError::Connect)?;
+        let probed = DirectProbe::connect(&config, platform.as_ref()).await?;
+        Self::open(probed, config, platform).await
+    }
 
-        let host_signing = probe_socket(
-            &mut socket,
-            &config.room,
-            config.connect_timeout,
-            platform.as_ref(),
-        )
-        .await?;
-
+    pub async fn open(
+        probed: DirectProbe,
+        config: DirectConfig,
+        platform: Arc<dyn Platform>,
+    ) -> Result<Self, DirectError> {
+        let DirectProbe {
+            url,
+            host_signing,
+            mut socket,
+        } = probed;
         let (session, peer_info) =
             handshake_socket(&mut socket, &config, &host_signing, platform).await?;
 
@@ -670,13 +706,58 @@ pub fn spawn_direct<F>(
 where
     F: Fn(DirectEvent) + Send + 'static,
 {
+    spawn(generation, config, platform, None, emit)
+}
+
+pub fn spawn_direct_gated<F>(
+    generation: u64,
+    config: DirectConfig,
+    platform: Arc<dyn Platform>,
+    gate: oneshot::Receiver<()>,
+    emit: F,
+) -> (mpsc::UnboundedSender<DirectOutgoing>, JoinHandle<()>)
+where
+    F: Fn(DirectEvent) + Send + 'static,
+{
+    spawn(generation, config, platform, Some(gate), emit)
+}
+
+fn spawn<F>(
+    generation: u64,
+    config: DirectConfig,
+    platform: Arc<dyn Platform>,
+    gate: Option<oneshot::Receiver<()>>,
+    emit: F,
+) -> (mpsc::UnboundedSender<DirectOutgoing>, JoinHandle<()>)
+where
+    F: Fn(DirectEvent) + Send + 'static,
+{
     let (out_tx, mut out_rx) = mpsc::unbounded_channel();
     let ping_interval = config.ping_interval;
     let pong_timeout = config.pong_timeout;
     let write_timeout = pong_timeout;
     let task = tokio::spawn(async move {
-        let mut channel = match DirectChannel::connect(config, platform.clone()).await {
-            Ok(channel) => channel,
+        let connected = match gate {
+            None => DirectChannel::connect(config, platform.clone())
+                .await
+                .map(Some),
+            Some(gate) => match DirectProbe::connect(&config, platform.as_ref()).await {
+                Err(error) => Err(error),
+                Ok(probed) => {
+                    emit(DirectEvent::Ready { generation });
+                    if gate.await.is_ok() {
+                        DirectChannel::open(probed, config, platform.clone())
+                            .await
+                            .map(Some)
+                    } else {
+                        Ok(None)
+                    }
+                }
+            },
+        };
+        let mut channel = match connected {
+            Ok(Some(channel)) => channel,
+            Ok(None) => return,
             Err(DirectError::PqUpgradeRequired) => {
                 emit(DirectEvent::PqUpgradeRequired { generation });
                 return;
