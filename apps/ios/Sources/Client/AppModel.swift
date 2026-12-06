@@ -61,6 +61,10 @@ final class AppModel {
     @ObservationIgnored private var heldSince: [String: ContinuousClock.Instant] = [:]
     @ObservationIgnored private var hostTyping: Set<String> = []
     @ObservationIgnored private var toolTurns: Set<String> = []
+    @ObservationIgnored private var runningTools: [String: Set<String>] = [:]
+    @ObservationIgnored private var liveTurns: [String: String] = [:]
+    @ObservationIgnored private var repliedTurns: Set<String> = []
+    @ObservationIgnored private var endedTurns: [String: String] = [:]
     @ObservationIgnored private let cache: ConversationCache
     @ObservationIgnored private let storage: any PairingStorage
     @ObservationIgnored private let migration: PairingMigration.State
@@ -496,6 +500,10 @@ final class AppModel {
         heldSince = [:]
         hostTyping = []
         toolTurns = []
+        runningTools = [:]
+        liveTurns = [:]
+        repliedTurns = []
+        endedTurns = [:]
         for timer in stallTimers.values { timer.cancel() }
         stallTimers = [:]
         stalled = []
@@ -990,12 +998,21 @@ final class AppModel {
             }
             mark(ref.messageId, .read, in: ref.convId)
             ShareInbox.finish(messageId: ref.messageId)
+            if endedTurns[ref.convId] == ref.messageId { endedTurns[ref.convId] = nil }
+            liveTurns[ref.convId] = ref.messageId
+            runningTools[ref.convId] = nil
+            repliedTurns.remove(ref.convId)
             setTyping(ref.convId, true)
             hostTyping.insert(ref.convId)
             progressed(ref.convId)
         case .typing(let t):
-            if t.active || !toolTurns.contains(t.convId) { setTyping(t.convId, t.active) }
-            if t.active { hostTyping.insert(t.convId) } else { hostTyping.remove(t.convId) }
+            if t.active {
+                setTyping(t.convId, true)
+                hostTyping.insert(t.convId)
+            } else {
+                hostTyping.remove(t.convId)
+                if runningTools[t.convId, default: []].isEmpty { setTyping(t.convId, false) }
+            }
         case .reply(let reply):
             let hostSignIn = reply.convId == hostSignInId
             if !hostSignIn, !inView(reply.convId), conversations[reply.convId]?.items.contains(where: { $0.id == reply.messageId }) != true {
@@ -1016,6 +1033,8 @@ final class AppModel {
                     ChatItem.SignInCode(url: $0.url, code: $0.code, expiresAt: receivedAt + Int64($0.expiresIn) * 1000)
                 }), to: reply.convId)
             if hostSignIn, reply.signIn != nil { scheduleSignInExpiry() }
+            runningTools[reply.convId] = nil
+            repliedTurns.insert(reply.convId)
             if toolTurns.remove(reply.convId) != nil, !hostTyping.contains(reply.convId) { setTyping(reply.convId, false) }
             progressed(reply.convId)
             if hostSignIn, signInTitlePending {
@@ -1027,10 +1046,24 @@ final class AppModel {
         case .uploadAck, .uploadState, .chunk:
             transfers.receive(event)
         case .tool(let tool):
+            let known = conversations[tool.convId]?.items.first { $0.id == "tools:\(tool.messageId)" }?.tools?
+                .contains { $0.id == tool.callId } == true
             self.tool(tool)
-            if tool.status == .running || typing.contains(tool.convId) {
-                setTyping(tool.convId, true)
-                toolTurns.insert(tool.convId)
+            if endedTurns[tool.convId] == tool.messageId { break }
+            if tool.status != .running {
+                runningTools[tool.convId]?.remove(tool.callId)
+            } else if !known {
+                if liveTurns[tool.convId] != tool.messageId {
+                    liveTurns[tool.convId] = tool.messageId
+                    runningTools[tool.convId] = nil
+                    repliedTurns.remove(tool.convId)
+                }
+                if !repliedTurns.contains(tool.convId) || hostTyping.contains(tool.convId) {
+                    repliedTurns.remove(tool.convId)
+                    runningTools[tool.convId, default: []].insert(tool.callId)
+                    setTyping(tool.convId, true)
+                    toolTurns.insert(tool.convId)
+                }
             }
             progressed(tool.convId)
         case .readCursor(let cursor):
@@ -1048,6 +1081,7 @@ final class AppModel {
                 append(ChatItem(id: "error:\(messageId)", kind: .error, text: String(localized: "The host couldn’t handle this: \(error.message)"),
                     ts: now(), errorCode: error.code, rawMessage: error.message), to: convId)
             }
+            endedTurns[convId] = messageId
             setTyping(convId, false)
         case .convList(let list):
             guard let summaries = list.conversations else { return }
@@ -1216,7 +1250,11 @@ final class AppModel {
         let now = self.now()
         var conversation = conversations[page.convId] ?? Conversation(id: page.convId, createdAt: now, updatedAt: 0,
             read: unplacedReads.removeValue(forKey: page.convId))
+        let turn = toolTurns.contains(page.convId) ? liveTurns[page.convId] : nil
+        let answers = { (items: [ChatItem]) in items.lastIndex { $0.id == turn }.map { items[$0...].filter { $0.kind == .agent }.count } ?? 0 }
+        let answered = answers(conversation.items)
         conversation.merge(page.items.map(ChatItem.init))
+        if answers(conversation.items) > answered { setTyping(page.convId, false) }
         let seqs = page.items.map(\.seq)
         if let low = seqs.min(), page.after == nil { conversation.oldestSeq = min(conversation.oldestSeq ?? low, low) }
         if let high = seqs.max(), page.before == nil { conversation.newestSeq = max(conversation.newestSeq ?? high, high) }
@@ -1536,6 +1574,8 @@ final class AppModel {
             heldSince[convId] = nil
             hostTyping.remove(convId)
             toolTurns.remove(convId)
+            runningTools[convId] = nil
+            if repliedTurns.remove(convId) != nil { endedTurns[convId] = liveTurns[convId] }
             stallTimers.removeValue(forKey: convId)?.cancel()
             stalled.remove(convId)
             return
