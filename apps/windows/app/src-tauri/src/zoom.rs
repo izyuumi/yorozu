@@ -1,5 +1,6 @@
 use std::{fs, io, path::PathBuf, sync::Mutex};
 use tauri::{AppHandle, Manager, WebviewWindow};
+use yorozu_core::i18n::{self, Arg};
 
 const FACTORS: [f64; 7] = [0.75, 0.875, 1.0, 1.25, 1.5, 1.75, 2.0];
 pub const LOWEST: i32 = -2;
@@ -20,8 +21,10 @@ fn file(app: &AppHandle) -> tauri::Result<PathBuf> {
 }
 
 fn unreadable(error: impl std::fmt::Display) -> Option<String> {
-    Some(format!(
-        "Yorozu could not read the saved zoom level, so it uses Actual Size: {error}"
+    let detail = error.to_string();
+    Some(i18n::t_fmt(
+        "Yorozu could not read the saved zoom level, so it uses Actual Size: %@",
+        &[Arg::from(detail.as_str())],
     ))
 }
 
@@ -74,17 +77,26 @@ pub fn change(app: &AppHandle, delta: Option<i32>) {
     crate::menu::sync(app, step);
     for window in app.webview_windows().values() {
         if let Err(error) = apply(window) {
-            crate::notice::show(app, &format!("Yorozu could not change the zoom: {error}"));
+            let detail = error.to_string();
+            crate::notice::show(
+                app,
+                &i18n::t_fmt(
+                    "Yorozu could not change the zoom: %@",
+                    &[Arg::from(detail.as_str())],
+                ),
+            );
         }
     }
     let saved = file(app)
         .map_err(io::Error::other)
         .and_then(|path| save(&path, step));
     if let Err(error) = saved {
+        let detail = error.to_string();
         crate::notice::show(
             app,
-            &format!(
-                "Yorozu could not save the zoom level, so it resets on the next launch: {error}"
+            &i18n::t_fmt(
+                "Yorozu could not save the zoom level, so it resets on the next launch: %@",
+                &[Arg::from(detail.as_str())],
             ),
         );
     }

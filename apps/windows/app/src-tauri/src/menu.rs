@@ -4,6 +4,7 @@ use tauri::{
     },
     AppHandle, Manager, Wry,
 };
+use yorozu_core::i18n::{self, Locale};
 
 const SETTINGS: &str = "settings";
 const QUIT: &str = "quit";
@@ -36,17 +37,51 @@ pub fn enabled(step: i32) -> Enabled {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct Labels {
+    pub app: &'static str,
+    pub about: &'static str,
+    pub settings: &'static str,
+    pub hide: &'static str,
+    pub quit: &'static str,
+    pub edit: &'static str,
+    pub view: &'static str,
+    pub zoom_in: &'static str,
+    pub zoom_out: &'static str,
+    pub actual_size: &'static str,
+    pub window: &'static str,
+    pub zoom: &'static str,
+}
+
+pub fn labels(locale: Locale) -> Labels {
+    Labels {
+        app: i18n::lookup(locale, "Yorozu"),
+        about: i18n::lookup(locale, "About Yorozu"),
+        settings: i18n::lookup(locale, "Settings…"),
+        hide: i18n::lookup(locale, "Hide Yorozu"),
+        quit: i18n::lookup(locale, "Quit Yorozu"),
+        edit: i18n::lookup(locale, "Edit"),
+        view: i18n::lookup(locale, "View"),
+        zoom_in: i18n::lookup(locale, "Zoom In"),
+        zoom_out: i18n::lookup(locale, "Zoom Out"),
+        actual_size: i18n::lookup(locale, "Actual Size"),
+        window: i18n::lookup(locale, "Window"),
+        zoom: i18n::lookup(locale, "Zoom"),
+    }
+}
+
 pub fn about(version: &str, build: &str) -> AboutMetadata<'static> {
+    let app_name = i18n::t("Yorozu");
     if cfg!(target_os = "macos") {
         AboutMetadata {
-            name: Some("Yorozu".into()),
+            name: Some(app_name.into()),
             version: Some(version.into()),
             short_version: Some(build.into()),
             ..Default::default()
         }
     } else {
         AboutMetadata {
-            name: Some("Yorozu".into()),
+            name: Some(app_name.into()),
             version: Some(format!("{version} ({build})")),
             ..Default::default()
         }
@@ -56,19 +91,20 @@ pub fn about(version: &str, build: &str) -> AboutMetadata<'static> {
 pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     let separator = || PredefinedMenuItem::separator(app);
     let about = about(yorozu_core::VERSION, env!("YOROZU_BUILD_SHA"));
+    let text = labels(Locale::system());
 
-    let yorozu = Submenu::new(app, "Yorozu", true)?;
+    let yorozu = Submenu::new(app, text.app, true)?;
     yorozu.append_items(&[
-        &PredefinedMenuItem::about(app, Some("About Yorozu"), Some(about))?,
+        &PredefinedMenuItem::about(app, Some(text.about), Some(about))?,
         &separator()?,
-        &MenuItem::with_id(app, SETTINGS, "Settings…", true, Some("CmdOrCtrl+,"))?,
+        &MenuItem::with_id(app, SETTINGS, text.settings, true, Some("CmdOrCtrl+,"))?,
         &separator()?,
     ])?;
     if cfg!(target_os = "macos") {
         yorozu.append_items(&[
             &PredefinedMenuItem::services(app, None)?,
             &separator()?,
-            &PredefinedMenuItem::hide(app, Some("Hide Yorozu"))?,
+            &PredefinedMenuItem::hide(app, Some(text.hide))?,
             &PredefinedMenuItem::hide_others(app, None)?,
             &PredefinedMenuItem::show_all(app, None)?,
             &separator()?,
@@ -77,14 +113,14 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     yorozu.append(&MenuItem::with_id(
         app,
         QUIT,
-        "Quit Yorozu",
+        text.quit,
         true,
         Some("CmdOrCtrl+Q"),
     )?)?;
 
     let edit = Submenu::with_items(
         app,
-        "Edit",
+        text.edit,
         true,
         &[
             &PredefinedMenuItem::undo(app, None)?,
@@ -99,15 +135,21 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
 
     let items = ZoomItems {
         zoom_in: [
-            MenuItem::with_id(app, ZOOM_IN, "Zoom In", true, Some(ZOOM_IN_PLUS))?,
-            MenuItem::with_id(app, ZOOM_IN_EQUALS, "Zoom In", true, Some(ZOOM_IN_ALIAS))?,
+            MenuItem::with_id(app, ZOOM_IN, text.zoom_in, true, Some(ZOOM_IN_PLUS))?,
+            MenuItem::with_id(app, ZOOM_IN_EQUALS, text.zoom_in, true, Some(ZOOM_IN_ALIAS))?,
         ],
-        zoom_out: MenuItem::with_id(app, ZOOM_OUT, "Zoom Out", true, Some("CmdOrCtrl+-"))?,
-        actual_size: MenuItem::with_id(app, ACTUAL_SIZE, "Actual Size", true, Some("CmdOrCtrl+0"))?,
+        zoom_out: MenuItem::with_id(app, ZOOM_OUT, text.zoom_out, true, Some("CmdOrCtrl+-"))?,
+        actual_size: MenuItem::with_id(
+            app,
+            ACTUAL_SIZE,
+            text.actual_size,
+            true,
+            Some("CmdOrCtrl+0"),
+        )?,
     };
     let view = Submenu::with_items(
         app,
-        "View",
+        text.view,
         true,
         &[
             &items.zoom_in[0],
@@ -122,11 +164,11 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     let window = Submenu::with_id_and_items(
         app,
         WINDOW_SUBMENU_ID,
-        "Window",
+        text.window,
         true,
         &[
             &PredefinedMenuItem::minimize(app, None)?,
-            &PredefinedMenuItem::maximize(app, Some("Zoom"))?,
+            &PredefinedMenuItem::maximize(app, Some(text.zoom))?,
             &PredefinedMenuItem::close_window(app, None)?,
         ],
     )?;
@@ -222,5 +264,23 @@ mod tests {
         } else {
             assert_eq!(about.version.as_deref(), Some("1.2.3 (abc1234)"));
         }
+    }
+
+    #[test]
+    fn menu_labels_localize_with_english_fallback() {
+        let en = labels(Locale::En);
+        assert_eq!(en.about, "About Yorozu");
+        assert_eq!(en.zoom_in, "Zoom In");
+        assert_eq!(en.zoom_out, "Zoom Out");
+        assert_eq!(en.actual_size, "Actual Size");
+        assert_eq!(en.quit, "Quit Yorozu");
+
+        let ja = labels(Locale::Ja);
+        assert_eq!(ja.about, i18n::lookup(Locale::Ja, "About Yorozu"));
+        assert_ne!(ja.about, en.about);
+        assert_eq!(ja.zoom_in, i18n::lookup(Locale::Ja, "Zoom In"));
+        assert_ne!(ja.zoom_in, en.zoom_in);
+        assert_eq!(ja.quit, "Quit Yorozu");
+        assert_eq!(ja.edit, "Edit");
     }
 }

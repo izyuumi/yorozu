@@ -1,6 +1,10 @@
-use crate::events::{ChatError, Message, MessageRef};
+use crate::{
+    events::{ChatError, Message, MessageRef},
+    i18n::{self, Locale},
+};
 use serde::Serialize;
 pub const TOO_LONG: &str = "This message is too long. The limit is 60,000 characters.";
+pub const RELAY_LIMIT: &str = "Relay message exceeds 1,048,576 bytes.";
 pub fn relay_fits(message: &str) -> bool {
     message.len() <= 1_048_576
 }
@@ -35,10 +39,27 @@ pub struct Row {
     framed_at: Option<std::time::Instant>,
     pub run_failed: bool,
 }
-#[derive(Default)]
 pub struct Machine {
     pub rows: Vec<Row>,
     open: bool,
+    locale: Locale,
+}
+impl Default for Machine {
+    fn default() -> Self {
+        Self::with_locale(Locale::system())
+    }
+}
+impl Machine {
+    pub fn with_locale(locale: Locale) -> Self {
+        Self {
+            rows: Vec::new(),
+            open: false,
+            locale,
+        }
+    }
+    pub fn set_locale(&mut self, locale: Locale) {
+        self.locale = locale;
+    }
 }
 pub enum Event {
     Send(Message),
@@ -97,7 +118,9 @@ impl Machine {
                     return vec![];
                 }
                 if message.text.encode_utf16().count() > 60_000 {
-                    return vec![Effect::Refused(TOO_LONG.into())];
+                    return vec![Effect::Refused(
+                        i18n::lookup(self.locale, TOO_LONG).to_owned(),
+                    )];
                 }
                 self.rows.push(Row {
                     message: message.clone(),
@@ -206,7 +229,8 @@ impl Machine {
                             }
                         }
                         Event::RefusedFrame(id) if row.message.message_id == *id => {
-                            row.mark = Mark::Failed("Relay message exceeds 1,048,576 bytes.".into())
+                            row.mark =
+                                Mark::Failed(i18n::lookup(self.locale, RELAY_LIMIT).to_owned())
                         }
                         _ => {}
                     }

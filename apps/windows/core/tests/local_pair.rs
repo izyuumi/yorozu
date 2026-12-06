@@ -17,6 +17,7 @@ use yorozu_core::{
     driver::{Command, Driver, Handle, Notification, Options},
     events::{Envelope, PeerInfo},
     frame::{b64, Frame},
+    i18n::{lookup, Locale},
     local_pair::{
         find, read_file, read_file_as, urls, Failure, FileFailure, MAX_FILE_BYTES, NOTICE_FILE,
         NOTICE_HOST_FAILED, NOTICE_NOT_FOUND, TIMEOUT,
@@ -311,6 +312,10 @@ impl Client {
     }
 
     fn start_with(dir: &Path, port: u16, direct_enabled: bool) -> Self {
+        Self::start_in(dir, port, direct_enabled, Locale::En)
+    }
+
+    fn start_in(dir: &Path, port: u16, direct_enabled: bool, locale: Locale) -> Self {
         let (tx, events) = tokio::sync::mpsc::unbounded_channel();
         let (handle, driver) = Driver::new(
             platform(dir),
@@ -324,7 +329,7 @@ impl Client {
                 let _ = tx.send(n);
             },
         );
-        let task = tokio::spawn(driver.with_local_pair_port(port).run());
+        let task = tokio::spawn(driver.with_local_pair_port(port).with_locale(locale).run());
         Self {
             handle,
             task,
@@ -488,6 +493,25 @@ async fn pair_with_this_mac_refuses_a_file_that_is_not_private_and_reports_missi
         PairingView::Unpaired
     ));
     client.quit().await;
+}
+
+#[tokio::test]
+async fn pair_with_this_mac_notices_follow_the_driver_locale() {
+    let translated = lookup(Locale::Ja, NOTICE_NOT_FOUND);
+    assert_ne!(translated, NOTICE_NOT_FOUND);
+    for (locale, text) in [(Locale::En, NOTICE_NOT_FOUND), (Locale::Ja, translated)] {
+        let scratch = Scratch::new();
+        let (listener, port) = listen().await;
+        drop(listener);
+        let mut client = Client::start_in(&scratch.0.join("data"), port, true, locale);
+        client.handle.command(Command::PairWithThisMac).unwrap();
+        client.notice(text).await;
+        assert_eq!(
+            client.handle.snapshot().notice.map(|n| n.text).as_deref(),
+            Some(text)
+        );
+        client.quit().await;
+    }
 }
 
 #[tokio::test]

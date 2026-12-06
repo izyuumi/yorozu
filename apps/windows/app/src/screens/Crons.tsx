@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { command, type CronJob, type CronSchedule, type Crons as CronsView } from "../api";
 import { ChatHeader } from "../components/shared/ClientUI";
+import { formatLocale } from "../formatLocale";
+import { t as defaultT, useI18n, type Translator } from "../i18n";
 import { cronsNotice, runCaption } from "./automation";
 import "./crons.css";
 
@@ -19,48 +21,78 @@ export function CronIcon({ name }: { name: IconName }) {
   </svg>;
 }
 
-const time = (hour: number, minute: number) =>
-  new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", timeZone: "UTC" }).format(Date.UTC(1970, 0, 1, hour, minute));
-const days = ["Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays"];
+const time = (hour: number, minute: number, locale?: string) =>
+  new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit", timeZone: "UTC" }).format(Date.UTC(1970, 0, 1, hour, minute));
 
-function scheduleWords(s: CronSchedule): string {
+const weekdayKeys = [
+  "Sundays at %@",
+  "Mondays at %@",
+  "Tuesdays at %@",
+  "Wednesdays at %@",
+  "Thursdays at %@",
+  "Fridays at %@",
+  "Saturdays at %@",
+] as const;
+
+const everyOneKeys = {
+  day: "Every day",
+  hour: "Every hour",
+  minute: "Every minute",
+  second: "Every second",
+} as const;
+
+const everyManyKeys = {
+  day: "Every %lld days",
+  hour: "Every %lld hours",
+  minute: "Every %lld minutes",
+  second: "Every %lld seconds",
+} as const;
+
+function scheduleWords(s: CronSchedule, t: Translator, locale?: string): string {
   switch (s.kind) {
-    case "once": return "Once";
-    case "every": return s.n === 1 ? `Every ${s.unit}` : `Every ${s.n} ${s.unit}s`;
-    case "hourly": return `Hourly at :${String(s.minute).padStart(2, "0")}`;
-    case "daily": return `Daily at ${time(s.hour, s.minute)}`;
-    case "weekdays": return `Weekdays at ${time(s.hour, s.minute)}`;
-    case "weekly": return `${days[s.weekday] ?? days[0]} at ${time(s.hour, s.minute)}`;
-    case "monthly": return `Monthly on day ${s.day} at ${time(s.hour, s.minute)}`;
-    case "onExit": return "When a command exits";
-    case "stream": return "On command output";
+    case "once": return t("Once");
+    case "every": return s.n === 1 ? t(everyOneKeys[s.unit]) : t(everyManyKeys[s.unit], s.n);
+    case "hourly": return t("Hourly at :%@", String(s.minute).padStart(2, "0"));
+    case "daily": return t("Daily at %@", time(s.hour, s.minute, locale));
+    case "weekdays": return t("Weekdays at %@", time(s.hour, s.minute, locale));
+    case "weekly": return t(weekdayKeys[s.weekday] ?? weekdayKeys[0], time(s.hour, s.minute, locale));
+    case "monthly": return t("Monthly on day %lld at %@", s.day, time(s.hour, s.minute, locale));
+    case "onExit": return t("When a command exits");
+    case "stream": return t("On command output");
   }
 }
 
-export function scheduleText(job: CronJob): string {
+export function scheduleText(job: CronJob, t: Translator = defaultT, locale?: string): string {
   if (!job.schedule) return job.scheduleText;
-  const words = scheduleWords(job.schedule);
-  return job.schedule.timeZone ? `${words} (${job.schedule.timeZone})` : words;
+  const words = scheduleWords(job.schedule, t, locale);
+  return job.schedule.timeZone ? t("%@ (%@)", words, job.schedule.timeZone) : words;
 }
 
 function CronRow({ job, now }: { job: CronJob; now: number }) {
-  const caption = runCaption(job, now);
+  const { locale: language, t } = useI18n();
+  const locale = formatLocale(language);
+  const caption = runCaption(job, now, t, locale);
+  const succeeded = t("Last run succeeded");
+  const skipped = t("Last run skipped");
   return <span className="cron-row-copy">
     <span className="cron-name"><strong>{job.name}</strong>
-      {job.lastStatus === "ok" && <span className="cron-ok" role="img" aria-label="Last run succeeded" title="Last run succeeded"><CronIcon name="check" /></span>}
-      {job.lastStatus === "skipped" && <span className="cron-skipped" role="img" aria-label="Last run skipped" title="Last run skipped"><CronIcon name="skip" /></span>}
+      {job.lastStatus === "ok" && <span className="cron-ok" role="img" aria-label={succeeded} title={succeeded}><CronIcon name="check" /></span>}
+      {job.lastStatus === "skipped" && <span className="cron-skipped" role="img" aria-label={skipped} title={skipped}><CronIcon name="skip" /></span>}
     </span>
-    <span className="cron-schedule">{scheduleText(job)}</span>
+    <span className="cron-schedule">{scheduleText(job, t, locale)}</span>
     {caption && <span className="cron-caption">{caption}</span>}
-    {job.convId && <span className="cron-caption cron-delivers"><CronIcon name="bubble" />Delivers to a conversation</span>}
+    {job.convId && <span className="cron-caption cron-delivers"><CronIcon name="bubble" />{t("Delivers to a conversation")}</span>}
   </span>;
 }
 
 export function AutomationChip({ job, remove }: { job: CronJob; remove: () => void }) {
+  const { locale: language, t } = useI18n();
+  const locale = formatLocale(language);
+  const removeLabel = t("Remove %@", job.name);
   return <div className="cron-chip">
     <CronIcon name="clock" />
-    <span className="cron-chip-copy"><strong>{job.name}</strong><span>{scheduleText(job)}</span></span>
-    <button type="button" className="icon-button" aria-label={`Remove ${job.name}`} title={`Remove ${job.name}`} onClick={remove}>×</button>
+    <span className="cron-chip-copy"><strong>{job.name}</strong><span>{scheduleText(job, t, locale)}</span></span>
+    <button type="button" className="icon-button" aria-label={removeLabel} title={removeLabel} onClick={remove}>×</button>
   </div>;
 }
 
@@ -68,6 +100,7 @@ export function Crons({ crons, ready, offline, open, edit, act, header }: {
   crons: CronsView; ready: boolean; offline: string; open: (convId: string) => void; edit: (job: CronJob) => void;
   act: (task: Promise<void>) => void; header: { navigation: ReactNode; actions: ReactNode };
 }) {
+  const { t } = useI18n();
   const [failure, setFailure] = useState<CronJob | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const refresh = () => act(command("refresh_crons"));
@@ -79,28 +112,31 @@ export function Crons({ crons, ready, offline, open, edit, act, header }: {
     return () => clearInterval(timer);
   }, []);
   const jobs = crons.jobs ?? [];
-  const notice = cronsNotice(crons, ready);
-  const actions = <>{ready && <button className="icon-button" aria-label="Refresh" title="Refresh" onClick={refresh}><CronIcon name="refresh" /></button>}{header.actions}</>;
+  const notice = cronsNotice(crons, ready, t);
+  const refreshLabel = t("Refresh");
+  const showErrorLabel = t("Last run failed. Show the error");
+  const editLabel = t("Edit in Chat");
+  const actions = <>{ready && <button className="icon-button" aria-label={refreshLabel} title={refreshLabel} onClick={refresh}><CronIcon name="refresh" /></button>}{header.actions}</>;
   return <section className="conversation crons" aria-labelledby="crons-title">
-    <ChatHeader title="Automations" titleId="crons-title" navigation={header.navigation} actions={actions}
+    <ChatHeader title={t("Automations")} titleId="crons-title" navigation={header.navigation} actions={actions}
       status={ready ? undefined : <p role="status">{offline}</p>} />
     <div className="transcript"><div className="reading-column">
       {notice.error !== undefined && <p className="cron-error" role="alert"><CronIcon name="warning" />{notice.error}</p>}
       {jobs.length > 0 ? <>
         <ul className="cron-list">{jobs.map(job => <li key={job.id} className={job.enabled ? undefined : "cron-disabled"}>
           {job.convId ? <button className="cron-open" onClick={() => open(job.convId!)}><CronRow job={job} now={now} /></button> : <div className="cron-open"><CronRow job={job} now={now} /></div>}
-          {job.lastStatus === "error" && <button className="icon-button cron-failed" aria-label="Last run failed. Show the error"
-            title="Last run failed. Show the error" onClick={() => setFailure(job)}><CronIcon name="failed" /></button>}
-          <button className="icon-button" aria-label="Edit in Chat" title="Edit in Chat" onClick={() => edit(job)}><CronIcon name="edit" /></button>
+          {job.lastStatus === "error" && <button className="icon-button cron-failed" aria-label={showErrorLabel}
+            title={showErrorLabel} onClick={() => setFailure(job)}><CronIcon name="failed" /></button>}
+          <button className="icon-button" aria-label={editLabel} title={editLabel} onClick={() => edit(job)}><CronIcon name="edit" /></button>
         </li>)}</ul>
-        <p className="cron-footer">To add or change an automation, use Edit in Chat: the agent makes the change.</p>
-      </> : crons.jobs ? <div className="empty-chat"><h2><CronIcon name="clock" /> No automations</h2><p>Ask the agent in a chat to schedule something.</p></div> :
-        notice.loading && <p className="empty-chat" role="status">Loading automations…</p>}
+        <p className="cron-footer">{t("To add or change an automation, use Edit in Chat: the agent makes the change.")}</p>
+      </> : crons.jobs ? <div className="empty-chat"><h2><CronIcon name="clock" /> {t("No automations")}</h2><p>{t("Ask the agent in a chat to schedule something.")}</p></div> :
+        notice.loading && <p className="empty-chat" role="status">{t("Loading automations…")}</p>}
     </div></div>
     <dialog ref={dialog} className="settings-dialog" aria-labelledby="cron-failure-title" onClose={() => setFailure(null)}>
-      <header><h2 id="cron-failure-title">Last run failed</h2></header>
-      <p className="cron-failure-text">{failure?.lastError || "No error message."}</p>
-      <form method="dialog" className="cron-failure-actions"><button className="primary-button" autoFocus>OK</button></form>
+      <header><h2 id="cron-failure-title">{t("Last run failed")}</h2></header>
+      <p className="cron-failure-text">{failure?.lastError || t("No error message.")}</p>
+      <form method="dialog" className="cron-failure-actions"><button className="primary-button" autoFocus>{t("OK")}</button></form>
     </dialog>
   </section>;
 }

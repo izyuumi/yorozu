@@ -49,10 +49,20 @@ test("text blocks keep safe link destinations and drop unsafe ones", () => {
 });
 
 test("links in a rendered text card are plain paragraph text that shows the destination once", async () => {
+  const reactUrl = import.meta.resolve("react");
+  const jsxUrl = import.meta.resolve("react/jsx-runtime");
+  const coreUrl = new URL("../i18n/core.ts", import.meta.url).href;
+  const i18nSource = readFileSync(new URL("../i18n/index.ts", import.meta.url), "utf8");
+  const i18nCode = ts.transpileModule(i18nSource, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText
+    .replace(/from "react"/g, `from "${reactUrl}"`)
+    .replace(/from "\.\/core"/g, `from "${coreUrl}"`);
+  const i18nUrl = `data:text/javascript,${encodeURIComponent(i18nCode)}`;
   const source = readFileSync(new URL("./Card.tsx", import.meta.url), "utf8");
   const code = ts.transpileModule(source, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText
     .replace(/^import "\.\/card\.css";$/m, "")
-    .replace(/from "(react(?:\/jsx-runtime)?)"/g, (_, name: string) => `from "${import.meta.resolve(name)}"`)
+    .replace(/from "react\/jsx-runtime"/g, `from "${jsxUrl}"`)
+    .replace(/from "react"/g, `from "${reactUrl}"`)
+    .replace(/from "\.\.\/i18n"/g, `from "${i18nUrl}"`)
     .replace(/from "\.\/cardModel"/, `from "${new URL("./cardModel.ts", import.meta.url)}"`);
   const { Card } = await import(`data:text/javascript,${encodeURIComponent(code)}`);
   const text = "[the report](https://example.com/r) and <https://example.com/x>";

@@ -1,4 +1,5 @@
 import type { Attachment, CronJob, StagedAttachment, TransferView } from "../api";
+import type { Translator } from "../i18n/core";
 
 export const MAX_ATTACHMENTS = 32;
 export const DEFAULT_MAX_BYTES = 128 * 1024 * 1024;
@@ -15,6 +16,11 @@ export type AttachmentLabels = {
   clickToDownload: string;
   tryAgain: string;
   notSent: string;
+  formatTooLarge?: (name: string, size: number, limit: number) => string;
+  formatTooMany?: (limit: number) => string;
+  formatNotSent?: (reason: string) => string;
+  formatTransferring?: (size: string) => string;
+  formatTransferringProgress?: (size: string, pct: number) => string;
 };
 
 export const defaultLabels: AttachmentLabels = {
@@ -29,6 +35,26 @@ export const defaultLabels: AttachmentLabels = {
   tryAgain: "Click to try again.",
   notSent: "Not sent",
 };
+
+export function attachmentLabels(t: Translator): AttachmentLabels {
+  return {
+    tooLong: t("This message is too long. The limit is 60,000 characters."),
+    attachmentsUnsupported: t("Attachments are not supported by this host."),
+    tooManyAttachments: formatTooMany(MAX_ATTACHMENTS, t),
+    pastedImage: t("Pasted image"),
+    transferring: t("Transferring…"),
+    queued: t("Queued"),
+    paused: t("Paused"),
+    clickToDownload: t("Click to download"),
+    tryAgain: t("Click to try again."),
+    notSent: t("Not sent"),
+    formatTooLarge: (name, size, limit) => formatTooLarge(name, size, limit, t),
+    formatTooMany: limit => formatTooMany(limit, t),
+    formatNotSent: reason => t("Not sent: %@", reason),
+    formatTransferring: size => t("%@ · Transferring…", size),
+    formatTransferringProgress: (size, pct) => t("%@ · Transferring… %lld%%", size, pct),
+  };
+}
 
 export function formatBytes(bytes: number): string {
   const safe = Number.isFinite(bytes) && bytes > 0 ? Math.floor(bytes) : 0;
@@ -46,16 +72,22 @@ function formatUnit(value: number): string {
   return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
 }
 
-export function formatTooLarge(name: string, size: number, limit: number): string {
-  return `“${name}” is ${formatBytes(size)}. Yorozu sends files up to ${formatBytes(limit)}.`;
+export function formatTooLarge(name: string, size: number, limit: number, t?: Translator): string {
+  const sizeText = formatBytes(size);
+  const limitText = formatBytes(limit);
+  return t
+    ? t("“%@” is %@. Yorozu sends files up to %@.", name, sizeText, limitText)
+    : `“${name}” is ${sizeText}. Yorozu sends files up to ${limitText}.`;
 }
 
-export function formatTooMany(limit = MAX_ATTACHMENTS): string {
-  return `A message can carry up to ${limit} attachments.`;
+export function formatTooMany(limit = MAX_ATTACHMENTS, t?: Translator): string {
+  return t
+    ? t("A message can carry up to %lld attachments.", limit)
+    : `A message can carry up to ${limit} attachments.`;
 }
 
-export function formatUnreadable(name: string): string {
-  return `Couldn’t read “${name}”.`;
+export function formatUnreadable(name: string, t?: Translator): string {
+  return t ? t("Couldn’t read “%@”.", name) : `Couldn’t read “${name}”.`;
 }
 
 export function isImageMime(mime: string): boolean {
@@ -73,6 +105,7 @@ export function mergeStagedAttachments(
   incomingErrors: string[],
   maxBytes: number,
   maxCount = MAX_ATTACHMENTS,
+  t?: Translator,
 ): { attachments: StagedAttachment[]; error?: string; droppedIds: string[] } {
   const next = [...current];
   const seen = new Set(current.map(a => a.id));
@@ -83,7 +116,7 @@ export function mergeStagedAttachments(
   for (const item of incoming) {
     if (seen.has(item.id)) continue;
     if (item.size > maxBytes) {
-      errors.push(formatTooLarge(item.name, item.size, maxBytes));
+      errors.push(formatTooLarge(item.name, item.size, maxBytes, t));
       droppedIds.push(item.id);
       continue;
     }
@@ -97,7 +130,7 @@ export function mergeStagedAttachments(
   }
 
   if (overflowed) {
-    const msg = formatTooMany(maxCount);
+    const msg = formatTooMany(maxCount, t);
     if (!errors.includes(msg)) errors.push(msg);
   }
 
@@ -152,10 +185,14 @@ export function composerAttachmentState(
   } else if (unsupported) {
     limitMessage = labels.attachmentsUnsupported;
   } else if (tooMany) {
-    limitMessage = maxCount === MAX_ATTACHMENTS ? labels.tooManyAttachments : formatTooMany(maxCount);
+    limitMessage = labels.formatTooMany
+      ? labels.formatTooMany(maxCount)
+      : maxCount === MAX_ATTACHMENTS ? labels.tooManyAttachments : formatTooMany(maxCount);
   } else if (oversized.length > 0) {
     const first = oversized[0];
-    limitMessage = formatTooLarge(first.name, first.size, maxBytes);
+    limitMessage = labels.formatTooLarge
+      ? labels.formatTooLarge(first.name, first.size, maxBytes)
+      : formatTooLarge(first.name, first.size, maxBytes);
   }
 
   return {
@@ -193,14 +230,18 @@ export function uploadChipStatus(
       return `${size} · ${labels.queued}`;
     case "transferring": {
       const pct = formatPercent(transfer.progress);
-      return pct > 0 ? `${size} · ${labels.transferring} ${pct}%` : `${size} · ${labels.transferring}`;
+      return pct > 0
+        ? (labels.formatTransferringProgress ? labels.formatTransferringProgress(size, pct) : `${size} · ${labels.transferring} ${pct}%`)
+        : (labels.formatTransferring ? labels.formatTransferring(size) : `${size} · ${labels.transferring}`);
     }
     case "paused": {
       const pct = formatPercent(transfer.progress);
       return pct > 0 ? `${size} · ${labels.paused} ${pct}%` : `${size} · ${labels.paused}`;
     }
     case "failed":
-      return `${labels.notSent}: ${transfer.status.reason}`;
+      return labels.formatNotSent
+        ? labels.formatNotSent(transfer.status.reason)
+        : `${labels.notSent}: ${transfer.status.reason}`;
     case "completed":
       return size;
   }
@@ -238,7 +279,9 @@ export function attachmentDisplayState(
         const pct = formatPercent(transfer.progress);
         return {
           kind: "transferring",
-          detail: pct > 0 ? `${size} · ${labels.transferring} ${pct}%` : `${size} · ${labels.transferring}`,
+          detail: pct > 0
+            ? (labels.formatTransferringProgress ? labels.formatTransferringProgress(size, pct) : `${size} · ${labels.transferring} ${pct}%`)
+            : (labels.formatTransferring ? labels.formatTransferring(size) : `${size} · ${labels.transferring}`),
           progress: transfer.progress,
           canOpen: false,
           canDownload: false,
@@ -348,13 +391,14 @@ const MIME_EXTENSIONS: Record<string, string> = {
   "image/heic": "heic",
 };
 
-const GENERIC_PASTE_NAMES = new Set(["", "image.png", "image.jpg", "image.jpeg", "image.gif", "image.webp", "blob"]);
+const PASTED_IMAGE = "Pasted image";
+
+const GENERIC_PASTE_NAMES =new Set(["", "image.png", "image.jpg", "image.jpeg", "image.gif", "image.webp", "blob"]);
 
 export function pastedImageName(
   file: { name?: string; type: string },
   index: number,
   total: number,
-  baseLabel = defaultLabels.pastedImage,
 ): string {
   const raw = file.name?.trim() ?? "";
   const ext = MIME_EXTENSIONS[file.type.trim().toLowerCase()] ?? "png";
@@ -362,7 +406,12 @@ export function pastedImageName(
     return raw.includes(".") ? raw : `${raw}.${ext}`;
   }
   const suffix = total > 1 ? ` ${index + 1}` : "";
-  return `${baseLabel}${suffix}.${ext}`;
+  return `${PASTED_IMAGE}${suffix}.${ext}`;
+}
+
+export function pastedImageLabel(name: string, label: string): string {
+  const generated = /^Pasted image(?= \d+\.[a-z0-9]+$|\.[a-z0-9]+$)/;
+  return name.replace(generated, label);
 }
 
 export function bytesToBase64(bytes: Uint8Array): string {

@@ -1,5 +1,6 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use yorozu_core::i18n::{self, Arg};
 
 pub const LABEL: &str = "settings";
 
@@ -40,7 +41,14 @@ pub fn open(app: &AppHandle) {
             .and_then(|_| window.show())
             .and_then(|_| window.set_focus());
         if let Err(error) = shown {
-            crate::notice::show(app, &format!("Yorozu could not show Settings: {error}"));
+            let detail = error.to_string();
+            crate::notice::show(
+                app,
+                &i18n::t_fmt(
+                    "Yorozu could not show Settings: %@",
+                    &[Arg::from(detail.as_str())],
+                ),
+            );
         }
         return;
     }
@@ -51,7 +59,7 @@ pub fn open(app: &AppHandle) {
     tauri::async_runtime::spawn(async move {
         let page = url(yorozu_core::VERSION, env!("YOROZU_BUILD_SHA"));
         let built = WebviewWindowBuilder::new(&app, LABEL, WebviewUrl::App(page.into()))
-            .title("Settings")
+            .title(i18n::t("Settings"))
             .inner_size(520.0, 260.0)
             .min_inner_size(420.0, 220.0)
             .minimizable(false)
@@ -65,7 +73,14 @@ pub fn open(app: &AppHandle) {
             crate::zoom::apply(&window)
         });
         if let Err(error) = ready {
-            crate::notice::show(&app, &format!("Yorozu could not open Settings: {error}"));
+            let detail = error.to_string();
+            crate::notice::show(
+                &app,
+                &i18n::t_fmt(
+                    "Yorozu could not open Settings: %@",
+                    &[Arg::from(detail.as_str())],
+                ),
+            );
         }
     });
 }

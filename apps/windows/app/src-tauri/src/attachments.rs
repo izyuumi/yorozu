@@ -16,6 +16,7 @@ use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 use yorozu_core::{
     driver::Command,
+    i18n::{self, Arg, Locale},
     model::{valid_id, Attachment},
     transfer::{
         safe_name, valid_attachment, wire_mime, wire_name, OutgoingFile, DEFAULT_MAX_BYTES,
@@ -86,6 +87,7 @@ struct StagedEntry {
 
 pub struct AttachmentBridge {
     data_dir: PathBuf,
+    locale: Locale,
     staged: Mutex<HashMap<String, StagedEntry>>,
     pending_drop: Mutex<Option<(String, Vec<PathBuf>)>>,
     pending_saves: Mutex<HashMap<String, PathBuf>>,
@@ -93,10 +95,15 @@ pub struct AttachmentBridge {
 
 impl AttachmentBridge {
     pub fn new(data_dir: PathBuf) -> Self {
+        Self::with_locale(data_dir, Locale::system())
+    }
+
+    pub fn with_locale(data_dir: PathBuf, locale: Locale) -> Self {
         let staged_root = data_dir.join("attachments").join(STAGED_DIR_NAME);
         let _ = fs::remove_dir_all(&staged_root);
         Self {
             data_dir,
+            locale,
             staged: Mutex::new(HashMap::new()),
             pending_drop: Mutex::new(None),
             pending_saves: Mutex::new(HashMap::new()),
@@ -169,7 +176,9 @@ impl AttachmentBridge {
             }
         }
         if overflowed {
-            result.errors.push(format_too_many(MAX_PER_MESSAGE));
+            result
+                .errors
+                .push(format_too_many_for(self.locale, MAX_PER_MESSAGE));
         }
         result
     }
@@ -181,18 +190,18 @@ impl AttachmentBridge {
             .filter(|n| !n.trim().is_empty())
             .unwrap_or("file");
         let name = wire_name(raw_name);
-        let meta = fs::metadata(path).map_err(|_| format_unreadable(&name))?;
+        let meta = fs::metadata(path).map_err(|_| format_unreadable_for(self.locale, &name))?;
         if !meta.is_file() {
-            return Err(format_unreadable(&name));
+            return Err(format_unreadable_for(self.locale, &name));
         }
         let meta_size = meta.len();
         if meta_size > limit {
-            return Err(format_too_large(&name, meta_size, limit));
+            return Err(format_too_large_for(self.locale, &name, meta_size, limit));
         }
 
         let id = uuid::Uuid::new_v4().to_string();
         let folder = self.staged_root().join(&id);
-        create_private_dir(&folder).map_err(|_| format_unreadable(&name))?;
+        create_private_dir(&folder).map_err(|_| format_unreadable_for(self.locale, &name))?;
         let dest = folder.join(safe_name(&name));
         let tmp = folder.join(format!("{}.tmp", safe_name(&name)));
 
@@ -201,16 +210,16 @@ impl AttachmentBridge {
             Ok(info) => info,
             Err(CopyError::TooLarge(actual)) => {
                 let _ = fs::remove_dir_all(&folder);
-                return Err(format_too_large(&name, actual, limit));
+                return Err(format_too_large_for(self.locale, &name, actual, limit));
             }
             Err(CopyError::Io) => {
                 let _ = fs::remove_dir_all(&folder);
-                return Err(format_unreadable(&name));
+                return Err(format_unreadable_for(self.locale, &name));
             }
         };
         if replace_file(&tmp, &dest).is_err() {
             let _ = fs::remove_dir_all(&folder);
-            return Err(format_unreadable(&name));
+            return Err(format_unreadable_for(self.locale, &name));
         }
 
         let mime = detect_mime(&name, None, &head);
@@ -246,14 +255,24 @@ impl AttachmentBridge {
         let initial_name = wire_name(raw_name);
         let approx_bytes = (data_base64.len() as u64 / 4).saturating_mul(3);
         if approx_bytes > limit.saturating_add(3) {
-            return Err(format_too_large(&initial_name, approx_bytes, limit));
+            return Err(format_too_large_for(
+                self.locale,
+                &initial_name,
+                approx_bytes,
+                limit,
+            ));
         }
         let bytes = STANDARD
             .decode(data_base64)
-            .map_err(|_| format_unreadable(&initial_name))?;
+            .map_err(|_| format_unreadable_for(self.locale, &initial_name))?;
         let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
         if size > limit {
-            return Err(format_too_large(&initial_name, size, limit));
+            return Err(format_too_large_for(
+                self.locale,
+                &initial_name,
+                size,
+                limit,
+            ));
         }
 
         let head_len = bytes.len().min(16);
@@ -261,7 +280,7 @@ impl AttachmentBridge {
         let name = ensure_extension(&initial_name, &mime);
         let id = uuid::Uuid::new_v4().to_string();
         let folder = self.staged_root().join(&id);
-        create_private_dir(&folder).map_err(|_| format_unreadable(&name))?;
+        create_private_dir(&folder).map_err(|_| format_unreadable_for(self.locale, &name))?;
         let dest = folder.join(safe_name(&name));
         let tmp = folder.join(format!("{}.tmp", safe_name(&name)));
 
@@ -270,7 +289,7 @@ impl AttachmentBridge {
             .is_err()
         {
             let _ = fs::remove_dir_all(&folder);
-            return Err(format_unreadable(&name));
+            return Err(format_unreadable_for(self.locale, &name));
         }
 
         let is_image = is_image_mime(&mime);
@@ -316,21 +335,25 @@ impl AttachmentBridge {
         limit: u64,
     ) -> Result<Vec<OutgoingFile>, String> {
         if ids.len() > MAX_PER_MESSAGE {
-            return Err(format_too_many(MAX_PER_MESSAGE));
+            return Err(format_too_many_for(self.locale, MAX_PER_MESSAGE));
         }
         let entries: Vec<StagedEntry> = {
             let guard = self.staged.lock().unwrap_or_else(|e| e.into_inner());
             let mut out = Vec::with_capacity(ids.len());
             for id in ids {
                 if !valid_id(id) {
-                    return Err("Invalid attachment identifier.".into());
+                    return Err(i18n::lookup(self.locale, "Invalid attachment identifier.").into());
                 }
-                let entry = guard
-                    .get(id)
-                    .cloned()
-                    .ok_or_else(|| "The file is no longer on this device.".to_owned())?;
+                let entry = guard.get(id).cloned().ok_or_else(|| {
+                    i18n::lookup(self.locale, "The file is no longer on this device.").to_owned()
+                })?;
                 if entry.size > limit {
-                    return Err(format_too_large(&entry.name, entry.size, limit));
+                    return Err(format_too_large_for(
+                        self.locale,
+                        &entry.name,
+                        entry.size,
+                        limit,
+                    ));
                 }
                 out.push(entry);
             }
@@ -340,8 +363,10 @@ impl AttachmentBridge {
         let mut files = Vec::with_capacity(entries.len());
         for entry in entries {
             let bytes = read_bounded(&entry.path, limit).map_err(|err| match err {
-                CopyError::TooLarge(actual) => format_too_large(&entry.name, actual, limit),
-                CopyError::Io => format_unreadable(&entry.name),
+                CopyError::TooLarge(actual) => {
+                    format_too_large_for(self.locale, &entry.name, actual, limit)
+                }
+                CopyError::Io => format_unreadable_for(self.locale, &entry.name),
             })?;
             files.push(OutgoingFile {
                 name: entry.name,
@@ -410,20 +435,38 @@ fn format_unit(value: f64) -> String {
     }
 }
 
-pub fn format_too_large(name: &str, size: u64, limit: u64) -> String {
-    format!(
-        "“{name}” is {}. Yorozu sends files up to {}.",
-        format_bytes(size),
-        format_bytes(limit)
+pub fn format_too_large_for(locale: Locale, name: &str, size: u64, limit: u64) -> String {
+    let size_text = format_bytes(size);
+    let limit_text = format_bytes(limit);
+    i18n::format(
+        locale,
+        "“%@” is %@. Yorozu sends files up to %@.",
+        &[
+            Arg::from(name),
+            Arg::from(&size_text),
+            Arg::from(&limit_text),
+        ],
     )
 }
 
-pub fn format_unreadable(name: &str) -> String {
-    format!("Couldn’t read “{name}”.")
+pub fn format_too_large(name: &str, size: u64, limit: u64) -> String {
+    format_too_large_for(Locale::system(), name, size, limit)
+}
+
+pub fn format_unreadable_for(locale: Locale, name: &str) -> String {
+    i18n::format(locale, "Couldn’t read “%@”.", &[Arg::from(name)])
+}
+
+pub fn format_too_many_for(locale: Locale, limit: usize) -> String {
+    i18n::format(
+        locale,
+        "A message can carry up to %lld attachments.",
+        &[Arg::from(limit)],
+    )
 }
 
 pub fn format_too_many(limit: usize) -> String {
-    format!("A message can carry up to {limit} attachments.")
+    format_too_many_for(Locale::system(), limit)
 }
 
 pub fn is_image_mime(mime: &str) -> bool {
@@ -662,7 +705,7 @@ fn host_limits(core: &Core) -> Result<(bool, u64), String> {
     let handle = core
         .0
         .as_ref()
-        .ok_or_else(|| "connection driver unavailable".to_owned())?;
+        .ok_or_else(|| i18n::t("connection driver unavailable").to_owned())?;
     let snapshot = handle.snapshot();
     Ok((
         snapshot.attachments_available.unwrap_or(true),
@@ -735,13 +778,17 @@ pub fn handle_chat_notification(app: &AppHandle, value: &Value) {
             };
             let src = PathBuf::from(src_str);
             if !is_attachment_file_inside(bridge.data_dir(), attachment_id, &src) {
-                notice::show(app, "Couldn’t save attachment.");
+                notice::show(app, i18n::t("Couldn’t save attachment."));
                 return;
             }
             let app = app.clone();
             tauri::async_runtime::spawn_blocking(move || {
                 if let Err(err) = copy_to_destination(&src, &dest) {
-                    notice::show(&app, &format!("Couldn’t save attachment: {err}"));
+                    let detail = err.to_string();
+                    notice::show(
+                        &app,
+                        &i18n::t_fmt("Couldn’t save attachment: %@", &[Arg::from(&detail)]),
+                    );
                 }
             });
         }
@@ -772,7 +819,7 @@ pub async fn pick_attachments(
 ) -> Result<StageBatchResult, String> {
     let (available, limit) = host_limits(&core)?;
     if !available {
-        return Err(UNSUPPORTED_MESSAGE.into());
+        return Err(i18n::t(UNSUPPORTED_MESSAGE).into());
     }
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.dialog()
@@ -795,7 +842,7 @@ pub async fn pick_attachments(
         state.stage_paths(paths, limit, remaining)
     })
     .await
-    .map_err(|_| "Couldn’t read selected files.".to_owned())
+    .map_err(|_| i18n::t("Couldn’t read selected files.").to_owned())
 }
 
 #[tauri::command]
@@ -809,7 +856,7 @@ pub async fn stage_dropped_attachments(
     let (available, limit) = host_limits(&core)?;
     let paths = bridge.take_drop(&drop_id);
     if !available {
-        return Err(UNSUPPORTED_MESSAGE.into());
+        return Err(i18n::t(UNSUPPORTED_MESSAGE).into());
     }
     let Some(paths) = paths else {
         return Ok(StageBatchResult::default());
@@ -820,7 +867,7 @@ pub async fn stage_dropped_attachments(
         state.stage_paths(paths, limit, remaining)
     })
     .await
-    .map_err(|_| "Couldn’t read dropped files.".to_owned())
+    .map_err(|_| i18n::t("Couldn’t read dropped files.").to_owned())
 }
 
 #[tauri::command]
@@ -833,7 +880,7 @@ pub async fn stage_pasted_attachment(
 ) -> Result<StagedAttachmentView, String> {
     let (available, limit) = host_limits(&core)?;
     if !available {
-        return Err(UNSUPPORTED_MESSAGE.into());
+        return Err(i18n::t(UNSUPPORTED_MESSAGE).into());
     }
     let app_handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -841,7 +888,7 @@ pub async fn stage_pasted_attachment(
         state.stage_bytes(&name, &mime, &data_base64, limit)
     })
     .await
-    .map_err(|_| "Couldn’t stage pasted image.".to_owned())?
+    .map_err(|_| i18n::t("Couldn’t stage pasted image.").to_owned())?
 }
 
 #[tauri::command]
@@ -859,16 +906,16 @@ pub async fn send_attachments(
     staged_ids: Vec<String>,
 ) -> Result<(), String> {
     if !valid_id(&conv_id) {
-        return Err("Invalid conversation identifier.".into());
+        return Err(i18n::t("Invalid conversation identifier.").into());
     }
     if text.encode_utf16().count() > MAX_TEXT_UTF16 {
-        return Err(yorozu_core::outbox::TOO_LONG.into());
+        return Err(i18n::t(yorozu_core::outbox::TOO_LONG).into());
     }
     if staged_ids.is_empty() {
         return core
             .0
             .as_ref()
-            .ok_or_else(|| "connection driver unavailable".to_owned())?
+            .ok_or_else(|| i18n::t("connection driver unavailable").to_owned())?
             .command(Command::SendMessage {
                 conv_id,
                 text,
@@ -877,7 +924,7 @@ pub async fn send_attachments(
     }
     let (available, limit) = host_limits(&core)?;
     if !available {
-        return Err(UNSUPPORTED_MESSAGE.into());
+        return Err(i18n::t(UNSUPPORTED_MESSAGE).into());
     }
     if staged_ids.len() > MAX_PER_MESSAGE {
         return Err(format_too_many(MAX_PER_MESSAGE));
@@ -889,12 +936,12 @@ pub async fn send_attachments(
         state.load_staged_files(&ids_for_load, limit)
     })
     .await
-    .map_err(|_| "Couldn’t read staged attachments.".to_owned())??;
+    .map_err(|_| i18n::t("Couldn’t read staged attachments.").to_owned())??;
 
     let handle = core
         .0
         .as_ref()
-        .ok_or_else(|| "connection driver unavailable".to_owned())?;
+        .ok_or_else(|| i18n::t("connection driver unavailable").to_owned())?;
     admit_staged(handle, &bridge, &staged_ids, conv_id, text, files).await
 }
 
@@ -914,11 +961,11 @@ async fn admit_staged(
 #[tauri::command]
 pub fn fetch_attachment(core: State<'_, Core>, attachment: Attachment) -> Result<(), String> {
     if !valid_attachment(&attachment) {
-        return Err("Invalid attachment.".into());
+        return Err(i18n::t("Invalid attachment.").into());
     }
     core.0
         .as_ref()
-        .ok_or_else(|| "connection driver unavailable".to_owned())?
+        .ok_or_else(|| i18n::t("connection driver unavailable").to_owned())?
         .command(Command::FetchAttachment(attachment))
 }
 
@@ -953,7 +1000,7 @@ pub async fn read_attachment_preview(
         }
     })
     .await
-    .map_err(|_| "Couldn’t inspect attachment.".to_owned())
+    .map_err(|_| i18n::t("Couldn’t inspect attachment.").to_owned())
 }
 
 #[tauri::command]
@@ -964,21 +1011,27 @@ pub async fn open_attachment(
     attachment: Attachment,
 ) -> Result<bool, String> {
     if !valid_attachment(&attachment) {
-        return Err("Invalid attachment.".into());
+        return Err(i18n::t("Invalid attachment.").into());
     }
     if let Some(path) = local_attachment_path(bridge.data_dir(), &attachment) {
         app.opener()
             .open_path(path.to_string_lossy().into_owned(), None::<&str>)
-            .map_err(|err| format!("Couldn’t open “{}”: {err}", attachment.name))?;
+            .map_err(|err| {
+                let detail = err.to_string();
+                i18n::t_fmt(
+                    "Couldn’t open “%@”: %@",
+                    &[Arg::from(attachment.name.as_str()), Arg::from(&detail)],
+                )
+            })?;
         return Ok(true);
     }
     let (available, _) = host_limits(&core)?;
     if !available {
-        return Err(UNSUPPORTED_MESSAGE.into());
+        return Err(i18n::t(UNSUPPORTED_MESSAGE).into());
     }
     core.0
         .as_ref()
-        .ok_or_else(|| "connection driver unavailable".to_owned())?
+        .ok_or_else(|| i18n::t("connection driver unavailable").to_owned())?
         .command(Command::FetchAttachment(attachment))?;
     Ok(false)
 }
@@ -992,13 +1045,13 @@ pub async fn save_attachment_as(
     attachment: Attachment,
 ) -> Result<SaveResult, String> {
     if !valid_attachment(&attachment) {
-        return Err("Invalid attachment.".into());
+        return Err(i18n::t("Invalid attachment.").into());
     }
     let already_local = local_attachment_path(bridge.data_dir(), &attachment).is_some();
     if !already_local {
         let (available, limit) = host_limits(&core)?;
         if !available {
-            return Err(UNSUPPORTED_MESSAGE.into());
+            return Err(i18n::t(UNSUPPORTED_MESSAGE).into());
         }
         if attachment.size > limit {
             return Err(format_too_large(&attachment.name, attachment.size, limit));
@@ -1022,15 +1075,18 @@ pub async fn save_attachment_as(
         if let Some(target) = bridge.take_pending_save(&attachment.id) {
             tauri::async_runtime::spawn_blocking(move || copy_to_destination(&local, &target))
                 .await
-                .map_err(|_| "Couldn’t save attachment.".to_owned())?
-                .map_err(|err| format!("Couldn’t save attachment: {err}"))?;
+                .map_err(|_| i18n::t("Couldn’t save attachment.").to_owned())?
+                .map_err(|err| {
+                    let detail = err.to_string();
+                    i18n::t_fmt("Couldn’t save attachment: %@", &[Arg::from(&detail)])
+                })?;
             return Ok(SaveResult::Saved);
         }
     }
     let handle = core
         .0
         .as_ref()
-        .ok_or_else(|| "connection driver unavailable".to_owned())?;
+        .ok_or_else(|| i18n::t("connection driver unavailable").to_owned())?;
     if let Err(err) = handle.command(Command::FetchAttachment(attachment.clone())) {
         let _ = bridge.take_pending_save(&attachment.id);
         return Err(err);
@@ -1127,7 +1183,7 @@ mod tests {
     #[test]
     fn staging_files_enforces_size_limit_directory_rejection_and_count_cap() {
         let dir = TempDir::new("stage-paths");
-        let bridge = AttachmentBridge::new(dir.0.clone());
+        let bridge = AttachmentBridge::with_locale(dir.0.clone(), Locale::En);
 
         let ok_file = dir.0.join("note.txt");
         fs::write(&ok_file, b"hello").unwrap();
@@ -1156,7 +1212,10 @@ mod tests {
 
         let cap_res = bridge.stage_paths(vec![ok_file.clone(), ok_file], 10, 1);
         assert_eq!(cap_res.staged.len(), 1);
-        assert_eq!(cap_res.errors, vec![format_too_many(MAX_PER_MESSAGE)]);
+        assert_eq!(
+            cap_res.errors,
+            vec![format_too_many_for(Locale::En, MAX_PER_MESSAGE)]
+        );
 
         bridge.remove_staged_batch(&[res.staged[0].id.clone(), cap_res.staged[0].id.clone()]);
         assert!(bridge
@@ -1167,7 +1226,7 @@ mod tests {
     #[test]
     fn staging_pasted_image_sniffs_png_builds_preview_and_rejects_oversize() {
         let dir = TempDir::new("paste");
-        let bridge = AttachmentBridge::new(dir.0.clone());
+        let bridge = AttachmentBridge::with_locale(dir.0.clone(), Locale::En);
         let png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 1, 2, 3];
         let encoded = STANDARD.encode(&png);
 
@@ -1187,6 +1246,50 @@ mod tests {
         assert!(too_big
             .unwrap_err()
             .contains("Yorozu sends files up to 4 B."));
+    }
+
+    #[test]
+    fn attachment_errors_localize_for_non_english_locales() {
+        assert_eq!(
+            format_too_large_for(Locale::En, "big.bin", 20, 10),
+            "“big.bin” is 20 B. Yorozu sends files up to 10 B."
+        );
+        assert_eq!(
+            format_unreadable_for(Locale::En, "note.txt"),
+            "Couldn’t read “note.txt”."
+        );
+        assert_eq!(
+            format_too_many_for(Locale::En, 10),
+            "A message can carry up to 10 attachments."
+        );
+
+        let ja_large = format_too_large_for(Locale::Ja, "big.bin", 20, 10);
+        assert!(ja_large.contains("big.bin"));
+        assert!(ja_large.contains("20 B"));
+        assert!(ja_large.contains("10 B"));
+        assert_ne!(
+            ja_large,
+            format_too_large_for(Locale::En, "big.bin", 20, 10)
+        );
+
+        let ja_unreadable = format_unreadable_for(Locale::Ja, "note.txt");
+        assert!(ja_unreadable.contains("note.txt"));
+        assert_ne!(ja_unreadable, format_unreadable_for(Locale::En, "note.txt"));
+
+        let ja_many = format_too_many_for(Locale::Ja, 10);
+        assert!(ja_many.contains("10"));
+        assert_ne!(ja_many, format_too_many_for(Locale::En, 10));
+
+        let dir = TempDir::new("ja-missing");
+        let bridge = AttachmentBridge::with_locale(dir.0.clone(), Locale::Ja);
+        let missing = bridge
+            .load_staged_files(&["11111111-1111-4111-8111-111111111111".into()], 100)
+            .unwrap_err();
+        assert_eq!(
+            missing,
+            i18n::lookup(Locale::Ja, "The file is no longer on this device.")
+        );
+        assert_ne!(missing, "The file is no longer on this device.");
     }
 
     #[test]

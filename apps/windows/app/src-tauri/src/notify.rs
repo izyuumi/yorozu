@@ -1,7 +1,10 @@
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, sync::Arc};
-use yorozu_core::model::valid_id;
+use yorozu_core::{
+    i18n::{self, Locale},
+    model::valid_id,
+};
 
 pub const SOUND_THROTTLE_MS: u64 = 10_000;
 pub const DELIVERY_SLACK_MS: i64 = 15_000;
@@ -67,13 +70,17 @@ pub fn request_identifier(conv_id: &str) -> String {
     format!("reply:{conv_id}")
 }
 
-pub fn format_title(title: &str) -> String {
+pub fn format_title_for(locale: Locale, title: &str) -> String {
     let source = if title.trim().is_empty() {
-        "New conversation"
+        i18n::lookup(locale, "New conversation")
     } else {
         title
     };
     source.chars().take(MAX_TITLE_CHARS).collect()
+}
+
+pub fn format_title(title: &str) -> String {
+    format_title_for(Locale::system(), title)
 }
 
 pub fn format_body(text: &str) -> String {
@@ -328,8 +335,9 @@ mod tests {
 
     #[test]
     fn title_and_body_formatting_match_push_swift() {
-        assert_eq!(format_title(""), "New conversation");
-        assert_eq!(format_title("   \t "), "New conversation");
+        assert_eq!(format_title_for(Locale::En, ""), "New conversation");
+        assert_eq!(format_title_for(Locale::En, "   \t "), "New conversation");
+        assert_eq!(format_title_for(Locale::Ja, ""), "新しい会話");
         let long_title = "語".repeat(95);
         assert_eq!(format_title(&long_title).chars().count(), MAX_TITLE_CHARS);
 

@@ -1,5 +1,6 @@
 use crate::{
     events::{ChatError, Message, ReadCursor},
+    i18n::{self, Arg, Locale},
     model::{self, Attachment},
     outbox,
 };
@@ -153,52 +154,91 @@ pub fn is_provider(id: &str) -> bool {
         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(*b, b'.' | b'_' | b'-'))
 }
 
-pub fn failure_note(reason: Option<&str>, provider: Option<&str>) -> Option<FailureNote> {
+pub fn failure_note_for(
+    locale: Locale,
+    reason: Option<&str>,
+    provider: Option<&str>,
+) -> Option<FailureNote> {
     match reason? {
         "signin_expired" => {
             if let Some(id) = provider.map(str::to_ascii_lowercase).filter(|s| is_provider(s)) {
                 Some(FailureNote {
-                    sentence: format!(
-                        "Couldn’t sign in to {id}. On your host, run the command below, then tap Resend."
+                    sentence: i18n::format(
+                        locale,
+                        "Couldn’t sign in to %@. On your host, run the command below, then tap Resend.",
+                        &[Arg::from(id.as_str())],
                     ),
                     command: Some(format!("openclaw models auth login --provider {id}")),
                 })
             } else {
                 Some(FailureNote {
-                    sentence: "Couldn’t sign in to the model provider. On your host, run the command below to sign in again, then tap Resend.".into(),
+                    sentence: i18n::lookup(
+                        locale,
+                        "Couldn’t sign in to the model provider. On your host, run the command below to sign in again, then tap Resend.",
+                    )
+                    .to_owned(),
                     command: Some("openclaw configure".into()),
                 })
             }
         }
         "host_db_damaged" => Some(FailureNote {
-            sentence: "The agent’s database on your host needs repair. On your host, run the command below, then tap Resend.".into(),
+            sentence: i18n::lookup(
+                locale,
+                "The agent’s database on your host needs repair. On your host, run the command below, then tap Resend.",
+            )
+            .to_owned(),
             command: Some("openclaw doctor --fix".into()),
         }),
         "model_unavailable" => Some(FailureNote {
-            sentence: "The model is busy or unavailable right now. Wait a minute, then tap Resend."
-                .into(),
+            sentence: i18n::lookup(
+                locale,
+                "The model is busy or unavailable right now. Wait a minute, then tap Resend.",
+            )
+            .to_owned(),
             command: None,
         }),
         "timed_out" => Some(FailureNote {
-            sentence: "The request timed out. Tap Resend to try again. If it keeps happening, check your host.".into(),
+            sentence: i18n::lookup(
+                locale,
+                "The request timed out. Tap Resend to try again. If it keeps happening, check your host.",
+            )
+            .to_owned(),
             command: None,
         }),
         INTERRUPTED_REASON => Some(FailureNote {
-            sentence: "The host restarted during this reply.".into(),
+            sentence: i18n::lookup(locale, "The host restarted during this reply.").to_owned(),
             command: None,
         }),
         _ => None,
     }
 }
 
+pub fn failure_note(reason: Option<&str>, provider: Option<&str>) -> Option<FailureNote> {
+    failure_note_for(Locale::system(), reason, provider)
+}
+
 impl FailedRow {
     pub fn from_error(conv_id: &str, message_id: &str, error: &ChatError, ts: i64) -> Self {
+        Self::from_error_for(Locale::system(), conv_id, message_id, error, ts)
+    }
+
+    pub fn from_error_for(
+        locale: Locale,
+        conv_id: &str,
+        message_id: &str,
+        error: &ChatError,
+        ts: i64,
+    ) -> Self {
         let id = format!("error:{message_id}");
         if error.code == RUN_FAILED_CODE {
-            let note = failure_note(error.reason.as_deref(), error.provider.as_deref());
-            let text = note
-                .map(|n| n.sentence)
-                .unwrap_or_else(|| format!("The agent run failed: {}", error.message));
+            let note = failure_note_for(locale, error.reason.as_deref(), error.provider.as_deref());
+            let text = note.map(|n| n.sentence).unwrap_or_else(|| {
+                i18n::format(
+                    locale,
+                    "The agent run failed: %@",
+                    &[Arg::from(error.message.as_str())],
+                )
+            });
             Self {
                 id,
                 conv_id: conv_id.to_owned(),
@@ -216,7 +256,11 @@ impl FailedRow {
                 id,
                 conv_id: conv_id.to_owned(),
                 message_id: message_id.to_owned(),
-                text: format!("The host couldn’t handle this: {}", error.message),
+                text: i18n::format(
+                    locale,
+                    "The host couldn’t handle this: %@",
+                    &[Arg::from(error.message.as_str())],
+                ),
                 ts,
                 error_code: Some(error.code.clone()),
                 reason: None,
@@ -225,6 +269,26 @@ impl FailedRow {
                 resent: false,
             }
         }
+    }
+
+    pub fn localized_text(&self, locale: Locale) -> String {
+        if self.error_code.as_deref() == Some(RUN_FAILED_CODE) {
+            if let Some(note) = self.failure_note_for(locale) {
+                return note.sentence;
+            }
+            if let Some(raw) = self.raw_message.as_deref() {
+                return i18n::format(locale, "The agent run failed: %@", &[Arg::from(raw)]);
+            }
+        } else if self.error_code.is_some() {
+            if let Some(raw) = self.raw_message.as_deref() {
+                return i18n::format(
+                    locale,
+                    "The host couldn’t handle this: %@",
+                    &[Arg::from(raw)],
+                );
+            }
+        }
+        self.text.clone()
     }
 
     pub fn failed_message_id(&self) -> Option<&str> {
@@ -238,11 +302,15 @@ impl FailedRow {
         self.error_code.as_deref() == Some(RUN_FAILED_CODE) && !self.resent
     }
 
-    pub fn failure_note(&self) -> Option<FailureNote> {
+    pub fn failure_note_for(&self, locale: Locale) -> Option<FailureNote> {
         if self.error_code.as_deref() != Some(RUN_FAILED_CODE) {
             return None;
         }
-        failure_note(self.reason.as_deref(), self.provider.as_deref())
+        failure_note_for(locale, self.reason.as_deref(), self.provider.as_deref())
+    }
+
+    pub fn failure_note(&self) -> Option<FailureNote> {
+        self.failure_note_for(Locale::system())
     }
 
     pub fn view(&self, can_resend: bool) -> FailedRowView {
@@ -299,6 +367,7 @@ pub struct Machine {
     pub awaiting_window_ms: u64,
     pub typing_timeout_ms: u64,
     pub stall_timeout_ms: u64,
+    locale: Locale,
     online: bool,
     host_capabilities: Option<Vec<String>>,
     turns: HashMap<String, ConvTurn>,
@@ -313,10 +382,17 @@ pub struct Machine {
 
 impl Default for Machine {
     fn default() -> Self {
+        Self::with_locale(Locale::system())
+    }
+}
+
+impl Machine {
+    pub fn with_locale(locale: Locale) -> Self {
         Self {
             awaiting_window_ms: AWAITING_WINDOW_MS,
             typing_timeout_ms: TYPING_TIMEOUT_MS,
             stall_timeout_ms: STALL_TIMEOUT_MS,
+            locale,
             online: false,
             host_capabilities: None,
             turns: HashMap::new(),
@@ -329,9 +405,11 @@ impl Default for Machine {
             payloads: HashMap::new(),
         }
     }
-}
 
-impl Machine {
+    pub fn set_locale(&mut self, locale: Locale) {
+        self.locale = locale;
+    }
+
     pub fn clear(&mut self) {
         self.online = false;
         self.host_capabilities = None;
@@ -593,7 +671,8 @@ impl Machine {
             };
         }
 
-        let mut incoming = FailedRow::from_error(conv_id, message_id, error, now as i64);
+        let mut incoming =
+            FailedRow::from_error_for(self.locale, conv_id, message_id, error, now as i64);
         if self.has_derived_resend(conv_id, message_id) {
             incoming.resent = true;
         }
@@ -912,12 +991,18 @@ impl Machine {
 
         let dropped = original.attachments.len().saturating_sub(kept.len());
         if dropped == 1 {
-            self.notices
-                .insert(derived.clone(), "1 attachment wasn’t resent".into());
+            self.notices.insert(
+                derived.clone(),
+                i18n::lookup(self.locale, "1 attachment wasn’t resent").to_owned(),
+            );
         } else if dropped > 1 {
             self.notices.insert(
                 derived.clone(),
-                format!("{dropped} attachments weren’t resent"),
+                i18n::format(
+                    self.locale,
+                    "%lld attachments weren’t resent",
+                    &[Arg::from(dropped)],
+                ),
             );
         }
 
@@ -974,7 +1059,7 @@ impl Machine {
             let error_item = crate::Item {
                 id: row.id.clone(),
                 kind: "error".into(),
-                text: row.text.clone(),
+                text: row.localized_text(self.locale),
                 tools: Vec::new(),
                 mark: None,
                 run_failed: row.error_code.as_deref() == Some(RUN_FAILED_CODE),

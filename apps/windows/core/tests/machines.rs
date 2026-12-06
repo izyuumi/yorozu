@@ -531,34 +531,34 @@ fn backoff_caps_and_resets_only_after_ten_seconds_open_and_timers_are_stale() {
 
 #[test]
 fn status_hints_and_owner_offline_ends_long_open_backoff_streak() {
-    use yorozu_core::status;
+    use yorozu_core::{i18n::Locale, status};
     for state in [S::Dialing, S::AwaitNonce, S::Joining, S::Backoff] {
         assert_eq!(
-            status::text(&machine(state)).as_deref(),
+            status::text_for(Locale::En, &machine(state)).as_deref(),
             Some("Connecting…")
         );
     }
     assert_eq!(
-        status::text(&machine(S::Joined)).as_deref(),
+        status::text_for(Locale::En, &machine(S::Joined)).as_deref(),
         Some("Your host is offline.")
     );
     let mut m = machine(S::Handshaking { keys: false });
     m.inits = 2;
     assert_eq!(
-        status::text(&m).as_deref(),
+        status::text_for(Locale::En, &m).as_deref(),
         Some("Connecting to your host…")
     );
     m.inits = 3;
-    assert_eq!(status::text(&m).as_deref(),Some("Your host isn't answering. Check that its Yorozu plugin is up to date and that this PC's clock is right."));
+    assert_eq!(status::text_for(Locale::En, &m).as_deref(),Some("Your host isn't answering. Check that its Yorozu plugin is up to date and that this PC's clock is right."));
     assert_eq!(
-        status::text(&machine(S::Idle(Some(T::UpdateRequired)))).as_deref(),
+        status::text_for(Locale::En, &machine(S::Idle(Some(T::UpdateRequired)))).as_deref(),
         Some(p::S9)
     );
     assert_eq!(
-        status::text(&machine(S::Idle(Some(T::Replaced)))).as_deref(),
+        status::text_for(Locale::En, &machine(S::Idle(Some(T::Replaced)))).as_deref(),
         Some(p::S14)
     );
-    assert_eq!(status::text(&machine(S::Open)), None);
+    assert_eq!(status::text_for(Locale::En, &machine(S::Open)), None);
     for state in [
         S::Idle(None),
         S::Joined,

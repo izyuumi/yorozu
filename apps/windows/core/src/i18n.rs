@@ -174,7 +174,11 @@ fn catalog(locale: Locale) -> &'static Catalog {
     static PT_BR: OnceLock<Catalog> = OnceLock::new();
 
     match locale {
-        Locale::En => EN.get_or_init(|| parse_catalog(include_str!("../../app/src/i18n/en.json"))),
+        Locale::En => EN.get_or_init(|| {
+            let mut merged = parse_catalog(include_str!("../../app/src/i18n/desktop/en.json"));
+            merged.extend(parse_catalog(include_str!("../../app/src/i18n/en.json")));
+            merged
+        }),
         Locale::Ja => JA.get_or_init(|| parse_catalog(include_str!("../../app/src/i18n/ja.json"))),
         Locale::ZhHans => {
             ZH_HANS.get_or_init(|| parse_catalog(include_str!("../../app/src/i18n/zh-Hans.json")))

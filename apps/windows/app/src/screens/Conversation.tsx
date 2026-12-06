@@ -10,12 +10,12 @@ import {
   type TransferView,
 } from "../api";
 import { AttachmentDropOverlay } from "../components/Attachments";
-import { MAX_ATTACHMENTS, mergeStagedAttachments, updateComposerDraft } from "../components/attachmentsModel";
+import { MAX_ATTACHMENTS, formatTooMany, mergeStagedAttachments, updateComposerDraft } from "../components/attachmentsModel";
 import { Composer } from "../components/Composer";
 import { Message } from "../components/Message";
 import { ChatHeader } from "../components/shared/ClientUI";
 import "../components/liveness.css";
-import { strings } from "../strings";
+import { useI18n } from "../i18n";
 import { seekStep } from "./search";
 
 type ReadingPosition = { id?: string; offset: number; top: number; follows: boolean };
@@ -25,6 +25,7 @@ export function Conversation({ conversation: c, canReact, transfers, attachments
   conversation: OpenConv; canReact: boolean; transfers: TransferView[]; attachmentsAvailable: boolean; mediaMaxBytes: number; memory: ConversationMemory; act: (task: Promise<void>) => void; actions: ReactNode; status: ReactNode; navigation: ReactNode;
   target?: { messageId: string; nonce: number }; reached?: () => void;
 }) {
+  const { t } = useI18n();
   const seekFrom = useRef<string | undefined>(undefined);
   const scroll = useRef<HTMLDivElement>(null);
   const opened = useRef(false);
@@ -54,7 +55,7 @@ export function Conversation({ conversation: c, canReact, transfers, attachments
         if (!event.dropId) return;
         const remaining = Math.max(0, MAX_ATTACHMENTS - (memory.attachments?.length ?? 0));
         if (remaining === 0) {
-          updateComposerDraft(memory, { attachmentError: strings.tooManyAttachments });
+          updateComposerDraft(memory, { attachmentError: formatTooMany(MAX_ATTACHMENTS, t) });
           return;
         }
         void stageDroppedAttachments(event.dropId, remaining).then(result => {
@@ -64,6 +65,7 @@ export function Conversation({ conversation: c, canReact, transfers, attachments
             result.errors,
             mediaMaxBytes,
             MAX_ATTACHMENTS,
+            t,
           );
           for (const id of merged.droppedIds) {
             void discardStagedAttachment(id).catch(() => {});
@@ -77,7 +79,7 @@ export function Conversation({ conversation: c, canReact, transfers, attachments
         });
       }
     });
-  }, [attachmentsAvailable, mediaMaxBytes, memory]);
+  }, [attachmentsAvailable, mediaMaxBytes, memory, t]);
   const takeAnchor = () => {
     const viewport = scroll.current;
     if (viewport) {
@@ -143,14 +145,14 @@ export function Conversation({ conversation: c, canReact, transfers, attachments
   }, [target, c.items, c.olderMore, c.fresh, loading]);
   return <section className="conversation" aria-label={c.title} data-awaiting={c.awaiting ? "true" : undefined}>
     {dragging && <AttachmentDropOverlay />}
-    <ChatHeader title={c.title || "New chat"} status={status} actions={actions} navigation={navigation} />
+    <ChatHeader title={c.title || t("New conversation")} status={status} actions={actions} navigation={navigation} />
     {c.stalled && <div className="status-banner" role="status">
       <svg className="status-banner-icon" aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
         <path d="M5 22h14M5 2h14M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2" />
       </svg>
-      <span>{strings.stalled}</span>
+      <span>{t("The agent hasn’t responded in 5 minutes.")}</span>
     </div>}
-    <div className="transcript" ref={scroll} tabIndex={0} role="region" aria-label="Message history" onScroll={e => {
+    <div className="transcript" ref={scroll} tabIndex={0} role="region" aria-label={t("Message history")} onScroll={e => {
       const node = e.currentTarget, top = node.scrollTop;
       if (pageTimer.current) takeAnchor();
       else if (top < previous.current.offset && top < 80) loadEarlier();
@@ -161,14 +163,14 @@ export function Conversation({ conversation: c, canReact, transfers, attachments
       storeReadingPosition(node);
     }}>
       <div className="reading-column">
-        {c.olderMore && <div className="history-control"><button disabled={loading} onClick={loadEarlier}>{loading ? "Loading earlier messages…" : "Load earlier messages"}</button></div>}
-        {c.items.length === 0 && <div className="empty-chat"><h2>Start a chat</h2><p>Write a message to your Yorozu assistant.</p></div>}
-        <ol aria-label="Messages">{c.items.map(item => <Message key={`${item.kind}:${item.id}`} item={item} convId={c.convId} act={act} canReact={canReact} latest={item === lastAgent} hasErrorRow={item.kind === "user" && errorTargets.has(item.id)} transfers={transfers} attachmentsAvailable={attachmentsAvailable} />)}</ol>
-        {c.typing && <p className="typing-indicator" role="status">{strings.typing}</p>}
+        {c.olderMore && <div className="history-control"><button disabled={loading} onClick={loadEarlier}>{loading ? t("Loading earlier messages…") : t("Load earlier messages")}</button></div>}
+        {c.items.length === 0 && <div className="empty-chat"><h2>{t("Start a chat")}</h2><p>{t("Write a message to your Yorozu assistant.")}</p></div>}
+        <ol aria-label={t("Messages")}>{c.items.map(item => <Message key={`${item.kind}:${item.id}`} item={item} convId={c.convId} act={act} canReact={canReact} latest={item === lastAgent} hasErrorRow={item.kind === "user" && errorTargets.has(item.id)} transfers={transfers} attachmentsAvailable={attachmentsAvailable} />)}</ol>
+        {c.typing && <p className="typing-indicator" role="status">{t("Typing…")}</p>}
       </div>
     </div>
     <div className="composer-area"><div className="reading-column">
-      {showLatest && <button type="button" className="latest" aria-label="Jump to latest message" onClick={() => {
+      {showLatest && <button type="button" className="latest" aria-label={t("Jump to Latest")} onClick={() => {
         if (scroll.current) {
           scroll.current.scrollTop = scroll.current.scrollHeight;
           scroll.current.focus({ preventScroll: true });

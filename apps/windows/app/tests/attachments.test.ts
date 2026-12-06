@@ -1,19 +1,22 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { strings } from "../src/strings.ts";
+import { createTranslator } from "../src/i18n/core.ts";
 import {
   DEFAULT_MAX_BYTES,
   MAX_ATTACHMENTS,
   MESSAGE_CHAR_LIMIT,
   activeUploadTransfers,
   attachmentDisplayState,
+  attachmentLabels,
   bytesToBase64,
   composerAttachmentState,
   extractPastedImages,
   formatBytes,
   formatTooLarge,
   formatTooMany,
+  formatUnreadable,
   mergeStagedAttachments,
+  pastedImageLabel,
   pastedImageName,
   removeStagedAttachment,
   submitComposerMessage,
@@ -21,6 +24,9 @@ import {
   uploadChipStatus,
   type ComposerDraftMemory,
 } from "../src/components/attachmentsModel.ts";
+
+const en = createTranslator("en");
+const enLabels = attachmentLabels(en);
 
 const staged = (id: string, overrides: Partial<{ name: string; mime: string; size: number; isImage: boolean }> = {}) => ({
   id,
@@ -64,36 +70,36 @@ test("mergeStagedAttachments enforces size limits, count caps, deduplication and
 });
 
 test("composerAttachmentState enforces text, count, size and host-capability limits", () => {
-  const emptyState = composerAttachmentState("   ", undefined, [], DEFAULT_MAX_BYTES, true, strings);
+  const emptyState = composerAttachmentState("   ", undefined, [], DEFAULT_MAX_BYTES, true, enLabels);
   assert.equal(emptyState.empty, true);
   assert.equal(emptyState.canSend, false);
   assert.equal(emptyState.limitMessage, undefined);
 
-  const fileOnly = composerAttachmentState("   ", undefined, [staged("f1")], DEFAULT_MAX_BYTES, true, strings);
+  const fileOnly = composerAttachmentState("   ", undefined, [staged("f1")], DEFAULT_MAX_BYTES, true, enLabels);
   assert.equal(fileOnly.empty, false);
   assert.equal(fileOnly.canSend, true);
   assert.equal(fileOnly.limitMessage, undefined);
 
-  const unsupported = composerAttachmentState("", undefined, [staged("f1")], DEFAULT_MAX_BYTES, false, strings);
+  const unsupported = composerAttachmentState("", undefined, [staged("f1")], DEFAULT_MAX_BYTES, false, enLabels);
   assert.equal(unsupported.unsupported, true);
   assert.equal(unsupported.canSend, false);
-  assert.equal(unsupported.limitMessage, strings.attachmentsUnsupported);
+  assert.equal(unsupported.limitMessage, enLabels.attachmentsUnsupported);
 
   const many = Array.from({ length: MAX_ATTACHMENTS + 1 }, (_, i) => staged(`f${i}`));
-  const tooMany = composerAttachmentState("", undefined, many, DEFAULT_MAX_BYTES, true, strings);
+  const tooMany = composerAttachmentState("", undefined, many, DEFAULT_MAX_BYTES, true, enLabels);
   assert.equal(tooMany.tooMany, true);
   assert.equal(tooMany.canSend, false);
-  assert.equal(tooMany.limitMessage, strings.tooManyAttachments);
+  assert.equal(tooMany.limitMessage, enLabels.tooManyAttachments);
 
-  const shrunkLimit = composerAttachmentState("", undefined, [staged("big", { name: "pack.zip", size: 2048 })], 1024, true, strings);
+  const shrunkLimit = composerAttachmentState("", undefined, [staged("big", { name: "pack.zip", size: 2048 })], 1024, true, enLabels);
   assert.equal(shrunkLimit.oversized.length, 1);
   assert.equal(shrunkLimit.canSend, false);
   assert.equal(shrunkLimit.limitMessage, "“pack.zip” is 2 KB. Yorozu sends files up to 1 KB.");
 
-  const tooLong = composerAttachmentState("a".repeat(MESSAGE_CHAR_LIMIT + 1), undefined, [staged("f1")], DEFAULT_MAX_BYTES, true, strings);
+  const tooLong = composerAttachmentState("a".repeat(MESSAGE_CHAR_LIMIT + 1), undefined, [staged("f1")], DEFAULT_MAX_BYTES, true, enLabels);
   assert.equal(tooLong.tooLong, true);
   assert.equal(tooLong.canSend, false);
-  assert.equal(tooLong.limitMessage, strings.tooLong);
+  assert.equal(tooLong.limitMessage, enLabels.tooLong);
 });
 
 test("activeUploadTransfers filters snapshot transfers and formats upload progress", () => {
@@ -108,28 +114,28 @@ test("activeUploadTransfers filters snapshot transfers and formats upload progre
   ];
   const active = activeUploadTransfers(transfers, new Set(["u6"]));
   assert.deepEqual(active.map(t => t.attachmentId), ["u1", "u2", "u3", "u5"]);
-  assert.equal(uploadChipStatus(active[0], strings), "2 KB · Queued");
-  assert.equal(uploadChipStatus(active[1], strings), "4 KB · Transferring… 50%");
-  assert.equal(uploadChipStatus(active[2], strings), "1 KB · Paused 25%");
-  assert.equal(uploadChipStatus(active[3], strings), "Not sent: Too large");
+  assert.equal(uploadChipStatus(active[0], enLabels), "2 KB · Queued");
+  assert.equal(uploadChipStatus(active[1], enLabels), "4 KB · Transferring… 50%");
+  assert.equal(uploadChipStatus(active[2], enLabels), "1 KB · Paused 25%");
+  assert.equal(uploadChipStatus(active[3], enLabels), "Not sent: Too large");
 });
 
 test("attachmentDisplayState covers remote, transferring, failed, unsupported and local attachments", () => {
   const att = { id: "11111111-1111-4111-8111-111111111111", name: "report.pdf", mime: "application/pdf", size: 3072 };
 
-  const remote = attachmentDisplayState(att, undefined, false, true, strings);
+  const remote = attachmentDisplayState(att, undefined, false, true, enLabels);
   assert.equal(remote.kind, "remote");
   assert.equal(remote.detail, "3 KB · Click to download");
   assert.equal(remote.canDownload, true);
   assert.equal(remote.canSaveAs, true);
   assert.equal(remote.canOpen, false);
 
-  const unsupported = attachmentDisplayState(att, undefined, false, false, strings);
-  assert.equal(unsupported.detail, `3 KB · ${strings.attachmentsUnsupported}`);
+  const unsupported = attachmentDisplayState(att, undefined, false, false, enLabels);
+  assert.equal(unsupported.detail, `3 KB · ${enLabels.attachmentsUnsupported}`);
   assert.equal(unsupported.canDownload, false);
   assert.equal(unsupported.canSaveAs, false);
 
-  const local = attachmentDisplayState(att, undefined, true, false, strings);
+  const local = attachmentDisplayState(att, undefined, true, false, enLabels);
   assert.equal(local.kind, "local");
   assert.equal(local.detail, "3 KB");
   assert.equal(local.canOpen, true);
@@ -140,7 +146,7 @@ test("attachmentDisplayState covers remote, transferring, failed, unsupported an
     { attachmentId: att.id, name: att.name, mime: att.mime, size: att.size, direction: "download", status: { state: "transferring" }, doneChunks: 1, totalChunks: 2, progress: 0.5 },
     false,
     true,
-    strings,
+    enLabels,
   );
   assert.equal(moving.kind, "transferring");
   assert.equal(moving.detail, "3 KB · Transferring… 50%");
@@ -151,7 +157,7 @@ test("attachmentDisplayState covers remote, transferring, failed, unsupported an
     { attachmentId: att.id, name: att.name, mime: att.mime, size: att.size, direction: "download", status: { state: "failed", reason: "Not found." }, doneChunks: 0, totalChunks: 1, progress: 0 },
     false,
     true,
-    strings,
+    enLabels,
   );
   assert.equal(failed.kind, "failed");
   assert.equal(failed.detail, "3 KB · Not found. Click to try again.");
@@ -194,15 +200,54 @@ test("extractPastedImages accepts screenshots, copied images and image files, wh
 });
 
 test("pastedImageName and bytesToBase64 handle anonymous and large binary payloads", () => {
-  assert.equal(pastedImageName({ name: "image.png", type: "image/png" }, 0, 1, strings.pastedImage), "Pasted image.png");
-  assert.equal(pastedImageName({ name: "", type: "image/jpeg" }, 1, 2, strings.pastedImage), "Pasted image 2.jpg");
-  assert.equal(pastedImageName({ name: "diagram.webp", type: "image/webp" }, 0, 1, strings.pastedImage), "diagram.webp");
+  assert.equal(pastedImageName({ name: "image.png", type: "image/png" }, 0, 1), "Pasted image.png");
+  assert.equal(pastedImageName({ name: "", type: "image/jpeg" }, 1, 2), "Pasted image 2.jpg");
+  assert.equal(pastedImageName({ name: "diagram.webp", type: "image/webp" }, 0, 1), "diagram.webp");
 
   const payload = new Uint8Array(70_000);
   for (let i = 0; i < payload.length; i++) payload[i] = i & 0xff;
   const encoded = bytesToBase64(payload);
   assert.equal(Buffer.from(encoded, "base64").length, payload.length);
   assert.equal(Buffer.from(encoded, "base64")[69_999], payload[69_999]);
+});
+
+test("attachment labels and formatters translate in Japanese and fall back to English for desktop-only strings", () => {
+  const ja = createTranslator("ja");
+  const jaLabels = attachmentLabels(ja);
+  assert.notEqual(jaLabels.pastedImage, enLabels.pastedImage);
+  const wireName = pastedImageName({ name: "", type: "image/png" }, 0, 1);
+  assert.equal(wireName, "Pasted image.png");
+  assert.equal(pastedImageLabel(wireName, jaLabels.pastedImage), `${ja("Pasted image")}.png`);
+  assert.equal(pastedImageLabel("Pasted image 2.jpg", jaLabels.pastedImage), `${ja("Pasted image")} 2.jpg`);
+  assert.equal(pastedImageLabel("Pasted image notes.txt", jaLabels.pastedImage), "Pasted image notes.txt");
+  assert.equal(pastedImageLabel("diagram.webp", jaLabels.pastedImage), "diagram.webp");
+  assert.equal(pastedImageLabel(wireName, enLabels.pastedImage), wireName);
+  assert.equal(formatTooLarge("pack.zip", 2048, 1024, ja), ja("“%@” is %@. Yorozu sends files up to %@.", "pack.zip", "2 KB", "1 KB"));
+  assert.notEqual(formatTooLarge("pack.zip", 2048, 1024, ja), formatTooLarge("pack.zip", 2048, 1024, en));
+  assert.equal(formatTooMany(32, ja), ja("A message can carry up to %lld attachments.", 32));
+  assert.equal(formatUnreadable("note.txt", ja), ja("Couldn’t read “%@”.", "note.txt"));
+  assert.equal(
+    uploadChipStatus(
+      { attachmentId: "u", name: "a.pdf", mime: "application/pdf", size: 2048, direction: "upload", status: { state: "transferring" }, doneChunks: 0, totalChunks: 2, progress: 0 },
+      jaLabels,
+    ),
+    ja("%@ · Transferring…", "2 KB"),
+  );
+  assert.equal(
+    uploadChipStatus(
+      { attachmentId: "u", name: "a.pdf", mime: "application/pdf", size: 2048, direction: "upload", status: { state: "failed", reason: "Too large" }, doneChunks: 0, totalChunks: 1, progress: 0 },
+      jaLabels,
+    ),
+    ja("Not sent: %@", "Too large"),
+  );
+  assert.equal(
+    uploadChipStatus(
+      { attachmentId: "u", name: "a.pdf", mime: "application/pdf", size: 2048, direction: "upload", status: { state: "queued" }, doneChunks: 0, totalChunks: 1, progress: 0 },
+      jaLabels,
+    ),
+    "2 KB · Queued",
+  );
+  assert.equal(jaLabels.attachmentsUnsupported, "Attachments are not supported by this host.");
 });
 
 test("submitComposerMessage sends attachments, keeps mid-send additions and recovers on failure", async () => {

@@ -1,5 +1,6 @@
 use crate::{
     events::{ConvList, Envelope, History, Message},
+    i18n::{self, Locale},
     model::{Conversation, Item},
     outbox,
     patch::{clip_title, ConvPatch},
@@ -94,7 +95,7 @@ pub enum Effect {
     },
 }
 impl Machine {
-    pub fn title(&self, conv: &Conversation) -> String {
+    pub fn title_for(&self, locale: Locale, conv: &Conversation) -> String {
         conv.title
             .clone()
             .or_else(|| {
@@ -104,7 +105,10 @@ impl Machine {
                     .and_then(|i| i.text.lines().next())
                     .map(str::to_owned)
             })
-            .unwrap_or_else(|| "New conversation".into())
+            .unwrap_or_else(|| i18n::lookup(locale, "New conversation").to_owned())
+    }
+    pub fn title(&self, conv: &Conversation) -> String {
+        self.title_for(Locale::system(), conv)
     }
     pub fn items(&self, conv_id: &str) -> &[Item] {
         match &self.open {

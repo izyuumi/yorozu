@@ -4,6 +4,10 @@ import test from "node:test";
 import type { HostView } from "../src/api.ts";
 import { routeLabel, routeLabels } from "../src/screens/hostLogic.ts";
 import { decide, explainerCopy, footer, toggle, toggleLabel } from "../src/screens/localNetworkLogic.ts";
+import { createTranslator } from "../src/i18n/core.ts";
+
+const en = createTranslator("en");
+const ja = createTranslator("ja");
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 const recorder = () => {
@@ -12,13 +16,39 @@ const recorder = () => {
 };
 
 test("the explainer says what the Swift sheet says", () => {
-  assert.deepEqual(explainerCopy, {
+  assert.deepEqual(explainerCopy(en), {
     title: "Connect directly on Wi-Fi?",
     body: "When this device and your host are on the same network, Yorozu can talk to the host directly. It’s faster, and keeps working when the relay is slow. Messages stay end-to-end encrypted either way.",
     prompt: "macOS may ask for Local Network access next.",
     continue: "Continue",
     notNow: "Not Now",
   });
+});
+
+test("the explainer, the toggle, its footers and the route follow the locale", () => {
+  assert.deepEqual(explainerCopy(ja), {
+    title: ja("Connect directly on Wi-Fi?"),
+    body: ja("When this device and your host are on the same network, Yorozu can talk to the host directly. It’s faster, and keeps working when the relay is slow. Messages stay end-to-end encrypted either way."),
+    prompt: ja("macOS may ask for Local Network access next."),
+    continue: ja("Continue"),
+    notNow: ja("Not Now"),
+  });
+  assert.equal(explainerCopy(ja).title, "Wi-Fi で直接接続しますか？");
+  assert.equal(toggleLabel(ja), "ローカルネットワークで直接接続");
+  assert.deepEqual(footer({ allowed: true, denied: true, explainer: false }, ja), {
+    text: "Yorozu のローカルネットワークへのアクセスがオフのため、リレーまたは Tailscale 経由で接続します。",
+    open: "プライバシー › ローカルネットワークを開く",
+  });
+  assert.equal(footer({ allowed: true, denied: false, explainer: false }, ja).text, ja("Connects straight to your host when both are on the same network. Messages stay end-to-end encrypted."));
+  const host: HostView = { connected: true, relay: "relay.example", fingerprint: "0000" };
+  assert.equal(routeLabel(host, "wifi", ja), "直接（Wi-Fi）");
+  assert.equal(routeLabel(host, "localNetwork", ja), "直接（ローカルネットワーク）");
+  assert.equal(routeLabel(host, "tailscale", ja), "直接（Tailscale）");
+  assert.equal(routeLabel(host, "thisMac", ja), "直接（この Mac）");
+  assert.equal(routeLabel(host, "relay", ja), ja("Relay"));
+  for (const route of ["wifi", "localNetwork", "tailscale", "thisMac", "relay"] as const) {
+    assert.equal(routeLabel(host, route, en), routeLabels[route]);
+  }
 });
 
 test("Continue allows the local network and Not Now only marks it explained", async () => {
@@ -39,14 +69,14 @@ test("the toggle turns Direct on Local Network on and off", async () => {
 
 test("the toggle and its footers use the Swift Settings wording", () => {
   const fine = { text: "Connects straight to your host when both are on the same network. Messages stay end-to-end encrypted." };
-  assert.equal(toggleLabel, "Direct on Local Network");
-  assert.deepEqual(footer({ allowed: true, denied: false, explainer: false }), fine);
-  assert.deepEqual(footer({ allowed: true, denied: true, explainer: false }), {
+  assert.equal(toggleLabel(en), "Direct on Local Network");
+  assert.deepEqual(footer({ allowed: true, denied: false, explainer: false }, en), fine);
+  assert.deepEqual(footer({ allowed: true, denied: true, explainer: false }, en), {
     text: "Local Network access is off for Yorozu, so it connects through the relay or Tailscale.",
     open: "Open Privacy › Local Network",
   });
-  assert.deepEqual(footer({ allowed: false, denied: true, explainer: false }), fine);
-  assert.deepEqual(footer({ allowed: false, denied: false, explainer: false }), fine);
+  assert.deepEqual(footer({ allowed: false, denied: true, explainer: false }, en), fine);
+  assert.deepEqual(footer({ allowed: false, denied: false, explainer: false }, en), fine);
 });
 
 test("route labels match the Swift connection routes", () => {

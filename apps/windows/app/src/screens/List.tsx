@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { command, type SearchResults, type Snapshot } from "../api";
-import { strings } from "../strings";
+import { useI18n } from "../i18n";
+import { formatLocale } from "../formatLocale";
 import { CronIcon } from "./Crons";
 import { SEARCH_DELAY, SEARCH_MAX, highlightParts, hitTime, searchTerms } from "./search";
 import "../components/conversations.css";
@@ -21,6 +22,7 @@ export function useConversationSearch(act: Act): SearchField {
 }
 
 function RenameMenu({ conv, x, y, enabled, close, rename }: { conv: Conv; x: number; y: number; enabled: boolean; close: () => void; rename: () => void }) {
+  const { t } = useI18n();
   const ref = useRef<HTMLDivElement>(null);
   const [at, setAt] = useState({ left: x, top: y });
   useLayoutEffect(() => {
@@ -35,21 +37,23 @@ function RenameMenu({ conv, x, y, enabled, close, rename }: { conv: Conv; x: num
   };
   return <div className="conv-menu-layer" onClick={close} onContextMenu={e => { e.preventDefault(); close(); }}>
     <div ref={ref} role="menu" tabIndex={-1} aria-label={conv.title} className="conv-menu" style={at} onClick={e => e.stopPropagation()} onKeyDown={keys}>
-      <button role="menuitem" disabled={!enabled} onClick={() => { close(); rename(); }}>Rename…</button>
+      <button role="menuitem" disabled={!enabled} onClick={() => { close(); rename(); }}>{t("Rename…")}</button>
     </div>
   </div>;
 }
 
 function Results({ found, activeId, open }: { found: SearchResults | undefined; activeId?: string; open: (convId: string, messageId: string | null) => void }) {
-  if (!found) return <p role="status">Searching…</p>;
-  if (found.groups.length === 0) return <div className="search-empty" role="status"><h2>No Results for “{found.query}”</h2><p>Check the spelling or try a new search.</p></div>;
-  return <div className="search-results" role="region" aria-label="Search results">
+  const { locale: language, t } = useI18n();
+  const locale = formatLocale(language);
+  if (!found) return <p role="status">{t("Searching…")}</p>;
+  if (found.groups.length === 0) return <div className="search-empty" role="status"><h2>{t("No Results for “%@”", found.query)}</h2><p>{t("Check the spelling or try a new search.")}</p></div>;
+  return <div className="search-results" role="region" aria-label={t("Search results")}>
     {found.groups.map(group => <section key={group.convId} aria-label={group.title}>
-      <h2><span>{group.title}</span>{group.archived && <small>Archived</small>}</h2>
+      <h2><span>{group.title}</span>{group.archived && <small>{t("Archived")}</small>}</h2>
       <ul>{group.hits.map(hit => <li key={hit.messageId ?? hit.convId}>
         <button className="search-hit" aria-current={activeId === hit.convId && !hit.messageId ? "true" : undefined} onClick={() => open(hit.convId, hit.messageId)}>
           <span>{highlightParts(hit.snippet, hit.highlights).map((part, i) => part.mark ? <mark key={i}>{part.text}</mark> : part.text)}</span>
-          <time>{hitTime(hit.ts)}</time>
+          <time>{hitTime(hit.ts, undefined, locale)}</time>
         </button>
       </li>)}</ul>
     </section>)}
@@ -61,6 +65,7 @@ export function List({ conversations, activeId, act, automations, canPatch = fal
   automations?: { current: boolean; show: () => void };
   canPatch?: boolean; search?: SearchResults; field?: SearchField; reveal?: (convId: string, messageId: string) => void;
 }) {
+  const { t } = useI18n();
   const id = useId();
   const [menu, setMenu] = useState<{ conv: Conv; x: number; y: number; from: HTMLElement | null } | null>(null);
   const [renaming, setRenaming] = useState<Conv | null>(null);
@@ -77,21 +82,22 @@ export function List({ conversations, activeId, act, automations, canPatch = fal
     const keyboard = e.clientX === 0 && e.clientY === 0;
     setMenu({ conv: c, x: keyboard ? box.left : e.clientX, y: keyboard ? box.bottom : e.clientY, from: e.currentTarget });
   };
-  return <nav className="conversations" aria-label="Conversations">
-    <div className="client-brand"><span aria-hidden="true" />Yorozu</div>
-    {field && <input type="search" className="conv-search" placeholder="Search Conversations" aria-label="Search Conversations" value={field.query}
+  const needsAttention = t("Needs attention");
+  return <nav className="conversations" aria-label={t("Conversations")}>
+    <div className="client-brand"><span aria-hidden="true" />{t("Yorozu")}</div>
+    {field && <input type="search" className="conv-search" placeholder={t("Search Conversations")} aria-label={t("Search Conversations")} value={field.query}
       maxLength={SEARCH_MAX} onChange={e => field.setQuery(e.target.value)}
       onKeyDown={e => { if (e.key === "Escape" && field.query) { e.preventDefault(); field.setQuery(""); } }} />}
     {searching ? <Results found={search} activeId={activeId} open={(convId, messageId) => { if (messageId) reveal?.(convId, messageId); open(convId); }} /> : <>
-      <button className="new-chat" onClick={() => act(command("new_conversation"))}><span aria-hidden="true">＋</span> New chat</button>
+      <button className="new-chat" onClick={() => act(command("new_conversation"))}><span aria-hidden="true">＋</span> {t("New Conversation")}</button>
       {automations && <button className="automations" aria-current={automations.current ? "page" : undefined}
-        onClick={automations.show}><CronIcon name="clock" />Automations</button>}
-      <h2>{automations ? "Chats" : "Recent chats"}</h2>
-      {conversations.length === 0 && <p>No chats yet.</p>}
+        onClick={automations.show}><CronIcon name="clock" />{t("Automations")}</button>}
+      <h2>{automations ? t("Chats") : t("Recent chats")}</h2>
+      {conversations.length === 0 && <p>{t("No conversations yet.")}</p>}
       <ul>{conversations.map(c => <li key={c.convId}><button className="conv-item" aria-current={activeId === c.convId ? "true" : undefined} aria-haspopup="menu"
         title={c.title} onClick={() => open(c.convId)} onContextMenu={showMenu(c)}>
-        <span className="conv-title">{c.title || "Untitled chat"}</span>
-        {c.needsAttention && <span className="attention-dot" role="img" aria-label={strings.needsAttention} title={strings.needsAttention} />}
+        <span className="conv-title">{c.title || t("Untitled")}</span>
+        {c.needsAttention && <span className="attention-dot" role="img" aria-label={needsAttention} title={needsAttention} />}
       </button></li>)}</ul>
     </>}
     {menu && <RenameMenu conv={menu.conv} x={menu.x} y={menu.y} enabled={renamable(menu.conv)} close={closeMenu}
@@ -102,12 +108,12 @@ export function List({ conversations, activeId, act, automations, canPatch = fal
         if (renaming && renamable(renaming)) act(command("rename_conversation", { convId: renaming.convId, title }));
         dialog.current?.close();
       }}>
-        <h2 id={`${id}-rename`}>Rename Conversation</h2>
-        <p id={`${id}-rename-note`}>Leave it empty to use the automatic title.</p>
-        <input aria-label="Title" placeholder="Title" value={title} onChange={e => setTitle(e.target.value)} autoFocus />
+        <h2 id={`${id}-rename`}>{t("Rename Conversation")}</h2>
+        <p id={`${id}-rename-note`}>{t("Leave it empty to use the automatic title.")}</p>
+        <input aria-label={t("Title")} placeholder={t("Title")} value={title} onChange={e => setTitle(e.target.value)} autoFocus />
         <div className="dialog-actions">
-          <button type="button" onClick={() => dialog.current?.close()}>Cancel</button>
-          <button type="submit" className="primary-button" disabled={!renaming || !renamable(renaming)}>Rename</button>
+          <button type="button" onClick={() => dialog.current?.close()}>{t("Cancel")}</button>
+          <button type="submit" className="primary-button" disabled={!renaming || !renamable(renaming)}>{t("Rename")}</button>
         </div>
       </form>
     </dialog>

@@ -177,3 +177,240 @@ fn selects_plurals_per_locale() {
         "2 chamadas de ferramentas"
     );
 }
+
+#[test]
+fn pairing_notices_and_desktop_keys_fall_back_to_english_across_all_locales() {
+    for &notice in yorozu_core::pairing::ALL_NOTICES.iter() {
+        for locale in Locale::ALL {
+            assert_eq!(
+                yorozu_core::pairing::text(locale, notice),
+                notice,
+                "{} fallback mismatch for {notice}",
+                locale.code()
+            );
+        }
+    }
+    assert_eq!(
+        lookup(Locale::Ja, yorozu_core::outbox::TOO_LONG),
+        yorozu_core::outbox::TOO_LONG
+    );
+    assert_eq!(
+        lookup(Locale::Fr, yorozu_core::devices::LOST_INVITE),
+        yorozu_core::devices::LOST_INVITE
+    );
+    assert_eq!(
+        lookup(Locale::De, yorozu_core::reactions::NOT_SENT),
+        yorozu_core::reactions::NOT_SENT
+    );
+}
+
+#[test]
+fn replaced_status_and_mac_pairing_notices_resolve_through_the_catalogs_in_english() {
+    use std::collections::HashMap;
+    let desktop: HashMap<String, String> =
+        serde_json::from_str(include_str!("../../app/src/i18n/desktop/en.json")).unwrap();
+    let generated: HashMap<String, serde_json::Value> =
+        serde_json::from_str(include_str!("../../app/src/i18n/en.json")).unwrap();
+
+    let replaced = yorozu_core::connection::Machine {
+        state: yorozu_core::connection::State::Idle(Some(
+            yorozu_core::connection::Terminal::Replaced,
+        )),
+        ..yorozu_core::connection::Machine::new(yorozu_core::store::Standing::Known)
+    };
+    assert_eq!(
+        yorozu_core::status::text_for(Locale::En, &replaced).as_deref(),
+        Some("Yorozu is open on this Mac in the other app. Quit it to use this one.")
+    );
+
+    #[allow(unused_mut)]
+    let mut desktop_only = vec![(
+        yorozu_core::pairing::S14,
+        "Yorozu is open on this Mac in the other app. Quit it to use this one.",
+    )];
+    #[allow(unused_mut)]
+    let mut shared: Vec<(&str, &str)> = Vec::new();
+    #[cfg(target_os = "macos")]
+    {
+        use yorozu_core::{import_macos as m, local_pair as l};
+        desktop_only.extend([
+            (m::NOTICE_UNAVAILABLE, "Couldn't import a pairing from the Yorozu Mac app. You can pair as a new device instead."),
+            (m::NOTICE_DENIED, "Keychain access was denied. You can pair as a new device or try again later."),
+            (m::NOTICE_TIMEOUT, "Timed out waiting for Keychain access. You can pair as a new device or try again."),
+            (m::NOTICE_REVOKED, "Your host no longer accepts the pairing this app copied from the Yorozu Mac app, so the copy was removed. The Mac app may have to pair again too. Pair this app as a new device."),
+            (m::NOTICE_FORGOTTEN, "This app forgot its copy of the Yorozu Mac app's pairing. The Mac app is still paired and still listed on your host; removing that device there signs out the Mac app too."),
+            (m::NOTICE_BUSY, "This Mac hasn't finished the earlier Keychain request, so this link isn't paired yet. Confirm again in a moment; if a macOS Keychain dialog is open, dismiss it first."),
+            (m::NOTICE_DIALOG_OPEN, "Dismiss the outstanding macOS Keychain dialog before trying again."),
+        ]);
+        shared.extend([
+            (l::NOTICE_NOT_FOUND, "No OpenClaw Gateway with Yorozu was found on this Mac."),
+            (l::NOTICE_HOST_FAILED, "The Gateway on this Mac couldn’t make a pairing code. Check `openclaw channels status`."),
+            (l::NOTICE_FILE, "The Gateway on this Mac answered, but its pairing file couldn’t be read or doesn’t match it."),
+        ]);
+    }
+    for (key, english) in desktop_only {
+        assert_eq!(key, english);
+        assert_eq!(desktop.get(key).map(String::as_str), Some(english));
+        assert!(!generated.contains_key(key), "{key}");
+        for locale in Locale::ALL {
+            assert_eq!(lookup(locale, key), english, "{}", locale.code());
+        }
+    }
+    for (key, english) in shared {
+        assert_eq!(key, english);
+        assert_eq!(generated.get(key).and_then(|v| v.as_str()), Some(english));
+        assert!(!desktop.contains_key(key), "{key}");
+        assert_eq!(lookup(Locale::En, key), english);
+        assert_ne!(lookup(Locale::Ja, key), english);
+    }
+}
+
+#[test]
+fn core_machines_localize_xcstrings_keys_and_fall_back_for_desktop_only_text() {
+    let connecting = yorozu_core::connection::Machine {
+        state: yorozu_core::connection::State::Dialing,
+        ..yorozu_core::connection::Machine::new(yorozu_core::store::Standing::Known)
+    };
+    assert_eq!(
+        yorozu_core::status::text_for(Locale::En, &connecting).as_deref(),
+        Some("Connecting…")
+    );
+    assert_eq!(
+        yorozu_core::status::text_for(Locale::Ja, &connecting).as_deref(),
+        Some(lookup(Locale::Ja, "Connecting…"))
+    );
+    assert_ne!(
+        yorozu_core::status::text_for(Locale::Ja, &connecting),
+        yorozu_core::status::text_for(Locale::En, &connecting)
+    );
+    let offline = yorozu_core::connection::Machine {
+        state: yorozu_core::connection::State::Joined,
+        ..yorozu_core::connection::Machine::new(yorozu_core::store::Standing::Known)
+    };
+    assert_eq!(
+        yorozu_core::status::text_for(Locale::Ja, &offline).as_deref(),
+        Some(yorozu_core::status::HOST_OFFLINE)
+    );
+
+    let err = yorozu_core::events::ChatError {
+        conv_id: Some("c1".into()),
+        message_id: Some("m1".into()),
+        code: "run_failed".into(),
+        message: "boom".into(),
+        reason: None,
+        provider: None,
+    };
+    let ja_row = yorozu_core::liveness::FailedRow::from_error_for(Locale::Ja, "c1", "m1", &err, 0);
+    assert_eq!(
+        ja_row.localized_text(Locale::Ja),
+        format(Locale::Ja, "The agent run failed: %@", &[Arg::from("boom")])
+    );
+    assert_ne!(
+        ja_row.localized_text(Locale::Ja),
+        "The agent run failed: boom"
+    );
+    assert_eq!(
+        yorozu_core::liveness::failure_note_for(Locale::Fr, Some("timed_out"), None)
+            .map(|note| note.sentence)
+            .as_deref(),
+        Some(lookup(
+            Locale::Fr,
+            "The request timed out. Tap Resend to try again. If it keeps happening, check your host."
+        ))
+    );
+
+    let sync_machine = yorozu_core::sync::Machine::default();
+    let untitled = yorozu_core::model::Conversation {
+        conv_id: "c1".into(),
+        updated_at: 0,
+        title: None,
+        archived: false,
+        deleted: false,
+    };
+    for locale in Locale::ALL {
+        assert_eq!(
+            sync_machine.title_for(locale, &untitled),
+            lookup(locale, "New conversation")
+        );
+    }
+    assert_ne!(
+        sync_machine.title_for(Locale::Ja, &untitled),
+        sync_machine.title_for(Locale::En, &untitled)
+    );
+
+    let missing_file = yorozu_core::transfer::TransferError::MissingLocalFile;
+    assert_eq!(
+        missing_file.localized(Locale::Ja),
+        lookup(Locale::Ja, "The file is no longer on this device.")
+    );
+    assert_ne!(
+        missing_file.localized(Locale::Ja),
+        missing_file.localized(Locale::En)
+    );
+    let too_large = yorozu_core::transfer::TransferError::TooLarge {
+        name: "a.bin".into(),
+        size: 20,
+        limit: 10,
+    };
+    assert_eq!(
+        too_large.localized(Locale::Ja),
+        "a.bin is 20 bytes; the limit is 10 bytes."
+    );
+
+    let mut item = yorozu_core::model::Item::live("agent", "i1", "", 0);
+    item.attachments.push(yorozu_core::model::Attachment {
+        id: "11111111-1111-4111-8111-111111111111".into(),
+        name: "report.pdf".into(),
+        mime: "application/pdf".into(),
+        size: 10,
+        uploaded: None,
+        failure: None,
+    });
+    assert_eq!(
+        item.compose_for(Locale::Ja, ""),
+        "(Attachment: report.pdf; update Yorozu to open it.)"
+    );
+}
+
+#[tokio::test]
+async fn driver_with_locale_emits_localized_notices_and_status() {
+    use std::sync::Arc;
+    use yorozu_core::{
+        driver::{Command, Driver, Options},
+        platform::SystemPlatform,
+        store::Protector,
+    };
+
+    struct NoStore;
+    impl Protector for NoStore {
+        fn protect(&self, _: &[u8]) -> std::io::Result<Vec<u8>> {
+            Err(std::io::Error::other("unused"))
+        }
+        fn unprotect(&self, _: &[u8]) -> std::io::Result<Vec<u8>> {
+            Err(std::io::Error::other("unused"))
+        }
+    }
+
+    let dir = std::env::temp_dir().join(format!("yorozu-i18n-driver-{}", uuid::Uuid::new_v4()));
+    let (handle, driver) = Driver::new(
+        Arc::new(SystemPlatform { dir: dir.clone() }),
+        Box::new(NoStore),
+        Options::default(),
+        "test",
+        |_| {},
+    );
+    let driver = driver.with_locale(Locale::Ja);
+    assert_eq!(handle.locale(), Locale::Ja);
+    let task = tokio::spawn(driver.run());
+    handle
+        .command(Command::SubmitLink("not-a-link".into()))
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(
+        handle.snapshot().notice.map(|n| n.text),
+        Some(yorozu_core::pairing::S2.to_owned())
+    );
+    handle.command(Command::Quit).unwrap();
+    task.await.unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}

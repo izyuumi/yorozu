@@ -9,7 +9,7 @@ import {
   type StagedAttachment,
   type TransferView,
 } from "../api";
-import { strings } from "../strings";
+import { useI18n } from "../i18n";
 import type { ConversationMemory } from "../screens/Conversation";
 import { AutomationChip } from "../screens/Crons";
 import { subscribeDraft } from "../screens/automation";
@@ -17,18 +17,22 @@ import { AttachButton, StagedAttachments } from "./Attachments";
 import {
   MAX_ATTACHMENTS,
   activeUploadTransfers,
+  attachmentLabels,
   bytesToBase64,
   composerAttachmentState,
   extractPastedImages,
   formatTooLarge,
+  formatTooMany,
   formatUnreadable,
   mergeStagedAttachments,
+  pastedImageLabel,
   pastedImageName,
   removeStagedAttachment,
   submitComposerMessage,
   updateComposerDraft,
 } from "./attachmentsModel";
 import { ComposerFields } from "./shared/ClientUI";
+import { LocalizedShared } from "./LocalizedShared";
 
 const EMPTY_ATTACHMENTS: StagedAttachment[] = [];
 
@@ -47,6 +51,8 @@ export function Composer({
   mediaMaxBytes: number;
   act: (task: Promise<void>) => void;
 }) {
+  const { t } = useI18n();
+  const labels = attachmentLabels(t);
   const subscribe = (listener: () => void) => subscribeDraft(memory, listener);
   const text = useSyncExternalStore(subscribe, () => memory.draft);
   const automation = useSyncExternalStore(subscribe, () => memory.automation);
@@ -62,7 +68,7 @@ export function Composer({
     attachments,
     mediaMaxBytes,
     attachmentsAvailable,
-    strings,
+    labels,
   );
   const uploads = activeUploadTransfers(transfers, dismissedUploads);
 
@@ -73,6 +79,7 @@ export function Composer({
       result.errors,
       mediaMaxBytes,
       MAX_ATTACHMENTS,
+      t,
     );
     for (const id of merged.droppedIds) {
       void discardStagedAttachment(id).catch(() => {});
@@ -87,7 +94,7 @@ export function Composer({
     if (picking || sending || !attachmentsAvailable) return;
     const remaining = Math.max(0, MAX_ATTACHMENTS - (memory.attachments?.length ?? 0));
     if (remaining === 0) {
-      updateComposerDraft(memory, { attachmentError: strings.tooManyAttachments });
+      updateComposerDraft(memory, { attachmentError: formatTooMany(MAX_ATTACHMENTS, t) });
       return;
     }
     setPicking(true);
@@ -114,9 +121,9 @@ export function Composer({
           break;
         }
         const file = images[i];
-        const name = pastedImageName(file, i, images.length, strings.pastedImage);
+        const name = pastedImageName(file, i, images.length);
         if (file.size > mediaMaxBytes) {
-          errors.push(formatTooLarge(name, file.size, mediaMaxBytes));
+          errors.push(formatTooLarge(pastedImageLabel(name, labels.pastedImage), file.size, mediaMaxBytes, t));
           continue;
         }
         try {
@@ -129,10 +136,10 @@ export function Composer({
           staged.push(item);
           remaining -= 1;
         } catch (error) {
-          errors.push(error instanceof Error ? error.message : String(error) || formatUnreadable(name));
+          errors.push(error instanceof Error ? error.message : String(error) || formatUnreadable(name, t));
         }
       }
-      if (overflowed) errors.push(strings.tooManyAttachments);
+      if (overflowed) errors.push(formatTooMany(MAX_ATTACHMENTS, t));
       applyBatch({ staged, errors });
     })();
   };
@@ -153,6 +160,8 @@ export function Composer({
     });
   };
 
+  const dismissLabel = t("Dismiss");
+
   return <>
     {automation && <AutomationChip job={automation} remove={() => updateComposerDraft(memory, { automation: undefined })} />}
     <StagedAttachments
@@ -163,18 +172,18 @@ export function Composer({
       onRetryUpload={() => act(command("retry_upload"))}
     />
     {attachmentError && <div className="composer-attach-error" role="alert">
-      <p>{strings.cantAttach}: {attachmentError}</p>
+      <p>{t("Can’t attach")}: {attachmentError}</p>
       <button
         type="button"
-        aria-label={strings.dismiss}
-        title={strings.dismiss}
+        aria-label={dismissLabel}
+        title={dismissLabel}
         onClick={() => updateComposerDraft(memory, { attachmentError: undefined })}
       >×</button>
     </div>}
-    <ComposerFields
+    <LocalizedShared><ComposerFields
       rows={1}
-      label={strings.message}
-      sendLabel={strings.send}
+      label={t("Message")}
+      sendLabel={t("Send")}
       value={text}
       leading={attachmentsAvailable ? <AttachButton disabled={picking || sending} onPick={onPick} /> : undefined}
       disabled={!state.canSend || sending}
@@ -192,6 +201,6 @@ export function Composer({
         );
         if (task) act(task);
       }}
-    />
+    /></LocalizedShared>
   </>;
 }

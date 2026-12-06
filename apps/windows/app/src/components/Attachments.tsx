@@ -8,12 +8,14 @@ import {
   type StagedAttachment,
   type TransferView,
 } from "../api";
-import { strings } from "../strings";
+import { useI18n } from "../i18n";
 import {
   attachmentDisplayState,
+  attachmentLabels,
   formatBytes,
   formatPercent,
   isImageMime,
+  pastedImageLabel,
   uploadChipStatus,
 } from "./attachmentsModel";
 import "./attachments.css";
@@ -33,12 +35,14 @@ export function AttachmentIcon({ name }: { name: IconKind }) {
 }
 
 export function AttachButton({ disabled, onPick }: { disabled?: boolean; onPick: () => void }) {
+  const { t } = useI18n();
+  const label = t("Attach");
   return <button
     type="button"
     className="attach-button"
     disabled={disabled}
-    aria-label={strings.attach}
-    title={strings.attach}
+    aria-label={label}
+    title={label}
     onClick={onPick}
   >
     <AttachmentIcon name="plus" />
@@ -58,54 +62,62 @@ export function StagedAttachments({
   onRetryUpload: () => void;
   onDismissUpload: (attachmentId: string) => void;
 }) {
+  const { t } = useI18n();
   if (staged.length === 0 && uploads.length === 0) return null;
-  return <div className="staged-strip" aria-label={strings.attach}>
-    {staged.map(file => file.isImage && file.previewUrl ? (
-      <div key={file.id} className="staged-thumb" aria-label={file.name}>
-        <img src={file.previewUrl} alt={file.name} />
-        <span className="staged-thumb-size">{formatBytes(file.size)}</span>
-        <button
-          type="button"
-          className="staged-chip-remove"
-          aria-label={`${strings.remove} ${file.name}`}
-          title={`${strings.remove} ${file.name}`}
-          onClick={() => onRemoveStaged(file.id)}
-        >×</button>
-      </div>
-    ) : (
-      <div key={file.id} className="staged-chip">
-        <AttachmentIcon name={file.isImage ? "photo" : "file"} />
-        <span className="staged-chip-copy">
-          <span className="staged-chip-name">{file.name}</span>
-          <span className="staged-chip-meta">{formatBytes(file.size)}</span>
-        </span>
-        <button
-          type="button"
-          className="staged-chip-remove"
-          aria-label={`${strings.remove} ${file.name}`}
-          title={`${strings.remove} ${file.name}`}
-          onClick={() => onRemoveStaged(file.id)}
-        >×</button>
-      </div>
-    ))}
+  const labels = attachmentLabels(t);
+  return <div className="staged-strip" aria-label={t("Attach")}>
+    {staged.map(file => {
+      const name = pastedImageLabel(file.name, labels.pastedImage);
+      const removeLabel = t("Remove %@", name);
+      return file.isImage && file.previewUrl ? (
+        <div key={file.id} className="staged-thumb" aria-label={name}>
+          <img src={file.previewUrl} alt={name} />
+          <span className="staged-thumb-size">{formatBytes(file.size)}</span>
+          <button
+            type="button"
+            className="staged-chip-remove"
+            aria-label={removeLabel}
+            title={removeLabel}
+            onClick={() => onRemoveStaged(file.id)}
+          >×</button>
+        </div>
+      ) : (
+        <div key={file.id} className="staged-chip">
+          <AttachmentIcon name={file.isImage ? "photo" : "file"} />
+          <span className="staged-chip-copy">
+            <span className="staged-chip-name">{name}</span>
+            <span className="staged-chip-meta">{formatBytes(file.size)}</span>
+          </span>
+          <button
+            type="button"
+            className="staged-chip-remove"
+            aria-label={removeLabel}
+            title={removeLabel}
+            onClick={() => onRemoveStaged(file.id)}
+          >×</button>
+        </div>
+      );
+    })}
     {uploads.map(transfer => {
       const failed = transfer.status.state === "failed";
       const pct = formatPercent(transfer.progress);
+      const name = pastedImageLabel(transfer.name, labels.pastedImage);
+      const dismissLabel = t("Dismiss %@", name);
       return <div key={transfer.attachmentId} className={`staged-chip${failed ? " failed" : ""}`}>
         <AttachmentIcon name={failed ? "warning" : "upload"} />
         <span className="staged-chip-copy">
-          <span className="staged-chip-name">{transfer.name}</span>
-          <span className="staged-chip-meta">{uploadChipStatus(transfer, strings)}</span>
+          <span className="staged-chip-name">{name}</span>
+          <span className="staged-chip-meta">{uploadChipStatus(transfer, labels)}</span>
         </span>
         {!failed && <span className="staged-progress" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
           <span className="staged-progress-fill" style={{ width: `${pct}%` }} />
         </span>}
-        {transfer.status.state === "paused" && <button type="button" className="attachment-action-btn" onClick={onRetryUpload}>{strings.retry}</button>}
+        {transfer.status.state === "paused" && <button type="button" className="attachment-action-btn" onClick={onRetryUpload}>{t("Retry")}</button>}
         {failed && <button
           type="button"
           className="staged-chip-remove"
-          aria-label={`${strings.dismiss} ${transfer.name}`}
-          title={`${strings.dismiss} ${transfer.name}`}
+          aria-label={dismissLabel}
+          title={dismissLabel}
           onClick={() => onDismissUpload(transfer.attachmentId)}
         >×</button>}
       </div>;
@@ -114,10 +126,11 @@ export function StagedAttachments({
 }
 
 export function AttachmentDropOverlay() {
+  const { t } = useI18n();
   return <div className="drop-overlay" role="status" aria-live="polite">
     <div className="drop-overlay-card">
       <AttachmentIcon name="upload" />
-      <span>{strings.dropFiles}</span>
+      <span>{t("Drop files to attach")}</span>
     </div>
   </div>;
 }
@@ -155,6 +168,7 @@ function ImageAttachmentRow({
   attachmentsAvailable: boolean;
   act: (task: Promise<void>) => void;
 }) {
+  const { t } = useI18n();
   const [local, setLocal] = useState(false);
   const [dataUrl, setDataUrl] = useState<string | undefined>(undefined);
   const [broken, setBroken] = useState(false);
@@ -180,15 +194,15 @@ function ImageAttachmentRow({
       <button
         type="button"
         className="attachment-image-button"
-        aria-label={`${strings.open} ${attachment.name}`}
+        aria-label={t("Open %@", attachment.name)}
         title={attachment.name}
         onClick={() => act(openAttachment(attachment).then(() => {}))}
       >
         <img src={dataUrl} alt={attachment.name} onError={() => setBroken(true)} />
       </button>
       <div className="attachment-actions-bar">
-        <button type="button" className="attachment-action-btn" onClick={() => act(openAttachment(attachment).then(() => {}))}>{strings.open}</button>
-        <button type="button" className="attachment-action-btn" onClick={() => act(saveAttachmentAs(attachment).then(() => {}))}>{strings.saveAs}</button>
+        <button type="button" className="attachment-action-btn" onClick={() => act(openAttachment(attachment).then(() => {}))}>{t("Open")}</button>
+        <button type="button" className="attachment-action-btn" onClick={() => act(saveAttachmentAs(attachment).then(() => {}))}>{t("Save As…")}</button>
       </div>
     </div>;
   }
@@ -209,6 +223,7 @@ function FileAttachmentRow({
   act: (task: Promise<void>) => void;
   knownLocal?: boolean;
 }) {
+  const { t } = useI18n();
   const [local, setLocal] = useState(knownLocal ?? false);
   const statusKey = transfer?.status.state ?? "none";
 
@@ -224,7 +239,7 @@ function FileAttachmentRow({
     return () => { alive = false; };
   }, [attachment.id, attachment.name, attachment.size, statusKey, knownLocal]);
 
-  const state = attachmentDisplayState(attachment, transfer, local, attachmentsAvailable, strings);
+  const state = attachmentDisplayState(attachment, transfer, local, attachmentsAvailable, attachmentLabels(t));
   const pct = state.progress !== undefined ? formatPercent(state.progress) : undefined;
 
   const onPrimary = () => {
@@ -259,8 +274,8 @@ function FileAttachmentRow({
       </span>
     </button>
     <div className="attachment-file-actions">
-      {state.canOpen && <button type="button" className="attachment-action-btn" onClick={() => act(openAttachment(attachment).then(() => {}))}>{strings.open}</button>}
-      {state.canSaveAs && <button type="button" className="attachment-action-btn" onClick={() => act(saveAttachmentAs(attachment).then(() => {}))}>{strings.saveAs}</button>}
+      {state.canOpen && <button type="button" className="attachment-action-btn" onClick={() => act(openAttachment(attachment).then(() => {}))}>{t("Open")}</button>}
+      {state.canSaveAs && <button type="button" className="attachment-action-btn" onClick={() => act(saveAttachmentAs(attachment).then(() => {}))}>{t("Save As…")}</button>}
     </div>
   </div>;
 }

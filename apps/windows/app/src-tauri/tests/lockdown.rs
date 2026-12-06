@@ -96,9 +96,9 @@ fn the_gear_and_the_menu_open_the_same_settings_window() {
     );
     let app = read("../src/App.tsx");
     assert!(app.contains(
-        r#"aria-label="Settings" title="Settings" onClick={() => act(command("open_settings"))}"#
+        r#"aria-label={t("Settings")} title={t("Settings")} onClick={() => act(command("open_settings"))}"#
     ));
-    assert!(app.contains(r#"<h2 id="windows-settings">Connection</h2>"#));
+    assert!(app.contains(r#"<h2 id="windows-settings">{t("Connection")}</h2>"#));
     assert!(app.contains("<Status key={settingsSession} snapshot={snapshot} act={act} />"));
 }
 

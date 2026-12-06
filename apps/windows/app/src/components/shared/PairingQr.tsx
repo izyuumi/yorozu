@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useSharedLabels, type CameraHint } from "./labels";
 
 export type PairMethod = "scan" | "show" | null;
 export type ReceiverCode = { link: string; expiresAt: number; status?: string };
@@ -21,13 +22,14 @@ function decodeImage(image: CanvasImageSource, width: number, height: number, ca
 }
 
 function Scanner({ onScan }: ScannerProps) {
+  const labels = useSharedLabels();
   const video = useRef<HTMLVideoElement>(null);
   const currentScan = useRef(onScan);
   currentScan.current = onScan;
   const busy = useRef(false);
   const alive = useRef(true);
   const previous = useRef<string | undefined>(undefined);
-  const [hint, setHint] = useState("Opening your camera…");
+  const [hint, setHint] = useState<CameraHint>("openingCamera");
   const [cameraUnavailable, setCameraUnavailable] = useState(false);
   const [error, setError] = useState("");
   const accept = async (text: string) => {
@@ -36,9 +38,9 @@ function Scanner({ onScan }: ScannerProps) {
     previous.current = text;
     try {
       const result = await currentScan.current(text);
-      if (result !== true && alive.current) setError(typeof result === "string" ? result : "This QR code is not a valid invitation for this device.");
+      if (result !== true && alive.current) setError(typeof result === "string" ? result : labels.invalidInvitation);
     } catch {
-      if (alive.current) setError("This QR code couldn’t be read. Use a new code or paste the invitation.");
+      if (alive.current) setError(labels.unreadableCode);
     } finally { busy.current = false; }
   };
   useEffect(() => {
@@ -58,7 +60,7 @@ function Scanner({ onScan }: ScannerProps) {
       clearTimeout(timer);
       stopStream();
       setCameraUnavailable(true);
-      setHint("Camera paused. Reopen the scanner to use it, or choose a QR image.");
+      setHint("cameraPaused");
     };
     document.addEventListener("visibilitychange", hide);
     const tick = () => {
@@ -72,7 +74,7 @@ function Scanner({ onScan }: ScannerProps) {
         if (active) {
           stopStream();
           setCameraUnavailable(true);
-          setHint("Camera scanning is unavailable. Choose a QR image or paste an invitation.");
+          setHint("cameraScanningUnavailable");
         }
         return;
       }
@@ -81,7 +83,7 @@ function Scanner({ onScan }: ScannerProps) {
     const open = async () => {
       if (!camera || !navigator.mediaDevices?.getUserMedia) {
         setCameraUnavailable(true);
-        setHint("Camera scanning is unavailable. Choose a QR image or paste an invitation.");
+        setHint("cameraScanningUnavailable");
         return;
       }
       try {
@@ -96,14 +98,14 @@ function Scanner({ onScan }: ScannerProps) {
         camera.srcObject = source;
         await camera.play();
         if (active) {
-          setHint("Point the camera at an invite QR code.");
+          setHint("pointCamera");
           tick();
         }
       } catch {
         stopStream();
         if (active) {
           setCameraUnavailable(true);
-          setHint("Camera access is unavailable. Choose a QR image or paste an invitation.");
+          setHint("cameraAccessUnavailable");
         }
       }
     };
@@ -117,16 +119,16 @@ function Scanner({ onScan }: ScannerProps) {
     };
   }, []);
   return <>
-    <p id="qr-camera-hint" role="status">{hint}</p>
-    <video ref={video} muted playsInline autoPlay aria-label="Camera preview" aria-describedby="qr-camera-hint" hidden={cameraUnavailable} />
+    <p id="qr-camera-hint" role="status">{labels[hint]}</p>
+    <video ref={video} muted playsInline autoPlay aria-label={labels.cameraPreview} aria-describedby="qr-camera-hint" hidden={cameraUnavailable} />
     {error && <p className="qr-error" role="alert">{error}</p>}
-    <label className="qr-file">Choose QR image
+    <label className="qr-file">{labels.chooseImage}
       <input type="file" accept="image/png,image/jpeg,image/webp" onChange={async (event) => {
         const file = event.currentTarget.files?.[0];
         event.currentTarget.value = "";
         if (!file || busy.current) return;
         if (!["image/png", "image/jpeg", "image/webp"].includes(file.type) || file.size > 8_000_000) {
-          setError("Choose a PNG, JPEG, or WebP image below 8 MB.");
+          setError(labels.imageRequirements);
           return;
         }
         let image: ImageBitmap | undefined, text: string | undefined;
@@ -134,11 +136,11 @@ function Scanner({ onScan }: ScannerProps) {
           image = await createImageBitmap(file);
           text = decodeImage(image, image.width, image.height, document.createElement("canvas"), await qrDecoder());
         } catch {
-          if (alive.current) setError("This image couldn’t be opened.");
+          if (alive.current) setError(labels.imageUnopened);
           return;
         } finally { image?.close(); }
         if (!alive.current) return;
-        if (!text) { setError("No QR code was found in this image."); return; }
+        if (!text) { setError(labels.noCodeInImage); return; }
         previous.current = undefined;
         setError("");
         await accept(text);
@@ -148,6 +150,7 @@ function Scanner({ onScan }: ScannerProps) {
 }
 
 export function CodeImage({ text }: { text: string }) {
+  const labels = useSharedLabels();
   const frame = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const [error, setError] = useState(false), [large, setLarge] = useState(false);
@@ -195,10 +198,10 @@ export function CodeImage({ text }: { text: string }) {
   }, [text]);
   return <>
     <div ref={frame} className={large ? "device-qr-frame enlarged" : "device-qr-frame"}>
-      <canvas ref={canvas} className="device-qr" role="img" aria-label="One-time QR pairing request" hidden={error} />
+      <canvas ref={canvas} className="device-qr" role="img" aria-label={labels.pairingRequest} hidden={error} />
     </div>
-    {error ? <p role="alert">This QR code couldn’t be drawn. Try a new code or paste an invitation.</p> :
-      <button className="qr-size-button" type="button" onClick={() => setLarge(value => !value)}>{large ? "Reduce QR code size" : "Enlarge QR code"}</button>}
+    {error ? <p role="alert">{labels.codeUndrawn}</p> :
+      <button className="qr-size-button" type="button" onClick={() => setLarge(value => !value)}>{large ? labels.reduceCode : labels.enlargeCode}</button>}
   </>;
 }
 
@@ -213,6 +216,7 @@ export function PairingMethods({ mode, onMode, onScan, receiver, receiverError, 
   scanHint: string;
   focusPaste: () => void;
 }) {
+  const labels = useSharedLabels();
   const [now, setNow] = useState(Date.now());
   const heading = useRef<HTMLHeadingElement>(null);
   const previousMode = useRef<PairMethod>(null);
@@ -227,21 +231,21 @@ export function PairingMethods({ mode, onMode, onScan, receiver, receiverError, 
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [mode]);
-  if (!mode) return <div className="pair-methods" aria-label="QR pairing">
-    <button type="button" onClick={() => onMode("scan")}>Scan QR code</button>
-    <button type="button" onClick={() => onMode("show")}>Show QR code</button>
+  if (!mode) return <div className="pair-methods" aria-label={labels.qrPairing}>
+    <button type="button" onClick={() => onMode("scan")}>{labels.scanCode}</button>
+    <button type="button" onClick={() => onMode("show")}>{labels.showCode}</button>
   </div>;
   const expired = receiver && receiver.expiresAt <= now;
-  return <section className="qr-panel" aria-label={mode === "scan" ? "Scan an invitation" : "Show a pairing request"}>
-    <h1 ref={heading} tabIndex={-1}>{mode === "scan" ? "Scan QR code" : "Show QR code"}</h1>
+  return <section className="qr-panel" aria-label={mode === "scan" ? labels.scanInvitation : labels.showRequest}>
+    <h1 ref={heading} tabIndex={-1}>{mode === "scan" ? labels.scanCode : labels.showCode}</h1>
     {mode === "scan" ? <><p>{scanHint}</p><Scanner onScan={onScan} /></> : <>
       <p>{showHint}</p>
       {receiver && !expired && !receiverError ? <><CodeImage text={receiver.link} />
-        <p className="help">Treat the code as private. It expires in {Math.max(1, Math.ceil((receiver.expiresAt - now) / 60_000))} min.</p>
-        <p role="status">{receiver.status || "Waiting for an invitation…"}</p></> :
-        <p role="status">{receiverError || (expired ? "This code expired." : "Preparing a one-time code…")}</p>}
-      {(expired || receiverError) && <button type="button" onClick={restart}>Get a new QR code</button>}
+        <p className="help">{labels.expiresIn(Math.max(1, Math.ceil((receiver.expiresAt - now) / 60_000)))}</p>
+        <p role="status">{receiver.status || labels.waitingForInvitation}</p></> :
+        <p role="status">{receiverError || (expired ? labels.codeExpired : labels.preparingCode)}</p>}
+      {(expired || receiverError) && <button type="button" onClick={restart}>{labels.newCode}</button>}
     </>}
-    <button type="button" onClick={() => onMode(null)}>Paste invite link instead</button>
+    <button type="button" onClick={() => onMode(null)}>{labels.pasteInstead}</button>
   </section>;
 }

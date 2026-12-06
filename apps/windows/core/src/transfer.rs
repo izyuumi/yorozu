@@ -1,6 +1,7 @@
 use crate::{
     events::{Envelope, Message},
     frame::MAX_COUNTER,
+    i18n::{self, Arg, Locale},
     model::{valid_id, Attachment},
     store::{atomic_replace, write_synced},
 };
@@ -82,48 +83,78 @@ pub enum TransferError {
     Io(String),
 }
 
-impl fmt::Display for TransferError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl TransferError {
+    pub fn localized(&self, locale: Locale) -> String {
         match self {
-            Self::Unsupported => write!(f, "Attachments are not supported by this host."),
-            Self::InvalidId => write!(f, "Invalid identifier."),
-            Self::EmptyMessage => write!(f, "Message has neither text nor attachments."),
-            Self::MessageTooLong => write!(f, "{}", crate::outbox::TOO_LONG),
-            Self::TooManyAttachments { count, limit } => {
-                write!(f, "Too many attachments ({count}); limit is {limit}.")
+            Self::Unsupported => {
+                i18n::lookup(locale, "Attachments are not supported by this host.").to_owned()
             }
-            Self::TooLarge { name, size, limit } => {
-                write!(f, "{name} is {size} bytes; the limit is {limit} bytes.")
+            Self::InvalidId => i18n::lookup(locale, "Invalid identifier.").to_owned(),
+            Self::EmptyMessage => {
+                i18n::lookup(locale, "Message has neither text nor attachments.").to_owned()
             }
-            Self::InvalidChunkCount { expected, actual } => {
-                write!(
-                    f,
-                    "Chunk count {actual} does not match expected {expected}."
-                )
-            }
-            Self::ChunkIndexOutOfRange { index, count } => {
-                write!(f, "Chunk index {index} is out of range for count {count}.")
-            }
-            Self::ChunkTooLarge { size, limit } => {
-                write!(f, "Chunk size {size} exceeds limit {limit}.")
-            }
+            Self::MessageTooLong => i18n::lookup(locale, crate::outbox::TOO_LONG).to_owned(),
+            Self::TooManyAttachments { count, limit } => i18n::format(
+                locale,
+                "Too many attachments (%lld); limit is %lld.",
+                &[Arg::from(*count), Arg::from(*limit)],
+            ),
+            Self::TooLarge { name, size, limit } => i18n::format(
+                locale,
+                "%@ is %lld bytes; the limit is %lld bytes.",
+                &[
+                    Arg::from(name.as_str()),
+                    Arg::from(*size),
+                    Arg::from(*limit),
+                ],
+            ),
+            Self::InvalidChunkCount { expected, actual } => i18n::format(
+                locale,
+                "Chunk count %lld does not match expected %lld.",
+                &[Arg::from(*actual), Arg::from(*expected)],
+            ),
+            Self::ChunkIndexOutOfRange { index, count } => i18n::format(
+                locale,
+                "Chunk index %lld is out of range for count %lld.",
+                &[Arg::from(*index), Arg::from(*count)],
+            ),
+            Self::ChunkTooLarge { size, limit } => i18n::format(
+                locale,
+                "Chunk size %lld exceeds limit %lld.",
+                &[Arg::from(*size), Arg::from(*limit)],
+            ),
             Self::ChunkSizeMismatch {
                 index,
                 expected,
                 actual,
-            } => write!(f, "Chunk {index} has {actual} bytes, expected {expected}."),
-            Self::InvalidBase64 => write!(f, "Chunk data is not valid base64."),
-            Self::SizeMismatch { expected, actual } => {
-                write!(
-                    f,
-                    "Downloaded file has {actual} bytes, expected {expected}."
-                )
+            } => i18n::format(
+                locale,
+                "Chunk %lld has %lld bytes, expected %lld.",
+                &[Arg::from(*index), Arg::from(*actual), Arg::from(*expected)],
+            ),
+            Self::InvalidBase64 => {
+                i18n::lookup(locale, "Chunk data is not valid base64.").to_owned()
             }
-            Self::HashMismatch => write!(f, "Uploaded file SHA-256 did not match."),
-            Self::Remote { message, .. } => write!(f, "{message}"),
-            Self::MissingLocalFile => write!(f, "The file is no longer on this device."),
-            Self::Io(message) => write!(f, "{message}"),
+            Self::SizeMismatch { expected, actual } => i18n::format(
+                locale,
+                "Downloaded file has %lld bytes, expected %lld.",
+                &[Arg::from(*actual), Arg::from(*expected)],
+            ),
+            Self::HashMismatch => {
+                i18n::lookup(locale, "Uploaded file SHA-256 did not match.").to_owned()
+            }
+            Self::Remote { message, .. } => message.clone(),
+            Self::MissingLocalFile => {
+                i18n::lookup(locale, "The file is no longer on this device.").to_owned()
+            }
+            Self::Io(message) => message.clone(),
         }
+    }
+}
+
+impl fmt::Display for TransferError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.localized(Locale::system()))
     }
 }
 
@@ -985,6 +1016,7 @@ struct ActiveDownload {
 
 pub struct Machine {
     dir: PathBuf,
+    locale: Locale,
     online: bool,
     host_attachments: Option<bool>,
     resumable: bool,
@@ -1001,6 +1033,7 @@ impl Machine {
     pub fn new(data_dir: impl AsRef<Path>) -> Self {
         Self {
             dir: data_dir.as_ref().join("attachments"),
+            locale: Locale::system(),
             online: false,
             host_attachments: None,
             resumable: false,
@@ -1012,6 +1045,15 @@ impl Machine {
             active_download: None,
             views: Vec::new(),
         }
+    }
+
+    pub fn with_locale(mut self, locale: Locale) -> Self {
+        self.locale = locale;
+        self
+    }
+
+    pub fn set_locale(&mut self, locale: Locale) {
+        self.locale = locale;
     }
 
     pub fn with_ack_timeout_ms(mut self, ms: u64) -> Self {
@@ -1194,7 +1236,7 @@ impl Machine {
                 if let Err(err) =
                     self.handle_send_files(conv_id, message_id, text, files, now, &mut effects)
                 {
-                    effects.push(Effect::Notice(err.to_string()));
+                    effects.push(Effect::Notice(err.localized(self.locale)));
                     effects.push(Effect::Failed {
                         attachment_id: None,
                         error: err,
@@ -1204,10 +1246,11 @@ impl Machine {
             Event::Fetch(attachment) => {
                 let id = attachment.id.clone();
                 if let Err(err) = self.handle_fetch(attachment, now, &mut effects) {
+                    let message = err.localized(self.locale);
                     if valid_id(&id) {
-                        self.set_view_failed(&id, err.to_string());
+                        self.set_view_failed(&id, message.clone());
                     }
-                    effects.push(Effect::Notice(err.to_string()));
+                    effects.push(Effect::Notice(message));
                     effects.push(Effect::Failed {
                         attachment_id: valid_id(&id).then_some(id),
                         error: err,
@@ -1574,12 +1617,10 @@ impl Machine {
                     }),
                     UploadItemState::Pending => {
                         self.discard_sidecar(&item.attachment.id, UPLOAD_LEDGER_FILE);
-                        self.set_view_failed(
-                            &item.attachment.id,
-                            TransferError::Unsupported.to_string(),
-                        );
+                        let reason = TransferError::Unsupported.localized(self.locale);
+                        self.set_view_failed(&item.attachment.id, reason.clone());
                         local.push(Attachment {
-                            failure: Some(TransferError::Unsupported.to_string()),
+                            failure: Some(reason),
                             ..item.attachment.clone()
                         });
                         effects.push(Effect::Failed {
@@ -1594,7 +1635,10 @@ impl Machine {
             }
         }
         while let Some(attachment) = self.wanted_downloads.pop_front() {
-            self.set_view_failed(&attachment.id, TransferError::Unsupported.to_string());
+            self.set_view_failed(
+                &attachment.id,
+                TransferError::Unsupported.localized(self.locale),
+            );
             effects.push(Effect::Failed {
                 attachment_id: Some(attachment.id),
                 error: TransferError::Unsupported,
@@ -1947,7 +1991,7 @@ impl Machine {
         effects: &mut Vec<Effect>,
     ) {
         self.discard_sidecar(id, UPLOAD_LEDGER_FILE);
-        let reason = error.to_string();
+        let reason = error.localized(self.locale);
         self.set_upload_item_state(id, UploadItemState::Refused(reason.clone()));
         self.set_view_failed(id, reason);
         effects.push(Effect::Failed {
@@ -2069,7 +2113,7 @@ impl Machine {
                     size: attachment.size,
                     limit,
                 };
-                self.set_view_failed(&attachment.id, err.to_string());
+                self.set_view_failed(&attachment.id, err.localized(self.locale));
                 effects.push(Effect::Failed {
                     attachment_id: Some(attachment.id),
                     error: err,
@@ -2272,7 +2316,7 @@ impl Machine {
                     actual: length,
                 }
             };
-            self.set_view_failed(&active.attachment.id, err.to_string());
+            self.set_view_failed(&active.attachment.id, err.localized(self.locale));
             effects.push(Effect::Failed {
                 attachment_id: Some(active.attachment.id),
                 error: err,
@@ -2316,7 +2360,7 @@ impl Machine {
         };
         self.discard_download_files(&active.attachment.id);
         self.wanted_downloads.pop_front();
-        self.set_view_failed(&active.attachment.id, error.to_string());
+        self.set_view_failed(&active.attachment.id, error.localized(self.locale));
         effects.push(Effect::Failed {
             attachment_id: Some(active.attachment.id),
             error,

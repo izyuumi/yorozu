@@ -2,8 +2,9 @@ use serde_json::json;
 use std::collections::HashSet;
 use yorozu_core::{
     events::{ChatError, Envelope, Message, PeerInfo, ReadCursor},
+    i18n::Locale,
     liveness::{
-        failure_note, is_provider, resend_id, FailedRow, FailureNote, Machine, ReplyTo,
+        failure_note_for, is_provider, resend_id, FailedRow, FailureNote, Machine, ReplyTo,
         ResendOutcome, TurnState, AWAITING_WINDOW_MS, FAILURE_REASONS_CAPABILITY,
         INTERRUPTED_RAW_MESSAGE, INTERRUPTED_REASON, RUN_FAILED_CODE, SESSION_REPORT_CAPABILITY,
         STALL_TIMEOUT_MS, TYPING_TIMEOUT_MS,
@@ -84,7 +85,7 @@ fn user_item(
 
 #[test]
 fn sent_to_awaiting_to_reply_transition() {
-    let mut m = Machine::default();
+    let mut m = Machine::with_locale(Locale::En);
     let now = 1_000_000;
     m.on_session_opened(
         Some(vec![
@@ -115,7 +116,7 @@ fn sent_to_awaiting_to_reply_transition() {
 
 #[test]
 fn sent_to_awaiting_window_expires_without_start() {
-    let mut m = Machine::default();
+    let mut m = Machine::with_locale(Locale::En);
     let start = 5_000;
     m.on_sent(CONV, MSG, start);
     assert_eq!(m.state(CONV), TurnState::Awaiting);
@@ -133,7 +134,7 @@ fn sent_to_awaiting_window_expires_without_start() {
 
 #[test]
 fn sent_to_awaiting_to_interrupted_on_host_restart() {
-    let mut m = Machine::default();
+    let mut m = Machine::with_locale(Locale::En);
     let start = 10_000;
     m.on_session_opened(
         Some(vec![
@@ -183,7 +184,10 @@ fn sent_to_awaiting_to_interrupted_on_host_restart() {
     assert_eq!(row.id, format!("error:{MSG}"));
     assert_eq!(row.text, "The host restarted during this reply.");
     assert_eq!(row.raw_message.as_deref(), Some(INTERRUPTED_RAW_MESSAGE));
-    assert_eq!(row.failure_note().and_then(|n| n.command), None);
+    assert_eq!(
+        row.failure_note_for(Locale::En).and_then(|n| n.command),
+        None
+    );
     assert!(row.offers_resend());
     let view = row.view(true);
     assert!(view.offers_resend && view.can_resend);
@@ -231,7 +235,7 @@ fn each_recognized_failure_reason_shows_its_sentence_and_only_safe_commands() {
     assert!(!is_provider("openai; rm -rf ~"));
     assert!(!is_provider(&"a".repeat(65)));
 
-    let mut m = Machine::default();
+    let mut m = Machine::with_locale(Locale::En);
     for (idx, (reason, provider, command, mentions)) in cases.iter().enumerate() {
         let mid = format!("00000000-0000-4000-8000-{idx:012}");
         let raw = format!("raw {reason}");
@@ -245,7 +249,7 @@ fn each_recognized_failure_reason_shows_its_sentence_and_only_safe_commands() {
         );
         assert!(m.on_error(CONV, &err, 1_000 + idx as u64));
         let row = m.error_row(CONV, &mid).unwrap();
-        let note = row.failure_note().unwrap();
+        let note = row.failure_note_for(Locale::En).unwrap();
         assert_eq!(row.text, note.sentence);
         assert!(row.text.contains(mentions));
         assert!(!row.text.contains("Mac mini"));
@@ -262,7 +266,7 @@ fn each_recognized_failure_reason_shows_its_sentence_and_only_safe_commands() {
         assert_eq!(view.raw_message.as_deref(), Some(raw.as_str()));
     }
     assert_eq!(
-        failure_note(Some("interrupted"), None),
+        failure_note_for(Locale::En, Some("interrupted"), None),
         Some(FailureNote {
             sentence: "The host restarted during this reply.".into(),
             command: None,
@@ -272,12 +276,12 @@ fn each_recognized_failure_reason_shows_its_sentence_and_only_safe_commands() {
 
 #[test]
 fn absent_or_unknown_reason_falls_back_and_only_run_failed_offers_resend() {
-    let mut m = Machine::default();
+    let mut m = Machine::with_locale(Locale::En);
     let old_host_err = chat_error(Some(CONV), Some(MSG), RUN_FAILED_CODE, "boom", None, None);
     assert!(m.on_error(CONV, &old_host_err, 100));
     let row = m.error_row(CONV, MSG).unwrap();
     assert_eq!(row.text, "The agent run failed: boom");
-    assert_eq!(row.failure_note(), None);
+    assert_eq!(row.failure_note_for(Locale::En), None);
     assert!(row.offers_resend());
     assert_eq!(row.view(true).raw_message, None);
     assert_eq!(m.state(CONV), TurnState::Failed);
@@ -294,7 +298,7 @@ fn absent_or_unknown_reason_falls_back_and_only_run_failed_offers_resend() {
     assert!(m.on_error(CONV, &unknown_reason, 200));
     let row2 = m.error_row(CONV, m2).unwrap();
     assert_eq!(row2.text, "The agent run failed: tool crashed");
-    assert_eq!(row2.failure_note(), None);
+    assert_eq!(row2.failure_note_for(Locale::En), None);
     assert!(row2.offers_resend());
 
     let m3 = "55555555-5555-4555-8555-555555555555";
@@ -313,12 +317,12 @@ fn absent_or_unknown_reason_falls_back_and_only_run_failed_offers_resend() {
     assert_eq!(legacy.raw_message, None);
     assert!(!legacy.resent);
     assert!(!legacy.offers_resend());
-    assert_eq!(legacy.failure_note(), None);
+    assert_eq!(legacy.failure_note_for(Locale::En), None);
 }
 
 #[test]
 fn later_run_failed_upserts_in_place_but_never_overwrites_resent() {
-    let mut m = Machine::default();
+    let mut m = Machine::with_locale(Locale::En);
     let original = user_item(MSG, "Hello", 1, vec![], None);
     let err_missing = chat_error(
         Some(CONV),
@@ -344,7 +348,9 @@ fn later_run_failed_upserts_in_place_but_never_overwrites_resent() {
     let row = m.error_row(CONV, MSG).unwrap();
     assert!(row.offers_resend());
     assert_eq!(
-        row.failure_note().and_then(|n| n.command).as_deref(),
+        row.failure_note_for(Locale::En)
+            .and_then(|n| n.command)
+            .as_deref(),
         Some("openclaw doctor --fix")
     );
 
@@ -377,7 +383,7 @@ fn resend_creates_fresh_derived_id_keeps_payload_and_collapses_row() {
     assert_eq!(resend_id(vector_original), vector_resend);
     assert_ne!(resend_id(&vector_resend), vector_resend);
 
-    let mut m = Machine::default();
+    let mut m = Machine::with_locale(Locale::En);
     let stored_reply = ReplyTo {
         message_id: QUOTED.into(),
         text: Some("the quote as it was sent".into()),
@@ -458,7 +464,7 @@ fn resend_creates_fresh_derived_id_keeps_payload_and_collapses_row() {
 
 #[test]
 fn resend_guards_offline_missing_original_empty_payload_and_observed_derived_id() {
-    let mut m = Machine::default();
+    let mut m = Machine::with_locale(Locale::En);
     let original = user_item(MSG, "Hello", 1, vec![], None);
     let err = chat_error(Some(CONV), Some(MSG), RUN_FAILED_CODE, "boom", None, None);
     m.on_error(CONV, &err, 10);
@@ -562,7 +568,7 @@ fn resend_guards_offline_missing_original_empty_payload_and_observed_derived_id(
 
 #[test]
 fn typing_hold_across_offline_gap_stall_banner_and_reply_chunks() {
-    let mut m = Machine::default();
+    let mut m = Machine::with_locale(Locale::En);
     let t0 = 1_000_000;
     m.on_session_opened(None, t0);
     m.on_sent(CONV, MSG, t0);
@@ -628,7 +634,7 @@ fn typing_hold_across_offline_gap_stall_banner_and_reply_chunks() {
 
 #[test]
 fn session_report_outside_open_conversation_attention_merge_and_persistence() {
-    let mut m = Machine::default();
+    let mut m = Machine::with_locale(Locale::En);
     m.on_session_opened(
         Some(vec![
             FAILURE_REASONS_CAPABILITY.into(),
@@ -690,7 +696,7 @@ fn session_report_outside_open_conversation_attention_merge_and_persistence() {
     assert!(!m.needs_attention(CONV_OTHER));
     m.save_file(&dir, "k").unwrap();
 
-    let mut reloaded = Machine::default();
+    let mut reloaded = Machine::with_locale(Locale::En);
     reloaded.load_file(&dir, "k").unwrap();
     let row = reloaded.error_row(CONV_OTHER, MSG).unwrap();
     assert_eq!(row.error_code.as_deref(), Some(RUN_FAILED_CODE));
@@ -721,7 +727,7 @@ fn temp_dir() -> std::path::PathBuf {
 
 #[test]
 fn retried_message_drops_its_rejected_error_row_and_survives_reload() {
-    let mut m = Machine::default();
+    let mut m = Machine::with_locale(Locale::En);
     let rejected = chat_error(Some(CONV), Some(MSG), "bad_request", "no", None, None);
     assert!(m.on_error(CONV, &rejected, 2_000));
     let other = chat_error(Some(CONV_OTHER), Some(MSG), "bad_request", "no", None, None);
@@ -737,7 +743,7 @@ fn retried_message_drops_its_rejected_error_row_and_survives_reload() {
 
     let dir = temp_dir();
     m.save_file(&dir, "k").unwrap();
-    let mut reloaded = Machine::default();
+    let mut reloaded = Machine::with_locale(Locale::En);
     reloaded.load_file(&dir, "k").unwrap();
     assert!(open_items_for(&reloaded, CONV)
         .iter()
@@ -749,7 +755,7 @@ fn retried_message_drops_its_rejected_error_row_and_survives_reload() {
 
 #[test]
 fn forget_message_keeps_the_resent_source_row() {
-    let mut m = Machine::default();
+    let mut m = Machine::with_locale(Locale::En);
     let err = chat_error(
         Some(CONV),
         Some(MSG),
@@ -768,7 +774,7 @@ fn forget_message_keeps_the_resent_source_row() {
 
 #[test]
 fn failed_save_returns_an_error_and_keeps_rows_in_memory() {
-    let mut m = Machine::default();
+    let mut m = Machine::with_locale(Locale::En);
     let err = chat_error(
         Some(CONV),
         Some(MSG),
@@ -789,7 +795,7 @@ fn failed_save_returns_an_error_and_keeps_rows_in_memory() {
 #[test]
 fn load_reports_unreadable_data_but_not_a_missing_file() {
     let dir = temp_dir();
-    let mut m = Machine::default();
+    let mut m = Machine::with_locale(Locale::En);
     assert!(m.load_file(&dir, "k").is_ok());
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("liveness.json"), b"{broken").unwrap();
@@ -799,13 +805,13 @@ fn load_reports_unreadable_data_but_not_a_missing_file() {
 
 #[test]
 fn rows_saved_under_another_pairing_never_load() {
-    let mut m = Machine::default();
+    let mut m = Machine::with_locale(Locale::En);
     let err = chat_error(Some(CONV), Some(MSG), "bad_request", "no", None, None);
     assert!(m.on_error(CONV, &err, 2_000));
     let dir = temp_dir();
     m.save_file(&dir, "old").unwrap();
 
-    let mut next = Machine::default();
+    let mut next = Machine::with_locale(Locale::En);
     next.load_file(&dir, "new").unwrap();
     assert!(next.error_row(CONV, MSG).is_none());
     assert!(!next.needs_attention(CONV));
@@ -856,7 +862,7 @@ fn decode_yorozuwire_session_report_and_failure_reason_fixtures() {
     let Envelope::PeerInfo(old_host) = Envelope::decode(&old_host_bytes).unwrap() else {
         panic!("expected peer_info");
     };
-    let mut old_machine = Machine::default();
+    let mut old_machine = Machine::with_locale(Locale::En);
     old_machine.on_session_opened(Some(old_host.capabilities), 1_000);
     assert!(!old_machine.host_supports(SESSION_REPORT_CAPABILITY));
     assert!(!old_machine.host_supports(FAILURE_REASONS_CAPABILITY));
