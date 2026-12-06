@@ -95,12 +95,8 @@ fn open_session_seen(
     let Envelope::PeerInfo(peer) = client_peer else {
         panic!("expected client peer_info");
     };
-    for omitted in ["attachments", "resume"] {
-        assert!(
-            !peer.capabilities.iter().any(|cap| cap == omitted),
-            "{omitted}"
-        );
-    }
+    assert!(!peer.capabilities.iter().any(|cap| cap == "attachments"));
+    assert!(peer.capabilities.iter().any(|cap| cap == "resume"));
     send_from_host(driver, &mut host, &Envelope::PeerInfo(host_peer));
     assert_eq!(driver.conn.state, State::Open);
     let mut seen = Vec::new();
