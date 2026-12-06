@@ -37,18 +37,27 @@ impl Queue {
     pub(crate) fn send_settled(&self, value: Value, settle: Settle) {
         self.write(value, None, Some(settle));
     }
+    pub fn try_send(&self, value: Value) -> bool {
+        self.write(value, None, None)
+    }
     pub fn send_for(&mut self, conv_id: &str, value: Value) {
         let cancelled = self.tokens.entry(conv_id.to_owned()).or_default().clone();
         self.write(value, Some(cancelled), None);
     }
-    fn write(&self, value: Value, cancelled: Option<Arc<AtomicBool>>, settle: Option<Settle>) {
-        if let Some(tx) = &self.tx {
-            let _ = tx.send(Write {
+    fn write(
+        &self,
+        value: Value,
+        cancelled: Option<Arc<AtomicBool>>,
+        settle: Option<Settle>,
+    ) -> bool {
+        self.tx.as_ref().is_some_and(|tx| {
+            tx.send(Write {
                 value,
                 cancelled,
                 settle,
-            });
-        }
+            })
+            .is_ok()
+        })
     }
     pub fn cancel(&mut self, conv_id: &str) {
         if let Some(token) = self.tokens.remove(conv_id) {

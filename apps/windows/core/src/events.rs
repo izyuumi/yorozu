@@ -32,6 +32,9 @@ pub enum Envelope {
     History(History),
     ConvUpdate(crate::model::Conversation),
     ReadCursor(ReadCursor),
+    DeviceList(crate::devices::DeviceList),
+    DevicePatch(crate::devices::DevicePatch),
+    PairInvite(crate::devices::PairInvite),
     Reaction(crate::reactions::Reaction),
     CronList(crate::crons::CronList),
     ConvPatch(crate::patch::ConvPatch),
@@ -50,6 +53,7 @@ impl PeerInfo {
                 name.chars().take(64).collect()
             }),
             capabilities: vec![
+                "devices".into(),
                 "unversioned-wire".into(),
                 "presentation".into(),
                 crate::reactions::CAPABILITY.into(),
@@ -86,6 +90,9 @@ impl Envelope {
                 | "history"
                 | "conv_update"
                 | "read_cursor"
+                | "device_list"
+                | "device_patch"
+                | "pair_invite"
                 | "reaction"
                 | "cron_list"
                 | "conv_patch"
@@ -96,7 +103,9 @@ impl Envelope {
         if kind == "reaction" {
             return crate::reactions::Reaction::decode(object.get("data")?).map(Self::Reaction);
         }
-        if kind == "peer_info" {
+        if kind.starts_with("device_") || kind == "pair_invite" {
+            crate::devices::decode(kind, object.get("data")?.clone())
+        } else if kind == "peer_info" {
             for key in ["protocolMin", "protocolMax"] {
                 let n = data.get(key)?.as_i64()?;
                 if n.unsigned_abs() > crate::frame::MAX_COUNTER {
@@ -187,7 +196,7 @@ mod tests {
         let value = serde_json::to_value(&peer).unwrap();
         assert_eq!(
             value,
-            json!({"kind":"peer_info","data":{"protocolMin":3,"protocolMax":3,"app":crate::VERSION,"name":"語".repeat(64),"capabilities":["unversioned-wire","presentation","reactions","auth-health"]}})
+            json!({"kind":"peer_info","data":{"protocolMin":3,"protocolMax":3,"app":crate::VERSION,"name":"語".repeat(64),"capabilities":["devices","unversioned-wire","presentation","reactions","auth-health"]}})
         );
         assert_eq!(
             Envelope::decode(&serde_json::to_vec(&value).unwrap()),

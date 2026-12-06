@@ -19,6 +19,8 @@ pub struct Snapshot {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub reactions: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub devices: Option<crate::devices::View>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub crons: Option<crate::crons::CronsView>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub can_patch: bool,
@@ -121,6 +123,7 @@ impl Snapshot {
             list: Vec::new(),
             erased: Vec::new(),
             open: None,
+            devices: None,
             reactions: false,
             crons: None,
             can_patch: false,

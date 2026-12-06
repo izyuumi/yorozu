@@ -1,6 +1,6 @@
 use crate::{
     connection::{self, Effect, Event, EventKind, Machine, Payload, State, Timer},
-    device_code,
+    device_code, devices,
     events::{Envelope, PeerInfo},
     events::{Message as ChatMessage, ReadCursor},
     frame::{b64, Frame},
@@ -57,6 +57,14 @@ pub enum Command {
         message_id: String,
     },
     Focus(bool),
+    RefreshDevices,
+    SetDevicePush {
+        id: String,
+        push: bool,
+    },
+    RemoveDevice(String),
+    RequestInvite,
+    RevokeThisDevice,
     React {
         conv_id: String,
         message_id: String,
@@ -147,6 +155,7 @@ enum Input {
     Socket(u64, SocketEvent),
     DeviceCode(u64, device_code::Outcome),
     Timer(Timer, u64),
+    DevicesLater(devices::Event),
     Reaction(u64, bool),
 }
 pub(crate) struct Settle {
@@ -212,6 +221,8 @@ pub struct Driver {
     unread: unread::Tally,
     open_read: Option<String>,
     drop_on_accepted: Option<String>,
+    devices: devices::Machine,
+    devices_generation: u64,
     host_reactions: bool,
     reactions_pending: Vec<(u64, String, String)>,
     reaction_seq: u64,
@@ -259,6 +270,8 @@ impl Driver {
             unread: unread::Tally::default(),
             open_read: None,
             drop_on_accepted: None,
+            devices: devices::Machine::default(),
+            devices_generation: 0,
             host_reactions: false,
             reactions_pending: Vec::new(),
             reaction_seq: 0,
@@ -367,6 +380,19 @@ impl Driver {
                         });
                     }
                     Command::Focus(focused) => self.focus(focused),
+                    Command::RefreshDevices => self.devices_event(devices::Event::Refresh),
+                    Command::SetDevicePush { id, push } => {
+                        self.devices_event(devices::Event::SetPush { id, push })
+                    }
+                    Command::RemoveDevice(id) => self.devices_event(devices::Event::Remove(id)),
+                    Command::RequestInvite => {
+                        self.devices_generation = self.devices_generation.wrapping_add(1);
+                        self.devices_event(devices::Event::RequestInvite(self.devices_generation))
+                    }
+                    Command::RevokeThisDevice => {
+                        self.devices_generation = self.devices_generation.wrapping_add(1);
+                        self.devices_event(devices::Event::RevokeSelf(self.devices_generation))
+                    }
                     Command::React {
                         conv_id,
                         message_id,
@@ -403,6 +429,7 @@ impl Driver {
                 Input::DeviceCode(generation, result) => {
                     self.device_code_finished(generation, result)
                 }
+                Input::DevicesLater(event) => self.devices_event(event),
                 Input::Timer(timer, generation) => {
                     self.conn_event(EventKind::Timer(timer), Some(generation))
                 }
@@ -469,6 +496,7 @@ impl Driver {
     }
     fn pair_event(&mut self, event: PairEvent) {
         let before = self.pairing.clone();
+        let revoking = self.devices.revoking();
         let (state, effects) = pairing::step(self.pairing.clone(), event);
         self.pairing = state;
         if self.pairing != pairing::State::Unpaired {
@@ -518,6 +546,7 @@ impl Driver {
                     self.unread.clear();
                     self.open_read = None;
                     self.drop_on_accepted = None;
+                    self.devices = devices::Machine::default();
                     self.crons = Default::default();
                     self.search.clear();
                     self.searched = None;
@@ -544,6 +573,9 @@ impl Driver {
         }
         if let Some(failed) = cleanup {
             self.notice(failed);
+        }
+        if revoking && self.pairing == pairing::State::Removed(pairing::Removed::Revoked) {
+            self.pair_event(PairEvent::PairAgain);
         }
     }
     fn notice(&mut self, text: &str) {
@@ -601,6 +633,12 @@ impl Driver {
         }
         for effect in effects {
             self.execute(effect);
+        }
+        if before == State::Open && self.conn.state != State::Open {
+            self.devices_event(devices::Event::Lost);
+        }
+        if before != State::Open && self.conn.state == State::Open {
+            self.devices_event(devices::Event::Refresh);
         }
     }
     fn persist_pq(&mut self) -> bool {
@@ -744,6 +782,9 @@ impl Driver {
                     self.conn_event(EventKind::Error, None);
                 }
             }
+            Effect::Chat(event) if devices::answer(&event) => {
+                self.devices_event(devices::Event::Answer(event))
+            }
             Effect::Chat(event) => {
                 match &event {
                     Envelope::Delivered(r) => {
@@ -857,6 +898,29 @@ impl Driver {
             ts: i.ts,
             unread: false,
         })
+    }
+    fn devices_event(&mut self, event: devices::Event) {
+        let open = self.conn.state == State::Open && self.pairing == pairing::State::Paired;
+        let mut lost = false;
+        for effect in self.devices.step(event, open) {
+            match effect {
+                devices::Effect::Send(envelope) => lost |= !self.transmit(&envelope),
+                devices::Effect::Changed => {
+                    (self.notify)(Notification::Chat(self.devices.redacted()))
+                }
+                devices::Effect::After(seconds, event) => {
+                    let tx = self.handle.tx.clone();
+                    let platform = self.platform.clone();
+                    tokio::spawn(async move {
+                        platform.sleep(Duration::from_secs(seconds)).await;
+                        let _ = tx.send(Input::DevicesLater(event));
+                    });
+                }
+            }
+        }
+        if lost {
+            self.devices_event(devices::Event::Lost);
+        }
     }
     fn react(&mut self, conv_id: String, message_id: String, emoji: String) {
         if !valid_id(&conv_id) || !valid_id(&message_id) || !crate::reactions::emoji_fits(&emoji) {
@@ -988,9 +1052,13 @@ impl Driver {
         }
     }
     fn send_envelope(&mut self, envelope: &Envelope) {
-        if let Some(frame) = self.seal(envelope) {
-            self.send_frame(&frame);
-        }
+        self.transmit(envelope);
+    }
+    fn transmit(&mut self, envelope: &Envelope) -> bool {
+        self.seal(envelope)
+            .and_then(|frame| self.frame_value(&frame))
+            .filter(|value| value.to_string().len() <= 1_048_576)
+            .is_some_and(|value| self.outgoing.try_send(value))
     }
     fn seal(&mut self, envelope: &Envelope) -> Option<Frame> {
         serde_json::to_vec(envelope)
@@ -1087,6 +1155,10 @@ impl Driver {
                         .unwrap_or(Payload::Ignored),
                     _ => Payload::Ignored,
                 };
+                if let Payload::Box(Envelope::PeerInfo(peer)) = &payload {
+                    let capabilities = peer.capabilities.clone();
+                    self.devices_event(devices::Event::Peer(capabilities));
+                }
                 if payload == Payload::Ignored {
                     None
                 } else {
@@ -1279,6 +1351,8 @@ impl Driver {
         }
         snapshot.unread = self.unread.total();
         snapshot.device_code = self.receiver.as_ref().map(|receiver| receiver.view.clone());
+        let paired = self.pairing == pairing::State::Paired;
+        snapshot.devices = paired.then(|| self.devices.view(self.conn.state == State::Open));
         snapshot.pairing = match &self.pairing {
             pairing::State::Unpaired => PairingView::Unpaired,
             pairing::State::Confirming(link) => PairingView::Confirming {

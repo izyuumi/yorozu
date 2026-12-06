@@ -8,6 +8,7 @@ pub use snapshot::{
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub mod connection;
+pub mod devices;
 pub mod driver;
 pub mod events;
 pub mod flow;

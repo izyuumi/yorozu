@@ -107,6 +107,23 @@ async fn main() {
                     },
                     _ => continue,
                 },
+                Some("devices") => Command::RefreshDevices,
+                Some("invite") => Command::RequestInvite,
+                Some("remove") => match value.get("id").and_then(Value::as_str) {
+                    Some(id) => Command::RemoveDevice(id.into()),
+                    None => continue,
+                },
+                Some("push") => match (
+                    value.get("id").and_then(Value::as_str),
+                    value.get("on").and_then(Value::as_bool),
+                ) {
+                    (Some(id), Some(push)) => Command::SetDevicePush {
+                        id: id.into(),
+                        push,
+                    },
+                    _ => continue,
+                },
+                Some("revoke_self") => Command::RevokeThisDevice,
                 Some("react") => match (
                     value.get("convId").and_then(Value::as_str),
                     value.get("messageId").and_then(Value::as_str),
