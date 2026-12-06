@@ -1046,6 +1046,31 @@ async fn skip_import_remembers_decline_and_discards_late_worker_result() {
     .await;
     assert_eq!(load_marker(&dir), Some(MarkerState::Declined));
 
+    let probes = reader.probe_calls.load(Ordering::SeqCst);
+    handle.command(Command::ImportPairing).unwrap();
+    tokio::time::timeout(Duration::from_millis(300), handle.unsent())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reader.probe_calls.load(Ordering::SeqCst), probes);
+
+    handle
+        .command(Command::SubmitLink(format!(
+            "yorozu://pair?v=3&relay=ws://127.0.0.1:9&key={}&token=AAAA&room={}&secret=BBBB",
+            b64([12; 32]),
+            b64([20; 32]),
+        )))
+        .unwrap();
+    handle.command(Command::Confirm).unwrap();
+    tokio::time::timeout(Duration::from_millis(300), handle.unsent())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(handle.snapshot().pairing, PairingView::Pairing));
+    assert!(!dir.join("pairing.bin").exists());
+    handle.command(Command::Cancel).unwrap();
+    handle.unsent().await.unwrap();
+
     let _ = release_tx.send(());
     tokio::time::sleep(Duration::from_millis(60)).await;
     let _ = handle.unsent().await;
@@ -1055,6 +1080,104 @@ async fn skip_import_remembers_decline_and_discards_late_worker_result() {
     handle.command(Command::Quit).unwrap();
     task.await.unwrap();
     let _ = fs::remove_dir_all(dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stalled_destination_protection_expires_without_committing_late_bytes() {
+    struct Stall {
+        entered: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+        release: Mutex<mpsc::Receiver<()>>,
+    }
+    impl Protector for Stall {
+        fn protect(&self, data: &[u8]) -> std::io::Result<Vec<u8>> {
+            if let Some(entered) = self.entered.lock().unwrap().take() {
+                let _ = entered.send(());
+                let _ = self
+                    .release
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(3));
+            }
+            Ok(data.to_vec())
+        }
+        fn unprotect(&self, data: &[u8]) -> std::io::Result<Vec<u8>> {
+            Ok(data.to_vec())
+        }
+    }
+
+    let dir = std::env::temp_dir().join(format!("yorozu-wrap-{}", uuid::Uuid::new_v4()));
+    let valid = swift_pairing_json(
+        &sample_keys(11),
+        "wss://relay.example.invalid",
+        true,
+        true,
+        "",
+        None,
+        None,
+    );
+    let reader = FakeReader {
+        probe_calls: 0.into(),
+        silent_calls: 0.into(),
+        interactive_calls: 0.into(),
+        probe_fn: Box::new(|account| {
+            if account == PAIRING_ACCOUNT {
+                ProbeResult::Present
+            } else {
+                ProbeResult::Missing
+            }
+        }),
+        silent_fn: Box::new(|_| ReadResult::InteractionNotAllowed),
+        interactive_fn: Box::new(move |_| ReadResult::Found(KeychainBytes::new(valid.clone()))),
+    };
+    let (entered, started) = tokio::sync::oneshot::channel();
+    let (release, wait) = mpsc::channel();
+    let protector = Stall {
+        entered: Mutex::new(Some(entered)),
+        release: Mutex::new(wait),
+    };
+    let (handle, driver) = Driver::new(
+        Arc::new(SystemPlatform { dir: dir.clone() }),
+        Box::new(protector),
+        Options::default(),
+        "test",
+        |_| {},
+    );
+    let importer = Importer::new(Arc::new(reader)).with_timeout(Duration::from_millis(200));
+    let task = tokio::spawn(driver.with_macos_importer(importer).run());
+    handle.command(Command::ImportPairing).unwrap();
+    tokio::time::timeout(Duration::from_secs(1), started)
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(Duration::from_millis(300), handle.unsent())
+        .await
+        .unwrap()
+        .unwrap();
+    wait_for(Duration::from_secs(1), || {
+        matches!(handle.snapshot().pairing, PairingView::Unpaired)
+    })
+    .await;
+    let room = b64([20; 32]);
+    handle
+        .command(Command::SubmitLink(format!(
+            "yorozu://pair?v=3&relay=ws://127.0.0.1:9&key={}&token=AAAA&room={room}&secret=BBBB",
+            b64([12; 32])
+        )))
+        .unwrap();
+    handle.command(Command::Confirm).unwrap();
+    handle.unsent().await.unwrap();
+    assert!(!dir.join("pairing.bin").exists());
+    release.send(()).unwrap();
+    let store = FileStore::new(dir.clone(), Box::new(MemoryProtector));
+    wait_for(
+        Duration::from_secs(1),
+        || matches!(store.load(), Loaded::Pairing(record) if record.room == room),
+    )
+    .await;
+    assert_eq!(load_marker(&dir), None);
+    handle.command(Command::Quit).unwrap();
+    task.await.unwrap();
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[tokio::test]

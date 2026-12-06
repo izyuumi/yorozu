@@ -86,6 +86,7 @@ pub enum EventKind {
         code: u16,
         reason: String,
     },
+    DeliveryTimeout,
     PqFailed(PqError),
     Error,
     Timer(Timer),
@@ -176,6 +177,13 @@ impl Machine {
         ] {
             self.cancel(t, effects);
         }
+    }
+    fn terminate(&mut self, terminal: Terminal, effects: &mut Vec<Effect>) {
+        self.state = State::Idle(Some(terminal));
+        self.socket_generation += 1;
+        effects.push(Effect::Close);
+        self.cancel_all(effects);
+        effects.push(Effect::Terminal(terminal));
     }
     fn end_session(&mut self, now: u64) {
         if self.state == State::Open
@@ -281,6 +289,7 @@ pub fn step(mut m: Machine, event: Event) -> (Machine, Vec<Effect>) {
                 m.init(&mut effects);
             }
         }
+        (S::Open, E::DeliveryTimeout) => m.terminate(Terminal::Replaced, &mut effects),
         (S::Joined, E::Owner(true)) => m.init(&mut effects),
         (
             S::Handshaking { keys: false },
@@ -379,11 +388,7 @@ pub fn step(mut m: Machine, event: Event) -> (Machine, Vec<Effect>) {
                 return (m, effects);
             };
             m.last_close = Some((*code, reason.clone()));
-            m.state = S::Idle(Some(terminal));
-            m.socket_generation += 1;
-            effects.push(F::Close);
-            m.cancel_all(&mut effects);
-            effects.push(F::Terminal(terminal));
+            m.terminate(terminal, &mut effects);
         }
         (
             state,

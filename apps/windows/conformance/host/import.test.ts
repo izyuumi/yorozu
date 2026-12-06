@@ -141,3 +141,36 @@ test("4102 replaced stops reconnect loop and retry redials", { timeout: 20000 },
   await p.wait(e => e.ev === "conn" && e.state === "Joined", retryFrom);
   assert.equal(dials, 2);
 });
+
+test("shared relay link retains a displaced client's send until Retry", async t => {
+  const host = await fakeHost();
+  t.after(() => host.stop());
+  const ed = ed25519Keypair();
+  const x = x25519Keypair();
+  host.seedDevice(b64u(ed.publicKey), b64u(x.publicKey), { pq: true });
+  async function openClient() {
+    const dir = await mkdtemp(join(tmpdir(), "yorozu-shared-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    await writeFile(join(dir, "pairing.bin"), JSON.stringify({
+      ...host.hostInfo(), v: 1, edPriv: b64u(ed.privateKey), xPriv: b64u(x.privateKey),
+      standing: "known", pq: true, pairedAt: 1764307200000,
+    }));
+    const client = probe(dir);
+    t.after(() => client.quit());
+    await client.wait(e => e.ev === "conn" && e.state === "Open");
+    return client;
+  }
+  const first = await openClient();
+  await openClient();
+  first.send({ cmd: "new" });
+  const { convId } = await first.wait(e => e.ev === "conv");
+  first.send({ cmd: "send", convId, text: "retained message" });
+  const { messageId } = await first.wait(e => e.ev === "mark" && e.mark === "sent");
+  await first.wait(e => e.ev === "conn" && e.state === "Idle");
+  first.send({ cmd: "snapshot" });
+  assert.equal((await first.wait(e => e.ev === "snapshot")).replaced, true);
+  assert.equal(host.messages.length, 0);
+  first.send({ cmd: "retry" });
+  await first.wait(e => e.ev === "reply" && e.convId === convId);
+  assert.deepEqual(host.messages.map(m => [m.messageId, m.text]), [[messageId, "retained message"]]);
+});

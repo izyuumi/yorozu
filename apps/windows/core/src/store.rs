@@ -75,6 +75,10 @@ impl Pairing {
 }
 pub trait Protector: Send + Sync {
     fn protect(&self, data: &[u8]) -> io::Result<Vec<u8>>;
+    #[cfg(target_os = "macos")]
+    fn protect_import(&self, data: &[u8]) -> io::Result<Vec<u8>> {
+        self.protect(data)
+    }
     fn unprotect(&self, data: &[u8]) -> io::Result<Vec<u8>>;
 }
 #[cfg(feature = "insecure-plaintext-store")]
@@ -94,15 +98,16 @@ pub enum Loaded {
     Unreadable,
     Pairing(Pairing),
 }
+#[derive(Clone)]
 pub struct FileStore {
     pub dir: PathBuf,
-    protector: Box<dyn Protector>,
+    protector: std::sync::Arc<dyn Protector>,
 }
 impl FileStore {
     pub fn new(dir: impl Into<PathBuf>, protector: Box<dyn Protector>) -> Self {
         Self {
             dir: dir.into(),
-            protector,
+            protector: protector.into(),
         }
     }
     pub fn load(&self) -> Loaded {
@@ -126,10 +131,20 @@ impl FileStore {
                 "invalid pairing",
             ));
         }
-        let data = self.protector.protect(&serde_json::to_vec(pairing)?)?;
+        self.commit(&self.protector.protect(&serde_json::to_vec(pairing)?)?)
+    }
+    #[cfg(target_os = "macos")]
+    pub(crate) fn prepare_import(
+        &self,
+        pairing: &crate::import_macos::ImportedPairing,
+    ) -> io::Result<Vec<u8>> {
+        let plain = zeroize::Zeroizing::new(serde_json::to_vec(pairing.as_pairing())?);
+        self.protector.protect_import(&plain)
+    }
+    pub(crate) fn commit(&self, data: &[u8]) -> io::Result<()> {
         fs::create_dir_all(&self.dir)?;
         let tmp = self.dir.join("pairing.bin.tmp");
-        let result = write_synced(&tmp, &data)
+        let result = write_synced(&tmp, data)
             .and_then(|()| atomic_replace(&tmp, &self.dir.join("pairing.bin")));
         if result.is_err() {
             let _ = fs::remove_file(&tmp);
@@ -281,8 +296,12 @@ mod keychain {
             }
         }
 
-        fn cipher(&self, create: bool) -> io::Result<ChaCha20Poly1305> {
+        fn cipher(&self, create: bool, quiet: bool) -> io::Result<ChaCha20Poly1305> {
             let _guard = lock_keychain();
+            let _quiet = quiet
+                .then(SecKeychain::disable_user_interaction)
+                .transpose()
+                .map_err(io::Error::other)?;
             let keychain = SecKeychain::default().map_err(io::Error::other)?;
             let find = || keychain.find_generic_password(&self.service, ACCOUNT);
             let (password, _) = match find() {
@@ -302,10 +321,8 @@ mod keychain {
                 io::Error::new(io::ErrorKind::InvalidData, "invalid wrapping key length")
             })
         }
-    }
-    impl Protector for KeychainProtector {
-        fn protect(&self, data: &[u8]) -> io::Result<Vec<u8>> {
-            let cipher = self.cipher(true)?;
+        fn wrap(&self, data: &[u8], quiet: bool) -> io::Result<Vec<u8>> {
+            let cipher = self.cipher(true, quiet)?;
             let mut nonce = [0; NONCE_LEN];
             OsRng.try_fill_bytes(&mut nonce).map_err(io::Error::other)?;
             let encrypted = cipher
@@ -319,7 +336,14 @@ mod keychain {
                 .map_err(|_| io::Error::other("pairing encryption failed"))?;
             Ok([&[VERSION], nonce.as_slice(), &encrypted].concat())
         }
-
+    }
+    impl Protector for KeychainProtector {
+        fn protect(&self, data: &[u8]) -> io::Result<Vec<u8>> {
+            self.wrap(data, false)
+        }
+        fn protect_import(&self, data: &[u8]) -> io::Result<Vec<u8>> {
+            self.wrap(data, true)
+        }
         fn unprotect(&self, data: &[u8]) -> io::Result<Vec<u8>> {
             let Some((nonce, encrypted)) = data
                 .strip_prefix(&[VERSION])
@@ -330,7 +354,7 @@ mod keychain {
                     "invalid pairing header",
                 ));
             };
-            self.cipher(false)?
+            self.cipher(false, false)?
                 .decrypt(
                     nonce.into(),
                     Payload {
