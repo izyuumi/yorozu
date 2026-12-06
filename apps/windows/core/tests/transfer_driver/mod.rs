@@ -95,7 +95,7 @@ fn open_session_seen(
     let Envelope::PeerInfo(peer) = client_peer else {
         panic!("expected client peer_info");
     };
-    assert!(!peer.capabilities.iter().any(|cap| cap == "attachments"));
+    assert!(peer.capabilities.iter().any(|cap| cap == "attachments"));
     assert!(peer.capabilities.iter().any(|cap| cap == "resume"));
     send_from_host(driver, &mut host, &Envelope::PeerInfo(host_peer));
     assert_eq!(driver.conn.state, State::Open);
@@ -132,6 +132,18 @@ fn pop_envelope(rx: &mut crate::outgoing::Writer, host: &mut Session) -> Option<
         }
     }
     None
+}
+
+fn new_driver(dir: &Path) -> (Handle, Driver) {
+    Driver::new(
+        Arc::new(SystemPlatform {
+            dir: dir.to_path_buf(),
+        }),
+        Box::new(TestProtector),
+        Options::default(),
+        "test",
+        |_| {},
+    )
 }
 
 fn paired_driver(dir: &Path) -> (Handle, Driver) {
@@ -410,6 +422,356 @@ async fn driver_old_host_without_attachments_capability_sees_no_transfer_frames(
             "transfer frame sent to a host without the attachments capability: {env:?}"
         );
     }
+}
+
+const CONVERSATION: &str = "aaaaaaaa-0000-4000-8000-000000000001";
+
+fn notes_file() -> OutgoingFile {
+    OutgoingFile {
+        name: "notes.txt".into(),
+        mime: "text/plain".into(),
+        bytes: b"notes".to_vec(),
+    }
+}
+
+fn attachment_host() -> PeerInfo {
+    PeerInfo {
+        protocol_min: 3,
+        protocol_max: 3,
+        app: "host".into(),
+        name: Some("host".into()),
+        capabilities: vec!["unversioned-wire".into(), CAPABILITY.into()],
+        media_max_bytes: None,
+    }
+}
+
+fn finish_captioned_upload(
+    driver: &mut Driver,
+    rx: &mut crate::outgoing::Writer,
+    host: &mut Session,
+) -> crate::events::MessageRef {
+    let Some(Envelope::Upload(upload)) = pop_envelope(rx, host) else {
+        panic!("missing queued upload");
+    };
+    assert_eq!(upload.data, encode_chunk_data(b"notes").unwrap());
+    send_from_host(
+        driver,
+        host,
+        &Envelope::UploadAck(UploadAck {
+            attachment_id: upload.attachment_id.clone(),
+            index: 0,
+            done: true,
+        }),
+    );
+    let Some(Envelope::Message(message)) = pop_envelope(rx, host) else {
+        panic!("missing captioned message");
+    };
+    assert_eq!(message.text, "caption");
+    assert_eq!(message.conv_id, CONVERSATION);
+    assert_eq!(message.attachments.unwrap()[0].id, upload.attachment_id);
+    crate::events::MessageRef {
+        conv_id: message.conv_id,
+        message_id: message.message_id,
+    }
+}
+
+#[tokio::test]
+async fn offline_attachment_send_survives_restart_until_delivered() {
+    let dir = TempDir::new("offline-restart");
+    let (handle, driver) = paired_driver(&dir.0);
+    let task = tokio::spawn(driver.run_loop());
+    handle
+        .send_attachments(CONVERSATION.into(), "caption".into(), vec![notes_file()])
+        .await
+        .unwrap();
+    assert_eq!(handle.unsent().await, Some(1));
+    handle.command(Command::Quit).unwrap();
+    task.await.unwrap();
+
+    let (_, mut restarted) = new_driver(&dir.0);
+    restarted.launch();
+    assert_eq!(restarted.unsent(), 1);
+    let (mut rx, mut host) = open_session(&mut restarted, attachment_host());
+    let sent = finish_captioned_upload(&mut restarted, &mut rx, &mut host);
+    drop(restarted);
+
+    let (_, mut awaiting_receipt) = new_driver(&dir.0);
+    awaiting_receipt.launch();
+    assert_eq!(awaiting_receipt.unsent(), 1);
+    assert_eq!(
+        awaiting_receipt.outbox.rows[0].message.message_id,
+        sent.message_id
+    );
+    let (_, mut host) = open_session(&mut awaiting_receipt, attachment_host());
+    send_from_host(&mut awaiting_receipt, &mut host, &Envelope::Delivered(sent));
+    drop(awaiting_receipt);
+
+    let (_, mut finished) = new_driver(&dir.0);
+    finished.launch();
+    assert_eq!(finished.unsent(), 0);
+    let (mut rx, mut host) = open_session(&mut finished, attachment_host());
+    assert!(pop_envelope(&mut rx, &mut host).is_none());
+}
+
+#[tokio::test]
+async fn paused_upload_retries_on_the_open_session() {
+    let dir = TempDir::new("retry");
+    let (handle, mut driver) = paired_driver(&dir.0);
+    let (mut rx, mut host) = open_session(&mut driver, attachment_host());
+    driver.transfers = driver.transfers.with_ack_timeout_ms(0);
+    driver.transfer_event(transfer::Event::SendFiles {
+        conv_id: CONVERSATION.into(),
+        message_id: uuid::Uuid::new_v4().to_string(),
+        text: "caption".into(),
+        files: vec![notes_file()],
+    });
+    let Some(Envelope::Upload(first)) = pop_envelope(&mut rx, &mut host) else {
+        panic!("missing initial upload");
+    };
+    driver.transfer_event(transfer::Event::Tick);
+    assert_eq!(driver.transfers.views()[0].status, TransferStatus::Paused);
+    driver.transfers = driver
+        .transfers
+        .with_ack_timeout_ms(transfer::ACK_TIMEOUT_MS);
+    handle.command(Command::RetryUpload).unwrap();
+    let ack = Envelope::UploadAck(UploadAck {
+        attachment_id: first.attachment_id.clone(),
+        index: 0,
+        done: true,
+    });
+    let frame = host.seal(&serde_json::to_vec(&ack).unwrap()).unwrap();
+    handle
+        .tx
+        .send(Input::Socket(
+            driver.conn.socket_generation,
+            SocketEvent::Json(json!({"type":"frame","payload":frame.encode()})),
+        ))
+        .unwrap();
+    handle.command(Command::Quit).unwrap();
+    driver.run_loop().await;
+    assert_eq!(
+        pop_envelope(&mut rx, &mut host),
+        Some(Envelope::Upload(first.clone()))
+    );
+    let Some(Envelope::Message(sent)) = pop_envelope(&mut rx, &mut host) else {
+        panic!("missing message after retry");
+    };
+    assert_eq!(sent.text, "caption");
+    assert_eq!(sent.attachments.unwrap()[0].id, first.attachment_id);
+}
+
+#[tokio::test]
+async fn rejected_attachment_send_survives_restart_as_failed_and_retries() {
+    let dir = TempDir::new("rejected-restart");
+    let (_, mut driver) = paired_driver(&dir.0);
+    let (mut rx, mut host) = open_session(&mut driver, attachment_host());
+    driver.transfer_event(transfer::Event::SendFiles {
+        conv_id: CONVERSATION.into(),
+        message_id: uuid::Uuid::new_v4().to_string(),
+        text: "caption".into(),
+        files: vec![notes_file()],
+    });
+    let sent = finish_captioned_upload(&mut driver, &mut rx, &mut host);
+    let attachment = driver.outbox.rows[0].message.attachments.clone().unwrap();
+    send_from_host(
+        &mut driver,
+        &mut host,
+        &Envelope::MessageError(crate::events::ChatError {
+            conv_id: Some(sent.conv_id.clone()),
+            message_id: Some(sent.message_id.clone()),
+            code: "bad_request".into(),
+            message: "refused".into(),
+        }),
+    );
+    assert_eq!(
+        driver.outbox.rows[0].mark,
+        outbox::Mark::Failed("refused".into())
+    );
+    drop(driver);
+
+    let (handle, mut relaunched) = new_driver(&dir.0);
+    relaunched.launch();
+    assert_eq!(relaunched.unsent(), 0);
+    assert_eq!(
+        relaunched.outbox.rows.len(),
+        1,
+        "rejected caption missing after relaunch"
+    );
+    let row = &relaunched.outbox.rows[0];
+    assert_eq!(row.mark, outbox::Mark::Failed("refused".into()));
+    assert_eq!(row.message.conv_id, CONVERSATION);
+    assert_eq!(row.message.message_id, sent.message_id);
+    assert_eq!(row.message.text, "caption");
+    assert_eq!(row.message.attachments.as_ref(), Some(&attachment));
+    relaunched.sync_event(sync::Event::Open(Some(CONVERSATION.into())));
+    relaunched.publish();
+    let open = handle.snapshot().open.unwrap();
+    let item = open
+        .items
+        .iter()
+        .find(|i| i.id == sent.message_id)
+        .expect("failed row in the conversation");
+    assert_eq!(item.mark, Some(outbox::Mark::Failed("refused".into())));
+    assert_eq!(item.attachments, attachment);
+    let (mut rx, mut host) = open_session(&mut relaunched, attachment_host());
+    while let Some(env) = pop_envelope(&mut rx, &mut host) {
+        assert!(
+            !matches!(env, Envelope::Message(_)),
+            "failed send resent on restore: {env:?}"
+        );
+    }
+    assert!(relaunched.outbox.rows[0].sig.is_none());
+    assert_eq!(
+        relaunched.outbox.rows[0].mark,
+        outbox::Mark::Failed("refused".into())
+    );
+
+    let new_id = uuid::Uuid::new_v4().to_string();
+    relaunched.outbox_event(outbox::Event::Retry {
+        conv_id: CONVERSATION.into(),
+        message_id: sent.message_id.clone(),
+        new_id: new_id.clone(),
+    });
+    let Some(Envelope::Message(retried)) = pop_envelope(&mut rx, &mut host) else {
+        panic!("missing retried message");
+    };
+    assert_eq!(retried.message_id, new_id);
+    assert_eq!(retried.attachments.as_ref(), Some(&attachment));
+    drop(relaunched);
+
+    let (_, mut retrying) = new_driver(&dir.0);
+    retrying.launch();
+    assert_eq!(retrying.unsent(), 1);
+    assert_eq!(retrying.outbox.rows.len(), 1);
+    assert_eq!(retrying.outbox.rows[0].message.message_id, new_id);
+    assert_eq!(retrying.outbox.rows[0].mark, outbox::Mark::Queued);
+    let (_, mut host) = open_session(&mut retrying, attachment_host());
+    send_from_host(
+        &mut retrying,
+        &mut host,
+        &Envelope::Delivered(crate::events::MessageRef {
+            conv_id: CONVERSATION.into(),
+            message_id: new_id,
+        }),
+    );
+    assert_eq!(retrying.outbox.rows[0].mark, outbox::Mark::Delivered);
+    drop(retrying);
+
+    let (_, mut finished) = new_driver(&dir.0);
+    finished.launch();
+    assert!(finished.outbox.rows.is_empty());
+}
+
+fn answer_history(
+    driver: &mut Driver,
+    rx: &mut crate::outgoing::Writer,
+    host: &mut Session,
+    items: Vec<crate::model::Item>,
+) {
+    loop {
+        match pop_envelope(rx, host) {
+            Some(Envelope::History(h)) => {
+                assert_eq!(h.conv_id, CONVERSATION);
+                assert_eq!(h.before, None);
+                break;
+            }
+            Some(Envelope::Message(m)) => panic!("failed send resent: {m:?}"),
+            Some(_) => {}
+            None => panic!("missing history request"),
+        }
+    }
+    send_from_host(
+        driver,
+        host,
+        &Envelope::History(crate::events::History {
+            conv_id: CONVERSATION.into(),
+            before: None,
+            items: Some(items),
+            more: false,
+        }),
+    );
+}
+
+#[tokio::test]
+async fn failed_attachment_send_stays_visible_through_history_until_the_host_has_it() {
+    let dir = TempDir::new("failed-history");
+    let (_, mut driver) = paired_driver(&dir.0);
+    let (mut rx, mut host) = open_session(&mut driver, attachment_host());
+    driver.transfer_event(transfer::Event::SendFiles {
+        conv_id: CONVERSATION.into(),
+        message_id: uuid::Uuid::new_v4().to_string(),
+        text: "caption".into(),
+        files: vec![notes_file()],
+    });
+    let sent = finish_captioned_upload(&mut driver, &mut rx, &mut host);
+    let attachment = driver.outbox.rows[0].message.attachments.clone().unwrap();
+    send_from_host(
+        &mut driver,
+        &mut host,
+        &Envelope::MessageError(crate::events::ChatError {
+            conv_id: Some(sent.conv_id.clone()),
+            message_id: Some(sent.message_id.clone()),
+            code: "bad_request".into(),
+            message: "refused".into(),
+        }),
+    );
+    drop(driver);
+
+    let (handle, mut relaunched) = new_driver(&dir.0);
+    relaunched.launch();
+    relaunched.sync_event(sync::Event::Open(Some(CONVERSATION.into())));
+    let (mut rx, mut host) = open_session(&mut relaunched, attachment_host());
+    send_from_host(
+        &mut relaunched,
+        &mut host,
+        &Envelope::ConvList(crate::events::ConvList {
+            conversations: Some(vec![Conversation {
+                conv_id: CONVERSATION.into(),
+                updated_at: 1,
+                title: None,
+                archived: false,
+                deleted: false,
+            }]),
+            raw: 1,
+        }),
+    );
+    let earlier_id = uuid::Uuid::new_v4().to_string();
+    let mut earlier = crate::model::Item::live("agent", &earlier_id, "hello", 1);
+    earlier.seq = Some(1);
+    answer_history(&mut relaunched, &mut rx, &mut host, vec![earlier]);
+    relaunched.publish();
+    let open = handle.snapshot().open.unwrap();
+    assert!(open.items.iter().any(|i| i.id == earlier_id));
+    let rows: Vec<_> = open
+        .items
+        .iter()
+        .filter(|i| i.id == sent.message_id)
+        .collect();
+    assert_eq!(rows.len(), 1, "failed row dropped by the history page");
+    assert_eq!(rows[0].mark, Some(outbox::Mark::Failed("refused".into())));
+    assert_eq!(rows[0].text, "caption");
+    assert_eq!(rows[0].attachments, attachment);
+    assert_eq!(
+        relaunched.outbox.rows[0].mark,
+        outbox::Mark::Failed("refused".into())
+    );
+
+    relaunched.sync_event(sync::Event::Open(None));
+    relaunched.sync_event(sync::Event::Open(Some(CONVERSATION.into())));
+    let mut hosted = crate::model::Item::live("user", &sent.message_id, "caption", 2);
+    hosted.seq = Some(2);
+    hosted.attachments = attachment.clone();
+    answer_history(&mut relaunched, &mut rx, &mut host, vec![hosted]);
+    relaunched.publish();
+    let open = handle.snapshot().open.unwrap();
+    assert_eq!(
+        open.items
+            .iter()
+            .filter(|i| i.id == sent.message_id)
+            .count(),
+        1,
+        "hosted copy duplicated the failed row"
+    );
 }
 
 fn plain_host_peer() -> PeerInfo {

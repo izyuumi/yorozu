@@ -34,6 +34,16 @@
     "allow-open-settings",
     "allow-set-local-network",
     "allow-explain-local-network",
-    "allow-open-local-network-settings"
+    "allow-open-local-network-settings",
+    "allow-pick-attachments",
+    "allow-stage-dropped-attachments",
+    "allow-stage-pasted-attachment",
+    "allow-discard-staged-attachment",
+    "allow-send-attachments",
+    "allow-retry-upload",
+    "allow-fetch-attachment",
+    "allow-read-attachment-preview",
+    "allow-open-attachment",
+    "allow-save-attachment-as"
   ]
 }

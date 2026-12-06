@@ -68,7 +68,9 @@ export function ChatHeader({ title, titleId, navigation, status, actions }: {
 type ComposerProps = {
   formId?: string; buttonId?: string; label: string; sendLabel: string; wide?: boolean;
   value?: string; onChange?: (event: ChangeEvent<HTMLTextAreaElement>) => void;
+  onPaste?: (event: ClipboardEvent<HTMLTextAreaElement>) => void;
   onSubmit?: (event: FormEvent<HTMLFormElement>) => void; disabled: boolean; rows: number; limit?: string;
+  leading?: ReactNode;
 };
 
 export function fitComposer(field: HTMLTextAreaElement | null) {
@@ -78,12 +80,14 @@ export function fitComposer(field: HTMLTextAreaElement | null) {
 }
 
 export function ComposerFields(props: ComposerProps) {
-  return <form id={props.formId} className="composer" onSubmit={props.onSubmit}>
+  return <form id={props.formId} className={props.leading ? "composer has-leading" : "composer"} onSubmit={props.onSubmit}>
+    {props.leading}
     <label className="visually-hidden" htmlFor="message">{props.label}</label>
     <textarea id="message" placeholder="Write a message…" rows={props.rows} ref={fitComposer}
       value={props.value} aria-invalid={!!props.limit}
       aria-describedby={props.limit ? "message-limit" : undefined}
       onChange={event => { fitComposer(event.currentTarget); props.onChange?.(event); }}
+      onPaste={props.onPaste}
       maxLength={props.wide ? 60_000 : undefined} required={props.wide}
       onKeyDown={e => {
         if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) {
@@ -98,10 +102,11 @@ export function ComposerFields(props: ComposerProps) {
   </form>;
 }
 
-export function TextMessage({ kind, text, itemId, children }: { kind: "user" | "agent"; text: string; itemId?: string; children?: ReactNode }) {
+export function TextMessage({ kind, text, itemId, before, children }: { kind: "user" | "agent"; text: string; itemId?: string; before?: ReactNode; children?: ReactNode }) {
   return <li className={`message ${kind}`} data-message-anchor={itemId}>
     <span className="speaker">{kind === "user" ? "You" : "Yorozu"}</span>
-    <p>{text}</p>
+    {before}
+    {text && <p>{text}</p>}
     {children}
   </li>;
 }

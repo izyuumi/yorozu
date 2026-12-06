@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { command, fetchSnapshot, onChanged, type Snapshot } from "./api";
+import { command, discardStagedAttachment, fetchSnapshot, onChanged, type Snapshot, type TransferView } from "./api";
+import { DEFAULT_MAX_BYTES } from "./components/attachmentsModel";
 import { Pairing } from "./screens/Pairing";
 import { Status } from "./screens/Status";
 import { Host, SignInBanner } from "./screens/Host";
@@ -14,6 +15,8 @@ import { Conversation, type ConversationMemory } from "./screens/Conversation";
 import { ChatHeader, ClientIcon } from "./components/shared/ClientUI";
 import "./components/chat.css";
 import { strings } from "./strings";
+
+const EMPTY_TRANSFERS: TransferView[] = [];
 
 export function App() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
@@ -65,6 +68,12 @@ export function App() {
   const status = <p role="status">{snapshot.status || "Connecting…"}</p>;
   const navigation = <button className="icon-button mobile-chats-toggle" aria-label="Show chats"
     aria-haspopup="dialog" aria-controls="win-mobile-chats" onClick={() => mobileChats.current?.showModal()}><ClientIcon name="chats" /></button>;
+  for (const entry of snapshot.erased ?? []) {
+    if (entry.seq <= erasedSeen.current) continue;
+    for (const file of conversationMemory.current.get(entry.convId)?.attachments ?? []) {
+      void discardStagedAttachment(file.id).catch(() => {});
+    }
+  }
   erasedSeen.current = forgetErased(conversationMemory.current, snapshot.erased, erasedSeen.current);
   let memory = snapshot.open && conversationMemory.current.get(snapshot.open.convId);
   if (snapshot.open && !memory) {
@@ -94,7 +103,9 @@ export function App() {
             {showCrons ? <Crons crons={crons} ready={snapshot.status === null} offline={snapshot.status || "Connecting…"}
               open={convId => chatAct(command("open_conversation", { convId }))}
               edit={job => chatAct(startAutomationChat(conversationMemory.current, job, () => crypto.randomUUID(), convId => command("new_conversation", { convId })))} act={act} header={{ navigation, actions }} /> :
-            snapshot.open && memory ? <Conversation key={snapshot.open.convId} conversation={snapshot.open} canReact={!!snapshot.reactions} memory={memory} act={act} actions={actions} status={status} navigation={navigation}
+            snapshot.open && memory ? <Conversation key={snapshot.open.convId} conversation={snapshot.open} canReact={!!snapshot.reactions}
+              transfers={snapshot.transfers ?? EMPTY_TRANSFERS} attachmentsAvailable={snapshot.attachmentsAvailable !== false} mediaMaxBytes={snapshot.mediaMaxBytes ?? DEFAULT_MAX_BYTES}
+              memory={memory} act={act} actions={actions} status={status} navigation={navigation}
               target={target?.convId === snapshot.open.convId ? target : undefined} reached={() => setTarget(null)} /> :
               <section className="conversation">
                 <ChatHeader title="Chats" navigation={navigation} status={status} actions={actions} />
