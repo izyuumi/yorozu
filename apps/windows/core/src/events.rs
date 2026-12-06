@@ -36,6 +36,7 @@ pub enum Envelope {
     History(History),
     ConvUpdate(crate::model::Conversation),
     ReadCursor(ReadCursor),
+    DirectHints(crate::direct::DirectHints),
     Upload(crate::transfer::Upload),
     UploadAck(crate::transfer::UploadAck),
     UploadStatus(crate::transfer::UploadStatus),
@@ -68,6 +69,7 @@ impl PeerInfo {
                 "presentation".into(),
                 crate::reactions::CAPABILITY.into(),
                 crate::host::AUTH_HEALTH.into(),
+                crate::transfer::RESUME_CAPABILITY.into(),
                 crate::liveness::FAILURE_REASONS_CAPABILITY.into(),
                 crate::liveness::SESSION_REPORT_CAPABILITY.into(),
             ],
@@ -103,6 +105,7 @@ impl Envelope {
                 | "history"
                 | "conv_update"
                 | "read_cursor"
+                | "direct_hints"
                 | "device_list"
                 | "device_patch"
                 | "pair_invite"
@@ -159,6 +162,8 @@ impl Envelope {
                     serde_json::from_value(object.get("data")?.clone()).ok()?,
                 ))
             }
+        } else if kind == "direct_hints" {
+            crate::direct::DirectHints::decode_value(object.get("data")?).map(Self::DirectHints)
         } else if crate::transfer::is_transfer_kind(kind) {
             crate::transfer::decode_envelope(kind, object.get("data")?.clone())
         } else {
@@ -225,17 +230,17 @@ mod tests {
     use super::*;
     use serde_json::json;
     #[test]
-    fn client_hello_does_not_advertise_attachments_or_resume_until_the_ui_ships() {
+    fn client_hello_does_not_advertise_attachments_until_the_ui_ships() {
         let capabilities = PeerInfo::client("x").capabilities;
-        for omitted in [
-            crate::transfer::CAPABILITY,
-            crate::transfer::RESUME_CAPABILITY,
-            "attachments",
-            "resume",
-        ] {
+        for omitted in [crate::transfer::CAPABILITY, "attachments"] {
             assert!(!capabilities.iter().any(|cap| cap == omitted), "{omitted}");
         }
-        for advertised in ["presentation", "reactions"] {
+        for advertised in [
+            "presentation",
+            "reactions",
+            crate::transfer::RESUME_CAPABILITY,
+            "resume",
+        ] {
             assert!(
                 capabilities.iter().any(|cap| cap == advertised),
                 "{advertised}"
@@ -249,7 +254,7 @@ mod tests {
         let value = serde_json::to_value(&peer).unwrap();
         assert_eq!(
             value,
-            json!({"kind":"peer_info","data":{"protocolMin":3,"protocolMax":3,"app":crate::VERSION,"name":"語".repeat(64),"capabilities":["devices","unversioned-wire","presentation","reactions","auth-health","failure-reasons","session-report"]}})
+            json!({"kind":"peer_info","data":{"protocolMin":3,"protocolMax":3,"app":crate::VERSION,"name":"語".repeat(64),"capabilities":["devices","unversioned-wire","presentation","reactions","auth-health","resume","failure-reasons","session-report"]}})
         );
         assert_eq!(
             Envelope::decode(&serde_json::to_vec(&value).unwrap()),

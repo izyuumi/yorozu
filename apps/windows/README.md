@@ -20,6 +20,17 @@ Uninstalling keeps the app's data folder (it holds the pairing once pairing land
 2. Under **Artifacts**, download and unzip `yorozu-desktop-mac-<sha>`, then unzip the included `Yorozu.app.zip`. This test build runs on Apple silicon.
 3. Keep the extracted `Yorozu.app` in its own folder, then right-click it in Finder and choose **Open**. If Gatekeeper blocks the app, go to **System Settings → Privacy & Security** and choose **Open Anyway**.
 
+## Signed Mac build
+
+The **Desktop Mac signed** workflow (`.github/workflows/desktop-mac-signed.yml`) builds a Developer ID signed, notarized and stapled macOS DMG of the Tauri desktop beta (`to.yumi.yorozu.desktop`) on `macos-15`. It runs on `workflow_dispatch` only — never on pull requests, pushes or schedules.
+
+To dispatch a build:
+
+1. In GitHub, open the repository's **Actions** tab, select **Desktop Mac signed**, click **Run workflow**, and choose the branch (or run `gh workflow run desktop-mac-signed.yml --ref <branch>`).
+2. When the run finishes, download the workflow artifact `yorozu-desktop-mac-signed-<commit>` (retained for 90 days).
+
+The job builds with the `ci/macos-signed.json` overlay and `ci/macos-desktop.entitlements` (hardened runtime with microphone and network client entitlements only), verifies the bundle with `ci/macos-signed-check.sh`, notarizes and staples the DMG, and checks Gatekeeper assessment with `spctl`. It creates no GitHub release, no tag and no Sparkle update feed. Publishing the DMG anywhere (a GitHub prerelease, the website or an update feed) needs the owner's separate go.
+
 ## Docs live here
 
 Windows documentation belongs in this directory. `apps/mcp/scripts/generate.ts` builds `apps/mcp/src/content.json` from the root `README.md`, the top-level `docs/*.md` and the plugin README, and a change to that file deploys the website.
