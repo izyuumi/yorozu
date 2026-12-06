@@ -37,7 +37,7 @@ export type Snapshot = {
   build: string;
 };
 export const fetchSnapshot = () => invoke<Snapshot>("snapshot");
-export type Command = "submit_link" | "confirm_pairing" | "cancel_pairing" | "forget_pairing" | "pair_again" | "retry_connection" | "open_conversation" | "new_conversation" | "load_older" | "send_message" | "retry_message" | "start_device_code" | "stop_device_code" | "refresh_crons" | "ack_erased";
+export type Command = "submit_link" | "confirm_pairing" | "cancel_pairing" | "forget_pairing" | "pair_again" | "retry_connection" | "open_conversation" | "new_conversation" | "load_older" | "send_message" | "retry_message" | "start_device_code" | "stop_device_code" | "refresh_crons" | "ack_erased" | "open_settings";
 export const command = (name: Command, args?: { link?: string; convId?: string | null; text?: string; messageId?: string; seq?: number }) => invoke<void>(name, args);
 export function onChanged(callback: () => void): () => void {
   let active = true;
