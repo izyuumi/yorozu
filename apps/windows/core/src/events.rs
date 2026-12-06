@@ -386,10 +386,13 @@ fn history_items<'de, D: serde::Deserializer<'de>>(
                         .seq
                         .is_none_or(|n| n.unsigned_abs() > crate::frame::MAX_COUNTER)
                     || item.ts.unsigned_abs() > crate::frame::MAX_COUNTER
-                    || !crate::transfer::valid_attachments(&item.attachments)
                 {
                     return None;
                 }
+                let before = item.attachments.len();
+                item.attachments.retain(crate::transfer::valid_attachment);
+                item.attachments.truncate(crate::transfer::MAX_PER_MESSAGE);
+                crate::model::log_dropped_attachments(before - item.attachments.len());
                 item.tools.retain(crate::model::ToolCall::known);
                 Some(item)
             })

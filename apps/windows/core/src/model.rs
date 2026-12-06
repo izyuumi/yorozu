@@ -33,7 +33,19 @@ pub struct Attachment {
 fn opt_attachments<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Vec<Attachment>, D::Error> {
-    Ok(Option::<Vec<Attachment>>::deserialize(deserializer)?.unwrap_or_default())
+    let values = Option::<Vec<serde_json::Value>>::deserialize(deserializer)?.unwrap_or_default();
+    let total = values.len();
+    let list: Vec<Attachment> = values
+        .into_iter()
+        .filter_map(|v| serde_json::from_value(v).ok())
+        .collect();
+    log_dropped_attachments(total - list.len());
+    Ok(list)
+}
+pub(crate) fn log_dropped_attachments(count: usize) {
+    if count > 0 {
+        eprintln!("yorozu: dropped {count} malformed history attachment(s)");
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

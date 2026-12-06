@@ -362,8 +362,10 @@ fn wire_round_trip_and_invalid_frames_match_swift_and_plugin() {
     else {
         panic!("expected history")
     };
-    assert_eq!(items.len(), 1);
+    assert_eq!(items.len(), 2);
     assert_eq!(items[0].text, "ok");
+    assert_eq!(items[1].text, "bad");
+    assert!(items[1].attachments.is_empty());
 
     let peer_with_limit = json!({"kind":"peer_info","data":{"protocolMin":3,"protocolMax":3,"app":"0.1.0","capabilities":["attachments","resume"],"mediaMaxBytes":1048576}});
     let Some(Envelope::PeerInfo(peer)) =
