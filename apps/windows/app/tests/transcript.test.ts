@@ -4,7 +4,7 @@ import test from "node:test";
 import { build, type Plugin } from "vite";
 import type { Item, OpenConv } from "../src/api.ts";
 import { seekStep } from "../src/screens/search.ts";
-import { transcript, transcriptStep, visibleItems } from "../src/screens/transcript.ts";
+import { historyControls, pageFlight, transcript, visibleItems } from "../src/screens/transcript.ts";
 
 const entry = "virtual:transcript-render";
 const stubs: Plugin = {
@@ -55,65 +55,78 @@ test("the visible projection has no tools item, wherever it sits", () => {
   assert.equal(transcript(all, false).rows.some(row => (row.kind as string) === "tools"), false);
 });
 
-const state = { items: 2, visible: 0, olderMore: true, typing: false, fresh: false, loading: false, stalled: false };
+const state = { visible: 0, olderMore: false, fresh: false, typing: false };
 
-test("the transcript decides between rows, the empty state, loading older pages and waiting", () => {
-  assert.equal(transcriptStep({ ...state, visible: 1 }), "rows");
-  assert.equal(transcriptStep({ ...state, visible: 1, olderMore: false, typing: true, loading: true, stalled: true }), "rows");
-  assert.equal(transcriptStep({ ...state, items: 0, olderMore: false }), "empty");
-  assert.equal(transcriptStep({ ...state, items: 0, olderMore: false, fresh: true }), "empty");
-  assert.equal(transcriptStep({ ...state, items: 0, olderMore: false, typing: true }), "wait");
-  assert.equal(transcriptStep({ ...state, items: 0 }), "wait");
-  assert.equal(transcriptStep({ ...state, olderMore: false }), "empty");
-  assert.equal(transcriptStep({ ...state, olderMore: false, typing: true }), "wait");
-  assert.equal(transcriptStep({ ...state, olderMore: false, fresh: true }), "wait");
-  assert.equal(transcriptStep(state), "load");
-  assert.equal(transcriptStep({ ...state, typing: true }), "load");
-  assert.equal(transcriptStep({ ...state, fresh: true }), "wait");
-  assert.equal(transcriptStep({ ...state, loading: true }), "wait");
-  assert.equal(transcriptStep({ ...state, stalled: true }), "wait");
-  for (const typing of [false, true]) for (const fresh of [false, true]) for (const loading of [false, true]) for (const stalled of [false, true]) for (const items of [0, 2])
-    assert.notEqual(transcriptStep({ items, visible: 0, olderMore: true, typing, fresh, loading, stalled }), "empty");
+test("an uncached existing chat never shows Start a chat before the host answers, online or offline", () => {
+  assert.deepEqual(historyControls({ ...state, fresh: true }), { older: true, empty: false });
+  assert.deepEqual(historyControls({ ...state, fresh: true, typing: true }), { older: true, empty: false });
+  for (const visible of [0, 2]) for (const olderMore of [false, true]) for (const typing of [false, true])
+    assert.equal(historyControls({ visible, olderMore, fresh: true, typing }).empty, false);
+  assert.deepEqual(historyControls({ ...state, visible: 2, fresh: true }), { older: false, empty: false });
 });
 
-const fill = (newest: Item[], older: (Item[] | undefined)[]) => {
-  let items = newest, olderMore = true, from: string | undefined, requests = 0;
-  const steps: string[] = [];
-  for (;;) {
-    const view = transcript(items, false);
-    const step = transcriptStep({ items: items.length, visible: view.rows.length, olderMore, typing: false, fresh: false, loading: false, stalled: from === view.pageEdge });
-    steps.push(step);
-    if (step !== "load") return { step, steps, requests, rows: ids(view.rows) };
-    from = view.pageEdge;
-    requests += 1;
-    const page = older.shift();
-    if (page) items = [...page, ...items];
-    olderMore = older.length > 0;
-  }
-};
-
-test("a page of only tools items loads older pages until the user's message shows", () => {
-  assert.deepEqual(fill([tools("u1"), tools("t2")], [[item("u1", "user")], [item("u0", "user")]]), { step: "rows", steps: ["load", "rows"], requests: 1, rows: ["u1"] });
-  assert.deepEqual(fill([tools("t3")], [[tools("t2")], [tools("t1")], [item("u1", "user")], [item("u0", "user")]]), { step: "rows", steps: ["load", "load", "load", "rows"], requests: 3, rows: ["u1"] });
-  assert.deepEqual(fill([tools("t2")], [[tools("t1")]]), { step: "empty", steps: ["load", "empty"], requests: 1, rows: [] });
+test("a new chat shows Start a chat once the host has confirmed empty history", () => {
+  assert.deepEqual(historyControls(state), { older: false, empty: true });
+  assert.deepEqual(historyControls({ ...state, typing: true }), { older: false, empty: false });
+  assert.deepEqual(historyControls({ ...state, visible: 1 }), { older: false, empty: false });
+  for (const visible of [0, 2]) for (const olderMore of [false, true]) for (const fresh of [false, true]) for (const typing of [false, true])
+    assert.equal(historyControls({ visible, olderMore, fresh, typing }).empty, !visible && !olderMore && !fresh && !typing);
 });
 
-test("a failed or stalled older page is asked for once and never shows the empty state", () => {
-  assert.deepEqual(fill([tools("t2")], [undefined, [item("u1", "user")]]), { step: "wait", steps: ["load", "wait"], requests: 1, rows: [] });
-  assert.deepEqual(fill([tools("t3")], [[tools("t2")], undefined, [item("u1", "user")]]), { step: "wait", steps: ["load", "load", "wait"], requests: 2, rows: [] });
-  assert.match(conversation, /if \(pageTimer\.current \|\| !c\.olderMore\) return;/);
-  assert.match(conversation, /pageTimer\.current = setTimeout\(finishPage, 10_000\);/);
+test("a page of only tools items with older pages shows Load earlier messages, not the empty state", () => {
+  const view = transcript([tools("u1"), tools("t2")], false);
+  assert.deepEqual(historyControls({ ...state, visible: view.rows.length, olderMore: true }), { older: true, empty: false });
+  assert.deepEqual(historyControls({ ...state, visible: view.rows.length, olderMore: true, typing: true }), { older: true, empty: false });
+  assert.deepEqual(historyControls({ ...state, visible: 2, olderMore: true }), { older: true, empty: false });
+  assert.deepEqual(historyControls({ ...state, visible: view.rows.length }), { older: false, empty: true });
 });
 
-test("the rendered transcript keeps Start a chat for confirmed empty history", () => {
+test("Load earlier messages cannot stay disabled: a lost answer, a cleanup and a replayed setup all release it", context => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  let released = 0;
+  const page = pageFlight(() => { released += 1; });
+  assert.equal(page.active(), false);
+  assert.equal(page.start(), true);
+  assert.equal(page.start(), false);
+  assert.equal(page.active(), true);
+  context.mock.timers.tick(9_999);
+  assert.equal(page.active(), true);
+  context.mock.timers.tick(1);
+  assert.equal(page.active(), false);
+  assert.equal(released, 1);
+  assert.equal(page.start(), true);
+  page.finish();
+  assert.equal(page.active(), false);
+  assert.equal(released, 2);
+  assert.equal(page.start(), true);
+  context.mock.timers.tick(10_000);
+  assert.equal(page.active(), false);
+  assert.equal(released, 3);
+  page.finish();
+  assert.equal(page.start(), true);
+  page.finish();
+  assert.match(conversation, /useEffect\(\(\) => page\.finish, \[\]\);/);
+  assert.match(conversation, /if \(!c\.olderMore \|\| !page\.start\(\)\) return;/);
+  assert.match(conversation, /\.catch\(error => \{ page\.finish\(\); throw error; \}\)/);
+  assert.doesNotMatch(conversation, /pageTimer|fillFrom|transcriptStep/);
+  assert.equal(count(conversation, "loadEarlier()"), 2);
+});
+
+test("the rendered transcript shows Start a chat only for confirmed empty history", () => {
+  const cold = markup({ fresh: true });
+  assert.equal(count(cold, "empty-chat"), 0);
+  assert.equal(count(cold, "history-control"), 1);
+  assert.equal(count(cold, "disabled"), 0);
   const page = markup({ items: [tools("u1"), tools("t2")], olderMore: true });
   assert.equal(count(page, "empty-chat"), 0);
   assert.equal(count(page, "<li"), 0);
   assert.equal(count(page, "history-control"), 1);
+  assert.equal(count(page, "disabled"), 0);
   const loaded = markup({ items: [item("u1", "user"), tools("u1"), tools("t2")], olderMore: true });
   assert.equal(count(loaded, "empty-chat"), 0);
   assert.equal(count(loaded, "data-message-anchor=\"u1\""), 1);
   assert.equal(count(markup({}), "empty-chat"), 1);
+  assert.equal(count(markup({}), "history-control"), 0);
   assert.equal(count(markup({ items: [tools("t1")] }), "empty-chat"), 1);
   assert.equal(count(markup({ items: [tools("t1")], fresh: true }), "empty-chat"), 0);
   const typing = markup({ items: [tools("t1")], typing: true });

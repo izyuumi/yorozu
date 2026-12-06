@@ -17,7 +17,7 @@ import { ChatHeader } from "../components/shared/ClientUI";
 import "../components/liveness.css";
 import { useI18n } from "../i18n";
 import { seekStep } from "./search";
-import { itemKey, transcript, transcriptStep } from "./transcript";
+import { historyControls, itemKey, pageFlight, transcript } from "./transcript";
 
 type ReadingPosition = { id?: string; offset: number; top: number; follows: boolean };
 export type ConversationMemory = { draft: string; draftListeners?: Set<() => void>; scroll?: ReadingPosition; automation?: CronJob; attachments?: StagedAttachment[]; attachmentError?: string; sending?: boolean };
@@ -28,7 +28,6 @@ export function Conversation({ conversation: c, canReact, transfers, attachments
 }) {
   const { t } = useI18n();
   const seekFrom = useRef<string | undefined>(undefined);
-  const fillFrom = useRef<string | undefined>(undefined);
   const scroll = useRef<HTMLDivElement>(null);
   const opened = useRef(false);
   const previous = useRef<{ first?: string; last?: string; height: number; bottom: boolean; offset: number }>({ height: 0, bottom: true, offset: 0 });
@@ -36,9 +35,10 @@ export function Conversation({ conversation: c, canReact, transfers, attachments
   const [showLatest, setShowLatest] = useState(false);
   const [dragging, setDragging] = useState(false);
   const anchor = useRef<{ id: string; top: number } | undefined>(undefined);
-  const pageTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const [page] = useState(() => pageFlight(() => setLoading(false)));
   const view = transcript(c.items, c.typing);
-  useEffect(() => () => clearTimeout(pageTimer.current), []);
+  const history = historyControls({ visible: view.rows.length, olderMore: c.olderMore, fresh: !!c.fresh, typing: c.typing });
+  useEffect(() => page.finish, []);
   useEffect(() => {
     if (!attachmentsAvailable) {
       setDragging(false);
@@ -91,17 +91,11 @@ export function Conversation({ conversation: c, canReact, transfers, attachments
       if (row) anchor.current = { id: row.dataset.messageAnchor!, top: row.getBoundingClientRect().top };
     }
   };
-  const finishPage = () => {
-    clearTimeout(pageTimer.current);
-    pageTimer.current = undefined;
-    setLoading(false);
-  };
   const loadEarlier = () => {
-    if (pageTimer.current || !c.olderMore) return;
+    if (!c.olderMore || !page.start()) return;
     takeAnchor();
     setLoading(true);
-    pageTimer.current = setTimeout(finishPage, 10_000);
-    act(command("load_older", { convId: c.convId }).catch(error => { finishPage(); throw error; }));
+    act(command("load_older", { convId: c.convId }).catch(error => { page.finish(); throw error; }));
   };
   const storeReadingPosition = (node: HTMLDivElement) => {
     if (!view.rows.length) return;
@@ -128,7 +122,7 @@ export function Conversation({ conversation: c, canReact, transfers, attachments
       node.scrollTop += element && mark ? element.getBoundingClientRect().top - mark.top : node.scrollHeight - old.height;
       anchor.current = undefined;
     } else if (old.bottom && (last !== old.last || c.typing)) node.scrollTop = node.scrollHeight;
-    if ((prepended || !c.olderMore) && pageTimer.current) finishPage();
+    if ((prepended || !c.olderMore) && page.active()) page.finish();
     const distance = node.scrollHeight - node.scrollTop - node.clientHeight;
     previous.current = { first, last, height: node.scrollHeight, bottom: distance < 48, offset: node.scrollTop };
     setShowLatest(distance >= 140);
@@ -144,12 +138,6 @@ export function Conversation({ conversation: c, canReact, transfers, attachments
     if (step === "scroll-done" || step === "done") reached?.();
     else if (step === "load") { seekFrom.current = first; loadEarlier(); }
   }, [target, c.items, c.olderMore, c.fresh, loading]);
-  const step = transcriptStep({ items: c.items.length, visible: view.rows.length, olderMore: c.olderMore, typing: c.typing, fresh: !!c.fresh, loading, stalled: fillFrom.current === view.pageEdge });
-  useEffect(() => {
-    if (step !== "load") return;
-    fillFrom.current = view.pageEdge;
-    loadEarlier();
-  }, [step, view.pageEdge]);
   return <section className="conversation" aria-label={c.title} data-awaiting={c.awaiting ? "true" : undefined}>
     {dragging && <AttachmentDropOverlay />}
     <ChatHeader title={c.title || t("New conversation")} status={status} actions={actions} navigation={navigation} />
@@ -161,7 +149,7 @@ export function Conversation({ conversation: c, canReact, transfers, attachments
     </div>}
     <div className="transcript" ref={scroll} tabIndex={0} role="region" aria-label={t("Message history")} onScroll={e => {
       const node = e.currentTarget, top = node.scrollTop;
-      if (pageTimer.current) takeAnchor();
+      if (page.active()) takeAnchor();
       else if (top < previous.current.offset && top < 80) loadEarlier();
       const distance = node.scrollHeight - top - node.clientHeight;
       previous.current.bottom = distance < 48;
@@ -170,8 +158,8 @@ export function Conversation({ conversation: c, canReact, transfers, attachments
       storeReadingPosition(node);
     }}>
       <div className="reading-column">
-        {c.olderMore && <div className="history-control"><button disabled={loading} onClick={loadEarlier}>{loading ? t("Loading earlier messages…") : t("Load earlier messages")}</button></div>}
-        {step === "empty" && <div className="empty-chat"><h2>{t("Start a chat")}</h2><p>{t("Write a message to your Yorozu assistant.")}</p></div>}
+        {history.older && <div className="history-control"><button disabled={loading} onClick={loadEarlier}>{loading ? t("Loading earlier messages…") : t("Load earlier messages")}</button></div>}
+        {history.empty && <div className="empty-chat"><h2>{t("Start a chat")}</h2><p>{t("Write a message to your Yorozu assistant.")}</p></div>}
         <ol aria-label={t("Messages")}>{view.rows.map(item => <Message key={`${item.kind}:${item.id}`} item={item} convId={c.convId} act={act} canReact={canReact} latest={item === view.latestAgent} hasErrorRow={item.kind === "user" && view.errorTargets.has(item.id)} transfers={transfers} attachmentsAvailable={attachmentsAvailable} />)}</ol>
         {c.typing && <p className="typing-indicator" role="status">{t("Typing…")}</p>}
       </div>

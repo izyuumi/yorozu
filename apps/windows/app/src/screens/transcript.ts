@@ -19,12 +19,27 @@ export function transcript(items: Item[], typing: boolean) {
   };
 }
 
-export type TranscriptStep = "rows" | "empty" | "load" | "wait";
+export function historyControls(s: { visible: number; olderMore: boolean; fresh: boolean; typing: boolean }) {
+  return {
+    older: s.olderMore || (s.fresh && !s.visible),
+    empty: !s.visible && !s.fresh && !s.olderMore && !s.typing,
+  };
+}
 
-export function transcriptStep(s: { items: number; visible: number; olderMore: boolean; typing: boolean; fresh: boolean; loading: boolean; stalled: boolean }): TranscriptStep {
-  if (s.visible) return "rows";
-  if (!s.items) return s.olderMore || s.typing ? "wait" : "empty";
-  if (s.fresh || s.loading) return "wait";
-  if (!s.olderMore) return s.typing ? "wait" : "empty";
-  return s.stalled ? "wait" : "load";
+export function pageFlight(release: () => void, wait = 10_000) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const finish = () => {
+    clearTimeout(timer);
+    timer = undefined;
+    release();
+  };
+  return {
+    active: () => timer !== undefined,
+    start: () => {
+      if (timer !== undefined) return false;
+      timer = setTimeout(finish, wait);
+      return true;
+    },
+    finish,
+  };
 }
