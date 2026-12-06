@@ -1,14 +1,18 @@
 mod pq;
+mod transfer_wire;
 use serde_json::{json, Value};
 use std::{
+    fs,
     io::{self, BufRead},
     path::PathBuf,
     sync::Arc,
 };
 use yorozu_core::{
     driver::{Command, Driver, Notification, Options},
+    model::Attachment,
     platform::SystemPlatform,
     store::{PlainProtector, Standing},
+    transfer::OutgoingFile,
 };
 #[tokio::main]
 async fn main() {
@@ -16,6 +20,12 @@ async fn main() {
     if let [_, mode, host, room] = args.as_slice() {
         if mode == "--pq-wire" {
             pq::run(host, room);
+            return;
+        }
+    }
+    if let [_, mode, fixtures_dir] = args.as_slice() {
+        if mode == "--transfer-wire" {
+            transfer_wire::run(fixtures_dir);
             return;
         }
     }
@@ -84,7 +94,7 @@ async fn main() {
                         continue;
                     }
                 }
-                Some("new") => Command::NewConversation,
+                Some("new") => Command::NewConversation(None),
                 Some("open") => Command::OpenConversation(
                     value
                         .get("convId")
@@ -107,6 +117,143 @@ async fn main() {
                     },
                     _ => continue,
                 },
+                Some("send_files") => {
+                    let Some(conv_id) = value.get("convId").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    let text = value
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    let Some(raw_files) = value.get("files").and_then(Value::as_array) else {
+                        continue;
+                    };
+                    let mut files = Vec::with_capacity(raw_files.len());
+                    for entry in raw_files {
+                        let name = entry
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned();
+                        let mime = entry
+                            .get("mime")
+                            .and_then(Value::as_str)
+                            .unwrap_or("application/octet-stream")
+                            .to_owned();
+                        let bytes = if let Some(path) = entry.get("path").and_then(Value::as_str) {
+                            match fs::read(path) {
+                                Ok(bytes) => bytes,
+                                Err(_) => continue,
+                            }
+                        } else if let Some(inline) = entry.get("text").and_then(Value::as_str) {
+                            inline.as_bytes().to_vec()
+                        } else {
+                            Vec::new()
+                        };
+                        files.push(OutgoingFile { name, mime, bytes });
+                    }
+                    Command::SendAttachments {
+                        conv_id: conv_id.into(),
+                        text: text.into(),
+                        files,
+                    }
+                }
+                Some("fetch") => {
+                    let Some(raw) = value.get("attachment") else {
+                        continue;
+                    };
+                    let Ok(attachment) = serde_json::from_value::<Attachment>(raw.clone()) else {
+                        continue;
+                    };
+                    Command::FetchAttachment(attachment)
+                }
+                Some("transfers") => {
+                    let snapshot = reader.snapshot();
+                    println!(
+                        "{}",
+                        json!({
+                            "ev": "transfers",
+                            "transfers": snapshot.transfers,
+                            "attachmentsAvailable": snapshot.attachments_available,
+                            "mediaMaxBytes": snapshot.media_max_bytes,
+                            "open": snapshot.open,
+                        })
+                    );
+                    continue;
+                }
+                Some("devices") => Command::RefreshDevices,
+                Some("invite") => Command::RequestInvite,
+                Some("remove") => match value.get("id").and_then(Value::as_str) {
+                    Some(id) => Command::RemoveDevice(id.into()),
+                    None => continue,
+                },
+                Some("push") => match (
+                    value.get("id").and_then(Value::as_str),
+                    value.get("on").and_then(Value::as_bool),
+                ) {
+                    (Some(id), Some(push)) => Command::SetDevicePush {
+                        id: id.into(),
+                        push,
+                    },
+                    _ => continue,
+                },
+                Some("revoke_self") => Command::RevokeThisDevice,
+                Some("react") => match (
+                    value.get("convId").and_then(Value::as_str),
+                    value.get("messageId").and_then(Value::as_str),
+                    value.get("emoji").and_then(Value::as_str),
+                ) {
+                    (Some(conv_id), Some(message_id), Some(emoji)) => Command::React {
+                        conv_id: conv_id.into(),
+                        message_id: message_id.into(),
+                        emoji: emoji.into(),
+                    },
+                    _ => continue,
+                },
+                Some("host") => {
+                    let snapshot = reader.snapshot();
+                    println!(
+                        "{}",
+                        json!({"ev":"host","host":snapshot.host,"notice":snapshot.notice})
+                    );
+                    continue;
+                }
+                Some("dismiss") => Command::DismissSignIn(
+                    value
+                        .get("ids")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect(),
+                ),
+                Some("rename") => match (
+                    value.get("convId").and_then(Value::as_str),
+                    value.get("title").and_then(Value::as_str),
+                ) {
+                    (Some(id), Some(title)) => Command::Rename {
+                        conv_id: id.into(),
+                        title: title.into(),
+                    },
+                    _ => continue,
+                },
+                Some("search") => match value.get("query").and_then(Value::as_str) {
+                    Some(query) => Command::Search(query.into()),
+                    None => continue,
+                },
+                Some("snapshot") => {
+                    let snapshot = reader.snapshot();
+                    let mut value =
+                        json!({"ev":"snapshot","list":snapshot.list,"canPatch":snapshot.can_patch});
+                    if let Some(search) = snapshot.search {
+                        value["search"] = json!(search);
+                    }
+                    println!("{value}");
+                    continue;
+                }
+                Some("crons") => Command::RefreshCrons,
+                Some("focus") => Command::Focus(value.get("focused") == Some(&Value::Bool(true))),
                 Some("forget") => Command::Forget,
                 Some("drop") => Command::Drop,
                 Some("quit") => Command::Quit,

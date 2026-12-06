@@ -147,7 +147,7 @@ function Scanner({ onScan }: ScannerProps) {
   </>;
 }
 
-function CodeImage({ text }: { text: string }) {
+export function CodeImage({ text }: { text: string }) {
   const frame = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const [error, setError] = useState(false), [large, setLarge] = useState(false);

@@ -14,6 +14,12 @@ The app needs Windows 10 version 1803 or later and the WebView2 runtime. Windows
 
 Uninstalling keeps the app's data folder (it holds the pairing once pairing lands), so a reinstall is still paired. To remove it too, tick "Delete the application data" in the uninstaller.
 
+## Download the Mac desktop build
+
+1. On GitHub, open a successful **Mac desktop artifact** run from the pull request's checks or the repository's Actions tab.
+2. Under **Artifacts**, download and unzip `yorozu-desktop-mac-<sha>`, then unzip the included `Yorozu.app.zip`. This test build runs on Apple silicon.
+3. Keep the extracted `Yorozu.app` in its own folder, then right-click it in Finder and choose **Open**. If Gatekeeper blocks the app, go to **System Settings → Privacy & Security** and choose **Open Anyway**.
+
 ## Signed Mac build
 
 The **Desktop Mac signed** workflow (`.github/workflows/desktop-mac-signed.yml`) builds a Developer ID signed, notarized and stapled macOS DMG of the Tauri desktop beta (`to.yumi.yorozu.desktop`) on `macos-15`. It runs on `workflow_dispatch` only — never on pull requests, pushes or schedules.
@@ -48,6 +54,19 @@ cd .. && cargo test -p yorozu-windows
 ```
 
 The UI has to be built first: the shell embeds `app/dist` at compile time.
+
+## macOS
+
+The same app builds for macOS 15 or later. `app/src-tauri/tauri.macos.conf.json` gives it its own bundle id, `to.yumi.yorozu.desktop`, so it never shares data, Keychain items or updates with the Swift Mac app; `app/src-tauri/Info.plist` adds the Local Network, Bonjour (`_yorozu._tcp`) and microphone descriptions. There is no URL scheme and no updater.
+
+```sh
+cd apps/windows/app && pnpm install --frozen-lockfile && pnpm tauri build --bundles app
+bash ../ci/macos-dev-sign.sh
+```
+
+The build lands in `apps/windows/target/release/bundle/macos/Yorozu.app`; run it from there. Its pairing lives in `~/Library/Application Support/to.yumi.yorozu.desktop`, encrypted with a key stored in the user's default keychain (normally the login keychain; `security default-keychain` shows it) as a generic password, service `to.yumi.yorozu.desktop`, account `pairing-key-v1`. Tests use the service `to.yumi.yorozu.desktop.test.<uuid>` and delete their items. Nothing here reads or writes the Swift app's data or Keychain items.
+
+The login keychain ties that key to the app's code signature. An ad-hoc-signed build gets a new signature on every rebuild, so macOS asks for the keychain password each time. `ci/macos-dev-sign.sh` re-signs the build with a stable self-signed identity, "Yorozu Desktop Dev" (override with `YOROZU_DEV_IDENTITY`), so "Always Allow" survives rebuilds. It refuses any app whose `Contents/Info.plist` does not declare the bundle id `to.yumi.yorozu.desktop`, and signs by certificate fingerprint, stopping if more than one identity has that name. On first run it creates that certificate and key in the login keychain, always the login keychain regardless of the default; it only adds them and never changes or deletes other items. Concurrent runs take turns through a lock file, `~/Library/Caches/to.yumi.yorozu.desktop.dev-sign.lock`, that macOS releases when a run exits. Pass another app path as its first argument. To remove the identity, delete "Yorozu Desktop Dev" in Keychain Access. The identity is for local builds only.
 
 ## Version
 
