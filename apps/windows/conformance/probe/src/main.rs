@@ -86,7 +86,7 @@ async fn main() {
                         continue;
                     }
                 }
-                Some("new") => Command::NewConversation,
+                Some("new") => Command::NewConversation(None),
                 Some("open") => Command::OpenConversation(
                     value
                         .get("convId")
@@ -109,6 +109,79 @@ async fn main() {
                     },
                     _ => continue,
                 },
+                Some("devices") => Command::RefreshDevices,
+                Some("invite") => Command::RequestInvite,
+                Some("remove") => match value.get("id").and_then(Value::as_str) {
+                    Some(id) => Command::RemoveDevice(id.into()),
+                    None => continue,
+                },
+                Some("push") => match (
+                    value.get("id").and_then(Value::as_str),
+                    value.get("on").and_then(Value::as_bool),
+                ) {
+                    (Some(id), Some(push)) => Command::SetDevicePush {
+                        id: id.into(),
+                        push,
+                    },
+                    _ => continue,
+                },
+                Some("revoke_self") => Command::RevokeThisDevice,
+                Some("react") => match (
+                    value.get("convId").and_then(Value::as_str),
+                    value.get("messageId").and_then(Value::as_str),
+                    value.get("emoji").and_then(Value::as_str),
+                ) {
+                    (Some(conv_id), Some(message_id), Some(emoji)) => Command::React {
+                        conv_id: conv_id.into(),
+                        message_id: message_id.into(),
+                        emoji: emoji.into(),
+                    },
+                    _ => continue,
+                },
+                Some("host") => {
+                    let snapshot = reader.snapshot();
+                    println!(
+                        "{}",
+                        json!({"ev":"host","host":snapshot.host,"notice":snapshot.notice})
+                    );
+                    continue;
+                }
+                Some("dismiss") => Command::DismissSignIn(
+                    value
+                        .get("ids")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect(),
+                ),
+                Some("rename") => match (
+                    value.get("convId").and_then(Value::as_str),
+                    value.get("title").and_then(Value::as_str),
+                ) {
+                    (Some(id), Some(title)) => Command::Rename {
+                        conv_id: id.into(),
+                        title: title.into(),
+                    },
+                    _ => continue,
+                },
+                Some("search") => match value.get("query").and_then(Value::as_str) {
+                    Some(query) => Command::Search(query.into()),
+                    None => continue,
+                },
+                Some("snapshot") => {
+                    let snapshot = reader.snapshot();
+                    let mut value =
+                        json!({"ev":"snapshot","list":snapshot.list,"canPatch":snapshot.can_patch});
+                    if let Some(search) = snapshot.search {
+                        value["search"] = json!(search);
+                    }
+                    println!("{value}");
+                    continue;
+                }
+                Some("crons") => Command::RefreshCrons,
+                Some("focus") => Command::Focus(value.get("focused") == Some(&Value::Bool(true))),
                 Some("forget") => Command::Forget,
                 Some("drop") => Command::Drop,
                 Some("quit") => Command::Quit,
