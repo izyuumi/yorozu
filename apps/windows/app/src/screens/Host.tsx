@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { command as run, type HostView, type SignInProvider, type Snapshot } from "../api";
 import { bannerProviders, command, copy, routeLabel, statusLabel } from "./hostLogic";
+import type { Route } from "./localNetworkLogic";
 import "./host.css";
 
 const name = (p: SignInProvider) => p.id;
@@ -49,8 +50,8 @@ function Row({ label, value }: { label: string; value: string }) {
   return <div className="host-row"><dt>{label}</dt><dd>{value}</dd></div>;
 }
 
-export function Host({ host, status }: { host: HostView; status: string | null }) {
-  const route = routeLabel(host);
+export function Host({ host, status, via }: { host: HostView; status: string | null; via?: Route }) {
+  const route = routeLabel(host, via);
   return <>
     <h3>Host</h3>
     <dl className="host-list">

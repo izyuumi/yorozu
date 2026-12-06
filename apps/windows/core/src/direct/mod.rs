@@ -15,9 +15,9 @@ pub use hints::{
     DirectHints, IpBytes, LanHint, TailscaleHint, MAX_LINK_LAN, MAX_LINK_TAILSCALE,
 };
 pub use transport::{
-    spawn_direct, DirectChannel, DirectConfig, DirectError, DirectEvent, DirectIncoming,
-    DirectOutgoing, CONNECT_TIMEOUT, HANDSHAKE_TIMEOUT, MAX_FRAME_BYTES, PING_INTERVAL,
-    PONG_TIMEOUT,
+    spawn_direct, spawn_direct_gated, DirectChannel, DirectConfig, DirectError, DirectEvent,
+    DirectIncoming, DirectOutgoing, DirectProbe, CONNECT_TIMEOUT, HANDSHAKE_TIMEOUT,
+    MAX_FRAME_BYTES, PING_INTERVAL, PONG_TIMEOUT,
 };
 
 use crate::{
@@ -40,6 +40,7 @@ use tokio::{sync::mpsc, task::JoinHandle};
 
 pub const DEFAULT_PORT: u16 = 8738;
 pub const CAPABILITY: &str = "direct";
+pub const DIRECT_ENABLED: bool = false;
 pub const CLOSE_UNAUTHORIZED: u16 = 4101;
 pub const CLOSE_REPLACED: u16 = 4102;
 pub const CLOSE_TOO_LARGE: u16 = 4103;
@@ -87,9 +88,11 @@ pub fn verify_probe(room: &str, nonce: &str, pubkey: &str, sig: &str) -> bool {
 }
 
 pub(crate) struct DriverDirect {
+    enabled: bool,
     store: DirectHintStore,
     hints: Option<DirectHints>,
     generation: u64,
+    issued: u64,
     pending_url: Option<String>,
     open_url: Option<String>,
     route: DirectRoute,
@@ -99,11 +102,13 @@ pub(crate) struct DriverDirect {
 }
 
 impl DriverDirect {
-    pub fn new(dir: PathBuf) -> Self {
+    pub fn new(dir: PathBuf, enabled: bool) -> Self {
         Self {
+            enabled,
             store: DirectHintStore::new(dir),
             hints: None,
             generation: 0,
+            issued: 0,
             pending_url: None,
             open_url: None,
             route: DirectRoute::Relay,
@@ -111,6 +116,10 @@ impl DriverDirect {
             tokens: HashMap::new(),
             task: None,
         }
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.enabled
     }
 
     pub fn load_hints(&mut self, room: &str) {
@@ -146,26 +155,62 @@ impl DriverDirect {
         self.generation
     }
 
+    pub fn candidates(
+        &self,
+        interfaces: &[LocalInterface],
+        lan_allowed: bool,
+        lan_denied: bool,
+    ) -> CandidatePlan {
+        if !self.enabled {
+            return CandidatePlan::default();
+        }
+        let Some(hints) = &self.hints else {
+            return CandidatePlan::default();
+        };
+        plan(
+            Some(hints),
+            interfaces,
+            cfg!(target_os = "macos"),
+            lan_allowed,
+            lan_denied,
+            DEFAULT_PORT,
+        )
+    }
+
     pub fn select_candidate(&self, explicit: Option<String>, lan_allowed: bool) -> Option<String> {
+        if !self.enabled {
+            return None;
+        }
         if let Some(url) = explicit {
             return validate_direct_url(&url);
         }
-        let hints = self.hints.as_ref()?;
-        let planned = plan(
-            Some(hints),
-            &LocalInterface::current(),
-            cfg!(target_os = "macos"),
-            lan_allowed,
-            false,
-            DEFAULT_PORT,
-        );
-        planned.candidates.into_iter().next()
+        self.candidates(&LocalInterface::current(), lan_allowed, false)
+            .candidates
+            .into_iter()
+            .next()
+    }
+
+    pub fn reserve(&mut self) -> u64 {
+        self.issued = self.issued.wrapping_add(1);
+        self.issued
     }
 
     pub fn next_generation(&mut self) -> u64 {
         self.stop();
-        self.generation = self.generation.wrapping_add(1);
+        self.generation = self.reserve();
         self.generation
+    }
+
+    pub fn adopt(
+        &mut self,
+        generation: u64,
+        url: String,
+        outgoing: mpsc::UnboundedSender<DirectOutgoing>,
+        task: JoinHandle<()>,
+    ) {
+        self.stop();
+        self.generation = generation;
+        self.attach(url, outgoing, task);
     }
 
     pub fn attach(
@@ -179,9 +224,9 @@ impl DriverDirect {
         self.task = Some(task);
     }
 
-    pub fn mark_open(&mut self, url: String) {
+    pub fn mark_open(&mut self, url: String, network: &str) {
         self.pending_url = None;
-        self.route = DirectRoute::of(Some(&url), "other");
+        self.route = DirectRoute::of(Some(&url), network);
         self.open_url = Some(url);
     }
 
@@ -218,7 +263,7 @@ impl DriverDirect {
         self.route = DirectRoute::Relay;
         self.outgoing = None;
         self.tokens.clear();
-        self.generation = self.generation.wrapping_add(1);
+        self.generation = self.reserve();
         if let Some(task) = self.task.take() {
             task.abort();
         }

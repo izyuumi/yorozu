@@ -1326,7 +1326,10 @@ fn start(dir: &Path, protector: Flaky, record: Option<Pairing>) -> (Handle, Driv
             dir: dir.to_path_buf(),
         }),
         Box::new(protector),
-        Options::default(),
+        Options {
+            direct_enabled: true,
+            ..Options::default()
+        },
         "test",
         |_| {},
     );

@@ -311,7 +311,10 @@ impl Client {
         let (handle, driver) = Driver::new(
             platform(dir),
             Box::new(PlainProtector),
-            Options { fast: true },
+            Options {
+                fast: true,
+                direct_enabled: true,
+            },
             "test",
             move |n| {
                 let _ = tx.send(n);

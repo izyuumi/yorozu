@@ -3,6 +3,7 @@ mod attachments;
 mod badge;
 mod commands;
 mod conversations;
+mod local_network;
 mod menu;
 mod notice;
 pub mod notify;
@@ -232,6 +233,9 @@ pub fn run() {
             conversations::rename_conversation,
             conversations::search_conversations,
             settings::open_settings,
+            local_network::set_local_network,
+            local_network::explain_local_network,
+            local_network::open_local_network_settings,
             attachments::pick_attachments,
             attachments::stage_dropped_attachments,
             attachments::stage_pasted_attachment,

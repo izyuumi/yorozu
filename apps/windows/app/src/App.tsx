@@ -10,6 +10,7 @@ import { Crons } from "./screens/Crons";
 import { startAutomationChat } from "./screens/automation";
 import { forgetErased } from "./screens/erased";
 import { Devices } from "./screens/Devices";
+import { LocalNetworkExplainer, LocalNetworkToggle } from "./screens/LocalNetwork";
 import { Conversation, type ConversationMemory } from "./screens/Conversation";
 import { ChatHeader, ClientIcon } from "./components/shared/ClientUI";
 import "./components/chat.css";
@@ -93,6 +94,7 @@ export function App() {
       {snapshot.replaced && <div className="app-notice" role="status"><p>{snapshot.status}</p><button type="button" onClick={() => act(command("retry_connection"))}>{strings.retry}</button></div>}
       {snapshot.notice && snapshot.notice.seq > dismissed && <div className="app-notice"><p role="status">{snapshot.notice.text}</p><button aria-label="Dismiss status" onClick={() => setDismissed(snapshot.notice!.seq)}>×</button></div>}
       {error && <div className="app-notice"><p role="alert">{error}</p><button aria-label="Dismiss error" onClick={() => setError(null)}>×</button></div>}
+      <LocalNetworkExplainer due={!!snapshot.localNetwork?.explainer} act={act} />
       {snapshot.pairing.state === "removed" ? <Removed reason={snapshot.pairing.reason} act={act} /> : snapshot.pairing.state === "paired" ? <>
         <div className="chat">
           <aside id="win-sidebar">
@@ -122,7 +124,8 @@ export function App() {
         </dialog>
         <dialog ref={settings} className="settings-dialog" aria-labelledby="windows-settings">
           <header><h2 id="windows-settings">Connection</h2><form method="dialog"><button aria-label="Close" className="icon-button">×</button></form></header>
-          {snapshot.host && <Host host={snapshot.host} status={snapshot.status} />}
+          {snapshot.host && <Host host={snapshot.host} status={snapshot.status} via={snapshot.route} />}
+          {snapshot.localNetwork && <LocalNetworkToggle view={snapshot.localNetwork} act={act} />}
           <Status key={settingsSession} snapshot={snapshot} act={act} />
           {snapshot.devices && <Devices key={`devices-${settingsSession}`} view={snapshot.devices} imported={!!snapshot.importedPairing} act={act} />}
           <p className="note">{strings.appName} {snapshot.version} ({snapshot.build})</p>
