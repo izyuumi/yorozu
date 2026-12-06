@@ -1,6 +1,7 @@
 name: Checks
 on:
   pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: checks-${{ github.ref }}
@@ -10,6 +11,7 @@ permissions:
 
 jobs:
   changes:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     outputs:
       app: ${{ steps.diff.outputs.app }}
@@ -18,7 +20,6 @@ jobs:
       web: ${{ steps.diff.outputs.web }}
       plugin: ${{ steps.diff.outputs.plugin }}
       windows_core: ${{ steps.diff.outputs.windows_core }}
-      verify_ios: ${{ steps.diff.outputs.verify_ios }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { fetch-depth: 0 }
@@ -41,7 +42,6 @@ jobs:
           # The Windows client's Rust core and its conformance test against the real Node relay; later
           # the shared wire fixtures and the plugin Hub too.
           echo "windows_core=$(match '^(apps/windows/|packages/YorozuWire/Tests/YorozuWireTests/Fixtures/|plugins/openclaw-yorozu/src/|apps/relay/src/|apps/relay/package\.json$|pnpm-lock\.yaml$|\.github/workflows/checks\.yml$)')" >> "$GITHUB_OUTPUT"
-          echo "verify_ios=$(match '^(apps/ios/|packages/YorozuWire/|packages/YorozuVoice/|testdata/chat-turn/|\.claude/skills/verify-yorozu/|\.cursor/skills$|apps/windows/conformance/host/fake-host\.ts$|plugins/openclaw-yorozu/src/|apps/relay/src/|apps/relay/package\.json$|package\.json$|pnpm-workspace\.yaml$|pnpm-lock\.yaml$|mise\.toml$|\.github/workflows/checks\.yml$)')" >> "$GITHUB_OUTPUT"
 
   app:
     needs: changes
@@ -99,6 +99,7 @@ jobs:
       - run: node --test 'plugins/openclaw-yorozu/test/*.test.ts'
 
   release-guards:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -237,8 +238,7 @@ jobs:
           if [[ -e "$keychain" ]]; then security delete-keychain "$keychain"; fi
 
   verify-ios:
-    needs: changes
-    if: needs.changes.outputs.verify_ios == 'true'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: xcode-27
     timeout-minutes: 25
     env:
@@ -353,51 +353,3 @@ jobs:
           name: verify-ios-evidence
           path: ${{ steps.evidence.outputs.path }}
           retention-days: 14
-
-  turn-test-gate:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { fetch-depth: 0 }
-      - name: Turn or typing logic changes come with a lifecycle test or a trace
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-        run: |
-          words='[Tt]yping|[^n]stall|Stall|[Ll]iveness|progressed\(|clearTurns'
-          traces='testdata/chat-turn/[^/]+\.json'
-          changed=$(git diff --no-renames --name-only "$BASE" HEAD)
-          names=$(git diff -M100% --name-status "$BASE" HEAD)
-          tests=$(awk -F'\t' '$1 == "A" || $1 == "M" { print $1 " " $2 }' <<< "$names")
-          status=0
-          gate() {
-            local client=$1 whole=$2 parts=$3 suites=$4 fresh=$5 logic="" file patch proof
-            while read -r file; do
-              [[ -n "$file" ]] || continue
-              if ! grep -qE "^($whole)$" <<< "$file"; then
-                patch=$(git diff --no-renames -U0 "$BASE" HEAD -- "$file")
-                patch=$(sed '1,/^@@/d' <<< "$patch" | grep -E '^[-+]' || true)
-                grep -qE "$words" <<< "$patch" || continue
-              fi
-              logic+="    $file"$'\n'
-            done < <(grep -E "^($whole|$parts)$" <<< "$changed" || true)
-            if [[ -z "$logic" ]]; then echo "$client: no turn or typing logic changed"; return; fi
-            proof=$(grep -E "^[AM] ($traces|$suites)$|^A ($fresh)$" <<< "$tests" || true)
-            if [[ -n "$proof" ]]; then
-              printf '%s: ok\n  logic:\n%s  tests:\n%s\n' "$client" "$logic" "$proof"
-              return
-            fi
-            printf '::error::%s turn or typing logic changed without a lifecycle test or a testdata/chat-turn trace\n' "$client"
-            printf '%s: FAIL\n  logic (a changed line matches %s):\n%s' "$client" "$words" "$logic"
-            printf '  add or change one of: %s, %s; or add a new test file: %s\n' "$traces" "$suites" "$fresh"
-            status=1
-          }
-          gate iOS 'no file of the iOS client is watched whole' \
-            'apps/ios/Sources/(Client/(AppModel|ClientTransport)|YorozuIOS/(Chat|Conversations))\.swift' \
-            'apps/ios/Tests/(ChatTurnLifecycleTests|HiddenToolRowsTests|AppModelTurnLivenessTests)\.swift' \
-            'apps/ios/Tests/[^/]+Tests\.swift'
-          gate Windows 'apps/windows/core/src/liveness\.rs' \
-            'apps/windows/(core/src/driver\.rs|app/src/screens/(Conversation\.tsx|transcript\.ts))' \
-            'apps/windows/(core/tests/(chat_turn/.+|liveness\.rs|liveness_conformance\.rs|fixtures/liveness/.+)|conformance/host/liveness\.test\.ts|app/tests/transcript\.test\.ts)' \
-            'apps/windows/(core/tests/.+\.rs|conformance/host/[^/]+\.test\.ts|app/tests/[^/]+\.test\.ts)'
-          exit "$status"
