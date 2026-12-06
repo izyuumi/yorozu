@@ -2,7 +2,7 @@
   "version": 1,
   "id": "final-reply-typing-stop-dropped",
   "title": "Final reply arrives live, the host's typing false is dropped (t603)",
-  "proves": "Owner bug t603: the final reply is visible and typing false never arrives. Typing must be off 31 s later and nothing may hold it.",
+  "proves": "Owner bug t603: the final reply is visible and typing false never arrives. Typing is off at the reply and nothing may hold it or bring it back.",
   "bug": "t603",
   "optionalSteps": [],
   "start": {
@@ -141,7 +141,7 @@
           "active": true
         }
       },
-      "note": "keepalive"
+      "note": "keepalive, 8 s after the host's last typing"
     },
     {
       "op": "advance",
@@ -161,30 +161,6 @@
     },
     {
       "op": "expect",
-      "invariant": false,
-      "state": {
-        "typing": true,
-        "transcript": [
-          {
-            "kind": "user",
-            "id": "00000000-0000-4000-8000-0000000000a1",
-            "text": "Please check the report."
-          },
-          {
-            "kind": "agent",
-            "id": "00000000-0000-4000-8000-0000000000b1",
-            "text": "The report looks complete."
-          }
-        ]
-      },
-      "why": "No stop yet. A client may also hide typing sooner."
-    },
-    {
-      "op": "advance",
-      "ms": 31000
-    },
-    {
-      "op": "expect",
       "invariant": true,
       "state": {
         "typing": false,
@@ -201,7 +177,32 @@
           }
         ]
       },
-      "why": "31 s without a typing repeat after a visible reply."
+      "why": "A visible reply clears typing at once; the typing false that follows is dropped and is not needed."
+    },
+    {
+      "op": "advance",
+      "ms": 31000
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "typing": false,
+        "stalled": false,
+        "transcript": [
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a1",
+            "text": "Please check the report."
+          },
+          {
+            "kind": "agent",
+            "id": "00000000-0000-4000-8000-0000000000b1",
+            "text": "The report looks complete."
+          }
+        ]
+      },
+      "why": "Nothing raised typing since the reply."
     }
   ],
   "end": {

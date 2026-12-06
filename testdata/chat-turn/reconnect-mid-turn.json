@@ -2,7 +2,7 @@
   "version": 1,
   "id": "reconnect-mid-turn",
   "title": "Connection lost and restored while the turn runs",
-  "proves": "A short gap does not end the turn: typing is still on after the reconnect and its history page, and the turn then ends normally.",
+  "proves": "A short gap does not end the turn: typing stays on through the gap, the reconnect and a history page without an answer, and the turn then ends normally.",
   "optionalSteps": [],
   "start": {
     "clockMs": 1800000000000,
@@ -119,11 +119,11 @@
     },
     {
       "op": "expect",
-      "invariant": false,
+      "invariant": true,
       "state": {
         "typing": true
       },
-      "why": "Both clients keep typing through a short gap today; the contract does not require it."
+      "why": "Losing the session is not a host frame: typing is driven by the host alone and its last typing is 2 s old."
     },
     {
       "op": "advance",
@@ -205,7 +205,7 @@
     },
     {
       "op": "expect",
-      "invariant": false,
+      "invariant": true,
       "state": {
         "typing": true,
         "transcript": [
@@ -216,7 +216,7 @@
           }
         ]
       },
-      "why": "The page has no answer and the run goes on. A client that dropped typing during the gap shows it again at the next keepalive."
+      "why": "The page has no answer; the host's last typing is 7 s old. The reconnect and the page neither clear nor extend typing."
     },
     {
       "op": "advance",
@@ -231,7 +231,7 @@
           "active": true
         }
       },
-      "note": "keepalive"
+      "note": "keepalive, 8 s after the host's last typing"
     },
     {
       "op": "expect",
@@ -280,6 +280,26 @@
           "ts": 1800000010250
         }
       }
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "typing": false,
+        "transcript": [
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a1",
+            "text": "Please check the report."
+          },
+          {
+            "kind": "agent",
+            "id": "00000000-0000-4000-8000-0000000000b1",
+            "text": "The report looks complete."
+          }
+        ]
+      },
+      "why": "A visible reply clears typing at once, before any typing false."
     },
     {
       "op": "wire",

@@ -2,7 +2,7 @@
   "version": 1,
   "id": "interim-reply-more-tools-final-reply",
   "title": "Interim reply, more tool work, then the final reply",
-  "proves": "A reply does not end the turn while the host keeps typing: typing stays on through the later tool work and ends with the stop after the final reply.",
+  "proves": "An interim reply clears typing like any reply; the tool call after it does not raise typing, the host's next keepalive does, and the final reply clears it for good.",
   "optionalSteps": [],
   "start": {
     "clockMs": 1800000000000,
@@ -147,7 +147,7 @@
       "op": "expect",
       "invariant": true,
       "state": {
-        "typing": true,
+        "typing": false,
         "transcript": [
           {
             "kind": "user",
@@ -161,7 +161,7 @@
           }
         ]
       },
-      "why": "The host has not stopped and its last typing is under 30 s old."
+      "why": "An interim reply looks like a final one on the wire: it clears typing at once."
     },
     {
       "op": "advance",
@@ -181,6 +181,26 @@
       }
     },
     {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "typing": false,
+        "transcript": [
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a1",
+            "text": "Please check the report."
+          },
+          {
+            "kind": "agent",
+            "id": "00000000-0000-4000-8000-0000000000b1",
+            "text": "Looking into it."
+          }
+        ]
+      },
+      "why": "A tool event never raises or holds typing."
+    },
+    {
       "op": "advance",
       "ms": 3000
     },
@@ -193,7 +213,27 @@
           "active": true
         }
       },
-      "note": "keepalive"
+      "note": "keepalive, 8 s after the host's last typing"
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "typing": true,
+        "transcript": [
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a1",
+            "text": "Please check the report."
+          },
+          {
+            "kind": "agent",
+            "id": "00000000-0000-4000-8000-0000000000b1",
+            "text": "Looking into it."
+          }
+        ]
+      },
+      "why": "The host's keepalive raises typing again: the turn is still working."
     },
     {
       "op": "advance",
@@ -230,7 +270,7 @@
           }
         ]
       },
-      "why": "The host says typing in a ready session."
+      "why": "The host's last typing is 2 s old."
     },
     {
       "op": "advance",
@@ -247,6 +287,31 @@
           "ts": 1800000011250
         }
       }
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "typing": false,
+        "transcript": [
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a1",
+            "text": "Please check the report."
+          },
+          {
+            "kind": "agent",
+            "id": "00000000-0000-4000-8000-0000000000b1",
+            "text": "Looking into it."
+          },
+          {
+            "kind": "agent",
+            "id": "00000000-0000-4000-8000-0000000000b2",
+            "text": "The report looks complete."
+          }
+        ]
+      },
+      "why": "A visible reply clears typing at once, before any typing false."
     },
     {
       "op": "wire",

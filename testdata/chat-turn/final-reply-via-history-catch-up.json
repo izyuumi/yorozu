@@ -2,7 +2,7 @@
   "version": 1,
   "id": "final-reply-via-history-catch-up",
   "title": "Reply and stop both lost; the reply comes back through history",
-  "proves": "The connection drops mid-turn, so the reply and the stop are never delivered. The history page after reconnect shows the reply and ends typing.",
+  "proves": "The connection drops mid-turn, so the reply and the stop are never delivered. Typing outlives the short gap, and the history page after reconnect shows the reply and clears it.",
   "bug": "t603",
   "optionalSteps": [],
   "start": {
@@ -150,6 +150,21 @@
       }
     },
     {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "typing": true,
+        "transcript": [
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a1",
+            "text": "Please check the report."
+          }
+        ]
+      },
+      "why": "The host's last typing is 22 s old; only the host's frames, a reply or the 30 s deadline end typing."
+    },
+    {
       "op": "wire",
       "event": {
         "kind": "conv_list",
@@ -158,7 +173,7 @@
             {
               "convId": "00000000-0000-4000-8000-00000000c001",
               "updatedAt": 1800000009000,
-              "rev": 3
+              "rev": 4
             }
           ]
         }
@@ -194,13 +209,13 @@
             {
               "kind": "agent",
               "id": "00000000-0000-4000-8000-0000000000b1",
-              "seq": 3,
+              "seq": 4,
               "ts": 1800000009000,
               "text": "The report looks complete."
             }
           ],
           "more": false,
-          "rev": 3
+          "rev": 4
         }
       }
     },
@@ -222,7 +237,7 @@
           }
         ]
       },
-      "why": "The page holds the turn's answer."
+      "why": "A history page that brings the answer clears typing."
     }
   ],
   "end": {

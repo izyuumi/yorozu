@@ -2,7 +2,7 @@
   "version": 1,
   "id": "relaunch-turn-finished-meanwhile",
   "title": "App relaunched after the turn finished unseen",
-  "proves": "The app quits with a turn running and the turn ends while it is gone. After the relaunch the history page shows the answer, and typing never comes up.",
+  "proves": "The app quits with a turn running and the turn ends while it is gone. After the relaunch typing is off once the session is open, and still off after the history page that shows the answer.",
   "optionalSteps": [],
   "start": {
     "clockMs": 1800000000000,
@@ -149,6 +149,21 @@
       }
     },
     {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "typing": false,
+        "transcript": [
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a1",
+            "text": "Please check the report."
+          }
+        ]
+      },
+      "why": "The host's last typing is 62 s old. A relaunch and a new session never raise typing."
+    },
+    {
       "op": "wire",
       "event": {
         "kind": "conv_list",
@@ -157,7 +172,7 @@
             {
               "convId": "00000000-0000-4000-8000-00000000c001",
               "updatedAt": 1800000009000,
-              "rev": 3
+              "rev": 4
             }
           ]
         }
@@ -193,13 +208,13 @@
             {
               "kind": "agent",
               "id": "00000000-0000-4000-8000-0000000000b1",
-              "seq": 3,
+              "seq": 4,
               "ts": 1800000009000,
               "text": "The report looks complete."
             }
           ],
           "more": false,
-          "rev": 3
+          "rev": 4
         }
       }
     },
@@ -221,7 +236,7 @@
           }
         ]
       },
-      "why": "The page holds the turn's answer."
+      "why": "The page holds the turn's answer; typing stays off."
     }
   ],
   "end": {

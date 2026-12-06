@@ -2,7 +2,7 @@
   "version": 1,
   "id": "background-foreground-answer-meanwhile",
   "title": "App in the background while the answer arrives",
-  "proves": "The answer and the stop are sent while the app is in the background without a session. Back in the foreground, the history page shows the answer and typing is off.",
+  "proves": "The answer and the stop are sent while the app is in the background without a session. Back in the foreground typing is off before the sync, and the history page shows the answer.",
   "optionalSteps": [
     "background",
     "foreground"
@@ -141,6 +141,21 @@
       }
     },
     {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "typing": false,
+        "transcript": [
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a1",
+            "text": "Please check the report."
+          }
+        ]
+      },
+      "why": "The host's last typing is 121 s old. Foreground and a new session never raise typing."
+    },
+    {
       "op": "wire",
       "event": {
         "kind": "conv_list",
@@ -200,7 +215,7 @@
           }
         ]
       },
-      "why": "The page holds the turn's answer."
+      "why": "The page holds the turn's answer; typing stays off."
     }
   ],
   "end": {

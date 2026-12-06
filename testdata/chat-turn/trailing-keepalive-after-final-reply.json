@@ -1,8 +1,8 @@
 {
   "version": 1,
   "id": "trailing-keepalive-after-final-reply",
-  "title": "Typing false dropped after a visible final reply, then a trailing typing true",
-  "proves": "A late keepalive after the final reply must not leave typing up: with no further repeat it is off 31 s later.",
+  "title": "Typing false dropped after a visible reply, then a trailing typing true",
+  "proves": "A keepalive after the reply raises typing again, as after an interim reply. With no further host frame it lapses 30 s after that keepalive.",
   "bug": "t603",
   "optionalSteps": [],
   "start": {
@@ -111,25 +111,6 @@
       }
     },
     {
-      "op": "advance",
-      "ms": 2000
-    },
-    {
-      "op": "wire",
-      "event": {
-        "kind": "typing",
-        "data": {
-          "convId": "00000000-0000-4000-8000-00000000c001",
-          "active": true
-        }
-      },
-      "note": "trailing keepalive; the typing false that followed the reply was dropped"
-    },
-    {
-      "op": "advance",
-      "ms": 31000
-    },
-    {
       "op": "expect",
       "invariant": true,
       "state": {
@@ -147,7 +128,91 @@
           }
         ]
       },
-      "why": "31 s without a typing repeat after a visible reply."
+      "why": "A visible reply clears typing at once, before any typing false."
+    },
+    {
+      "op": "advance",
+      "ms": 5000
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "typing",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "active": true
+        }
+      },
+      "note": "trailing keepalive, 8 s after the host's first typing; the typing false that should follow is dropped"
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "typing": true,
+        "transcript": [
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a1",
+            "text": "Please check the report."
+          },
+          {
+            "kind": "agent",
+            "id": "00000000-0000-4000-8000-0000000000b1",
+            "text": "The report looks complete."
+          }
+        ]
+      },
+      "why": "A typing true after a reply raises typing again."
+    },
+    {
+      "op": "advance",
+      "ms": 29000
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "typing": true,
+        "transcript": [
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a1",
+            "text": "Please check the report."
+          },
+          {
+            "kind": "agent",
+            "id": "00000000-0000-4000-8000-0000000000b1",
+            "text": "The report looks complete."
+          }
+        ]
+      },
+      "why": "29 s after the host's last typing frame."
+    },
+    {
+      "op": "advance",
+      "ms": 2000
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "typing": false,
+        "stalled": false,
+        "transcript": [
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a1",
+            "text": "Please check the report."
+          },
+          {
+            "kind": "agent",
+            "id": "00000000-0000-4000-8000-0000000000b1",
+            "text": "The report looks complete."
+          }
+        ]
+      },
+      "why": "31 s after the host's last typing frame."
     }
   ],
   "end": {

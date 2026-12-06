@@ -1,8 +1,8 @@
 {
   "version": 1,
   "id": "plain-turn-host-stop",
-  "title": "Plain turn, ended by the host's stop",
-  "proves": "The baseline: run_started, typing, one reply, typing false. Typing is on while the run lasts and off after the stop.",
+  "title": "Plain turn, ended by the reply and the host's stop",
+  "proves": "The baseline: run_started, typing, one reply, typing false. Typing is on while the host says so, off at the reply, and the stop changes nothing.",
   "optionalSteps": [],
   "start": {
     "clockMs": 1800000000000,
@@ -108,6 +108,26 @@
           "ts": 1800000003250
         }
       }
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "typing": false,
+        "transcript": [
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a1",
+            "text": "Please check the report."
+          },
+          {
+            "kind": "agent",
+            "id": "00000000-0000-4000-8000-0000000000b1",
+            "text": "The report looks complete."
+          }
+        ]
+      },
+      "why": "A visible reply clears typing at once, before any typing false."
     },
     {
       "op": "wire",

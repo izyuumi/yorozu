@@ -2,7 +2,7 @@
   "version": 1,
   "id": "follow-up-while-turn-runs",
   "title": "Follow-up message sent while a turn runs",
-  "proves": "A second message sent mid-turn is queued by the host and runs after the first. Each turn's stop ends its typing, and the end state shows both answers.",
+  "proves": "A second message sent mid-turn is queued by the host and runs after the first. Each reply ends its turn's typing, the second run's typing true raises it again, and the end state shows both answers.",
   "optionalSteps": [],
   "start": {
     "clockMs": 1800000000000,
@@ -137,7 +137,7 @@
           }
         ]
       },
-      "why": "The first turn still runs."
+      "why": "The first turn still runs; the host's last typing is 2 s old."
     },
     {
       "op": "advance",
@@ -154,6 +154,31 @@
           "ts": 1800000005300
         }
       }
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "typing": false,
+        "transcript": [
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a1",
+            "text": "Please check the report."
+          },
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a2",
+            "text": "Also check the appendix."
+          },
+          {
+            "kind": "agent",
+            "id": "00000000-0000-4000-8000-0000000000b1",
+            "text": "The report looks complete."
+          }
+        ]
+      },
+      "why": "A visible reply clears typing at once, before any typing false."
     },
     {
       "op": "wire",
@@ -229,6 +254,36 @@
           "ts": 1800000008800
         }
       }
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "typing": false,
+        "transcript": [
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a1",
+            "text": "Please check the report."
+          },
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a2",
+            "text": "Also check the appendix."
+          },
+          {
+            "kind": "agent",
+            "id": "00000000-0000-4000-8000-0000000000b1",
+            "text": "The report looks complete."
+          },
+          {
+            "kind": "agent",
+            "id": "00000000-0000-4000-8000-0000000000b2",
+            "text": "The appendix is fine too."
+          }
+        ]
+      },
+      "why": "A visible reply clears typing at once, before any typing false."
     },
     {
       "op": "wire",

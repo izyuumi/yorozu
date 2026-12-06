@@ -2,7 +2,7 @@
   "version": 1,
   "id": "relaunch-turn-left-running",
   "title": "App relaunched while the turn still runs",
-  "proves": "After a relaunch the client rebuilds the running turn from the host: typing shows again at the next keepalive, and the turn ends normally.",
+  "proves": "After a relaunch the client rebuilds the running turn from the host: typing shows at the next keepalive, and the turn ends normally.",
   "optionalSteps": [],
   "start": {
     "clockMs": 1800000000000,
@@ -207,11 +207,11 @@
           }
         ]
       },
-      "why": "The message survives the relaunch; the running tool call shows no row."
+      "why": "The message survives the relaunch; the running tool call shows no row. Typing is not asserted until the host speaks again."
     },
     {
       "op": "advance",
-      "ms": 1000
+      "ms": 3000
     },
     {
       "op": "wire",
@@ -222,7 +222,7 @@
           "active": true
         }
       },
-      "note": "keepalive"
+      "note": "keepalive, 8 s after the host's last typing"
     },
     {
       "op": "expect",
@@ -268,9 +268,29 @@
           "convId": "00000000-0000-4000-8000-00000000c001",
           "messageId": "00000000-0000-4000-8000-0000000000b1",
           "text": "The report looks complete.",
-          "ts": 1800000008250
+          "ts": 1800000010250
         }
       }
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "typing": false,
+        "transcript": [
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a1",
+            "text": "Please check the report."
+          },
+          {
+            "kind": "agent",
+            "id": "00000000-0000-4000-8000-0000000000b1",
+            "text": "The report looks complete."
+          }
+        ]
+      },
+      "why": "A visible reply clears typing at once, before any typing false."
     },
     {
       "op": "wire",

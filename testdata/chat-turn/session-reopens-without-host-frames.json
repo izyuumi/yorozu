@@ -1,0 +1,518 @@
+{
+  "version": 1,
+  "id": "session-reopens-without-host-frames",
+  "title": "Session reopens every few seconds, no host typing frame arrives",
+  "proves": "The 30 s deadline is absolute: three reconnects and three history pages without an answer, each under 30 s after the last, neither extend typing nor end it early. It lapses 30 s after the host's last typing frame.",
+  "optionalSteps": [],
+  "start": {
+    "clockMs": 1800000000000,
+    "convId": "00000000-0000-4000-8000-00000000c001",
+    "peerInfo": {
+      "kind": "peer_info",
+      "data": {
+        "protocolMin": 3,
+        "protocolMax": 3,
+        "app": "0.1.0",
+        "name": "test-host",
+        "capabilities": [
+          "attachments",
+          "devices",
+          "invite",
+          "replies",
+          "reactions",
+          "resume",
+          "unversioned-wire",
+          "presentation",
+          "failure-reasons",
+          "session-report",
+          "pq-kex-1",
+          "pq-push-1"
+        ]
+      }
+    }
+  },
+  "steps": [
+    {
+      "op": "send",
+      "message": {
+        "convId": "00000000-0000-4000-8000-00000000c001",
+        "messageId": "00000000-0000-4000-8000-0000000000a1",
+        "text": "Please check the report."
+      }
+    },
+    {
+      "op": "advance",
+      "ms": 50
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "delivered",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "messageId": "00000000-0000-4000-8000-0000000000a1"
+        }
+      }
+    },
+    {
+      "op": "advance",
+      "ms": 200
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "run_started",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "messageId": "00000000-0000-4000-8000-0000000000a1"
+        }
+      }
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "typing",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "active": true
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "typing": true,
+        "transcript": [
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a1",
+            "text": "Please check the report."
+          }
+        ]
+      },
+      "why": "The host started the run and said typing."
+    },
+    {
+      "op": "advance",
+      "ms": 1000
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "tool",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "messageId": "00000000-0000-4000-8000-0000000000a1",
+          "callId": "call-1",
+          "name": "search",
+          "status": "running"
+        }
+      },
+      "note": "its done is never delivered; from here the trace delivers no host typing frame"
+    },
+    {
+      "op": "advance",
+      "ms": 8000
+    },
+    {
+      "op": "disconnect"
+    },
+    {
+      "op": "advance",
+      "ms": 1000
+    },
+    {
+      "op": "connect",
+      "peerInfo": {
+        "kind": "peer_info",
+        "data": {
+          "protocolMin": 3,
+          "protocolMax": 3,
+          "app": "0.1.0",
+          "name": "test-host",
+          "capabilities": [
+            "attachments",
+            "devices",
+            "invite",
+            "replies",
+            "reactions",
+            "resume",
+            "unversioned-wire",
+            "presentation",
+            "failure-reasons",
+            "session-report",
+            "pq-kex-1",
+            "pq-push-1"
+          ]
+        }
+      }
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "conv_list",
+        "data": {
+          "conversations": [
+            {
+              "convId": "00000000-0000-4000-8000-00000000c001",
+              "updatedAt": 1800000000000,
+              "rev": 2
+            }
+          ]
+        }
+      }
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "history",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "items": [
+            {
+              "kind": "user",
+              "id": "00000000-0000-4000-8000-0000000000a1",
+              "seq": 1,
+              "ts": 1800000000000,
+              "text": "Please check the report."
+            },
+            {
+              "kind": "tools",
+              "id": "00000000-0000-4000-8000-0000000000a1",
+              "seq": 2,
+              "ts": 1800000001250,
+              "tools": [
+                {
+                  "callId": "call-1",
+                  "name": "search",
+                  "status": "running"
+                }
+              ]
+            }
+          ],
+          "more": false,
+          "rev": 2
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "typing": true,
+        "transcript": [
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a1",
+            "text": "Please check the report."
+          }
+        ]
+      },
+      "why": "The host's last typing is 10 s old. The reconnect and the page do not re-arm the deadline."
+    },
+    {
+      "op": "advance",
+      "ms": 9000
+    },
+    {
+      "op": "disconnect"
+    },
+    {
+      "op": "advance",
+      "ms": 1000
+    },
+    {
+      "op": "connect",
+      "peerInfo": {
+        "kind": "peer_info",
+        "data": {
+          "protocolMin": 3,
+          "protocolMax": 3,
+          "app": "0.1.0",
+          "name": "test-host",
+          "capabilities": [
+            "attachments",
+            "devices",
+            "invite",
+            "replies",
+            "reactions",
+            "resume",
+            "unversioned-wire",
+            "presentation",
+            "failure-reasons",
+            "session-report",
+            "pq-kex-1",
+            "pq-push-1"
+          ]
+        }
+      }
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "conv_list",
+        "data": {
+          "conversations": [
+            {
+              "convId": "00000000-0000-4000-8000-00000000c001",
+              "updatedAt": 1800000000000,
+              "rev": 2
+            }
+          ]
+        }
+      }
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "history",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "items": [
+            {
+              "kind": "user",
+              "id": "00000000-0000-4000-8000-0000000000a1",
+              "seq": 1,
+              "ts": 1800000000000,
+              "text": "Please check the report."
+            },
+            {
+              "kind": "tools",
+              "id": "00000000-0000-4000-8000-0000000000a1",
+              "seq": 2,
+              "ts": 1800000001250,
+              "tools": [
+                {
+                  "callId": "call-1",
+                  "name": "search",
+                  "status": "running"
+                }
+              ]
+            }
+          ],
+          "more": false,
+          "rev": 2
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "typing": true,
+        "transcript": [
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a1",
+            "text": "Please check the report."
+          }
+        ]
+      },
+      "why": "The host's last typing is 20 s old. The reconnect and the page do not re-arm the deadline."
+    },
+    {
+      "op": "advance",
+      "ms": 7000
+    },
+    {
+      "op": "disconnect"
+    },
+    {
+      "op": "advance",
+      "ms": 1000
+    },
+    {
+      "op": "connect",
+      "peerInfo": {
+        "kind": "peer_info",
+        "data": {
+          "protocolMin": 3,
+          "protocolMax": 3,
+          "app": "0.1.0",
+          "name": "test-host",
+          "capabilities": [
+            "attachments",
+            "devices",
+            "invite",
+            "replies",
+            "reactions",
+            "resume",
+            "unversioned-wire",
+            "presentation",
+            "failure-reasons",
+            "session-report",
+            "pq-kex-1",
+            "pq-push-1"
+          ]
+        }
+      }
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "conv_list",
+        "data": {
+          "conversations": [
+            {
+              "convId": "00000000-0000-4000-8000-00000000c001",
+              "updatedAt": 1800000000000,
+              "rev": 2
+            }
+          ]
+        }
+      }
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "history",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "items": [
+            {
+              "kind": "user",
+              "id": "00000000-0000-4000-8000-0000000000a1",
+              "seq": 1,
+              "ts": 1800000000000,
+              "text": "Please check the report."
+            },
+            {
+              "kind": "tools",
+              "id": "00000000-0000-4000-8000-0000000000a1",
+              "seq": 2,
+              "ts": 1800000001250,
+              "tools": [
+                {
+                  "callId": "call-1",
+                  "name": "search",
+                  "status": "running"
+                }
+              ]
+            }
+          ],
+          "more": false,
+          "rev": 2
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "typing": true,
+        "transcript": [
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a1",
+            "text": "Please check the report."
+          }
+        ]
+      },
+      "why": "The host's last typing is 28 s old. The reconnect and the page do not re-arm the deadline."
+    },
+    {
+      "op": "advance",
+      "ms": 1000
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "typing": true,
+        "transcript": [
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a1",
+            "text": "Please check the report."
+          }
+        ]
+      },
+      "why": "29 s after the host's last typing frame."
+    },
+    {
+      "op": "advance",
+      "ms": 2000
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "typing": false,
+        "transcript": [
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a1",
+            "text": "Please check the report."
+          }
+        ]
+      },
+      "why": "31 s after the host's last typing frame, whatever the session did meanwhile."
+    },
+    {
+      "op": "advance",
+      "ms": 9000
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "reply",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "messageId": "00000000-0000-4000-8000-0000000000b1",
+          "text": "The report looks complete.",
+          "ts": 1800000040250
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "typing": false,
+        "transcript": [
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a1",
+            "text": "Please check the report."
+          },
+          {
+            "kind": "agent",
+            "id": "00000000-0000-4000-8000-0000000000b1",
+            "text": "The report looks complete."
+          }
+        ]
+      },
+      "why": "The reply shows; typing was already off."
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "typing",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "active": false
+        }
+      }
+    }
+  ],
+  "end": {
+    "state": {
+      "typing": false,
+      "stalled": false,
+      "transcript": [
+        {
+          "kind": "user",
+          "id": "00000000-0000-4000-8000-0000000000a1",
+          "text": "Please check the report."
+        },
+        {
+          "kind": "agent",
+          "id": "00000000-0000-4000-8000-0000000000b1",
+          "text": "The report looks complete."
+        }
+      ]
+    },
+    "thenAdvanceMs": 900000
+  }
+}

@@ -2,7 +2,7 @@
   "version": 1,
   "id": "tool-done-missing-before-reply",
   "title": "Tool turn whose tool done never arrives",
-  "proves": "A tool left at running must not hold typing once the final reply and the host's stop have arrived.",
+  "proves": "A tool left at running must not hold typing: it is off at the final reply.",
   "optionalSteps": [],
   "start": {
     "clockMs": 1800000000000,
@@ -126,6 +126,26 @@
           "ts": 1800000007250
         }
       }
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "typing": false,
+        "transcript": [
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a1",
+            "text": "Please check the report."
+          },
+          {
+            "kind": "agent",
+            "id": "00000000-0000-4000-8000-0000000000b1",
+            "text": "The report looks complete."
+          }
+        ]
+      },
+      "why": "A visible reply clears typing at once; the tool left at running holds nothing."
     },
     {
       "op": "wire",

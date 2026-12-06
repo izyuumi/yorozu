@@ -1,8 +1,8 @@
 {
   "version": 1,
   "id": "tool-done-and-stop-missing",
-  "title": "Tool turn whose tool done and host stop both never arrive",
-  "proves": "The worst live case: a tool left at running, a final reply, then silence. Typing ends by the contract's 30 s rule, not by a tool hold.",
+  "title": "Long tool turn whose tool done and host stop both never arrive",
+  "proves": "The worst live case: a tool runs for 19 s and is left at running, the final reply arrives, then silence. Typing stays up through the tool only by the host's keepalives, is off at the reply, and nothing brings it back.",
   "optionalSteps": [],
   "start": {
     "clockMs": 1800000000000,
@@ -113,7 +113,56 @@
     },
     {
       "op": "advance",
-      "ms": 6000
+      "ms": 7000
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "typing",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "active": true
+        }
+      },
+      "note": "keepalive, 8 s after the host's last typing"
+    },
+    {
+      "op": "advance",
+      "ms": 8000
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "typing",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "active": true
+        }
+      },
+      "note": "keepalive, 8 s after the host's last typing"
+    },
+    {
+      "op": "advance",
+      "ms": 3000
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "typing": true,
+        "transcript": [
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a1",
+            "text": "Please check the report."
+          }
+        ]
+      },
+      "why": "The host's last keepalive is 3 s old."
+    },
+    {
+      "op": "advance",
+      "ms": 1000
     },
     {
       "op": "wire",
@@ -123,33 +172,9 @@
           "convId": "00000000-0000-4000-8000-00000000c001",
           "messageId": "00000000-0000-4000-8000-0000000000b1",
           "text": "The report looks complete.",
-          "ts": 1800000007250
+          "ts": 1800000020250
         }
       }
-    },
-    {
-      "op": "expect",
-      "invariant": false,
-      "state": {
-        "typing": true,
-        "transcript": [
-          {
-            "kind": "user",
-            "id": "00000000-0000-4000-8000-0000000000a1",
-            "text": "Please check the report."
-          },
-          {
-            "kind": "agent",
-            "id": "00000000-0000-4000-8000-0000000000b1",
-            "text": "The report looks complete."
-          }
-        ]
-      },
-      "why": "No stop yet. A client may also hide typing sooner."
-    },
-    {
-      "op": "advance",
-      "ms": 31000
     },
     {
       "op": "expect",
@@ -169,7 +194,32 @@
           }
         ]
       },
-      "why": "31 s without a typing repeat after a visible reply."
+      "why": "A visible reply clears typing at once: no typing false and no tool done is needed."
+    },
+    {
+      "op": "advance",
+      "ms": 31000
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "typing": false,
+        "stalled": false,
+        "transcript": [
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a1",
+            "text": "Please check the report."
+          },
+          {
+            "kind": "agent",
+            "id": "00000000-0000-4000-8000-0000000000b1",
+            "text": "The report looks complete."
+          }
+        ]
+      },
+      "why": "Nothing raised typing since the reply."
     }
   ],
   "end": {

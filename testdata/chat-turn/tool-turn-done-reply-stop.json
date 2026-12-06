@@ -2,7 +2,7 @@
   "version": 1,
   "id": "tool-turn-done-reply-stop",
   "title": "Tool turn: tool done, then reply, then stop",
-  "proves": "A complete tool turn in host order. Tool calls never add a row to the visible transcript, and the stop ends typing.",
+  "proves": "A complete tool turn in host order. Tool calls never add a row to the visible transcript, typing follows the host's typing frames alone, and the reply ends it.",
   "optionalSteps": [],
   "start": {
     "clockMs": 1800000000000,
@@ -123,7 +123,7 @@
           }
         ]
       },
-      "why": "A tool call shows no row; the run is still on."
+      "why": "A tool call shows no row. Typing is up because the host's typing is 1 s old, not because of the tool."
     },
     {
       "op": "advance",
@@ -155,7 +155,7 @@
           "active": true
         }
       },
-      "note": "keepalive, 8 s after the first"
+      "note": "keepalive, 8 s after the host's last typing"
     },
     {
       "op": "advance",
@@ -172,6 +172,26 @@
           "ts": 1800000009250
         }
       }
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "typing": false,
+        "transcript": [
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a1",
+            "text": "Please check the report."
+          },
+          {
+            "kind": "agent",
+            "id": "00000000-0000-4000-8000-0000000000b1",
+            "text": "The report looks complete."
+          }
+        ]
+      },
+      "why": "A visible reply clears typing at once, before any typing false."
     },
     {
       "op": "wire",
