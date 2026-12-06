@@ -8,7 +8,7 @@ main:has(.chat) > .app-notice { align-self: center; margin: .4rem; }
 .new-chat span { color: var(--yorozu-accent); margin-inline-end: .3rem; }
 .conversations h2 { margin: 1.25rem .5rem .32rem; color: var(--yorozu-subtle); font-size: .82rem; }
 .conversations p { margin: .25rem .5rem; color: var(--yorozu-subtle); font-size: .88rem; }
-.conversations ul, .transcript ol, .tools ul { padding: 0; list-style: none; margin: 0; }
+.conversations ul, .transcript ol { padding: 0; list-style: none; margin: 0; }
 .conversations li button { display: block; width: 100%; text-align: start; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: transparent; border-color: transparent; padding-inline: .55rem; }
 .conversations li button[aria-current=true] { background: var(--yorozu-muted-fill); font-weight: 650; }
 .chat-content, .conversation { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
@@ -25,7 +25,7 @@ main:has(.chat) > .app-notice { align-self: center; margin: .4rem; }
 .message.user { align-self: end; padding: .55rem .75rem; background: var(--yorozu-user-fill); border-radius: var(--yorozu-bubble-radius); }
 .message p { white-space: pre-wrap; margin: .15rem 0 0; }
 .speaker { font-weight: 610; font-size: .76rem; color: var(--yorozu-subtle); }
-.mark, .tools { font-size: .85rem; }
+.mark { font-size: .85rem; }
 .reaction-chips { display: flex; gap: var(--yorozu-tight); margin-top: var(--yorozu-tight); }
 .message.user .reaction-chips { justify-content: end; }
 .reaction-chip { font-size: .9rem; line-height: 1.4; padding: var(--yorozu-hair) var(--yorozu-inner); min-height: 0; border: 0; border-radius: 999px; background: var(--yorozu-muted-fill); }
@@ -47,7 +47,6 @@ main:has(.chat) > .app-notice { align-self: center; margin: .4rem; }
 .emoji-grid button { min-height: 2.25rem; padding: 0; font-size: 1.35rem; border-color: transparent; background: transparent; }
 .emoji-grid button:hover, .emoji-grid button:focus-visible { background: var(--yorozu-muted-fill); }
 .message.user .message-actions { display: flex; justify-content: end; }
-.tools { padding: .5rem 1rem; overflow-wrap: anywhere; }
 .session-divider { text-align: center; margin-block: .6rem; border-block: 1px solid var(--yorozu-border); padding: .5rem; }
 .empty-chat { margin: auto; padding: 2rem 1rem; text-align: center; color: var(--yorozu-subtle); }
 .empty-chat h2 { font-size: 1.25rem; color: var(--yorozu-text); margin: 0; }
