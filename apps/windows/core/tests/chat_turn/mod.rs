@@ -575,6 +575,10 @@ fn kinds(handle: &Handle) -> Vec<String> {
 }
 
 fn confirmed_empty_chat() -> (Handle, Driver) {
+    empty_chat(|_| {})
+}
+
+fn empty_chat(notify: impl Fn(Notification) + Send + Sync + 'static) -> (Handle, Driver) {
     let clock = Arc::new(Clock {
         dir: std::env::temp_dir().join(format!("yorozu-chat-turn-{}", uuid::Uuid::new_v4())),
         now: AtomicU64::new(1_000),
@@ -587,7 +591,7 @@ fn confirmed_empty_chat() -> (Handle, Driver) {
             direct_enabled: false,
         },
         "test",
-        |_| {},
+        notify,
     );
     driver.focus(true);
     driver.sync_event(sync::Event::New(CHAT.into()));
@@ -653,4 +657,66 @@ async fn an_error_only_chat_stays_confirmed_across_session_loss() {
     assert_eq!(kinds(&handle), ["error"]);
     let open = on_screen(&handle);
     assert!(!open.fresh && !open.older_more);
+}
+
+fn reply(text: &str) -> Value {
+    let id = "00000000-0000-4000-8000-0000000000b1";
+    json!({"kind":"reply","data":{"convId":CHAT,"messageId":id,"text":text,"ts":5}})
+}
+
+fn update(deleted: bool) -> Value {
+    json!({"kind":"conv_update","data":{"convId":CHAT,"updatedAt":1,"deleted":deleted}})
+}
+
+#[tokio::test]
+async fn a_repeated_reply_of_an_erased_chat_notifies_nothing_and_changes_no_state() {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = seen.clone();
+    let (handle, mut driver) = empty_chat(move |n| sink.lock().unwrap().push(n));
+    wire(&mut driver, reply("secret"));
+    assert_eq!(kinds(&handle), ["agent"]);
+    wire(&mut driver, update(true));
+    assert!(handle.snapshot().open.is_none());
+    driver.focus(false);
+    driver.publish();
+    let unread = handle.snapshot().unread;
+    seen.lock().unwrap().clear();
+    wire(&mut driver, reply("secret"));
+    let told = seen.lock().unwrap().clone();
+    assert!(!told.iter().any(|n| matches!(n, Notification::Reply { .. })));
+    assert!(!told
+        .iter()
+        .any(|n| matches!(n, Notification::Chat(v) if v["ev"] == "reply")));
+    assert!(!format!("{told:?}").contains("secret"));
+    assert_eq!(handle.snapshot().unread, unread);
+    wire(&mut driver, update(false));
+    driver.focus(true);
+    driver.sync_event(sync::Event::Open(Some(CHAT.into())));
+    wire(&mut driver, typing());
+    assert!(on_screen(&handle).typing);
+    wire(&mut driver, reply("secret"));
+    let open = on_screen(&handle);
+    assert!(open.typing);
+    assert_eq!(open.items.len(), 0);
+}
+
+#[tokio::test]
+async fn a_chat_erased_by_a_list_and_brought_back_shows_no_failure_of_the_erased_one() {
+    let (handle, mut driver) = confirmed_empty_chat();
+    wire(
+        &mut driver,
+        json!({"kind":"error","data":{"code":"run_failed","message":"no answer","convId":CHAT,"messageId":"00000000-0000-4000-8000-0000000000a1"}}),
+    );
+    assert_eq!(kinds(&handle), ["error"]);
+    driver.on_session_lost();
+    driver.sync_event(sync::Event::SessionOpened);
+    wire(
+        &mut driver,
+        json!({"kind":"conv_list","data":{"conversations":[{"convId":CHAT,"updatedAt":1,"deleted":true}]}}),
+    );
+    assert!(handle.snapshot().open.is_none());
+    wire(&mut driver, update(false));
+    driver.sync_event(sync::Event::Open(Some(CHAT.into())));
+    driver.publish();
+    assert_eq!(kinds(&handle).len(), 0);
 }

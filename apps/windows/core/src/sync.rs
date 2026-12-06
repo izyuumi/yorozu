@@ -29,13 +29,55 @@ pub struct Machine {
     retry_at: Option<u64>,
     owed: Vec<Owed>,
     requeued: bool,
+    manual: bool,
+    list_until: u64,
     buried: HashMap<String, Buried>,
 }
 #[derive(Default)]
-struct Buried {
-    rows: Vec<(String, String)>,
-    back: bool,
+struct Keys(HashMap<String, HashSet<String>>);
+impl Keys {
+    fn has(&self, kind: &str, id: &str) -> bool {
+        self.0.get(kind).is_some_and(|ids| ids.contains(id))
+    }
+    fn add(&mut self, kind: &str, id: &str) {
+        if !self.has(kind, id) {
+            self.0
+                .entry(kind.to_owned())
+                .or_default()
+                .insert(id.to_owned());
+        }
+    }
+    fn remove(&mut self, kind: &str, id: &str) {
+        if let Some(ids) = self.0.get_mut(kind) {
+            ids.remove(id);
+        }
+    }
+    fn len(&self) -> usize {
+        self.0.values().map(HashSet::len).sum()
+    }
 }
+#[derive(Default)]
+struct Buried {
+    rows: Keys,
+    doubt: Keys,
+    back: bool,
+    sealed: bool,
+    echo: bool,
+    wait: u64,
+    seq: u64,
+}
+impl Buried {
+    fn knows(&self, kind: &str, id: &str) -> bool {
+        self.sealed || self.rows.has(kind, id) || self.doubt.has(kind, id)
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    Fresh,
+    Stale,
+    Held,
+}
+const KEYS: usize = 16_384;
 pub struct Open {
     pub conv_id: String,
     pub items: Vec<Item>,
@@ -72,12 +114,14 @@ struct Flight {
     request: Request,
     deadline: u64,
     obsolete: bool,
+    manual: bool,
 }
 struct Owed {
     conv_id: String,
     arrival: u64,
     until: u64,
     alone: bool,
+    old: bool,
 }
 pub enum Event {
     SessionOpened,
@@ -269,6 +313,7 @@ impl Machine {
                     }) {
                         self.requeued = true;
                         self.retry_at = None;
+                        self.manual = true;
                     }
                 } else if let Some(before) = before.filter(|_| o.older_more) {
                     self.enqueue(Request::History {
@@ -351,11 +396,15 @@ impl Machine {
                 ) =>
                 {
                     let capped = raw.max(rows.len()) >= 2000;
+                    let buried = &self.buried;
+                    let early = |id: &str| buried.get(id).is_some_and(|b| now < b.wait);
+                    let rows: Vec<_> = rows.into_iter().filter(|r| !early(&r.conv_id)).collect();
                     self.list.retain(|c| {
-                        !rows.iter().any(|r| r.conv_id == c.conv_id)
-                            && (capped
-                                || self.open.as_ref().is_some_and(|o| o.conv_id == c.conv_id)
-                                || outbox.pending(&c.conv_id, None))
+                        early(&c.conv_id)
+                            || !rows.iter().any(|r| r.conv_id == c.conv_id)
+                                && (capped
+                                    || self.open.as_ref().is_some_and(|o| o.conv_id == c.conv_id)
+                                    || outbox.pending(&c.conv_id, None))
                     });
                     for c in rows {
                         if c.deleted {
@@ -371,7 +420,7 @@ impl Machine {
                 }
                 Envelope::History(History {
                     conv_id,
-                    items: Some(items),
+                    items: Some(mut items),
                     more,
                     before,
                 }) => {
@@ -380,20 +429,20 @@ impl Machine {
                         conv_id: conv_id.clone(),
                         before,
                     };
-                    let dug = items.iter().any(|p| self.dug(&conv_id, &p.kind, &p.id));
+                    let verdict = self.judge(&asked, &mut items, now);
                     let flight = self
                         .flight
-                        .take_if(|f| f.request == asked && (f.obsolete || !dug));
-                    let stale = flight.as_ref().is_some_and(|f| f.obsolete);
-                    let wanted = flight.is_some();
-                    let barred = !wanted && self.buried.contains_key(&conv_id);
+                        .take_if(|f| f.request == asked && verdict != Verdict::Held);
+                    let stale = verdict == Verdict::Stale;
                     let selected = self.open.as_ref().is_some_and(|o| o.conv_id == conv_id);
-                    let live = newest && self.online && !stale && !barred && selected;
-                    let debt = if newest && self.online && !stale && !barred {
+                    let fresh = verdict == Verdict::Fresh;
+                    let live = newest && self.online && fresh && selected;
+                    let debt = if newest && self.online && fresh {
                         self.settle(&conv_id, now)
                     } else {
                         None
                     };
+                    let wanted = flight.is_some() || debt.is_some();
                     let sure = debt.as_ref().is_some_and(|d| d.alone);
                     let merge = match newest {
                         true => live && (sure || !items.is_empty()),
@@ -426,6 +475,7 @@ impl Machine {
                             self.retries = 0;
                             self.retry_at = None;
                             let again = std::mem::take(&mut self.requeued);
+                            self.manual &= !again;
                             self.queue.retain(|r| !matches!(r, Request::History {conv_id:id,before} if *id==conv_id && (again || before.is_some())));
                             o.items.retain(|i| {
                                 i.seq.is_some()
@@ -581,7 +631,7 @@ impl Machine {
                     }
                     effects.push(Effect::Listed);
                 }
-                Envelope::Reply(r) if self.dug(&r.conv_id, "agent", &r.message_id) => {}
+                Envelope::Reply(r) if self.spent(&r.conv_id, &r.message_id) => {}
                 Envelope::Reply(r) => {
                     self.revive(&r.conv_id);
                     let open = self.open.as_ref().is_some_and(|o| o.conv_id == r.conv_id);
@@ -714,28 +764,38 @@ impl Machine {
                     Request::Rename { .. } => RENAME_WINDOW,
                     _ => REQUEST_WINDOW,
                 };
-                if let Request::History {
-                    conv_id,
-                    before: None,
-                } = &request
-                {
-                    self.owed.retain(|d| now < d.until);
-                    let mut alone = true;
-                    for d in self.owed.iter_mut().filter(|d| d.conv_id == *conv_id) {
-                        d.alone = false;
-                        alone = false;
+                let mut manual = false;
+                match &request {
+                    Request::History {
+                        conv_id,
+                        before: None,
+                    } => {
+                        manual = std::mem::take(&mut self.manual);
+                        self.owed.retain(|d| now < d.until);
+                        let mut alone = true;
+                        for d in self.owed.iter_mut().filter(|d| d.conv_id == *conv_id) {
+                            d.alone = false;
+                            alone = false;
+                        }
+                        if let Some(grave) = self.buried.get_mut(conv_id) {
+                            alone &= !std::mem::take(&mut grave.echo);
+                        }
+                        self.owed.push(Owed {
+                            conv_id: conv_id.clone(),
+                            arrival: self.arrival,
+                            until: now + 2 * REQUEST_WINDOW,
+                            alone,
+                            old: false,
+                        });
                     }
-                    self.owed.push(Owed {
-                        conv_id: conv_id.clone(),
-                        arrival: self.arrival,
-                        until: now + 2 * REQUEST_WINDOW,
-                        alone,
-                    });
+                    Request::List => self.list_until = now + 2 * REQUEST_WINDOW,
+                    _ => {}
                 }
                 self.flight = Some(Flight {
                     request,
                     deadline: now + wait,
                     obsolete: false,
+                    manual,
                 });
                 effects.push(Effect::Send(envelope));
             }
@@ -753,6 +813,7 @@ impl Machine {
         self.retries = 0;
         self.retry_at = None;
         self.requeued = false;
+        self.manual = false;
     }
     fn settle(&mut self, conv_id: &str, now: u64) -> Option<Owed> {
         self.owed.retain(|d| now < d.until);
@@ -778,18 +839,88 @@ impl Machine {
                 })
         })
     }
-    fn gone(&self, conv_id: &str) -> bool {
+    pub fn gone(&self, conv_id: &str) -> bool {
         self.buried.get(conv_id).is_some_and(|b| !b.back)
+    }
+    pub fn spent(&self, conv_id: &str, message_id: &str) -> bool {
+        self.buried
+            .get(conv_id)
+            .is_some_and(|b| b.knows("agent", message_id))
     }
     fn revive(&mut self, conv_id: &str) {
         if let Some(b) = self.buried.get_mut(conv_id) {
             b.back = true;
         }
     }
-    fn dug(&self, conv_id: &str, kind: &str, id: &str) -> bool {
-        self.buried
-            .get(conv_id)
-            .is_some_and(|b| b.rows.iter().any(|(k, i)| k == kind && i == id))
+    fn judge(&mut self, asked: &Request, items: &mut Vec<Item>, now: u64) -> Verdict {
+        let Request::History { conv_id, before } = asked else {
+            return Verdict::Fresh;
+        };
+        let Some(grave) = self.buried.get_mut(conv_id) else {
+            return Verdict::Fresh;
+        };
+        let newest = before.is_none();
+        let flight = self.flight.as_ref().filter(|f| f.request == *asked);
+        let manual = flight.is_some_and(|f| f.manual);
+        self.owed.retain(|d| now < d.until);
+        let debt = self.owed.iter().position(|d| d.conv_id == *conv_id);
+        let old = debt.map(|at| self.owed[at].old);
+        let certain = !grave.back || grave.sealed || flight.is_some_and(|f| f.obsolete);
+        let earlier = !certain && newest && old == Some(true);
+        let known = items.iter().any(|p| grave.knows(&p.kind, &p.id));
+        let fresh = match newest {
+            _ if certain => false,
+            true => self.online && old == Some(false) && (manual || !known),
+            false => flight.is_some(),
+        };
+        if fresh {
+            items.retain(|p| !grave.rows.has(&p.kind, &p.id));
+            for p in items.iter().filter(|_| manual) {
+                grave.doubt.remove(&p.kind, &p.id);
+            }
+            return Verdict::Fresh;
+        }
+        let learnt = match (certain, earlier) {
+            (true, _) => Some(&mut grave.rows),
+            (_, true) => Some(&mut grave.doubt),
+            _ => None,
+        };
+        if let Some(keys) = learnt {
+            for p in items.iter() {
+                keys.add(&p.kind, &p.id);
+            }
+        }
+        if certain || earlier {
+            grave.echo = true;
+            if let Some(at) = debt.filter(|_| newest) {
+                self.owed.remove(at);
+            }
+        }
+        let open = self.open.as_mut().filter(|o| o.conv_id == *conv_id);
+        if let Some(o) = open.filter(|_| newest && !certain) {
+            o.fresh |= items
+                .iter()
+                .any(|p| !grave.rows.has(&p.kind, &p.id) && !o.items.iter().any(|i| i.same_key(p)));
+        }
+        self.trim();
+        match certain {
+            true => Verdict::Stale,
+            false => Verdict::Held,
+        }
+    }
+    fn trim(&mut self) {
+        let held = |b: &Buried| b.rows.len() + b.doubt.len();
+        let mut total: usize = self.buried.values().map(held).sum();
+        while total > KEYS {
+            let kept = self.buried.values_mut().filter(|b| held(b) > 0);
+            let Some(oldest) = kept.min_by_key(|b| b.seq) else {
+                return;
+            };
+            total -= held(oldest);
+            oldest.sealed = true;
+            oldest.rows = Keys::default();
+            oldest.doubt = Keys::default();
+        }
     }
     fn awaits_newest(&self, conv_id: &str) -> bool {
         self.open
@@ -818,8 +949,11 @@ impl Machine {
         self.erased.retain(|e| e.0 > seq);
     }
     fn close(&mut self, conv_id: &str, effects: &mut Vec<Effect>) {
-        if self.open.as_ref().is_some_and(|o| o.conv_id == conv_id) {
-            self.open = None;
+        if let Some(o) = self.open.take_if(|o| o.conv_id == conv_id) {
+            if !o.items.is_empty() {
+                self.seen.insert(o.conv_id, o.items);
+            }
+            self.manual = false;
             effects.push(Effect::Notice(REMOVED));
         }
     }
@@ -838,8 +972,13 @@ impl Machine {
         .map(|i| (i.kind.clone(), i.id.clone()))
         .collect();
         let grave = self.buried.entry(conv_id.to_owned()).or_default();
-        grave.rows.extend(rows);
+        for (kind, id) in &rows {
+            grave.rows.add(kind, id);
+        }
         grave.back = false;
+        grave.echo = false;
+        grave.wait = self.list_until;
+        grave.seq = self.erased_seq + 1;
         self.list.retain(|c| c.conv_id != conv_id);
         self.close(conv_id, effects);
         self.stash.remove(conv_id);
@@ -848,7 +987,11 @@ impl Machine {
         self.hosted.remove(conv_id);
         self.renames.retain(|r| r.0 != conv_id);
         self.cards.retain(|(id, _)| id != conv_id);
-        self.owed.retain(|d| d.conv_id != conv_id);
+        for d in self.owed.iter_mut().filter(|d| d.conv_id == conv_id) {
+            d.old = true;
+            d.alone = false;
+        }
+        self.trim();
         self.queue.retain(|r| {
             !matches!(r, Request::History { conv_id: id, .. } | Request::Rename { conv_id: id, .. } if id == conv_id)
         });

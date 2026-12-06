@@ -1737,6 +1737,7 @@ impl Driver {
                 if let Some(items) = &h.items {
                     let newest = h.before.is_none();
                     if valid_id(&h.conv_id)
+                        && !self.chat.gone(&h.conv_id)
                         && self.liveness.on_history(&h.conv_id, items, newest, now)
                     {
                         self.persist_liveness();
@@ -1749,6 +1750,7 @@ impl Driver {
                     (self.notify)(Notification::Chat(json!({"ev":"crons","view":view})));
                 }
             }
+            Envelope::Reply(r) if self.chat.spent(&r.conv_id, &r.message_id) => {}
             Envelope::Reply(r) => {
                 self.unread.reply(&r.conv_id, &r.message_id, r.ts);
                 self.liveness.on_reply(&r.conv_id);
@@ -1777,7 +1779,7 @@ impl Driver {
             }
             _ => {}
         }
-        let reply = matches!(&event, Envelope::Reply(r) if self.chat.open.as_ref().is_some_and(|o|o.conv_id==r.conv_id));
+        let reply = matches!(&event, Envelope::Reply(r) if !self.chat.spent(&r.conv_id, &r.message_id) && self.chat.open.as_ref().is_some_and(|o|o.conv_id==r.conv_id));
         self.sync_event(sync::Event::Live(event));
         if let Some((conv_id, title, text)) = notify_reply {
             (self.notify)(Notification::Reply {
@@ -2366,6 +2368,9 @@ impl Driver {
                     self.unread.remove(&conv_id);
                     self.outgoing.cancel(&conv_id);
                     self.direct.cancel(&conv_id);
+                    if self.liveness.forget_conversation(&conv_id) {
+                        self.persist_liveness();
+                    }
                 }
                 sync::Effect::Listed => (self.notify)(Notification::Chat(
                     json!({"ev":"list","convIds":self.chat.list.iter().map(|c|&c.conv_id).collect::<Vec<_>>()}),

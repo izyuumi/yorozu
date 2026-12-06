@@ -55,7 +55,10 @@ impl Client {
         c
     }
     fn live(&mut self, e: Envelope) -> Vec<Effect> {
-        let effects = self.chat.step(Event::Live(e), &self.outbox, 5);
+        self.at(e, 5)
+    }
+    fn at(&mut self, e: Envelope, now: u64) -> Vec<Effect> {
+        let effects = self.chat.step(Event::Live(e), &self.outbox, now);
         for effect in &effects {
             if let Effect::Erased(id) = effect {
                 self.outbox.forget(id);
@@ -441,4 +444,198 @@ fn chats_that_were_never_erased_keep_reopening_and_merging_pages() {
     let more = held("other", &[("one", 1), ("two", 2), ("three", 3)]);
     assert!(paged(&c.live(more)));
     assert!(shown(&c).starts_with(&["one", "two", "three"]));
+}
+const NOTHING: [&str; 0] = [];
+fn said(conv_id: &str, rows: &[(&str, &str, i64)]) -> Envelope {
+    let items = rows.iter().map(|(kind, id, seq)| {
+        let mut item = Item::live(kind, id, id, 1);
+        item.seq = Some(*seq);
+        item
+    });
+    Envelope::History(History {
+        conv_id: conv_id.into(),
+        before: None,
+        items: Some(items.collect()),
+        more: false,
+    })
+}
+fn deleted(id: &str) -> Envelope {
+    let mut c = conv(id);
+    c.deleted = true;
+    Envelope::ConvUpdate(c)
+}
+fn back(id: &str) -> Envelope {
+    Envelope::ConvUpdate(conv(id))
+}
+fn tick(c: &mut Client, now: u64) -> Vec<Effect> {
+    c.chat.step(Event::Tick, &c.outbox, now)
+}
+fn open(c: &mut Client, now: u64) -> Vec<Effect> {
+    c.chat.step(Event::Open(Some("c".into())), &c.outbox, now)
+}
+fn older(c: &mut Client, now: u64) -> Vec<Effect> {
+    c.chat.step(Event::Older("c".into()), &c.outbox, now)
+}
+fn erased_with_a_request_in_flight() -> Client {
+    let mut c = Client::new();
+    c.chat.step(Event::SessionOpened, &c.outbox, 0);
+    assert!(asks(&c.at(list(vec![conv("c"), conv("other")]), 0), "c"));
+    c.at(deleted("c"), 1);
+    c.at(back("c"), 2);
+    assert!(!asks(&open(&mut c, 3), "c"));
+    c
+}
+fn brought_back_and_reopened() -> Client {
+    let mut c = showing_old();
+    c.at(deleted("c"), 2);
+    c.at(back("c"), 3);
+    assert!(asks(&open(&mut c, 4), "c"));
+    c
+}
+#[test]
+fn a_list_asked_for_before_the_deletion_does_not_bring_the_chat_back() {
+    let mut c = Client::new();
+    c.chat.step(Event::SessionLost, &c.outbox, 1);
+    let sent = c.chat.step(Event::SessionOpened, &c.outbox, 2);
+    assert!(sent
+        .iter()
+        .any(|e| matches!(e, Effect::Send(Envelope::ConvList(_)))));
+    c.at(deleted("c"), 3);
+    let answer = c.at(list(vec![conv("c"), conv("other")]), 4);
+    assert!(!asks(&answer, "c"));
+    assert_eq!(c.ids(), ["other"]);
+    assert!(open(&mut c, 5).is_empty());
+    assert_eq!(c.chat.open.as_ref().map(|o| o.conv_id.as_str()), None);
+    assert!(c.chat.items("c").is_empty());
+    c.chat.step(Event::SessionLost, &c.outbox, 70_000);
+    c.chat.step(Event::SessionOpened, &c.outbox, 70_001);
+    c.at(list(vec![conv("c"), conv("other")]), 70_002);
+    assert_eq!(c.ids().len(), 2);
+    assert!(asks(&open(&mut c, 70_003), "c"));
+}
+#[test]
+fn a_stale_list_does_not_restore_the_title_of_a_chat_the_host_brought_back() {
+    let mut c = Client::new();
+    c.chat.step(Event::SessionLost, &c.outbox, 1);
+    c.chat.step(Event::SessionOpened, &c.outbox, 2);
+    c.at(deleted("c"), 3);
+    let mut again = conv("c");
+    again.title = Some("again".into());
+    c.at(Envelope::ConvUpdate(again), 4);
+    c.at(list(vec![conv("c"), conv("other")]), 5);
+    let listed = c.chat.list.iter().find(|l| l.conv_id == "c").unwrap();
+    assert_eq!(listed.title.as_deref(), Some("again"));
+}
+#[test]
+fn a_reply_shown_before_an_archive_and_a_delete_does_not_come_back_as_a_duplicate() {
+    let mut c = Client::new();
+    c.chat.step(Event::SessionOpened, &c.outbox, 0);
+    c.at(late_reply("R"), 1);
+    assert!(shown(&c).contains(&"R"));
+    let mut archived = conv("c");
+    archived.archived = true;
+    c.at(Envelope::ConvUpdate(archived), 2);
+    c.at(deleted("c"), 3);
+    c.at(late_reply("R"), 4);
+    assert!(open(&mut c, 5).is_empty());
+    assert_eq!(c.chat.open.as_ref().map(|o| o.conv_id.as_str()), None);
+    assert_eq!(c.chat.items("c").len(), 0);
+    assert_eq!(c.ids(), ["other"]);
+}
+#[test]
+fn a_second_copy_of_an_obsolete_page_shows_none_of_its_rows_during_the_new_request() {
+    let mut c = erased_with_a_request_in_flight();
+    let first = c.at(said("c", &[("user", "old", 1)]), 4);
+    assert!(!paged(&first) && asks(&first, "c"));
+    let copy = c.at(said("c", &[("user", "old", 1)]), 5);
+    assert!(!paged(&copy));
+    assert_eq!(shown(&c), NOTHING);
+    assert!(paged(&c.at(said("c", &[("user", "new", 1)]), 6)));
+    assert_eq!(shown(&c), ["new"]);
+}
+#[test]
+fn an_answer_to_a_timed_out_request_from_before_the_erase_is_not_taken_for_the_new_one() {
+    let mut c = erased_with_a_request_in_flight();
+    assert!(asks(&tick(&mut c, 30_000), "c"));
+    let late = c.at(said("c", &[("user", "old", 1)]), 30_001);
+    assert!(!paged(&late));
+    assert_eq!(shown(&c), NOTHING);
+    let copy = c.at(said("c", &[("user", "old", 1)]), 30_002);
+    assert!(!paged(&copy));
+    assert_eq!(shown(&c), NOTHING);
+    assert!(paged(&c.at(said("c", &[("user", "new", 1)]), 30_003)));
+    assert_eq!(shown(&c), ["new"]);
+}
+#[test]
+fn a_duplicate_empty_answer_in_a_chat_brought_back_keeps_the_delivered_message_reachable() {
+    let mut c = erased_with_a_request_in_flight();
+    assert!(asks(&c.at(said("c", &[]), 4), "c"));
+    c.at(said("c", &[]), 5);
+    c.at(said("c", &[("user", "Y", 1)]), 6);
+    assert_eq!(shown(&c), ["Y"]);
+    assert!(!shown(&c).contains(&"old"));
+}
+#[test]
+fn an_empty_chat_brought_back_is_confirmed_empty_after_one_more_request() {
+    let mut c = erased_with_a_request_in_flight();
+    assert!(asks(&c.at(said("c", &[]), 4), "c"));
+    assert!(asks(&c.at(said("c", &[]), 5), "c"));
+    assert!(!asks(&c.at(said("c", &[]), 6), "c"));
+    assert!(!c.chat.open.as_ref().unwrap().fresh);
+    for now in (7_000..400_000).step_by(1_000) {
+        assert!(!asks(&tick(&mut c, now), "c"));
+    }
+}
+#[test]
+fn a_page_mixing_an_erased_row_with_a_new_message_shows_the_message_on_load_earlier() {
+    let mut c = brought_back_and_reopened();
+    let mixed = [("agent", "old", 1), ("user", "Y", 2)];
+    assert!(!paged(&c.at(said("c", &mixed), 5)));
+    assert!(!asks(&tick(&mut c, 30_004), "c"));
+    for (retry, timeout) in [(31_004, 61_004), (66_004, 96_004), (111_004, 141_004)] {
+        assert!(asks(&tick(&mut c, retry), "c"));
+        assert!(!paged(&c.at(said("c", &mixed), retry + 1)));
+        assert_eq!(shown(&c), NOTHING);
+        assert!(!asks(&tick(&mut c, timeout), "c"));
+    }
+    assert!(c.chat.retry(141_005));
+    assert!(asks(&older(&mut c, 141_005), "c"));
+    assert!(paged(&c.at(said("c", &mixed), 141_006)));
+    assert_eq!(shown(&c), ["Y"]);
+}
+#[test]
+fn a_page_nothing_waits_for_in_a_chat_brought_back_stays_hidden_until_load_earlier() {
+    let mut c = brought_back_and_reopened();
+    assert!(paged(&c.at(said("c", &[("user", "new", 1)]), 5)));
+    assert!(!c.chat.retry(6));
+    let unasked = [("user", "new", 1), ("user", "more", 2)];
+    assert!(!paged(&c.at(said("c", &unasked), 6)));
+    assert_eq!(shown(&c), ["new"]);
+    assert!(c.chat.retry(7));
+    assert!(asks(&older(&mut c, 7), "c"));
+    assert!(paged(&c.at(said("c", &unasked), 8)));
+    assert_eq!(shown(&c), ["new", "more"]);
+}
+#[test]
+fn a_chat_erased_with_more_rows_than_are_remembered_shows_no_history_again() {
+    let mut c = Client::new();
+    c.chat.step(Event::SessionOpened, &c.outbox, 0);
+    assert!(asks(&c.at(list(vec![conv("c"), conv("other")]), 0), "c"));
+    let ids: Vec<String> = (0..16_385).map(|n| format!("r{n}")).collect();
+    let rows: Vec<_> = (1..)
+        .zip(&ids)
+        .map(|(n, id)| ("agent", id.as_str(), n))
+        .collect();
+    assert!(paged(&c.at(said("c", &rows), 1)));
+    c.at(deleted("c"), 2);
+    c.at(back("c"), 3);
+    assert!(asks(&open(&mut c, 4), "c"));
+    assert!(!paged(&c.at(said("c", &[("user", "new", 1)]), 5)));
+    c.at(late_reply("r7"), 6);
+    assert!(asks(&older(&mut c, 7), "c"));
+    assert!(!paged(&c.at(said("c", &[("user", "new", 1)]), 8)));
+    assert_eq!(shown(&c), NOTHING);
+    c.chat
+        .step(Event::Outgoing(message("c", "mine")), &c.outbox, 9);
+    assert_eq!(shown(&c), ["mine"]);
 }

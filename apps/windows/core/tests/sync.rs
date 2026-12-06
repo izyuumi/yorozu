@@ -1306,7 +1306,7 @@ fn a_stale_page_below_the_shown_rows_keeps_the_gap_and_its_cursor() {
         history_sends(&m.step(Event::Older("c".into()), &o, 4_001)),
         [Some(3)]
     );
-    assert_eq!(replied(&stale), Some(false));
+    assert_eq!(replied(&stale), Some(true));
     assert!(m.open.as_ref().unwrap().older_more);
     let older = vec![item("i1", Some(1)), user("u2", 2, "hi")];
     live(&mut m, page("c", Some(3), older, false), &o, 4_002);
@@ -1439,6 +1439,42 @@ fn a_late_answer_nothing_waits_for_ends_typing_only_with_a_reply_above_the_shown
     assert_eq!(replied(&above), Some(true));
     let again = live(&mut m, page("c", None, rows, false), &o, 4);
     assert_eq!(replied(&again), Some(false));
+}
+#[test]
+fn a_late_answer_to_a_timed_out_request_with_a_reply_it_did_not_hold_ends_typing() {
+    let (mut m, o) = shown_below_a_missing_reply("c");
+    m.step(Event::Open(None), &o, 2);
+    assert_eq!(
+        history_sends(&m.step(Event::Open(Some("c".into())), &o, 3)),
+        [None]
+    );
+    assert!(history_sends(&m.step(Event::Tick, &o, 30_003)).is_empty());
+    let answer = live(&mut m, recovered("c"), &o, 30_005);
+    assert_eq!(replied(&answer), Some(true));
+    assert_eq!(ids(&m), ["a1", "u2"]);
+    assert!(run(&mut m, &o, 31_003, 31_003).is_empty());
+}
+#[test]
+fn a_late_answer_to_a_request_of_the_old_session_with_a_reply_it_did_not_hold_ends_typing() {
+    let (mut m, o) = shown_below_a_missing_reply("c");
+    m.step(Event::Open(None), &o, 2);
+    m.step(Event::Open(Some("c".into())), &o, 3);
+    assert_eq!(replace_session(&mut m, &o, "c", 100), [None]);
+    let first = live(
+        &mut m,
+        page("c", None, vec![user("u2", 2, "hi")], false),
+        &o,
+        200,
+    );
+    assert_eq!(replied(&first), Some(false));
+    let second = live(&mut m, recovered("c"), &o, 300);
+    assert_eq!(replied(&second), Some(true));
+    assert_eq!(ids(&m), ["a1", "u2"]);
+    let unasked = live(&mut m, recovered("c"), &o, 400);
+    assert_eq!(replied(&unasked), Some(false));
+    let rows = vec![agent("a0", 0, "old", None), user("u2", 2, "hi")];
+    let unasked = live(&mut m, page("c", None, rows, false), &o, 500);
+    assert_eq!(replied(&unasked), Some(false));
 }
 #[test]
 fn a_requested_answer_without_a_reply_it_did_not_hold_leaves_typing_up() {
