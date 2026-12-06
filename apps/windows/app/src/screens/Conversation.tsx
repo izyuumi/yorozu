@@ -17,6 +17,7 @@ import { ChatHeader } from "../components/shared/ClientUI";
 import "../components/liveness.css";
 import { useI18n } from "../i18n";
 import { seekStep } from "./search";
+import { historyControls, itemKey, pageFlight, transcript } from "./transcript";
 
 type ReadingPosition = { id?: string; offset: number; top: number; follows: boolean };
 export type ConversationMemory = { draft: string; draftListeners?: Set<() => void>; scroll?: ReadingPosition; automation?: CronJob; attachments?: StagedAttachment[]; attachmentError?: string; sending?: boolean };
@@ -34,8 +35,10 @@ export function Conversation({ conversation: c, canReact, transfers, attachments
   const [showLatest, setShowLatest] = useState(false);
   const [dragging, setDragging] = useState(false);
   const anchor = useRef<{ id: string; top: number } | undefined>(undefined);
-  const pageTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => () => clearTimeout(pageTimer.current), []);
+  const [page] = useState(() => pageFlight(() => setLoading(false)));
+  const view = transcript(c.items, c.typing);
+  const history = historyControls({ visible: view.rows.length, olderMore: c.olderMore, fresh: !!c.fresh, typing: c.typing });
+  useEffect(() => page.finish, []);
   useEffect(() => {
     if (!attachmentsAvailable) {
       setDragging(false);
@@ -88,20 +91,14 @@ export function Conversation({ conversation: c, canReact, transfers, attachments
       if (row) anchor.current = { id: row.dataset.messageAnchor!, top: row.getBoundingClientRect().top };
     }
   };
-  const finishPage = () => {
-    clearTimeout(pageTimer.current);
-    pageTimer.current = undefined;
-    setLoading(false);
-  };
   const loadEarlier = () => {
-    if (pageTimer.current || !c.olderMore) return;
+    if (!c.olderMore || !page.start()) return;
     takeAnchor();
     setLoading(true);
-    pageTimer.current = setTimeout(finishPage, 10_000);
-    act(command("load_older", { convId: c.convId }).catch(error => { finishPage(); throw error; }));
+    act(command("load_older", { convId: c.convId }).catch(error => { page.finish(); throw error; }));
   };
   const storeReadingPosition = (node: HTMLDivElement) => {
-    if (!c.items.length) return;
+    if (!view.rows.length) return;
     const edge = node.getBoundingClientRect().top;
     const row = Array.from(node.querySelectorAll<HTMLElement>("[data-message-anchor]")).find(el => el.getBoundingClientRect().bottom > edge);
     memory.scroll = { id: row?.dataset.messageAnchor, offset: row ? row.getBoundingClientRect().top - edge : 0,
@@ -110,34 +107,32 @@ export function Conversation({ conversation: c, canReact, transfers, attachments
   useLayoutEffect(() => {
     const node = scroll.current;
     if (!node) return;
-    const first = c.items[0]?.id, last = c.items.at(-1)?.id;
+    const first = view.pageEdge, last = view.last;
     const old = previous.current;
-    if (!opened.current && first) {
+    const prepended = !!old.first && first !== old.first && c.items.some(item => itemKey(item) === old.first);
+    if (!opened.current && view.rows.length) {
       opened.current = true;
       const saved = memory.scroll;
       const same = saved?.id && Array.from(node.querySelectorAll<HTMLElement>("[data-message-anchor]")).find(row => row.dataset.messageAnchor === saved.id);
       if (saved && !saved.follows) node.scrollTop = same ? same.getBoundingClientRect().top - node.getBoundingClientRect().top + node.scrollTop - saved.offset : saved.top;
       else node.scrollTop = node.scrollHeight;
-    } else if (old.first && first !== old.first && c.items.some(item => item.id === old.first)) {
+    } else if (prepended) {
       const mark = anchor.current;
       const element = mark && Array.from(node.querySelectorAll<HTMLElement>("[data-message-anchor]")).find(row => row.dataset.messageAnchor === mark.id);
       node.scrollTop += element && mark ? element.getBoundingClientRect().top - mark.top : node.scrollHeight - old.height;
       anchor.current = undefined;
-      if (pageTimer.current) finishPage();
     } else if (old.bottom && (last !== old.last || c.typing)) node.scrollTop = node.scrollHeight;
-    if (!c.olderMore && pageTimer.current) finishPage();
+    if ((prepended || !c.olderMore) && page.active()) page.finish();
     const distance = node.scrollHeight - node.scrollTop - node.clientHeight;
     previous.current = { first, last, height: node.scrollHeight, bottom: distance < 48, offset: node.scrollTop };
     setShowLatest(distance >= 140);
     storeReadingPosition(node);
   }, [c.items, c.olderMore, c.typing]);
-  const errorTargets = new Set(c.items.filter(i => i.kind === "error" && i.failure).map(i => i.failure!.originalMessageId));
-  const lastAgent = c.typing ? undefined : [...c.items].reverse().find(item => item.kind === "agent");
   useLayoutEffect(() => {
     const node = scroll.current;
     if (!target || !node) return;
     const row = Array.from(node.querySelectorAll<HTMLElement>("[data-message-anchor]")).find(el => el.dataset.messageAnchor === target.messageId);
-    const first = `${target.nonce}:${c.items[0]?.id}`;
+    const first = `${target.nonce}:${view.pageEdge}`;
     const step = seekStep({ items: c.items.length, found: !!row, fresh: !!c.fresh, olderMore: c.olderMore, loading, stalled: seekFrom.current === first });
     if (row && step.startsWith("scroll")) row.scrollIntoView({ block: "center" });
     if (step === "scroll-done" || step === "done") reached?.();
@@ -154,7 +149,7 @@ export function Conversation({ conversation: c, canReact, transfers, attachments
     </div>}
     <div className="transcript" ref={scroll} tabIndex={0} role="region" aria-label={t("Message history")} onScroll={e => {
       const node = e.currentTarget, top = node.scrollTop;
-      if (pageTimer.current) takeAnchor();
+      if (page.active()) takeAnchor();
       else if (top < previous.current.offset && top < 80) loadEarlier();
       const distance = node.scrollHeight - top - node.clientHeight;
       previous.current.bottom = distance < 48;
@@ -163,9 +158,9 @@ export function Conversation({ conversation: c, canReact, transfers, attachments
       storeReadingPosition(node);
     }}>
       <div className="reading-column">
-        {c.olderMore && <div className="history-control"><button disabled={loading} onClick={loadEarlier}>{loading ? t("Loading earlier messages…") : t("Load earlier messages")}</button></div>}
-        {c.items.length === 0 && <div className="empty-chat"><h2>{t("Start a chat")}</h2><p>{t("Write a message to your Yorozu assistant.")}</p></div>}
-        <ol aria-label={t("Messages")}>{c.items.map(item => <Message key={`${item.kind}:${item.id}`} item={item} convId={c.convId} act={act} canReact={canReact} latest={item === lastAgent} hasErrorRow={item.kind === "user" && errorTargets.has(item.id)} transfers={transfers} attachmentsAvailable={attachmentsAvailable} />)}</ol>
+        {history.older && <div className="history-control"><button disabled={loading} onClick={loadEarlier}>{loading ? t("Loading earlier messages…") : t("Load earlier messages")}</button></div>}
+        {history.empty && <div className="empty-chat"><h2>{t("Start a chat")}</h2><p>{t("Write a message to your Yorozu assistant.")}</p></div>}
+        <ol aria-label={t("Messages")}>{view.rows.map(item => <Message key={`${item.kind}:${item.id}`} item={item} convId={c.convId} act={act} canReact={canReact} latest={item === view.latestAgent} hasErrorRow={item.kind === "user" && view.errorTargets.has(item.id)} transfers={transfers} attachmentsAvailable={attachmentsAvailable} />)}</ol>
         {c.typing && <p className="typing-indicator" role="status">{t("Typing…")}</p>}
       </div>
     </div>
