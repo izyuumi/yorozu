@@ -4,6 +4,9 @@ mod commands;
 mod conversations;
 mod menu;
 mod notice;
+pub mod notify;
+#[cfg(target_os = "macos")]
+mod notify_macos;
 mod quit;
 mod settings;
 mod smoke;
@@ -71,7 +74,7 @@ pub fn run() {
             if let Some(window) = app.get_webview_window("main") {
                 zoom::apply(&window)?;
             }
-            let core = if smoke.is_none() {
+            let (core, notifier) = if smoke.is_none() {
                 let dir = app.path().app_local_data_dir()?;
                 #[cfg(windows)]
                 let protector: Box<dyn Protector> = Box::new(yorozu_core::store::DpapiProtector);
@@ -80,6 +83,25 @@ pub fn run() {
                     Box::new(KeychainProtector::new(DESKTOP_KEYCHAIN_SERVICE));
                 #[cfg(not(any(windows, target_os = "macos")))]
                 let protector: Box<dyn Protector> = Box::new(UnsupportedProtector);
+                let open_app = app.handle().clone();
+                let notifier = notify::create(Arc::new(move |conv_id| {
+                    let app = open_app.clone();
+                    let _ = open_app.run_on_main_thread(move || {
+                        if let Some(core) = app.try_state::<commands::Core>() {
+                            if let Some(handle) = &core.0 {
+                                let _ = handle.command(
+                                    yorozu_core::driver::Command::OpenConversation(Some(conv_id)),
+                                );
+                            }
+                        }
+                        if let Some(window) = app.get_webview_window("main") {
+                            let _ = window.unminimize();
+                            let _ = window.show();
+                            let _ = window.set_focus();
+                        }
+                    });
+                }));
+                let driver_notifier = Arc::clone(&notifier);
                 let events = app.handle().clone();
                 let (handle, driver) = Driver::new(
                     Arc::new(SystemPlatform { dir }),
@@ -101,6 +123,23 @@ pub fn run() {
                         Notification::Notice { text, .. } => {
                             let _ = events.emit("notice", serde_json::json!({"text":text}));
                         }
+                        Notification::Reply {
+                            conv_id,
+                            title,
+                            text,
+                        } => {
+                            driver_notifier.notify_reply(notify::ReplyNotification {
+                                conv_id,
+                                title,
+                                text,
+                            });
+                        }
+                        Notification::Read {
+                            conv_id,
+                            read_up_to,
+                        } => {
+                            driver_notifier.remove_delivered(&conv_id, read_up_to);
+                        }
                         _ => {}
                     },
                 );
@@ -111,13 +150,15 @@ pub fn run() {
                     .get_webview_window("main")
                     .and_then(|w| w.is_focused().ok())
                     .unwrap_or(false);
+                notifier.set_focused(focused);
                 let _ = handle.command(yorozu_core::driver::Command::Focus(focused));
                 tauri::async_runtime::spawn(driver.run());
-                Some(handle)
+                (Some(handle), Some(notifier))
             } else {
-                None
+                (None, None)
             };
             app.manage(commands::Core(core));
+            app.manage(notify::AppNotifier(notifier));
             if let Some(problem) = zoom_problem {
                 notice::show(app.handle(), &problem);
             }
@@ -126,6 +167,9 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if let Some(focused) = settings::chat_focus(window.label(), event) {
+                if let Some(notifier) = window.try_state::<notify::AppNotifier>() {
+                    notifier.set_focused(focused);
+                }
                 if let Some(core) = window.try_state::<commands::Core>() {
                     if let Some(handle) = &core.0 {
                         let _ = handle.command(yorozu_core::driver::Command::Focus(focused));
