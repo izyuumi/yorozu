@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -541,4 +541,44 @@ test("formatLocale keeps the user's region for the active language and ignores o
   const time = (locale: string) =>
     new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit", timeZone: "UTC" }).format(Date.UTC(1970, 0, 1, 17, 0));
   assert.equal(time(formatLocale("en", ["en-GB"])), "17:00");
+});
+
+test("Version unavailable resolves through the desktop English catalog and falls back to English elsewhere", () => {
+  const key = "Version unavailable";
+  const desktopEn = JSON.parse(readFileSync(new URL("./desktop/en.json", import.meta.url), "utf8")) as Record<string, string>;
+  assert.equal(desktopEn[key], "Version unavailable");
+  assert.equal(Object.hasOwn(catalogs.en, key), true);
+  assert.equal(createTranslator("en")(key), "Version unavailable");
+  for (const locale of SUPPORTED_LOCALES) {
+    if (locale === DEFAULT_LOCALE) continue;
+    assert.equal(Object.hasOwn(catalogs[locale], key), false, `${locale} unexpectedly carries ${key}`);
+    assert.equal(createTranslator(locale)(key), "Version unavailable");
+  }
+  const withoutKey: Partial<Record<Locale, Catalog>> = { en: { [key]: "English fallback" }, ja: {} };
+  assert.equal(createTranslator("ja", withoutKey)(key), "English fallback");
+
+  const settings = readFileSync(new URL("../screens/Settings.tsx", import.meta.url), "utf8");
+  assert.match(settings, /: t\("Version unavailable"\)\}/);
+  assert.doesNotMatch(settings.replaceAll('t("Version unavailable")', ""), /Version unavailable/);
+});
+
+test("I18nProvider is mounted once at each React root and nowhere below it", () => {
+  const srcUrl = new URL("../", import.meta.url);
+  const roots: Record<string, string> = { "main.tsx": "App", "settings.tsx": "Settings" };
+  for (const [file, component] of Object.entries(roots)) {
+    const source = readFileSync(new URL(file, srcUrl), "utf8").replace(/\s+/g, "");
+    assert.ok(
+      source.includes(
+        `createRoot(document.getElementById("root")!).render(<StrictMode><I18nProvider><${component}/></I18nProvider></StrictMode>,);`,
+      ),
+      `${file} must render <${component} /> inside a root I18nProvider`,
+    );
+  }
+  const sources = readdirSync(srcUrl, { recursive: true, encoding: "utf8" })
+    .map((file) => file.replaceAll("\\", "/"))
+    .filter((file) => /\.tsx?$/.test(file) && !file.endsWith(".test.ts"))
+    .map((file) => [file, readFileSync(new URL(file, srcUrl), "utf8")] as const);
+  const filesMatching = (pattern: RegExp) => sources.filter(([, source]) => pattern.test(source)).map(([file]) => file).sort();
+  assert.deepEqual(filesMatching(/createRoot\(/), Object.keys(roots).sort());
+  assert.deepEqual(filesMatching(/<I18nProvider\b/), Object.keys(roots).sort());
 });
