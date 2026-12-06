@@ -8,10 +8,15 @@ import { createRequire } from "node:module";
 import { tmpdir, userInfo } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { fixedReply, loopback, model } from "./services.ts";
+import { defaultTrace, fixedReply, loopback, model, turnPlan } from "./services.ts";
 
 const root = realpathSync(resolve(import.meta.dirname, "../../../.."));
-const runner = join(root, ".claude/skills/verify-yorozu/runner");
+const runner = resolve(import.meta.dirname, "../runner");
+const fakeBuilds = join(root, ".build/verify-yorozu");
+const fakeOwner = join(fakeBuilds, "run.json");
+const fakeActions = new Set([
+  "pair", "turn", "relaunch", "tap", "press", "type", "wait", "absent", "background", "foreground", "fast-flips", "screenshot",
+]);
 const plugin = join(root, "plugins/openclaw-yorozu");
 const profile = "yorozu-verify";
 const state = join(userInfo().homedir, ".openclaw-yorozu-verify");
@@ -21,13 +26,16 @@ const port = 19422;
 const bundle = "to.yumi.yorozu.ios";
 const simulatorType = "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max";
 const base = join(realpathSync(tmpdir()), profile);
-const features = new Set(["pair-a-device", "send-and-reply", "resend-after-reconnect", "offline-banner", "conversations", "sign-in"]);
+const features = new Set([
+  "pair-a-device", "send-and-reply", "resend-after-reconnect", "offline-banner", "conversations", "sign-in",
+  "approval-cards", "follow-up-and-steer",
+]);
 const signInModel = "openai/gpt-6.1-sol";
 
 type Run = { id: string; root: string; starter: ProcessRecord };
 type ProcessRecord = { pid: number; started: string };
-type Service = "relay" | "reply" | "gateway";
-type Endpoint = { port: number; pid: number };
+type Service = "relay" | "reply" | "gateway" | "host";
+type Endpoint = { port: number; pid: number; control?: number };
 type Device = { name: string; udid: string; state: string };
 type Step = { action: string; target?: string; text?: string; seconds?: number };
 type History = {
@@ -45,6 +53,8 @@ type VerificationConfig = {
 let run = "";
 let current: Run;
 let ownsProfile = false;
+let fake = false;
+let simulatorPrefix = profile;
 
 function requireThat(ok: unknown, message: string): asserts ok {
   if (!ok) throw new Error(message);
@@ -61,6 +71,10 @@ function save(path: string, value: unknown) {
 
 function file(name: string) {
   return join(run, name);
+}
+
+function buildDir(name: string) {
+  return fake ? join(fakeBuilds, name) : file(name);
 }
 
 function readLog(name: string) {
@@ -216,7 +230,7 @@ function relayURL() {
   return "ws://" + loopback + ":" + json<Endpoint>(file("relay.json")).port;
 }
 
-async function startEndpoint(name: "relay" | "reply", preferred = 0) {
+async function startEndpoint(name: "relay" | "reply" | "host", preferred = 0) {
   const receipt = file(name + ".json");
   const ready = file(name + ".ready.json");
   rmSync(ready, { force: true });
@@ -232,6 +246,34 @@ async function startEndpoint(name: "relay" | "reply", preferred = 0) {
     && ownsPort(serviceRecord(name), endpoint.port), name + " receipt does not match its listener");
   renameSync(ready, receipt);
   return endpoint;
+}
+
+function hostEndpoint() {
+  const endpoint = json<Endpoint>(file("host.json"));
+  const record = serviceRecord("host");
+  requireThat(record?.pid === endpoint.pid && endpoint.control && ownsPort(record, endpoint.port)
+    && ownsPort(record, endpoint.control), "The fake host is not the one this run started");
+  return { port: endpoint.port, control: endpoint.control, pid: endpoint.pid };
+}
+
+async function hostCall<T>(path: string, body: object = {}): Promise<T> {
+  const response = await fetch("http://" + loopback + ":" + hostEndpoint().control + path, {
+    method: "POST", body: JSON.stringify(body), signal: AbortSignal.timeout(10_000),
+  });
+  const answer = await response.text();
+  requireThat(response.ok, "Fake host refused " + path + ": " + answer);
+  return JSON.parse(answer) as T;
+}
+
+function hostEvents(log: string) {
+  return log.split("\n").filter((line) => line.startsWith("{")).map((line) => JSON.parse(line) as { ev: string; [key: string]: unknown });
+}
+
+async function hostPairCode() {
+  const { link, fingerprint } = await hostCall<{ link: string; fingerprint: string }>("/pair");
+  requireThat(new URL(link).searchParams.get("relay") === "ws://" + loopback + ":" + hostEndpoint().port,
+    "Pairing link does not point to this run's relay");
+  return { link, fingerprint };
 }
 
 function assertGateway() {
@@ -387,10 +429,16 @@ function devices(): Device[] {
   return Object.values(list.devices).flat();
 }
 
+function simulatorName() {
+  const receipt = file("create-simulator.json");
+  const recorded = existsSync(receipt) ? json<{ name?: string }>(receipt).name : undefined;
+  return recorded ?? simulatorPrefix + "-" + current.id;
+}
+
 function runDevice() {
   const receipt = file("simulator.json");
   if (!existsSync(file("create-simulator.json"))) return;
-  const name = profile + "-" + current.id;
+  const name = simulatorName();
   const candidates = devices().filter((device) => device.name === name);
   requireThat(candidates.length <= 1, "Multiple simulators named " + name);
   const device = candidates[0];
@@ -411,7 +459,7 @@ function bootSimulator() {
     && entry.supportedDeviceTypes?.some((device) => device.identifier === simulatorType))
     .sort((a, b) => b.version.localeCompare(a.version, "en", { numeric: true }))[0];
   requireThat(runtime, "No installed iOS simulator runtime supports iPhone 17 Pro Max");
-  const name = profile + "-" + current.id;
+  const name = simulatorName();
   requireThat(!devices().some((device) => device.name === name), "Simulator name already exists");
   save(file("create-simulator.json"), { name });
   const udid = sim("create", name, simulatorType, runtime.identifier);
@@ -445,7 +493,7 @@ function head() {
 }
 
 function appPath() {
-  return file("app-build/Build/Products/Debug-iphonesimulator/Yorozu.app");
+  return buildDir("app-build/Build/Products/Debug-iphonesimulator/Yorozu.app");
 }
 
 function launch(udid: string) {
@@ -468,8 +516,8 @@ function build(udid: string) {
   logged("build.log", "tuist", ["generate", "--no-open", "--path", "apps/ios"], { env, timeout: 300_000 });
   logged("build.log", "xcodebuild", [
     "build", "-workspace", "apps/ios/Yorozu.xcworkspace", "-scheme", "YorozuIOS", "-configuration", "Debug",
-    "-destination", "generic/platform=iOS Simulator", "-derivedDataPath", file("app-build"),
-    "-clonedSourcePackagesDirPath", file("packages"), "-skipPackagePluginValidation", "-quiet", ...signing,
+    "-destination", "generic/platform=iOS Simulator", "-derivedDataPath", buildDir("app-build"),
+    "-clonedSourcePackagesDirPath", buildDir("packages"), "-skipPackagePluginValidation", "-quiet", ...signing,
   ], { env, timeout: 1_200_000 });
   requireThat(head() === builtHead, "HEAD changed during the simulator build");
   sim("install", udid, appPath());
@@ -477,14 +525,18 @@ function build(udid: string) {
   logged("build.log", "tuist", ["generate", "--no-open", "--path", runner], { env, timeout: 300_000 });
   logged("build.log", "xcodebuild", [
     "build-for-testing", "-workspace", join(runner, "VerifyYorozu.xcworkspace"), "-scheme", "VerifyYorozu", "-configuration", "Debug",
-    ...destination, "-derivedDataPath", file("runner-build"), "-parallel-testing-enabled", "NO", "-quiet", ...signing,
+    ...destination, "-derivedDataPath", buildDir("runner-build"), "-parallel-testing-enabled", "NO", "-quiet", ...signing,
   ], { env, timeout: 600_000 });
 }
 
 function prepareRun() {
-  requireThat(process.versions.node.split(".")[0] === "26", "Node 26 is required");
-  requireThat(!existsSync(state), "Verification profile already exists. Use its worktree and bin/down");
-  requireThat(listeners(port).length === 0, "Port 19422 is already in use");
+  const [major, minor] = process.versions.node.split(".").map(Number);
+  requireThat(major === 26 || (fake && major === 24 && minor >= 2), "Node 26 is required (a fake-host run also takes Node 24.2 or later 24)");
+  requireThat(!existsSync(fakeOwner), "This worktree already has a fake-host run. Use bin/down");
+  if (!fake) {
+    requireThat(!existsSync(state), "Verification profile already exists. Use its worktree and bin/down");
+    requireThat(listeners(port).length === 0, "Port 19422 is already in use");
+  }
   createRequire(join(root, "apps/relay/package.json")).resolve("ws");
   mkdirSync(base, { recursive: true, mode: 0o700 });
   const dir = lstatSync(base);
@@ -493,13 +545,18 @@ function prepareRun() {
   current = { id: basename(run), root, starter: { pid: process.pid, started: processStart(process.pid) } };
   requireThat(current.starter.started, "Could not identify bin/up process");
   mkdirSync(file("evidence"));
-  mkdirSync(state, { mode: 0o700 });
-  try {
-    writeFileSync(owner, JSON.stringify(current), { flag: "wx" });
-  } catch (error) {
-    rmSync(owner, { force: true });
-    rmdirSync(state);
-    throw error;
+  if (fake) {
+    mkdirSync(fakeBuilds, { recursive: true });
+    writeFileSync(fakeOwner, JSON.stringify(current), { flag: "wx" });
+  } else {
+    mkdirSync(state, { mode: 0o700 });
+    try {
+      writeFileSync(owner, JSON.stringify(current), { flag: "wx" });
+    } catch (error) {
+      rmSync(owner, { force: true });
+      rmdirSync(state);
+      throw error;
+    }
   }
   ownsProfile = true;
   console.log("run id=" + current.id + "\nRUN=" + run);
@@ -508,13 +565,17 @@ function prepareRun() {
 
 async function up() {
   prepareRun();
-  await startEndpoint("relay");
-  const reply = await startEndpoint("reply");
-  save(configPath, initialConfig(reply));
-  logged("setup.log", "openclaw", ["--profile", profile, "plugins", "install", "--link", plugin, "--force", "--accept-capabilities"],
-    { env: clayEnv(), cwd: run, timeout: 300_000 });
-  openclaw("config", "set", "channels.yorozu", JSON.stringify({ enabled: true, relayUrl: relayURL(), direct: { enabled: false } }), "--strict-json");
-  await startGateway();
+  if (fake) {
+    await startEndpoint("host");
+  } else {
+    await startEndpoint("relay");
+    const reply = await startEndpoint("reply");
+    save(configPath, initialConfig(reply));
+    logged("setup.log", "openclaw", ["--profile", profile, "plugins", "install", "--link", plugin, "--force", "--accept-capabilities"],
+      { env: clayEnv(), cwd: run, timeout: 300_000 });
+    openclaw("config", "set", "channels.yorozu", JSON.stringify({ enabled: true, relayUrl: relayURL(), direct: { enabled: false } }), "--strict-json");
+    await startGateway();
+  }
   const udid = bootSimulator();
   build(udid);
   launch(udid);
@@ -524,9 +585,12 @@ async function up() {
 }
 
 function loadRun() {
-  requireThat(existsSync(state), "No active verification profile. Run bin/up");
-  requireThat(lstatSync(state).isDirectory() && realpathSync(state) === state, "Verification profile is not a regular directory");
-  current = json<Run>(owner);
+  fake = existsSync(fakeOwner);
+  if (!fake) {
+    requireThat(existsSync(state), "No active verification profile. Run bin/up");
+    requireThat(lstatSync(state).isDirectory() && realpathSync(state) === state, "Verification profile is not a regular directory");
+  }
+  current = json<Run>(fake ? fakeOwner : owner);
   requireThat(current.root === root && /^run-[a-zA-Z0-9]{6}$/.test(current.id), "Verification profile belongs to another worktree or run");
   run = join(base, current.id);
   requireThat(realpathSync(run) === run, "Run directory moved");
@@ -534,7 +598,27 @@ function loadRun() {
 
 function doctor() {
   loadRun();
-  const checks: [string, () => boolean][] = [
+  const simulatorCheck: [string, () => boolean] = ["booted simulator and installed app built from current HEAD", () => {
+    const device = bootedDevice();
+    const built = json<{ head: string; executable: string; info: string }>(file("app.json"));
+    const installed = appBuild(sim("get_app_container", device.udid, bundle, "app"));
+    return built.head === head() && built.executable === installed.executable && built.info === installed.info;
+  }];
+  const checks: [string, () => boolean][] = fake ? [
+    ["fake host pid owns its loopback relay and control ports", () => {
+      const { port: relayPort } = hostEndpoint();
+      return command("/usr/bin/nc", ["-z", "-w", "2", loopback, String(relayPort)]).status === 0;
+    }],
+    ["fake host is registered at its own loopback relay and no gateway belongs to this run", () => {
+      const { port: relayPort, pid } = hostEndpoint();
+      const sockets = command("/usr/sbin/lsof", ["-nP", "-a", "-p", String(pid), "-iTCP", "-sTCP:ESTABLISHED", "-Fn"]);
+      const log = readLog("host.log").toString();
+      return (sockets.stdout ?? "").split("\n").some((line) => line.endsWith("->" + loopback + ":" + relayPort))
+        && hostEvents(log).some(({ ev }) => ev === "listening") && !log.includes("relay.yumi.to")
+        && !serviceRecord("gateway") && !serviceRecord("relay");
+    }],
+    simulatorCheck,
+  ] : [
     ["recorded relay pid and port", () => {
       const relay = json<Endpoint>(file("relay.json"));
       const record = serviceRecord("relay");
@@ -556,12 +640,7 @@ function doctor() {
       const config = json<{ channels?: { yorozu?: { relayUrl?: string } } }>(configPath);
       return config.channels?.yorozu?.relayUrl === relayURL() && registration();
     }],
-    ["booted simulator and installed app built from current HEAD", () => {
-      const device = bootedDevice();
-      const built = json<{ head: string; executable: string; info: string }>(file("app.json"));
-      const installed = appBuild(sim("get_app_container", device.udid, bundle, "app"));
-      return built.head === head() && built.executable === installed.executable && built.info === installed.info;
-    }],
+    simulatorCheck,
   ];
   for (const [label, condition] of checks) {
     try {
@@ -645,7 +724,7 @@ function testTargets(config: Record<string, unknown>): TestTarget[] {
 }
 
 function runUI(udid: string, steps: Step[], evidence: string, prefix: string, openURL?: string) {
-  const products = file("runner-build/Build/Products");
+  const products = buildDir("runner-build/Build/Products");
   const template = readdirSync(products).find((name) => name.endsWith(".xctestrun") && name !== "Drive.xctestrun");
   requireThat(template, "Missing XCUITest run configuration");
   const config = JSON.parse(exec("plutil", "-convert", "json", "-o", "-", join(products, template)));
@@ -670,7 +749,7 @@ function runUI(udid: string, steps: Step[], evidence: string, prefix: string, op
       logged("runner.log", "xcodebuild", [
         "test-without-building", "-xctestrun", testRun, "-destination", "platform=iOS Simulator,id=" + udid,
         "-parallel-testing-enabled", "NO", "-resultBundlePath", result, "-quiet",
-      ], { timeout: 240_000 });
+      ], { timeout: 300_000 });
     } catch (error) {
       testError = error;
     }
@@ -688,7 +767,7 @@ function runUI(udid: string, steps: Step[], evidence: string, prefix: string, op
           copyFileSync(source, join(evidence, "ui.json"));
         } else if (label === "clipboard-code" && steps.some(({ action }) => action === "clipboard-code")) {
           clipboardCode = readFileSync(source, "utf8");
-        } else if (["screen", "pairing-prompt", "delivered", "typing"].includes(label)) {
+        } else if (["screen", "pairing-prompt", "delivered", "typing", "reply", "typing-gone", "quiet"].includes(label)) {
           const name = prefix + "-" + String(++index).padStart(2, "0") + "-" + label + ".png";
           copyFileSync(source, join(evidence, name));
           screenshots.push({ ...attachment, exportedFileName: name });
@@ -763,9 +842,10 @@ async function drive([action, ...args]: string[]) {
   let { udid } = bootedDevice();
   const subaction = args[0];
   const name = action === "relay" || action === "gateway" ? action + "-" + subaction : action;
+  requireThat(!fake || fakeActions.has(action), "drive " + action + " needs the isolated gateway; a fake-host run cannot do it");
   const feature = process.env.YOROZU_VERIFY_FEATURE ?? ({
     pair: "pair-a-device", "pair-code": "pair-a-device", devices: "pair-a-device", "fresh-device": "pair-a-device",
-    send: subaction === "--queued" ? "resend-after-reconnect" : "send-and-reply",
+    send: subaction === "--queued" ? "resend-after-reconnect" : "send-and-reply", turn: "send-and-reply",
     relay: "offline-banner", background: "offline-banner", foreground: "offline-banner",
     "fast-flips": "offline-banner", gateway: "resend-after-reconnect",
     owner: "sign-in", auth: "sign-in", "clipboard-matches": "sign-in",
@@ -776,8 +856,9 @@ async function drive([action, ...args]: string[]) {
   mkdirSync(evidence, { recursive: true });
   const index = readdirSync(evidence).filter((name) => /^\d+-.*-action\.json$/.test(name)).length + 1;
   const prefix = String(index).padStart(2, "0") + "-" + name;
-  const gatewayOffset = readLog("gateway.log").length;
-  const gatewayExcerpt = () => readLog("gateway.log").subarray(gatewayOffset).toString();
+  const hostLog = fake ? "host.log" : "gateway.log";
+  const gatewayOffset = readLog(hostLog).length;
+  const gatewayExcerpt = () => readLog(hostLog).subarray(gatewayOffset).toString();
   const actionFile = join(evidence, prefix + "-action.json");
   const details: Record<string, unknown> = { action, args, feature, udid };
   let steps: Step[] = [{ action: "observe" }];
@@ -787,7 +868,7 @@ async function drive([action, ...args]: string[]) {
       case "pair":
       case "pair-code": {
         requireThat(args.length === 0, "Usage: drive " + action);
-        const code = pairCode();
+        const code = fake ? await hostPairCode() : pairCode();
         save(join(evidence, prefix + "-code.json"), code);
         if (action === "pair") {
           details.openURL = code.link;
@@ -824,6 +905,16 @@ async function drive([action, ...args]: string[]) {
         if (queued) requireThat(!ownsPort(serviceRecord("relay"), json<Endpoint>(file("relay.json")).port), "Stop the relay before queueing a message");
         const text = args.at(-1)!;
         steps = [{ action: queued ? "queue" : "send", text, target: fixedReply }];
+        break;
+      }
+      case "turn": {
+        requireThat(fake && args.length <= 1, "Usage: drive turn [trace id], in a fake-host run");
+        const trace = subaction ?? defaultTrace;
+        const plan = turnPlan(trace);
+        requireThat(plan.holdSeconds <= 60, "Trace " + trace + " stays quiet longer than one drive can watch");
+        await hostCall("/turn", { trace });
+        Object.assign(details, { trace, text: plan.text, reply: plan.reply, holdSeconds: plan.holdSeconds });
+        steps = [{ action: "turn", text: plan.text, target: plan.reply, seconds: plan.holdSeconds }];
         break;
       }
       case "tap":
@@ -899,6 +990,34 @@ async function drive([action, ...args]: string[]) {
       if (!match) process.exitCode = 1;
       return;
     }
+    if (fake) {
+      const events = () => hostEvents(gatewayExcerpt());
+      if (action === "pair") {
+        await until(() => events().some(({ ev, line }) => ev === "hub" && String(line).includes("peer_info received")),
+          "Fake host did not open the paired session");
+        requireThat(events().some(({ ev, line }) => ev === "hub" && String(line).includes("session open over relay (1 device)")),
+          "Expected exactly one device on the fake host");
+      }
+      if (action === "turn") {
+        await until(() => events().some(({ ev }) => ev === "turn-done" || ev === "turn-failed"), "Fake host did not finish the trace");
+        const messages = events().filter(({ ev }) => ev === "message");
+        const wire = events().filter(({ ev }) => ev === "wire");
+        requireThat(messages.length === 1 && messages[0].text === details.text && messages[0].trace === details.trace
+          && events().some(({ ev }) => ev === "turn-done"), "Expected the fake host to take the message once and finish the trace");
+        requireThat(wire.every(({ sessions }) => sessions === 1), "A host event did not reach exactly one session");
+        const shots = ui.screenshots.map(({ exportedFileName }) => exportedFileName.replace(/^.*?-\d\d-/, ""));
+        requireThat(["delivered.png", "typing.png", "reply.png", "typing-gone.png", "quiet.png"].every((name) => shots.includes(name)),
+          "XCUITest did not capture every stage of the turn");
+        Object.assign(details, {
+          messageId: messages[0].messageId, convId: messages[0].convId,
+          hostSent: wire.map(({ kind, active, status }) => [kind, active ?? status].filter((part) => part !== undefined).join(" ")),
+        });
+      }
+      const result = { ok: true, evidence, ...details };
+      save(actionFile, result);
+      console.log(JSON.stringify(result));
+      return;
+    }
     if (action === "pair") {
       let devices: { devices: unknown[] } = { devices: [] };
       await until(() => {
@@ -924,21 +1043,21 @@ async function drive([action, ...args]: string[]) {
     throw error;
   } finally {
     const excerpt = gatewayExcerpt();
-    writeFileSync(join(evidence, prefix + "-gateway.log"), excerpt);
-    writeFileSync(join(evidence, "gateway.log"), excerpt);
-    writeFileSync(join(evidence, "relay.log"), readLog("relay.log"));
+    writeFileSync(join(evidence, prefix + "-" + hostLog), excerpt);
+    writeFileSync(join(evidence, hostLog), excerpt);
+    if (!fake) writeFileSync(join(evidence, "relay.log"), readLog("relay.log"));
   }
 }
 
 async function down() {
-  if (!existsSync(state)) {
+  if (!existsSync(fakeOwner) && !existsSync(state)) {
     console.log("No active verification profile");
     return;
   }
   loadRun();
   requireThat(!alive(current.starter), "Wait for bin/up to finish before running bin/down");
   const failures: unknown[] = [];
-  for (const name of ["gateway", "relay", "reply"] as const) {
+  for (const name of ["gateway", "relay", "reply", "host"] as const) {
     try {
       await stop(name);
     } catch (error) {
@@ -953,7 +1072,7 @@ async function down() {
   console.log("Evidence: " + file("evidence"));
   if (failures.length) throw new Error(failures.map(String).join("\n"));
   loadRun();
-  rmSync(state, { recursive: true });
+  rmSync(fake ? fakeOwner : state, { recursive: true });
 }
 
 if (import.meta.main) {
@@ -962,7 +1081,11 @@ if (import.meta.main) {
   try {
     switch (action) {
       case "up":
-        requireThat(!args.length, "Usage: bin/up");
+        fake = args[0] === "--fake-host";
+        if (fake) args.shift();
+        if (args[0] === "--simulator-prefix") simulatorPrefix = args.splice(0, 2)[1] ?? "";
+        requireThat(!args.length && /^[a-z][a-z0-9-]*$/.test(simulatorPrefix),
+          "Usage: bin/up [--fake-host] [--simulator-prefix <lowercase letters, digits, hyphens>]");
         process.once("SIGINT", () => process.exit(130));
         process.once("SIGTERM", () => process.exit(143));
         await up();

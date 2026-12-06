@@ -64,10 +64,10 @@ final class DriveTests: XCTestCase {
             try wait("conversations.new", in: app, seconds: 30)
             dismissNotificationPrompt()
             dismissLocalNetworkExplainer(in: app)
-        case "send", "queue":
+        case "send", "queue", "turn":
             dismissLocalNetworkExplainer(in: app)
             let text = try XCTUnwrap(step.text)
-            if step.action == "send" {
+            if step.action != "queue" {
                 let newChat = element("chat.new", in: app)
                 if newChat.exists && newChat.isHittable {
                     newChat.tap()
@@ -84,12 +84,23 @@ final class DriveTests: XCTestCase {
             try type(text, into: "composer.text", in: app)
             try tap("composer.send", in: app)
             try wait("You: " + text, in: app, seconds: 10)
-            if step.action == "send" {
+            if step.action != "queue" {
+                let reply = try XCTUnwrap(step.target)
+                let typing = element("The agent is typing", in: app)
                 try wait("Delivered", "Read", in: app, seconds: 30)
                 attach(XCTAttachment(screenshot: XCUIScreen.main.screenshot()), named: "delivered")
                 try wait("The agent is typing", in: app, seconds: 15)
                 attach(XCTAttachment(screenshot: XCUIScreen.main.screenshot()), named: "typing")
-                try wait(try XCTUnwrap(step.target), in: app, seconds: 60)
+                try wait(reply, in: app, seconds: 60)
+                if step.action == "turn" {
+                    attach(XCTAttachment(screenshot: XCUIScreen.main.screenshot()), named: "reply")
+                    try expect(typing.waitForNonExistence(timeout: 3), "Typing indicator still visible after the final reply")
+                    attach(XCTAttachment(screenshot: XCUIScreen.main.screenshot()), named: "typing-gone")
+                    try expect(!typing.waitForExistence(timeout: step.seconds ?? 0), "Typing indicator came back after the final reply")
+                    let stalled = element("The agent hasn’t responded in 5 minutes.", in: app)
+                    try expect(element(reply, in: app).exists && !stalled.exists, "Final reply missing or stall banner shown after the quiet period")
+                    attach(XCTAttachment(screenshot: XCUIScreen.main.screenshot()), named: "quiet")
+                }
             } else {
                 try expect(marks.count == previousMarks, "Queued message showed a delivered or read mark")
             }
