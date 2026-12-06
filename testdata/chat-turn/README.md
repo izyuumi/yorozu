@@ -24,7 +24,7 @@ All ids, names and text are synthetic. Never paste a real conversation, relay UR
 | `relaunch-answered-cache.json` | Relaunch with the answer cached while a trailing keepalive had typing up: typing starts off and the sync does not raise it. |
 | `interim-reply-more-tools-final-reply.json` | An interim reply clears typing; the next tool call does not raise it, the next keepalive does, and the final reply clears it for good. |
 | `follow-up-while-turn-runs.json` | A message sent mid-turn runs after the first; each reply clears typing, the second run raises it, both answers show. |
-| `late-reply-of-previous-turn.json` | Accepted limit: a late reply of the previous turn clears the running turn's typing until the next keepalive (mid-state `invariant: false`). |
+| `late-reply-of-previous-turn.json` | Accepted limit: a late reply of the previous turn, injected as a decoded event, clears the running turn's typing at once; the next keepalive raises it again. |
 | `error-ends-turn.json` | `error run_failed` ends typing by itself and shows a failed row; late tool events do not raise typing. |
 
 ## Typing rule
@@ -35,7 +35,7 @@ The product rule every trace follows (owner, 2026-12-07):
 - A `tool` event never raises or holds typing, and a tool call is never a visible row.
 - The indicator lapses 30 s after the last host typing frame. A new session, a reconnect, a `history` page and the foreground never re-arm or extend that deadline. Losing the session is not a host frame, so it does not end typing early either.
 - On relaunch or foreground with an answered cache (the cached conversation ends with the agent's reply), typing starts off.
-- Accepted limit: a reply carries no turn id, so a late reply of another turn clears the indicator until the next keepalive.
+- Accepted limit: a reply carries no turn id, so a late reply of another turn clears the indicator at once, like any visible reply; the next keepalive raises it again.
 
 So the checkpoint right after a visible reply always requires typing off. Those checkpoints catch t603: a client that waits for `typing false`, for a tool's `done` or for its own timeout fails there. Keepalives in the traces sit on the host's 8 s grid, counted from the run's first `typing true`.
 
@@ -93,7 +93,7 @@ What the user sees in the conversation. A checkpoint lists only the keys it asse
 - `end.state` and the quiet period after it are invariants in every trace: every client asserts them.
 - The quiet period: after the last step the replay advances the clock by `thenAdvanceMs` (15 minutes) with no other step. `end.state` must hold at every timer firing on the way, not only at the two ends: the replay moves from one due timer to the next, lets the client finish handling each, asserts the state each time, and asserts it once more at the end. A stall banner that appears and clears in between fails. This is how a trace says that no typing or stall hold is left without naming a client's timer.
 - An `expect` step with `"invariant": true` follows from the wire contract and the [typing rule](#typing-rule) and holds for every client.
-- An `expect` step with `"invariant": false` is a state the product accepts but does not require. Today that is only the mid-state of the accepted limit in `late-reply-of-previous-turn.json`. A client asserts it or names it in an explicit skip list in its replay, with the reason.
+- An `expect` step with `"invariant": false` is a state the product accepts but does not require. No trace has one today. The accepted limit in `late-reply-of-previous-turn.json` is not such a state: a visible reply, even of another turn, clears typing at once and the next keepalive raises it again, and both checkpoints are invariants. A client asserts an `"invariant": false` state or names it in an explicit skip list in its replay, with the reason.
 
 ### Skipping
 

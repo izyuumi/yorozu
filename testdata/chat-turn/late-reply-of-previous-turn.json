@@ -234,7 +234,7 @@
           "ts": 1800000007800
         }
       },
-      "note": "a late reply of the first turn, sent while the second runs"
+      "note": "injected decoded event: a late reply of the first turn, arriving while the second runs"
     },
     {
       "op": "expect",
@@ -267,11 +267,11 @@
     },
     {
       "op": "expect",
-      "invariant": false,
+      "invariant": true,
       "state": {
         "typing": false
       },
-      "why": "Accepted limit: the client cannot tell which turn a reply belongs to, so it clears typing although the second turn still runs. A client that keeps typing up here is not wrong."
+      "why": "A visible reply clears typing at once, even a reply of another turn: a reply carries no turn id, so the client cannot tell which turn it belongs to. The second turn still runs; the next keepalive raises typing again."
     },
     {
       "op": "advance",
