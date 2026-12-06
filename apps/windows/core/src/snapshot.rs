@@ -24,6 +24,8 @@ pub struct Snapshot {
     pub search: Option<crate::search::Results>,
     pub version: String,
     pub build: String,
+    #[serde(skip)]
+    pub unread: u32,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -116,6 +118,7 @@ impl Snapshot {
             search: None,
             version: version.to_owned(),
             build: build.to_owned(),
+            unread: 0,
         }
     }
 }

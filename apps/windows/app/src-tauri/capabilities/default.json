@@ -24,6 +24,7 @@
     "allow-refresh-crons",
     "allow-ack-erased",
     "allow-rename-conversation",
-    "allow-search-conversations"
+    "allow-search-conversations",
+    "allow-open-settings"
   ]
 }

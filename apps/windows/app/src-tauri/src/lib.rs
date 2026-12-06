@@ -1,9 +1,18 @@
+#[cfg(any(target_os = "macos", test))]
+mod badge;
 mod commands;
 mod conversations;
+mod menu;
+mod notice;
+mod quit;
+mod settings;
 mod smoke;
+#[cfg(target_os = "macos")]
+mod terminate;
+mod zoom;
 
 use std::sync::Arc;
-use tauri::{Emitter, Manager};
+use tauri::{Emitter, Manager, RunEvent};
 #[cfg(target_os = "macos")]
 use yorozu_core::store::{KeychainProtector, DESKTOP_KEYCHAIN_SERVICE};
 use yorozu_core::{
@@ -51,7 +60,17 @@ pub fn run() {
 
     builder
         .plugin(nav)
+        .menu(menu::build)
+        .on_menu_event(menu::handle)
         .setup(move |app| {
+            #[cfg(target_os = "macos")]
+            if let Err(error) = terminate::install(app.handle()) {
+                eprintln!("Yorozu could not hold Dock Quit for unsent messages: {error}");
+            }
+            let zoom_problem = zoom::manage(app.handle());
+            if let Some(window) = app.get_webview_window("main") {
+                zoom::apply(&window)?;
+            }
             let core = if smoke.is_none() {
                 let dir = app.path().app_local_data_dir()?;
                 #[cfg(windows)]
@@ -70,6 +89,14 @@ pub fn run() {
                     move |event| match event {
                         Notification::Changed(scope) => {
                             let _ = events.emit("changed", serde_json::json!({"scope":scope}));
+                            #[cfg(target_os = "macos")]
+                            if scope == "chat" {
+                                if let Some(core) = events.try_state::<commands::Core>() {
+                                    if let Some(handle) = &core.0 {
+                                        badge::update(&events, handle.unread());
+                                    }
+                                }
+                            }
                         }
                         Notification::Notice { text, .. } => {
                             let _ = events.emit("notice", serde_json::json!({"text":text}));
@@ -88,16 +115,22 @@ pub fn run() {
                 None
             };
             app.manage(commands::Core(core));
+            if let Some(problem) = zoom_problem {
+                notice::show(app.handle(), &problem);
+            }
             app.manage(smoke);
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::Focused(focused) = event {
+            if let Some(focused) = settings::chat_focus(window.label(), event) {
                 if let Some(core) = window.try_state::<commands::Core>() {
                     if let Some(handle) = &core.0 {
-                        let _ = handle.command(yorozu_core::driver::Command::Focus(*focused));
+                        let _ = handle.command(yorozu_core::driver::Command::Focus(focused));
                     }
                 }
+            }
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                settings::close(window.app_handle());
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -118,8 +151,14 @@ pub fn run() {
             commands::refresh_crons,
             commands::ack_erased,
             conversations::rename_conversation,
-            conversations::search_conversations
+            conversations::search_conversations,
+            settings::open_settings
         ])
-        .run(tauri::generate_context!())
-        .expect("failed to run Yorozu");
+        .build(tauri::generate_context!())
+        .expect("failed to run Yorozu")
+        .run(|app, event| {
+            if let RunEvent::ExitRequested { api, .. } = &event {
+                quit::exit_requested(app, api);
+            }
+        });
 }

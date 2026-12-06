@@ -27,6 +27,7 @@ pub mod presentation;
 pub mod reads;
 pub mod search;
 pub mod sync;
+pub mod unread;
 
 pub mod crons;
 
