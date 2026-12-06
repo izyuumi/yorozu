@@ -71,7 +71,9 @@ async fn main() {
                     value
                 }
                 Notification::Chat(value) => value,
-                Notification::Changed(_) => return,
+                Notification::Changed(_)
+                | Notification::Reply { .. }
+                | Notification::Read { .. } => return,
             };
             println!("{value}");
         },
