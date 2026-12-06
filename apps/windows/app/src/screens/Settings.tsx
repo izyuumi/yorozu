@@ -3,8 +3,6 @@ import "./settings.css";
 
 const tabs = [
   { name: "General", icon: "⚙︎" },
-  { name: "Devices", icon: "⧉" },
-  { name: "Host", icon: "▤" },
   { name: "About", icon: "ⓘ" },
 ] as const;
 type Tab = typeof tabs[number]["name"];
@@ -37,8 +35,6 @@ export function Settings() {
     </div>
     <section className="settings-panel" id="settings-panel" role="tabpanel" aria-labelledby={`tab-${tab}`}>
       {tab === "General" && <p className="note">General settings will appear here.</p>}
-      {tab === "Devices" && <p className="note">Paired devices will appear here.</p>}
-      {tab === "Host" && <p className="note">Host details will appear here.</p>}
       {tab === "About" && <div className="settings-about">
         <img src={icon} alt="" />
         <div>
