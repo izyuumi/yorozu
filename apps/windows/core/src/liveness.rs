@@ -345,11 +345,15 @@ struct ConvTurn {
     last_user_rejected: bool,
     last_non_tools_is_user: bool,
     replied_since_send: bool,
-    typing_active: bool,
     typing_until: Option<u64>,
-    held_since: Option<u64>,
     stall_until: Option<u64>,
     stalled: bool,
+}
+
+impl ConvTurn {
+    fn typing(&self, now: u64) -> bool {
+        self.typing_until.is_some_and(|until| now < until)
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -437,19 +441,21 @@ impl Machine {
         self.turns.get(conv_id).map_or(TurnState::Idle, |t| t.state)
     }
 
-    pub fn is_typing(&self, conv_id: &str) -> bool {
-        self.turns.get(conv_id).is_some_and(|t| t.typing_active)
+    pub fn is_typing(&self, conv_id: &str, now: u64) -> bool {
+        self.turns.get(conv_id).is_some_and(|t| t.typing(now))
     }
 
-    pub fn is_stalled(&self, conv_id: &str) -> bool {
-        self.turns.get(conv_id).is_some_and(|t| t.stalled)
+    pub fn is_stalled(&self, conv_id: &str, now: u64) -> bool {
+        self.turns
+            .get(conv_id)
+            .is_some_and(|t| t.stalled && t.typing(now))
     }
 
     pub fn is_awaiting(&self, conv_id: &str, now: u64) -> bool {
         let Some(turn) = self.turns.get(conv_id) else {
             return false;
         };
-        if turn.typing_active {
+        if turn.typing(now) {
             return true;
         }
         if !turn.last_non_tools_is_user || turn.last_user_rejected {
@@ -479,33 +485,22 @@ impl Machine {
             .any(|row| !row.resent && row.ts > after)
     }
 
-    pub fn on_session_opened(&mut self, host_capabilities: Option<Vec<String>>, now: u64) {
+    pub fn on_session_opened(&mut self, host_capabilities: Option<Vec<String>>) {
         self.online = true;
         self.host_capabilities = host_capabilities;
-        let typing_timeout = self.typing_timeout_ms;
-        let stall_timeout = self.stall_timeout_ms;
-        for turn in self.turns.values_mut() {
-            if turn.typing_active {
-                turn.held_since = None;
-                turn.typing_until = Some(now.saturating_add(typing_timeout));
-                if turn.stall_until.is_none() && !turn.stalled {
-                    turn.stall_until = Some(now.saturating_add(stall_timeout));
-                }
-            }
-        }
     }
 
-    pub fn on_session_lost(&mut self, now: u64) {
+    pub fn on_session_lost(&mut self) {
         self.online = false;
         self.host_capabilities = None;
-        for turn in self.turns.values_mut() {
-            if turn.typing_active {
-                turn.held_since.get_or_insert(now);
-            }
-        }
     }
 
-    pub fn on_outgoing(&mut self, message: &Message, attachments: Option<&[Attachment]>) -> bool {
+    pub fn on_outgoing(
+        &mut self,
+        message: &Message,
+        attachments: Option<&[Attachment]>,
+        now: u64,
+    ) -> bool {
         let stored_attachments = attachments.map_or_else(
             || {
                 message
@@ -534,7 +529,7 @@ impl Machine {
             .or_default()
             .insert(message.message_id.clone());
         let turn = self.turns.entry(message.conv_id.clone()).or_default();
-        if !turn.typing_active {
+        if !turn.typing(now) {
             turn.state = TurnState::Sent;
         }
         self.mark_resent_from_seen(&message.conv_id)
@@ -558,7 +553,7 @@ impl Machine {
         turn.last_user_rejected = false;
         turn.last_non_tools_is_user = true;
         turn.replied_since_send = false;
-        if !turn.typing_active {
+        if !turn.typing(now) {
             turn.state = TurnState::Awaiting;
         }
     }
@@ -580,16 +575,16 @@ impl Machine {
             turn.last_non_tools_is_user = true;
             turn.replied_since_send = false;
         }
-        if !turn.typing_active && !turn.last_user_rejected && turn.last_non_tools_is_user {
+        if !turn.typing(now) && !turn.last_user_rejected && turn.last_non_tools_is_user {
             turn.state = TurnState::Awaiting;
         }
     }
 
-    pub fn on_rejected(&mut self, conv_id: &str, message_id: &str) {
+    pub fn on_rejected(&mut self, conv_id: &str, message_id: &str, now: u64) {
         if let Some(turn) = self.turns.get_mut(conv_id) {
             if turn.last_user_id.as_deref() == Some(message_id) {
                 turn.last_user_rejected = true;
-                if !turn.typing_active {
+                if !turn.typing(now) {
                     turn.state = TurnState::Failed;
                 }
             }
@@ -603,7 +598,7 @@ impl Machine {
             .or_default()
             .insert(message_id.to_owned());
         let changed = self.mark_resent_from_seen(conv_id);
-        self.set_typing(conv_id, true, now);
+        self.raise_typing(conv_id, now);
         self.progressed(conv_id, now);
         let turn = self.turns.entry(conv_id.to_owned()).or_default();
         turn.last_user_id = Some(message_id.to_owned());
@@ -614,12 +609,13 @@ impl Machine {
     }
 
     pub fn on_typing(&mut self, conv_id: &str, active: bool, now: u64) {
-        self.set_typing(conv_id, active, now);
         if active {
+            self.raise_typing(conv_id, now);
             if let Some(turn) = self.turns.get_mut(conv_id) {
                 turn.state = TurnState::Running;
             }
         } else {
+            self.clear_typing(conv_id);
             self.reconcile_non_typing_state(conv_id, now);
         }
     }
@@ -628,19 +624,12 @@ impl Machine {
         self.progressed(conv_id, now);
     }
 
-    pub fn on_reply(&mut self, conv_id: &str, now: u64) {
-        let typing_active = {
-            let turn = self.turns.entry(conv_id.to_owned()).or_default();
-            turn.last_non_tools_is_user = false;
-            turn.replied_since_send = true;
-            if !turn.typing_active {
-                turn.state = TurnState::Replied;
-            }
-            turn.typing_active
-        };
-        if typing_active {
-            self.progressed(conv_id, now);
-        }
+    pub fn on_reply(&mut self, conv_id: &str) {
+        self.clear_typing(conv_id);
+        let turn = self.turns.entry(conv_id.to_owned()).or_default();
+        turn.last_non_tools_is_user = false;
+        turn.replied_since_send = true;
+        turn.state = TurnState::Replied;
     }
 
     pub fn on_error(&mut self, conv_id: &str, error: &ChatError, now: u64) -> bool {
@@ -659,7 +648,7 @@ impl Machine {
             || self.has_derived_resend(conv_id, message_id)
             || self.is_older_than_last(conv_id, message_id);
         if !stale_for_active {
-            self.set_typing(conv_id, false, now);
+            self.clear_typing(conv_id);
             let turn = self.turns.entry(conv_id.to_owned()).or_default();
             turn.last_non_tools_is_user = false;
             turn.state = if error.code == RUN_FAILED_CODE
@@ -777,7 +766,7 @@ impl Machine {
                                     turn.replied_since_send = false;
                                 }
                                 turn.last_non_tools_is_user = true;
-                                if !turn.typing_active
+                                if !turn.typing(now)
                                     && now.saturating_sub(ts) <= self.awaiting_window_ms
                                     && (is_new_user
                                         || matches!(turn.state, TurnState::Idle | TurnState::Sent))
@@ -790,7 +779,7 @@ impl Machine {
                         turn.last_non_tools_is_user = false;
                         if last.kind == "agent" {
                             turn.replied_since_send = true;
-                            if !turn.typing_active && turn.state == TurnState::Awaiting {
+                            if !turn.typing(now) && turn.state == TurnState::Awaiting {
                                 turn.state = TurnState::Replied;
                             }
                         }
@@ -850,11 +839,9 @@ impl Machine {
 
     pub fn due(&self, now: u64) -> bool {
         self.turns.values().any(|turn| {
-            (turn.typing_active && turn.typing_until.is_some_and(|until| now >= until))
-                || (turn.typing_active
-                    && !turn.stalled
-                    && turn.stall_until.is_some_and(|until| now >= until))
-                || (!turn.typing_active
+            turn.typing_until.is_some_and(|until| now >= until)
+                || (!turn.stalled && turn.stall_until.is_some_and(|until| now >= until))
+                || (turn.typing_until.is_none()
                     && turn.state == TurnState::Awaiting
                     && turn
                         .last_user_sent_at
@@ -864,46 +851,23 @@ impl Machine {
 
     pub fn tick(&mut self, now: u64) -> bool {
         let mut changed = false;
-        let online = self.online;
-        let awaiting_window = self.awaiting_window_ms;
-        let typing_timeout = self.typing_timeout_ms;
         let ids: Vec<String> = self.turns.keys().cloned().collect();
         for conv_id in ids {
             let mut lapsed = false;
             if let Some(turn) = self.turns.get_mut(&conv_id) {
-                if turn.typing_active && turn.typing_until.is_some_and(|until| now >= until) {
-                    if !online {
-                        let since = *turn.held_since.get_or_insert(now);
-                        if now.saturating_sub(since) < awaiting_window {
-                            turn.typing_until = Some(now.saturating_add(typing_timeout));
-                        } else {
-                            lapsed = true;
-                        }
-                    } else {
-                        lapsed = true;
-                    }
-                }
-                if lapsed {
-                    turn.typing_active = false;
-                    turn.typing_until = None;
-                    turn.held_since = None;
-                    turn.stall_until = None;
-                    turn.stalled = false;
-                    changed = true;
-                }
-                if turn.typing_active
-                    && !turn.stalled
-                    && turn.stall_until.is_some_and(|until| now >= until)
-                {
+                lapsed = turn.typing_until.is_some_and(|until| now >= until);
+                if !lapsed && !turn.stalled && turn.stall_until.is_some_and(|until| now >= until) {
                     turn.stalled = true;
                     turn.stall_until = None;
                     changed = true;
                 }
             }
             if lapsed {
+                self.clear_typing(&conv_id);
+                changed = true;
                 self.reconcile_non_typing_state(&conv_id, now);
             } else if let Some(turn) = self.turns.get(&conv_id) {
-                if !turn.typing_active
+                if turn.typing_until.is_none()
                     && turn.state == TurnState::Awaiting
                     && !self.is_awaiting(&conv_id, now)
                 {
@@ -1153,30 +1117,32 @@ impl Machine {
         Ok(())
     }
 
-    fn set_typing(&mut self, conv_id: &str, active: bool, now: u64) {
+    fn raise_typing(&mut self, conv_id: &str, now: u64) {
         let typing_timeout = self.typing_timeout_ms;
         let stall_timeout = self.stall_timeout_ms;
         let turn = self.turns.entry(conv_id.to_owned()).or_default();
-        if !active {
-            turn.typing_active = false;
-            turn.typing_until = None;
-            turn.held_since = None;
+        if !turn.typing(now) {
             turn.stall_until = None;
             turn.stalled = false;
-            return;
         }
-        turn.typing_active = true;
-        turn.held_since = None;
         turn.typing_until = Some(now.saturating_add(typing_timeout));
         if turn.stall_until.is_none() && !turn.stalled {
             turn.stall_until = Some(now.saturating_add(stall_timeout));
         }
     }
 
+    fn clear_typing(&mut self, conv_id: &str) {
+        if let Some(turn) = self.turns.get_mut(conv_id) {
+            turn.typing_until = None;
+            turn.stall_until = None;
+            turn.stalled = false;
+        }
+    }
+
     fn progressed(&mut self, conv_id: &str, now: u64) {
         let stall_timeout = self.stall_timeout_ms;
         if let Some(turn) = self.turns.get_mut(conv_id) {
-            if !turn.typing_active {
+            if !turn.typing(now) {
                 return;
             }
             turn.stalled = false;

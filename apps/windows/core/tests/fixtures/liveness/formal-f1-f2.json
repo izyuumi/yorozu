@@ -883,13 +883,13 @@
           "op": "tick",
           "now": 45000,
           "expectDue": true,
-          "expectChanged": false
+          "expectChanged": true
         },
         {
           "op": "assert",
           "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
           "now": 45000,
-          "typing": true,
+          "typing": false,
           "awaiting": true
         },
         {

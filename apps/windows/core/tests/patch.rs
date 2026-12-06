@@ -339,7 +339,11 @@ fn a_confirmed_rename_leaves_a_later_error_to_the_history_request() {
     m.step(update(A, Some("Trip")), &o, 5_002);
     let effects = m.step(failed(A), &o, 5_003);
     assert!(!noticed(&effects));
-    assert!(!m.due(35_001));
+    assert!(!m.due(6_002));
+    assert_eq!(
+        sent(&m.step(Event::Tick, &o, 6_003)),
+        vec![json!({"kind":"history","data":{"convId":A}})]
+    );
     assert_eq!(m.list[0].title.as_deref(), Some("Trip"));
 }
 
@@ -386,5 +390,9 @@ fn a_history_error_for_the_open_conversation_still_releases_the_queue() {
     .unwrap();
     let effects = m.step(Event::Live(failure), &o, 2);
     assert!(!effects.iter().any(|e| matches!(e, Effect::Notice(_))));
-    assert!(!m.due(30_000));
+    assert!(!m.due(1_001));
+    assert_eq!(
+        sent(&m.step(Event::Tick, &o, 1_002)),
+        vec![json!({"kind":"history","data":{"convId":A}})]
+    );
 }

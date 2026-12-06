@@ -25,13 +25,14 @@ pub struct Machine {
     arrival: u64,
     revision: u64,
     cards: Vec<(String, Item)>,
+    retries: usize,
+    retry_at: Option<u64>,
 }
 pub struct Open {
     pub conv_id: String,
     pub items: Vec<Item>,
     pub older_more: bool,
     floor: Option<i64>,
-    pub typing_until: Option<u64>,
     pub fresh: bool,
 }
 impl Open {
@@ -57,6 +58,7 @@ enum Request {
     },
 }
 const RENAME_WINDOW: u64 = 5_000;
+const RETRY_DELAYS: [u64; 3] = [1_000, 5_000, 15_000];
 struct Flight {
     request: Request,
     arrival: u64,
@@ -138,6 +140,7 @@ impl Machine {
                 self.drop_renames(&mut effects);
                 self.queue.clear();
                 self.flight = None;
+                self.rest();
                 self.hosted.clear();
                 self.queue.push_back(Request::List);
                 if let Some(o) = &self.open {
@@ -152,14 +155,16 @@ impl Machine {
                 self.drop_renames(&mut effects);
                 self.queue.clear();
                 self.flight = None;
+                self.rest();
                 if let Some(o) = &mut self.open {
-                    o.typing_until = None;
+                    o.fresh |= !o.older_more && o.items.iter().all(|i| i.kind == "tools");
                 }
             }
             Event::Open(id) => {
                 if self.open.as_ref().map(|o| &o.conv_id) == id.as_ref() {
                     return effects;
                 }
+                self.rest();
                 if let Some(o) = self.open.take().filter(|o| !o.items.is_empty()) {
                     if let Some(floor) = o.floor {
                         self.floors.insert(o.conv_id.clone(), floor);
@@ -171,7 +176,6 @@ impl Machine {
                     floor: self.floors.remove(&conv_id),
                     conv_id,
                     older_more: false,
-                    typing_until: None,
                     fresh: true,
                 });
                 if let Some(o) = &mut self.open {
@@ -231,7 +235,13 @@ impl Machine {
                 effects.extend(self.step(Event::Open(Some(id)), outbox, now));
             }
             Event::Older(id) => {
-                if let Some(o) = self
+                if self.awaits_newest(&id) {
+                    self.retry_at = None;
+                    self.enqueue(Request::History {
+                        conv_id: id,
+                        before: None,
+                    });
+                } else if let Some(o) = self
                     .open
                     .as_ref()
                     .filter(|o| o.conv_id == id && o.older_more)
@@ -295,11 +305,20 @@ impl Machine {
             }
             Event::Tick => {
                 if self.flight.as_ref().is_some_and(|f| now >= f.deadline) {
-                    self.flight = None;
+                    self.fail(now);
                 }
-                if let Some(o) = &mut self.open {
-                    if o.typing_until.is_some_and(|t| now >= t) {
-                        o.typing_until = None;
+                if self.retry_at.is_some_and(|at| now >= at) {
+                    self.retry_at = None;
+                    if let Some(conv_id) = self
+                        .open
+                        .as_ref()
+                        .filter(|o| o.fresh)
+                        .map(|o| o.conv_id.clone())
+                    {
+                        self.enqueue(Request::History {
+                            conv_id,
+                            before: None,
+                        });
                     }
                 }
             }
@@ -344,6 +363,8 @@ impl Machine {
                             if let Some(o) = self.open.as_mut().filter(|o|o.conv_id==conv_id && !flight.obsolete) {
                                 let opened = newest && std::mem::take(&mut o.fresh);
                                 if newest {
+                                    self.retries = 0;
+                                    self.retry_at = None;
                                     self.queue.retain(|r| !matches!(r, Request::History {conv_id:id,before:Some(_)} if *id==conv_id));
                                     o.items.retain(|i| {
                                         i.seq.is_some()
@@ -402,7 +423,7 @@ impl Machine {
                                 self.flight = None;
                             }
                             Some(Request::History { conv_id, .. }) if scoped(conv_id) => {
-                                self.flight = None;
+                                self.fail(now);
                             }
                             _ if e.conv_id.is_none() => self.flight = None,
                             _ => {}
@@ -471,9 +492,6 @@ impl Machine {
                                 deleted: false,
                             });
                         }
-                        if let Some(o) = self.open.as_mut().filter(|o| o.conv_id == r.conv_id) {
-                            o.typing_until = None;
-                        }
                         let mut item = Item::live("agent", &r.message_id, &r.text, r.ts);
                         item.attachments = r.attachments.unwrap_or_default();
                         item.presentation = r.presentation;
@@ -501,11 +519,6 @@ impl Machine {
                             if self.online && !self.queue.contains(&request) {
                                 self.queue.push_back(request);
                             }
-                        }
-                    }
-                    Envelope::Typing(t) => {
-                        if let Some(o) = self.open.as_mut().filter(|o| o.conv_id == t.conv_id) {
-                            o.typing_until = t.active.then_some(now + 30_000);
                         }
                     }
                     Envelope::Tool(t) if t.call.known() => {
@@ -605,10 +618,28 @@ impl Machine {
     }
     pub fn due(&self, now: u64) -> bool {
         self.flight.as_ref().is_some_and(|f| now >= f.deadline)
-            || self
-                .open
-                .as_ref()
-                .is_some_and(|o| o.typing_until.is_some_and(|t| now >= t))
+            || self.retry_at.is_some_and(|at| now >= at)
+    }
+    fn rest(&mut self) {
+        self.retries = 0;
+        self.retry_at = None;
+    }
+    fn awaits_newest(&self, conv_id: &str) -> bool {
+        self.open
+            .as_ref()
+            .is_some_and(|o| o.fresh && o.conv_id == conv_id)
+    }
+    fn fail(&mut self, now: u64) {
+        let Some(flight) = self.flight.take() else {
+            return;
+        };
+        let newest = matches!(&flight.request, Request::History { conv_id, before: None } if self.awaits_newest(conv_id));
+        if newest && !flight.obsolete && self.retry_at.is_none() {
+            if let Some(delay) = RETRY_DELAYS.get(self.retries) {
+                self.retries += 1;
+                self.retry_at = Some(now + delay);
+            }
+        }
     }
     pub fn reset(&mut self) {
         *self = Self {
