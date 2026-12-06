@@ -46,6 +46,7 @@ fn permissions_are_exact() {
         "allow-remove-device",
         "allow-request-invite",
         "allow-revoke-this-device",
+        "allow-react",
         "allow-dismiss-sign-in",
         "allow-refresh-crons",
         "allow-ack-erased",

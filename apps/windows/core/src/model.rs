@@ -40,6 +40,8 @@ pub struct Item {
     pub tools: Vec<ToolCall>,
     #[serde(default)]
     pub attachments: Vec<Attachment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reactions: Option<crate::reactions::Reactions>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -61,6 +63,7 @@ impl Item {
             text: text.into(),
             tools: vec![],
             attachments: vec![],
+            reactions: None,
             presentation: None,
             arrival: 0,
             run_failed: false,

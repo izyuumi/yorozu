@@ -26,6 +26,7 @@ pub mod outbox;
 pub mod outgoing;
 pub mod patch;
 pub mod presentation;
+pub mod reactions;
 pub mod reads;
 pub mod search;
 pub mod sync;

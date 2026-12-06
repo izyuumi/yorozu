@@ -23,6 +23,7 @@ fn main() {
         "remove_device",
         "request_invite",
         "revoke_this_device",
+        "react",
         "dismiss_sign_in",
         "refresh_crons",
         "ack_erased",

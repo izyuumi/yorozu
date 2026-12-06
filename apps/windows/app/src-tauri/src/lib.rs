@@ -152,6 +152,7 @@ pub fn run() {
             commands::remove_device,
             commands::request_invite,
             commands::revoke_this_device,
+            commands::react,
             commands::dismiss_sign_in,
             commands::refresh_crons,
             commands::ack_erased,

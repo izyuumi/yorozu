@@ -98,6 +98,22 @@ pub fn revoke_this_device(core: State<'_, Core>) -> Result<(), String> {
     send(core, Command::RevokeThisDevice)
 }
 #[tauri::command]
+pub fn react(
+    core: State<'_, Core>,
+    conv_id: String,
+    message_id: String,
+    emoji: String,
+) -> Result<(), String> {
+    send(
+        core,
+        Command::React {
+            conv_id,
+            message_id,
+            emoji,
+        },
+    )
+}
+#[tauri::command]
 pub fn retry_message(
     core: State<'_, Core>,
     conv_id: String,
