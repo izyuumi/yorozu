@@ -1,5 +1,16 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { command, type CronJob, type OpenConv } from "../api";
+import {
+  command,
+  discardStagedAttachment,
+  onAttachmentDrag,
+  stageDroppedAttachments,
+  type CronJob,
+  type OpenConv,
+  type StagedAttachment,
+  type TransferView,
+} from "../api";
+import { AttachmentDropOverlay } from "../components/Attachments";
+import { MAX_ATTACHMENTS, mergeStagedAttachments, updateComposerDraft } from "../components/attachmentsModel";
 import { Composer } from "../components/Composer";
 import { Message } from "../components/Message";
 import { ChatHeader } from "../components/shared/ClientUI";
@@ -7,10 +18,10 @@ import { strings } from "../strings";
 import { seekStep } from "./search";
 
 type ReadingPosition = { id?: string; offset: number; top: number; follows: boolean };
-export type ConversationMemory = { draft: string; draftListeners?: Set<() => void>; scroll?: ReadingPosition; automation?: CronJob; sending?: boolean };
+export type ConversationMemory = { draft: string; draftListeners?: Set<() => void>; scroll?: ReadingPosition; automation?: CronJob; attachments?: StagedAttachment[]; attachmentError?: string; sending?: boolean };
 
-export function Conversation({ conversation: c, canReact, memory, act, actions, status, navigation, target, reached }: {
-  conversation: OpenConv; canReact: boolean; memory: ConversationMemory; act: (task: Promise<void>) => void; actions: ReactNode; status: ReactNode; navigation: ReactNode;
+export function Conversation({ conversation: c, canReact, transfers, attachmentsAvailable, mediaMaxBytes, memory, act, actions, status, navigation, target, reached }: {
+  conversation: OpenConv; canReact: boolean; transfers: TransferView[]; attachmentsAvailable: boolean; mediaMaxBytes: number; memory: ConversationMemory; act: (task: Promise<void>) => void; actions: ReactNode; status: ReactNode; navigation: ReactNode;
   target?: { messageId: string; nonce: number }; reached?: () => void;
 }) {
   const seekFrom = useRef<string | undefined>(undefined);
@@ -19,9 +30,53 @@ export function Conversation({ conversation: c, canReact, memory, act, actions, 
   const previous = useRef<{ first?: string; last?: string; height: number; bottom: boolean; offset: number }>({ height: 0, bottom: true, offset: 0 });
   const [loading, setLoading] = useState(false);
   const [showLatest, setShowLatest] = useState(false);
+  const [dragging, setDragging] = useState(false);
   const anchor = useRef<{ id: string; top: number } | undefined>(undefined);
   const pageTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(pageTimer.current), []);
+  useEffect(() => {
+    if (!attachmentsAvailable) {
+      setDragging(false);
+      return;
+    }
+    return onAttachmentDrag(event => {
+      if (document.querySelector("dialog[open]")) {
+        setDragging(false);
+        return;
+      }
+      if (event.type === "enter" || event.type === "over") {
+        setDragging(true);
+      } else if (event.type === "leave") {
+        setDragging(false);
+      } else if (event.type === "drop") {
+        setDragging(false);
+        if (!event.dropId) return;
+        const remaining = Math.max(0, MAX_ATTACHMENTS - (memory.attachments?.length ?? 0));
+        if (remaining === 0) {
+          updateComposerDraft(memory, { attachmentError: strings.tooManyAttachments });
+          return;
+        }
+        void stageDroppedAttachments(event.dropId, remaining).then(result => {
+          const merged = mergeStagedAttachments(
+            memory.attachments ?? [],
+            result.staged,
+            result.errors,
+            mediaMaxBytes,
+            MAX_ATTACHMENTS,
+          );
+          for (const id of merged.droppedIds) {
+            void discardStagedAttachment(id).catch(() => {});
+          }
+          updateComposerDraft(memory, {
+            attachments: merged.attachments,
+            attachmentError: merged.error,
+          });
+        }, error => {
+          updateComposerDraft(memory, { attachmentError: String(error) });
+        });
+      }
+    });
+  }, [attachmentsAvailable, mediaMaxBytes, memory]);
   const takeAnchor = () => {
     const viewport = scroll.current;
     if (viewport) {
@@ -85,6 +140,7 @@ export function Conversation({ conversation: c, canReact, memory, act, actions, 
     else if (step === "load") { seekFrom.current = first; loadEarlier(); }
   }, [target, c.items, c.olderMore, c.fresh, loading]);
   return <section className="conversation" aria-label={c.title}>
+    {dragging && <AttachmentDropOverlay />}
     <ChatHeader title={c.title || "New chat"} status={status} actions={actions} navigation={navigation} />
     <div className="transcript" ref={scroll} tabIndex={0} role="region" aria-label="Message history" onScroll={e => {
       const node = e.currentTarget, top = node.scrollTop;
@@ -99,7 +155,7 @@ export function Conversation({ conversation: c, canReact, memory, act, actions, 
       <div className="reading-column">
         {c.olderMore && <div className="history-control"><button disabled={loading} onClick={loadEarlier}>{loading ? "Loading earlier messages…" : "Load earlier messages"}</button></div>}
         {c.items.length === 0 && <div className="empty-chat"><h2>Start a chat</h2><p>Write a message to your Yorozu assistant.</p></div>}
-        <ol aria-label="Messages">{c.items.map(item => <Message key={`${item.kind}:${item.id}`} item={item} convId={c.convId} act={act} canReact={canReact} latest={item === lastAgent} />)}</ol>
+        <ol aria-label="Messages">{c.items.map(item => <Message key={`${item.kind}:${item.id}`} item={item} convId={c.convId} act={act} canReact={canReact} latest={item === lastAgent} transfers={transfers} attachmentsAvailable={attachmentsAvailable} />)}</ol>
         {c.typing && <p role="status">{strings.typing}</p>}
       </div>
     </div>
@@ -110,7 +166,7 @@ export function Conversation({ conversation: c, canReact, memory, act, actions, 
           scroll.current.focus({ preventScroll: true });
         }
       }}>↓</button>}
-      <Composer convId={c.convId} memory={memory} act={act} />
+      <Composer convId={c.convId} memory={memory} transfers={transfers} attachmentsAvailable={attachmentsAvailable} mediaMaxBytes={mediaMaxBytes} act={act} />
     </div></div>
   </section>;
 }

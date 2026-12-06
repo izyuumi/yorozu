@@ -32,6 +32,16 @@ fn main() {
         "rename_conversation",
         "search_conversations",
         "open_settings",
+        "pick_attachments",
+        "stage_dropped_attachments",
+        "stage_pasted_attachment",
+        "discard_staged_attachment",
+        "send_attachments",
+        "retry_upload",
+        "fetch_attachment",
+        "read_attachment_preview",
+        "open_attachment",
+        "save_attachment_as",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))
         .expect("tauri-build failed");

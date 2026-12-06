@@ -63,6 +63,10 @@ pub fn skip_import(core: State<'_, Core>) -> Result<(), String> {
     send(core, Command::SkipImport)
 }
 #[tauri::command]
+pub fn retry_upload(core: State<'_, Core>) -> Result<(), String> {
+    send(core, Command::RetryUpload)
+}
+#[tauri::command]
 pub fn retry_connection(core: State<'_, Core>) -> Result<(), String> {
     send(core, Command::Retry)
 }

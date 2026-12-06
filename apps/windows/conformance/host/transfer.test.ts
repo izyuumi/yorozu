@@ -127,7 +127,7 @@ test("upload and download round-trips match contract over resumable, non-resumab
   p.send({ cmd: "pair", link: await host.link() });
   await p.wait(e => e.ev === "list");
   assert.ok(host.clientPeers[0]!.capabilities.includes("resume"));
-  assert.equal(host.clientPeers[0]!.capabilities.includes("attachments"), false);
+  assert.ok(host.clientPeers[0]!.capabilities.includes("attachments"));
 
   const uploadBytes = patternBytes(3 * CHUNK_BYTES + 1234, 29);
   const uploadPath = join(work, "report.bin");
@@ -281,7 +281,7 @@ test("limit rejection: oversize and too many attachments on both upload and down
   p.send({ cmd: "pair", link: await host.link() });
   await p.wait(e => e.ev === "list");
   assert.ok(host.clientPeers[0]!.capabilities.includes("resume"));
-  assert.equal(host.clientPeers[0]!.capabilities.includes("attachments"), false);
+  assert.ok(host.clientPeers[0]!.capabilities.includes("attachments"));
   const initial = await pollTransfers(p, s => s.mediaMaxBytes === cap);
   assert.equal(initial.attachmentsAvailable, true);
 
@@ -341,10 +341,10 @@ test("limit rejection: oversize and too many attachments on both upload and down
   p.send({ cmd: "open", convId: histConv });
   await p.wait(e => e.ev === "history" && e.convId === histConv && e.items === 1, from);
   const histState = await pollTransfers(p, s => s.open?.convId === histConv && s.open?.items?.length === 1);
-  assert.equal(histState.open.items[0].text.startsWith("capped history"), true);
-  assert.equal(histState.open.items[0].text.includes("a31.txt"), true);
-  assert.equal(histState.open.items[0].text.includes("a32.txt"), false);
+  assert.equal(histState.open.items[0].text, "capped history");
   assert.equal(histState.open.items[0].attachments.length, 32);
+  assert.equal(histState.open.items[0].attachments[31].name, "a31.txt");
+  assert.equal(histState.open.items[0].attachments.some((a: { name: string }) => a.name === "a32.txt"), false);
 
   const badReplyId = randomUUID();
   const fenceReplyId = randomUUID();
@@ -418,7 +418,7 @@ test("interrupted upload resume: drop mid-upload skips acknowledged chunks, done
   p.send({ cmd: "pair", link: await host.link() });
   await p.wait(e => e.ev === "list");
   assert.ok(host.clientPeers[0]!.capabilities.includes("resume"));
-  assert.equal(host.clientPeers[0]!.capabilities.includes("attachments"), false);
+  assert.ok(host.clientPeers[0]!.capabilities.includes("attachments"));
 
   const payload = patternBytes(5 * CHUNK_BYTES + 4321, 37);
   const expectedHash = sha256(payload);
@@ -676,7 +676,7 @@ test("interrupted download resume: connection drop and process relaunch skip rec
   p.send({ cmd: "pair", link: await host.link() });
   await p.wait(e => e.ev === "list");
   assert.ok(host.clientPeers[0]!.capabilities.includes("resume"));
-  assert.equal(host.clientPeers[0]!.capabilities.includes("attachments"), false);
+  assert.ok(host.clientPeers[0]!.capabilities.includes("attachments"));
 
   const payload = patternBytes(5 * CHUNK_BYTES + 4321, 59);
   const expectedHash = sha256(payload);
@@ -783,7 +783,7 @@ test("old host without attachments capability sees no transfer traffic", async t
   p.send({ cmd: "pair", link: await host.link() });
   await p.wait(e => e.ev === "list");
   assert.ok(host.clientPeers[0]!.capabilities.includes("resume"));
-  assert.equal(host.clientPeers[0]!.capabilities.includes("attachments"), false);
+  assert.ok(host.clientPeers[0]!.capabilities.includes("attachments"));
   const state = await pollTransfers(p, s => s.attachmentsAvailable === false);
   assert.equal(state.attachmentsAvailable, false);
 
