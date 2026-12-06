@@ -245,6 +245,19 @@ async fn silent() -> Listening {
     Listening { url, seen }
 }
 
+async fn closing() -> Listening {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let (tx, seen) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            drop(stream);
+            let _ = tx.send(json!({"type":"connected"}));
+        }
+    });
+    Listening { url, seen }
+}
+
 async fn probed() -> Listening {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://127.0.0.1:{}", listener.local_addr().unwrap().port());
@@ -371,9 +384,7 @@ async fn a_remembered_direct_winner_goes_first_and_the_relay_waits_300_ms() {
 async fn the_relay_starts_early_once_every_direct_candidate_has_failed() {
     let dir = TempDir::new("hurry");
     let (_handle, mut driver, clock) = start(&dir.0);
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let refused = format!("ws://127.0.0.1:{}", listener.local_addr().unwrap().port());
-    drop(listener);
+    let refused = closing().await.url;
     memory(&dir.0).record_winner(&refused, &room(), WIFI);
 
     driver.race_begin(vec![refused.clone()], WIFI, false);
@@ -1223,14 +1234,14 @@ async fn a_paired_race_dials_an_address_bonjour_finds_once_unless_it_stalled_rec
     allow_lan(&dir.0);
     let (_handle, mut driver, clock) = start(&dir.0);
     let started = browsers(&mut driver);
-    let stale = refused().await;
+    let mut stale = closing().await;
     let mut moved = probed().await;
     let mut stalled = silent().await;
     memory(&dir.0).record_failure(&stalled.url, &room(), WIFI, clock.now_ms());
 
-    driver.race_begin(vec![stale.clone()], WIFI, false);
+    driver.race_begin(vec![stale.url.clone()], WIFI, false);
     let browser = started.lock().unwrap().pop().unwrap();
-    for url in [&stalled.url, &moved.url, &moved.url, &stale] {
+    for url in [&stalled.url, &moved.url, &moved.url, &stale.url] {
         browser.send(url.clone()).unwrap();
     }
     until(&mut driver, "the found address holds the grant", |d| {
@@ -1243,9 +1254,15 @@ async fn a_paired_race_dials_an_address_bonjour_finds_once_unless_it_stalled_rec
         sent_frame(&moved.next().await),
         Frame::Init { .. }
     ));
+    assert_eq!(stale.next().await["type"], "connected");
+    until(&mut driver, "the stale leg fails", |d| {
+        d.race.legs.is_empty()
+    })
+    .await;
     settle(&mut driver).await;
     assert!(moved.quiet());
     assert!(stalled.quiet());
+    assert!(stale.quiet());
     assert!(driver.race.legs.is_empty());
 
     let generation = driver.direct.generation();
@@ -1305,4 +1322,78 @@ async fn bonjour_browsing_needs_a_paired_race_with_the_local_network_and_ends_wi
     settle(&mut driver).await;
     assert!(won.is_closed());
     assert!(forgotten.is_closed());
+}
+
+#[tokio::test]
+async fn losing_the_local_network_mid_grant_ends_bonjour_and_dials_nothing_it_finds() {
+    let off: fn(&mut Driver) = |driver| driver.set_local_network(false);
+    let denied: fn(&mut Driver) = |driver| {
+        driver.local_network_save(LocalNetwork {
+            denied: true,
+            ..driver.race.local
+        });
+    };
+    for lose in [off, denied] {
+        let dir = TempDir::new("bonjour-lost");
+        allow_lan(&dir.0);
+        let (_handle, mut driver, _clock) = start(&dir.0);
+        let started = browsers(&mut driver);
+        let mut host = probed().await;
+        driver.race_begin(vec![host.url.clone()], WIFI, false);
+        let browser = started.lock().unwrap().pop().unwrap();
+        assert_eq!(host.next().await["type"], "probe");
+        until(&mut driver, "the direct leg holds the grant", |d| {
+            d.direct.is_pending()
+        })
+        .await;
+        assert!(driver.race.browsing.is_some());
+        let round = driver.race.round;
+
+        lose(&mut driver);
+        assert!(!driver.race.local.usable());
+        assert!(driver.direct.is_pending());
+        assert_eq!(driver.race.round, round);
+        assert!(driver.race.browsing.is_none());
+
+        let mut found = silent().await;
+        let _ = browser.send(found.url.clone());
+        driver.race_event(round, race::RaceEvent::Found(found.url.clone()));
+        settle(&mut driver).await;
+        assert!(found.quiet());
+        assert!(driver.race.legs.is_empty());
+        assert!(browser.is_closed());
+    }
+}
+
+#[tokio::test]
+async fn a_late_bonjour_result_is_dropped_while_the_local_network_is_off_pending_or_denied() {
+    let unusable = [
+        (false, true, false),
+        (false, false, false),
+        (true, true, true),
+    ];
+    for (allowed, explained, denied) in unusable {
+        let dir = TempDir::new("bonjour-late");
+        allow_lan(&dir.0);
+        let (_handle, mut driver, _clock) = start(&dir.0);
+        let _started = browsers(&mut driver);
+        driver.race_begin(vec![], WIFI, false);
+        assert!(driver.race.browsing.is_some());
+
+        driver.race.local = LocalNetwork {
+            allowed,
+            explained,
+            denied,
+        };
+        let mut found = silent().await;
+        driver.race_event(driver.race.round, race::RaceEvent::Found(found.url.clone()));
+        settle(&mut driver).await;
+        assert!(found.quiet());
+        assert!(driver.race.legs.is_empty());
+
+        driver.race.local.allowed = true;
+        driver.race.local.denied = false;
+        driver.race_event(driver.race.round, race::RaceEvent::Found(found.url.clone()));
+        assert_eq!(found.next().await["type"], "connected");
+    }
 }

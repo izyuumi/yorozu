@@ -187,8 +187,17 @@ impl Driver {
         }));
     }
 
+    fn race_browses(&self) -> bool {
+        self.race.local.usable()
+            && self
+                .record
+                .as_ref()
+                .is_some_and(|record| record.secret.is_none())
+    }
+
     fn race_found(&mut self, url: String) {
         if self.race.browsing.is_none()
+            || !self.race_browses()
             || self.direct.is_open()
             || !self.race.dialed.insert(url.clone())
             || self.race_recently_failed(&url)
@@ -256,7 +265,7 @@ impl Driver {
         if relay_idle {
             self.race_schedule(plan.relay, RaceEvent::Relay);
         }
-        if paired && self.race.local.usable() {
+        if self.race_browses() {
             self.race_browse();
         }
     }
@@ -564,10 +573,15 @@ impl Driver {
         }
     }
 
-    fn local_network_save(&mut self, flags: LocalNetwork) {
+    pub(super) fn local_network_save(&mut self, flags: LocalNetwork) {
         if flags != self.race.local {
             let _ = self.race.store.save(&flags);
             self.race.local = flags;
+        }
+        if !self.race.local.usable() {
+            if let Some(browsing) = self.race.browsing.take() {
+                browsing.abort();
+            }
         }
     }
 
