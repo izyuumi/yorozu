@@ -175,6 +175,7 @@ impl Machine {
                     return effects;
                 }
                 self.rest();
+                self.owed.iter_mut().for_each(|d| d.alone = false);
                 if let Some(o) = self.open.take().filter(|o| !o.items.is_empty()) {
                     if let Some(floor) = o.floor {
                         self.floors.insert(o.conv_id.clone(), floor);
@@ -245,23 +246,25 @@ impl Machine {
                 effects.extend(self.step(Event::Open(Some(id)), outbox, now));
             }
             Event::Older(id) => {
-                if self.awaits_newest(&id) {
-                    self.retry_at = None;
-                    self.requeued |= self.enqueue(Request::History {
+                let Some(o) = self.open.as_ref().filter(|o| o.conv_id == id) else {
+                    return effects;
+                };
+                let owed = self.retry_at.is_some()
+                    || self.owed.iter().any(|d| d.conv_id == id && now < d.until);
+                let before = o.floor.or(o.items.iter().filter_map(|i| i.seq).min());
+                if o.fresh || (owed && !o.older_more) {
+                    if self.enqueue(Request::History {
                         conv_id: id,
                         before: None,
-                    });
-                } else if let Some(o) = self
-                    .open
-                    .as_ref()
-                    .filter(|o| o.conv_id == id && o.older_more)
-                {
-                    if let Some(before) = o.floor.or(o.items.iter().filter_map(|i| i.seq).min()) {
-                        self.enqueue(Request::History {
-                            conv_id: id,
-                            before: Some(before),
-                        });
+                    }) {
+                        self.requeued = true;
+                        self.retry_at = None;
                     }
+                } else if let Some(before) = before.filter(|_| o.older_more) {
+                    self.enqueue(Request::History {
+                        conv_id: id,
+                        before: Some(before),
+                    });
                 }
             }
             Event::Outgoing(message) => {
@@ -319,12 +322,7 @@ impl Machine {
                 }
                 if self.retry_at.is_some_and(|at| now >= at) {
                     self.retry_at = None;
-                    if let Some(conv_id) = self
-                        .open
-                        .as_ref()
-                        .filter(|o| o.fresh)
-                        .map(|o| o.conv_id.clone())
-                    {
+                    if let Some(conv_id) = self.open.as_ref().map(|o| o.conv_id.clone()) {
                         self.requeued |= self.enqueue(Request::History {
                             conv_id,
                             before: None,
@@ -372,23 +370,21 @@ impl Machine {
                     };
                     let flight = self.flight.take_if(|f| f.request == asked);
                     let stale = flight.as_ref().is_some_and(|f| f.obsolete);
+                    let selected = self.open.as_ref().is_some_and(|o| o.conv_id == conv_id);
+                    let live = newest && self.online && !stale && selected;
                     let debt = if newest && self.online && !stale {
                         self.settle(&conv_id, now)
                     } else {
                         None
                     };
-                    let merge = match &debt {
-                        Some(d) => d.alone || !items.is_empty(),
-                        None => !newest && flight.is_some() && !stale,
+                    let sure = debt.as_ref().is_some_and(|d| d.alone);
+                    let merge = match newest {
+                        true => live && (sure || !items.is_empty()),
+                        false => selected && flight.is_some() && !stale,
                     };
-                    let unsure = !merge && debt.is_some();
-                    let recheck = unsure && self.awaits_newest(&conv_id);
+                    let unsure = live && !merge && (debt.is_some() || flight.is_some());
                     let mark = debt.map_or(0, |d| d.arrival);
-                    if let Some(o) = self
-                        .open
-                        .as_ref()
-                        .filter(|o| unsure && o.conv_id == conv_id)
-                    {
+                    if let Some(o) = self.open.as_ref().filter(|_| unsure) {
                         effects.push(Effect::Page {
                             conv_id: conv_id.clone(),
                             items: 0,
@@ -398,11 +394,16 @@ impl Machine {
                             replied: false,
                         });
                     }
-                    if let Some(o) = self.open.as_mut().filter(|o| merge && o.conv_id == conv_id) {
+                    if let Some(o) = self.open.as_mut().filter(|_| merge) {
                         let opened = newest && std::mem::take(&mut o.fresh);
+                        let seqs = || o.items.iter().filter_map(|i| i.seq);
+                        let top = seqs().max();
+                        let cursor = top.and(o.floor.or(seqs().min()));
                         let replied = newest
                             && items.iter().any(|p| {
-                                p.kind == "agent" && !o.items.iter().any(|i| i.same_key(p))
+                                p.kind == "agent"
+                                    && p.seq.is_none_or(|s| top.is_none_or(|t| s > t))
+                                    && !o.items.iter().any(|i| i.same_key(p))
                             });
                         if newest {
                             self.retries = 0;
@@ -424,12 +425,34 @@ impl Machine {
                                 .iter()
                                 .any(|i| i.seq.is_some_and(|s| s >= l && s < cap))
                         });
-                        o.floor = match low {
-                            _ if !more => None,
-                            Some(l) if !joined => Some(l),
-                            Some(_) if !newest => None,
-                            _ => o.floor,
-                        };
+                        let high = items.iter().filter_map(|i| i.seq).max();
+                        match (low.zip(high), cursor) {
+                            _ if !newest => {
+                                o.floor = match low {
+                                    Some(l) if more && !joined => Some(l),
+                                    None if more => o.floor,
+                                    _ => None,
+                                };
+                                o.older_more = more;
+                            }
+                            (Some((_, h)), Some(c)) if h < c => o.floor = Some(c),
+                            (Some((l, _)), Some(c)) if l > c => {
+                                if more && top.is_some_and(|t| t < l) {
+                                    o.floor = Some(l);
+                                }
+                                o.older_more |= more;
+                            }
+                            (Some((l, _)), _) => {
+                                o.floor = more.then_some(l);
+                                o.older_more = more;
+                            }
+                            (None, None) => {
+                                o.floor = None;
+                                o.older_more = more;
+                            }
+                            (None, Some(_)) => {}
+                        }
+                        let more = o.older_more;
                         for item in &items {
                             o.items.retain(|i| !i.same_key(item));
                             let mut item = item.clone();
@@ -438,7 +461,6 @@ impl Machine {
                             }
                             o.items.push(item);
                         }
-                        o.older_more = more;
                         effects.push(Effect::Page {
                             conv_id: conv_id.clone(),
                             items: items.len(),
@@ -450,16 +472,17 @@ impl Machine {
                     }
                     let owed = self.owed.iter().filter(|d| d.conv_id == conv_id);
                     match owed.map(|d| d.until).max() {
-                        _ if !recheck => {}
+                        _ if !live || !(merge || unsure) => {}
                         Some(until) => {
                             self.retry_at.get_or_insert(until);
                         }
-                        None => {
+                        None if self.awaits_newest(&conv_id) => {
                             self.requeued |= self.enqueue(Request::History {
                                 conv_id: conv_id.clone(),
                                 before: None,
                             });
                         }
+                        None => self.retry_at = None,
                     }
                     if merge && !items.is_empty() {
                         self.hosted.insert(conv_id);
