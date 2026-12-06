@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { command, type Item } from "../api";
-import { strings } from "../strings";
+import { useI18n } from "../i18n";
 
 function WarningIcon() {
   return <svg className="failed-icon" aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -17,13 +17,14 @@ function ResendIcon() {
 }
 
 export function FailedTurnRow({ item, convId, act }: { item: Item; convId: string; act: (task: Promise<void>) => void }) {
+  const { t } = useI18n();
   const [copied, setCopied] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
   const failure = item.failure;
   if (failure?.resent) {
     return <li className="failed-row resent" data-message-anchor={item.id}>
-      <ResendIcon /><span>{strings.resent}</span>
+      <ResendIcon /><span>{t("Resent")}</span>
     </li>;
   }
   const copyCommand = (text: string) => {
@@ -41,17 +42,17 @@ export function FailedTurnRow({ item, convId, act }: { item: Item; convId: strin
     {failure?.command && <div className="failed-command">
       <code>{failure.command}</code>
       <button type="button" className="failed-action" onClick={() => copyCommand(failure.command!)}>
-        {copied ? strings.copied : strings.copy}
+        {copied ? t("Copied") : t("Copy")}
       </button>
     </div>}
     {failure?.rawMessage && <details className="failed-details">
-      <summary>{strings.details}</summary>
+      <summary>{t("Details")}</summary>
       <pre>{failure.rawMessage}</pre>
     </details>}
     {failure?.offersResend && <button type="button" className="failed-action failed-resend"
       disabled={!failure.canResend}
       onClick={() => act(command("resend_message", { convId, originalMessageId: failure.originalMessageId, itemId: item.id }))}>
-      <ResendIcon /><span>{strings.resend}</span>
+      <ResendIcon /><span>{t("Resend")}</span>
     </button>}
   </li>;
 }
