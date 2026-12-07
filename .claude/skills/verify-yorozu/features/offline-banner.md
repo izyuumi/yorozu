@@ -2,7 +2,7 @@
 
 When the relay or host becomes unreachable while the app is in use, the app shows the offline banner; it clears when the session is back. Sending the app to the background and back must not show the banner by itself (#741).
 
-Ordinary outage and background/foreground UI checks passed in `run-Av9Q2r`. The revised recipe still needs a complete run. See [expanded fake-host run](README.md#expanded-fake-host-run).
+The standalone fake-host recipe passed in `run-LegPJm`, including ordinary background/foreground recovery and the final host-session check. See [expanded fake-host run](README.md#expanded-fake-host-run).
 
 ## Sub-features
 

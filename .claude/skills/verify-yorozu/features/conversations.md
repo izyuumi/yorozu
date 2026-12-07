@@ -2,7 +2,7 @@
 
 The user creates, renames, archives and searches conversations from the conversation list, and the host keeps the same list (a second device or a relaunch sees it).
 
-Proof status: simulator run pending. See [expanded fake-host run](README.md#expanded-fake-host-run).
+The fake-host recipe passed in `run-LegPJm` through archived search and the host's archived-list check. See [expanded fake-host run](README.md#expanded-fake-host-run).
 
 ## Sub-features
 

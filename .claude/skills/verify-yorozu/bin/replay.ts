@@ -79,13 +79,15 @@ export function replaySteps(fixture: ReturnType<typeof readTrace>, title: string
     }
     if (step.op === "send") steps.push({ action: "trace-send", text: step.message!.text });
     if (step.op === "background" || step.op === "foreground") steps.push({ action: step.op });
-    const quiet = step.op === "advance" && typing === false && fixture.steps[index + 1]?.state?.typing === false;
+    const nextState = index === fixture.steps.length - 1 ? fixture.end.state : fixture.steps[index + 1]?.state;
+    const quiet = step.op === "advance" && typing === false && nextState?.typing === false;
     if (step.op === "expect") steps.push({
       ...stateStep(step.state!), index, afterAdvance: fixture.steps[index - 1]?.op === "advance",
     });
     steps.push({ action: "host-step", index, target, seconds: quiet ? step.ms! / 1000 : undefined });
     if (step.state?.typing !== undefined) typing = step.state.typing;
     if (step.event?.kind === "typing") typing = step.event.data.active;
+    if (step.event?.kind === "reply" && step.event.data.convId === fixture.start.convId) typing = false;
     if (step.op === "relaunch") steps.push({ action: "trace-relaunch", text: title });
     if (step.event?.kind === "delivered") steps.push({ action: "delivery", index: ++deliveries });
   }

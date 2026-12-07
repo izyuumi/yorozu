@@ -28,15 +28,15 @@ Proof status: `pair-link`, `pair-fingerprint`, `send-new-chat`, `send-delivered`
 
 ## Expanded fake-host run
 
-PR9 simulator evidence from 2026-12-07 predates the updated runner on base `473a9796`. The combined suite still needs a green run.
+All four recipes have path-specific fake-host simulator proof. On merged candidate `e476a3c9`, targeted run `run-LegPJm` passed paste pairing, offline-banner and conversations. A green combined `bin/ci --all-traces` run with clean teardown is pending.
 
 | Drive | Retained fake-host simulator evidence |
 |---|---|
-| `pair-paste-code` | Passed in `run-K1dTbN`, including fingerprint, relay and one paired session. |
-| `turn <id>` | All 20 v1 traces passed in `run-K1dTbN`. Dropping the reply in `final-reply-typing-stop-dropped` made `run-HcLQKS` exit 1 at the missing “The report looks complete.” assertion. Both runs released their simulators and loopback listeners. The 15-minute virtual-clock tail belongs to the unit replays. |
-| `offline-banner` | In `run-Av9Q2r`, outage, recovery and ordinary background/foreground UI checks passed before the embedded fast-flips check failed. The revised standalone offline recipe still needs an end-to-end run, including its final host-session assertion. |
+| `pair-paste-code` | Passed in `run-K1dTbN` and `run-LegPJm`, including fingerprint, relay and one paired session. |
+| `turn <id>` | All 20 v1 traces passed in `run-K1dTbN`. Dropping the reply in `final-reply-typing-stop-dropped` made `run-HcLQKS` exit 1 at the missing “The report looks complete.” assertion and retain the failure screenshot. Both runs released their simulators and loopback listeners. The 15-minute virtual-clock tail belongs to the unit replays. |
+| `offline-banner` | `run-LegPJm` passed outage, recovery, background/foreground without a false banner and the final host-session check. |
 | `resend-after-reconnect` | Isolated `run-LDQxVQ` passed and released its run. Two receipts for one ID, one host execution and one visible reply after reconnect. Host process restart remains gateway-only. |
-| `conversations` | `run-M4Fr13` created and sent the message, then stopped in the native Rename Conversation alert. Rerun the updated field selector through rename, archive, relaunch, archived search and the host's archived-list assertion. |
+| `conversations` | `run-LegPJm` passed create, send, rename, archive, relaunch and archived search, including the host's conversation and archived-list checks. Evidence is in `evidence/conversations/`. |
 
 `--all-traces` reports five v2 skips by name. An unlisted v2 fixture, a missing or reversioned skip, or an unknown version fails discovery before pairing. [v2 simulator replay issue #955](https://github.com/izyuumi/yorozu/issues/955)
 
@@ -84,7 +84,7 @@ Each feature file starts with an H1 and one paragraph on the user-visible behavi
 - [Conversations](./conversations.md): new, rename, archive, search.
 - [ChatGPT sign-in](./sign-in.md): owner-only banner action, device code, copy and open, resume, cancel, and refusal without owner authority.
 - [Approval cards](./approval-cards.md): read-only cards on a reply, no approve or deny action, the denied-approval line. Recipes blocked; see the file.
-- [Follow-up queue and steer](./follow-up-and-steer.md): a message sent while a turn runs. Recipes blocked; see the file.
+- [Follow-up queue and steer](./follow-up-and-steer.md): a message sent while a turn runs. Fake-host follow-up passed. Gateway follow-up and steer remain pending.
 
 ## Not covered yet
 

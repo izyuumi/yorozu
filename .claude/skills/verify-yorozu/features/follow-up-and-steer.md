@@ -4,7 +4,7 @@ The user sends another message while the agent is still working on the first. Th
 
 This is the host's queue for messages. `apps/ios/Tests/RequestQueueTests.swift` tests something else: the app's queue of `history` requests.
 
-Proof status: nothing here is proven. No recipe below has been run to green.
+Fake-host follow-up passed in `run-K1dTbN`. Gateway follow-up and steer remain unproven.
 
 ## Sub-features
 

@@ -87,6 +87,15 @@ test("trace discovery rejects unknown versions, unlisted v2 and stale skips", t 
   assert.throws(() => traceIds(dir), /Stale v2 skip attachment-missing/);
 });
 
+test("a terminal advance watches for typing from the reply through the end checkpoint", () => {
+  const fixture = readTrace(defaultTrace);
+  fixture.steps = fixture.steps.filter(step => step.op !== "expect");
+  const terminalAdvance = () => replaySteps(fixture, fixture.id, "http://127.0.0.1").at(-2);
+  assert.equal(terminalAdvance()?.seconds, 31);
+  fixture.end.state.typing = true;
+  assert.equal(terminalAdvance()?.seconds, undefined);
+});
+
 test("an unknown screen expectation fails closed", () => {
   const fixture = readTrace(defaultTrace);
   Object.assign(fixture.steps.find(step => step.op === "expect")!.state!, { newInvariant: true });
