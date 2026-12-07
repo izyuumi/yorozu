@@ -231,7 +231,7 @@ test("the plugin's own sources are read without a problem and name what the rela
   }
   const takes = (file: string, sub: string, name: string | null) => uses.some((use) => use.file === file && use.sub === sub && use.name === name);
   assert.ok(takes("src/relay.ts", "fetch-runtime", "captureEffectAuthority"));
-  assert.ok(takes("src/hermes-turn.ts", "session-transcript-runtime", "appendSessionTranscriptMessageByIdentity"));
+  assert.ok(takes("src/external.ts", "session-transcript-runtime", "appendSessionTranscriptMessageByIdentity"));
   assert.ok(takes("src/backends.ts", "command-auth-native", "listChatCommands"));
   assert.ok(takes("src/backends.ts", "plugin-runtime", "matchPluginCommand"));
   assert.ok(takes("src/cron.ts", "cron-store-runtime", "loadCronStore"));
