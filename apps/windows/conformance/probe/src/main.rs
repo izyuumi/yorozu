@@ -79,9 +79,11 @@ async fn main() {
                     value
                 }
                 Notification::Chat(value) => value,
-                Notification::Changed(_)
-                | Notification::Reply { .. }
-                | Notification::Read { .. } => return,
+                Notification::Read {
+                    conv_id,
+                    read_up_to,
+                } => json!({"ev":"read","convId":conv_id,"readUpTo":read_up_to}),
+                Notification::Changed(_) | Notification::Reply { .. } => return,
             };
             println!("{value}");
         },

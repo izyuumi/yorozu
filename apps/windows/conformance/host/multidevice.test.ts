@@ -82,26 +82,24 @@ test("B sees A’s message and A sees B’s reaction", async t => {
 
 const issue = "https://github.com/izyuumi/yorozu/issues/936";
 
-test(`strict xfail: reading on A clears B’s unread badge while B stays outside the chat (${issue})`, async t => {
+test("reading on A clears B’s unread badge while B stays outside the chat", async t => {
   const { a, b, host } = await devices(t);
   const { convId, replyId } = await sendTurn(a, b, "Read on A");
   await expectView(b, "B should have one unread reply", s => s.open === null && s.unread === 1);
   await expectView(a, "A should have the unread reply open", s =>
     s.unread === 1 && s.open?.convId === convId && s.open.items.some(i => i.id === replyId));
+  const reply = host.store.get(convId)?.items.find(i => i.kind === "agent" && i.id === replyId);
+  assert.ok(reply);
+  const from = b.events.length;
+  host.held.add("read_cursor");
   a.send({ cmd: "focus", focused: true });
-  await expectView(a, "the host should receive A’s read cursor for the open reply", s => {
-    const cursor = host.cursors.get(convId);
-    return s.unread === 0 && cursor?.messageId === replyId && cursor.unread === false;
-  });
-
-  const marker = randomUUID();
-  host.update({ convId: marker, title: "After A read" });
-  const view = await expectView(b, "B should receive the host update following A’s cursor", s =>
-    s.list.some(c => c.convId === marker));
-  assert.equal(view.open, null);
-  assert.ok(view.list.some(c => c.convId === convId));
-  if (view.unread === 0) assert.fail("Unexpected pass: A’s read cleared B’s badge");
-  assert.equal(view.unread, 1);
+  await host.parkedRequest();
+  await host.release();
+  assert.deepEqual(host.cursors.get(convId), { convId, messageId: replyId, ts: reply.ts, unread: false });
+  await b.wait(e => e.ev === "read" && e.convId === convId && e.readUpTo === reply.ts, from);
+  await expectView(b, "B should clear the badge while staying outside the chat", s =>
+    s.open === null && s.unread === 0 && s.list.some(c => c.convId === convId));
+  await expectView(a, "A should clear the badge", s => s.unread === 0);
 });
 
 async function prepareErase(t: TestContext) {
