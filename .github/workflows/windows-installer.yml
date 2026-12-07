@@ -5,7 +5,14 @@ on:
     paths: ['apps/windows/**', '.github/workflows/windows-installer.yml', 'scripts/version.sh']
   push:
     branches: [main]
-    paths: ['apps/windows/**', '.github/workflows/windows-installer.yml', 'scripts/version.sh']
+    paths:
+      - 'apps/windows/**'
+      - '.github/workflows/windows-installer.yml'
+      - 'scripts/version.sh'
+      - '!apps/windows/core/tests/**'
+      - '!apps/windows/conformance/**'
+      - '!apps/windows/app/tests/**'
+      - '!apps/windows/app/test/**'
   workflow_dispatch:
   release:
     types: [published]
