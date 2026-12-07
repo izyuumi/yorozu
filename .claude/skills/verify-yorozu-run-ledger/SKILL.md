@@ -32,7 +32,7 @@ The companion `GenerationLedger` checks one message ID across two conversations,
 
 The original run model bounds one message to three sends and two or three boots. It abstracts the retry store, transcript lookup timeouts, retention, device eligibility, report delivery, parked retries, and the external backend path. For sign-in it abstracts conversation-level coalescing, early `delivered` from a duplicate claim, and legacy sign-in records in the claim and sweep paths. See [coverage and residuals](COVERAGE.md).
 
-Last confirmed in sync at `b7ee2098`.
+Last confirmed in sync at `4e8723a6`.
 
 ## Run
 
