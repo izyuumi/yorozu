@@ -65,6 +65,7 @@ final class AppModel {
     @ObservationIgnored private let makeTransport: Transport
     @ObservationIgnored private let pendingShares: () -> [(share: ShareInbox.Share, folder: URL)]
     @ObservationIgnored private let authorizeNotifications: NotificationAuthorizer
+    @ObservationIgnored private let removeDelivered: @MainActor (String, Int64?) -> Void
     @ObservationIgnored private var queue = RequestQueue() {
         didSet {
             if loadingOlder != queue.loadingOlder { loadingOlder = queue.loadingOlder }
@@ -134,7 +135,8 @@ final class AppModel {
         shares: @escaping () -> [(share: ShareInbox.Share, folder: URL)] = { ShareInbox.pending() },
         notifications: @escaping NotificationAuthorizer = {
             _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
-        }, defaults: UserDefaults = .standard, dateNow: @escaping @MainActor () -> Date = { Date() }) {
+        }, removeDelivered: @escaping @MainActor (String, Int64?) -> Void = Notices.removeDelivered(convId:readUpTo:),
+        defaults: UserDefaults = .standard, dateNow: @escaping @MainActor () -> Date = { Date() }) {
         self.storage = storage
         signIn = SignInHealth(defaults: defaults)
         self.dateNow = dateNow
@@ -144,6 +146,7 @@ final class AppModel {
         makeTransport = transport
         pendingShares = shares
         authorizeNotifications = notifications
+        self.removeDelivered = removeDelivered
         transfers.send = { [weak self] event in
             guard let self, !self.isDemo, let connection = self.connection else { return false }
             return await connection.send(event)
@@ -681,7 +684,7 @@ final class AppModel {
         if convId == nil, let leaving, visible != leaving { return }
         visible = convId
         updateForeground()
-        if !isDemo, let convId { Notices.removeDelivered(convId: convId) }
+        if !isDemo, let convId { removeDelivered(convId, nil) }
     }
 
     func setOnScreen(_ convId: String, _ shown: Bool) {
@@ -1482,11 +1485,11 @@ final class AppModel {
         conversation.readPending = true
         store(conversation)
         transmit(.readCursor(cursor))
-        if !isDemo, !cursor.unread { Notices.removeDelivered(convId: cursor.convId, readUpTo: cursor.ts) }
+        if !isDemo, !cursor.unread { removeDelivered(cursor.convId, cursor.ts) }
     }
 
     private func receive(_ cursor: ReadCursor) {
-        if !isDemo, !cursor.unread { Notices.removeDelivered(convId: cursor.convId, readUpTo: cursor.ts) }
+        if !isDemo, !cursor.unread { removeDelivered(cursor.convId, cursor.ts) }
         guard var conversation = conversations[cursor.convId] else {
             unplacedReads[cursor.convId] = cursor
             return
