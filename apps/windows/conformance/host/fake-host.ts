@@ -150,7 +150,7 @@ export async function fakeHost(arg: string[] | HostOptions = {}) {
       }
       if (event.kind === "read_cursor") {
         const old=cursors.get(event.data.convId);const data={...event.data,ts:Math.max(old?.ts ?? 0,event.data.ts)};
-        cursors.set(data.convId,data);reply([{kind:"read_cursor",data}]);return true;
+        cursors.set(data.convId,data);hub.broadcast([{kind:"read_cursor",data}]);return true;
       }
       if (event.kind === "reaction") reactions.push(event.data);
       if (event.kind === "reaction" && capabilities.includes("reactions")) {
