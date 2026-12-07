@@ -1,10 +1,6 @@
 Swift delivered
-Swift read_cursor
 Swift foreground
 Swift cron_list
-Swift device_list
-Swift device_patch
-Swift download
 plugin read_cursor
 plugin conv_update
 plugin cron_list
