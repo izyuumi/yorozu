@@ -37,7 +37,7 @@ jobs:
         run: |
           publish=true
           if [[ "$GITHUB_EVENT_NAME" == push ]] &&
-             git show -s --format=%B "$GITHUB_SHA" | grep -Fx 'Release-Target: host-only' >/dev/null; then
+             git show -s --format='%(trailers:key=Release-Target,valueonly,unfold)' "$GITHUB_SHA" | grep -Fx 'host-only' >/dev/null; then
             files="$(git diff --name-only --no-renames "$BEFORE" "$GITHUB_SHA")"
             if [[ "$(git rev-list --count "$BEFORE..$GITHUB_SHA")" != 1 ]] ||
                ! grep -q '^plugins/openclaw-yorozu/' <<< "$files" ||
