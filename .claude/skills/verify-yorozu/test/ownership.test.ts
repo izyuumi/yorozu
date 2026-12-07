@@ -567,7 +567,6 @@ for (const loseIdentity of [false, true]) {
     const ready = join(top, "host-started");
     const term = join(top, "host-received-term");
     const survived = join(top, "host-survived");
-    // Hold host startup before listen. This exercises cancellation without a socket or simulator.
     writeFileSync(join(top, "worktree/apps/windows/conformance/host/fake-host.ts"), `
 import fs from "node:fs";
 export async function fakeHost() {

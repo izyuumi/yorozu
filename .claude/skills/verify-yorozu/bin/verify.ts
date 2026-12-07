@@ -395,7 +395,6 @@ async function stop(name: Service) {
         await timedOperation(name + " TERM grace", grace, waitForExit);
         return;
       } catch {
-        // A slow or failed probe during grace still leaves time to recheck ownership.
       }
       if (signalOwned("SIGKILL")) await timedOperation(name + " KILL wait", 3_000, waitForExit);
     });

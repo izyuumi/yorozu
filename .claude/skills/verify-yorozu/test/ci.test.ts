@@ -139,7 +139,6 @@ test("artifact collection refuses substituted directories, linked files and a di
     if (kind === "hardlink") linkSync(join(root, "drive.log"), join(run, "runner.log"));
     const options = [];
     if (kind === "owner") {
-      // Model a different uid on the optional directory without privileged chown.
       const preload = join(root, "foreign-owner.mjs");
       writeFileSync(preload, `
 import fs from "node:fs";
