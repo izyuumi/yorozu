@@ -409,7 +409,7 @@ Capability `history-request-id` ([ADR 0002](adr/0002-capabilities-and-feature-fl
 
 #### Conversation generation
 
-This is the contract for the host and native client implementations that follow. Enable it only when **both** peers advertise **both** `conversation-generation` and `history-request-id` in the current session’s `peer_info`. The browser stays legacy. On every other session omit the generation extensions below, use negotiated request IDs if available, and otherwise use the existing history matcher. A generation-aware client keeps downgraded traffic in a session-only cache. On the next negotiated session it resumes from its saved versioned checkpoint. This assumes the host continued journaling while serving legacy peers.
+This is the contract for the host and native client implementations that follow. Enable it only when **both** peers advertise **both** `conversation-generation` and `history-request-id` in the current session’s `peer_info`. The browser stays legacy. On every other session omit the generation extensions below, use negotiated request IDs if available, and otherwise use the existing history matcher. A generation-aware client keeps downgraded traffic in a session-only cache. On the next negotiated session it resumes from its saved versioned checkpoint. A generation-aware host continues journaling while serving legacy peers. Rule 8 covers restart after a legacy host may have written to the store.
 
 **Host state.** For each agent and `convId`, persist `generation`, `state` (`live` or `erased`), `metadataRev` and `transcriptRev` outside the deletable session entry. Generation increases on erase and again on recreation of the same ID. Archive, rename and pin are metadata changes within a live generation. Metadata revisions order complete metadata states. Transcript revisions order appends and live emissions within a generation. Revisions increase when the corresponding data changes. The counters are nonnegative JSON safe integers and survive restart. The existing `rev` and item `seq` describe raw transcript positions.
 
@@ -436,6 +436,19 @@ A negotiated `conv_update` carries `generation`, `state`, `metadataRev` and `tra
 6. Bind sends and timers to (`convId`, `generation`) at creation. Check generation before dispatch or retry. Turn-scoped `delivered`, `run_started`, `typing`, `tool` and failure events carry the turn’s generation and identity. Process failures, disconnect callbacks, tools and cached or history-derived liveness only for the current live generation and an unsuperseded turn. Check before inserting rows, restoring resend or typing state, changing selection or unread counts, or notifying. An unversioned out-of-band hint may trigger a negotiated refresh. It cannot establish a generation or settle a turn.
 
 7. The client creates `turnId` at send time and includes it on `message`. The host echoes it on turn events and persists it with the transcript rows for that turn. Mark the final answer’s last chunk with `finalAnswer: true` on both live and history rows. An accepted final for the pending turn clears typing even if the live answer or acknowledgement was lost and more than 60 seconds elapsed. A pre-upgrade row lacking turn evidence still renders. It cannot settle a pending turn by text, timestamp or arrival order. The same applies to a cron reply unrelated to that turn.
+
+8. **Legacy writer / rollback detection.** A legacy binary cannot record a writer epoch. The generation-aware host keeps its writer epoch and a clean/dirty marker in a local sidecar. The sidecar fingerprint consists of the journal’s last sequence and byte length, plus the set of (conversation ID, last sequence, transcript byte length) tuples for every materialized conversation. Edits that preserve all these values are indistinguishable. All sidecar data stays local.
+
+   At startup, before any writes, read the previous sidecar and compare its fingerprint with the persisted journal and materialized conversations. Keep generations only if the sidecar is readable, clean for its recorded writer epoch, and matches. Retain that decision, then atomically replace the sidecar with a dirty marker for the new writer epoch before recovery or accepting new writes. On a mismatch or dirty, unreadable or missing state, journal and commit a generation advance for every conversation, including erased conversations, before serving requests. Clients with saved cursors discover those advances and fully resync under rule 1. This recovery changes only generations and their journal records. It preserves every transcript byte.
+
+   At clean shutdown, stop writes and persist pending changes. Only then mark the current writer epoch clean with the fingerprint of that persisted state. Write each sidecar replacement to a temporary file and rename it atomically.
+
+**Rollback test plan**
+
+- After a clean shutdown, have a legacy writer lengthen one transcript row while keeping its sequence and the journal bytes unchanged. On restart, the changed transcript byte length must advance every conversation’s generation, including an untouched conversation’s.
+- Crash after startup marks the sidecar dirty. Restart with identical journal and transcript tuples. Every generation must advance.
+- Shut down cleanly and restart with the matching persisted state. Every conversation must retain its generation.
+- Save the bytes of every transcript before starting with a mismatched sidecar. After recovery, verify every generation advanced and every transcript is present and byte-identical.
 
 #### `read_cursor`
 
