@@ -118,9 +118,10 @@ fn deleting_a_closed_conversation_erases_without_notice() {
 #[test]
 fn late_history_page_is_dropped_and_late_reply_recreates_with_only_itself() {
     let mut c = Client::new();
-    c.chat.step(Event::SessionOpened, &c.outbox, 1);
+    c.chat.step(Event::SessionOpened(false), &c.outbox, 1);
     c.update(false, true);
     let page = Envelope::History(History {
+        request_id: None,
         conv_id: "c".into(),
         before: None,
         items: Some(vec![Item::live("agent", "old", "old", 1)]),
@@ -162,7 +163,7 @@ fn card_reply(conv_id: &str, text: &str) -> Envelope {
 #[test]
 fn erase_purges_live_cards_so_a_late_reply_does_not_restore_them() {
     let mut c = Client::new();
-    c.chat.step(Event::SessionOpened, &c.outbox, 1);
+    c.chat.step(Event::SessionOpened(false), &c.outbox, 1);
     let erased =
         Presentation::from_value(&json!({"blocks":[{"type":"text","text":"secret-card"}]}));
     c.live(card_reply("c", "secret-card"));
@@ -195,6 +196,7 @@ fn erase_purges_live_cards_so_a_late_reply_does_not_restore_them() {
 }
 fn history(conv_id: &str, id: &str) -> Envelope {
     Envelope::History(History {
+        request_id: None,
         conv_id: conv_id.into(),
         before: None,
         items: Some(vec![Item::live("agent", id, id, 1)]),
@@ -210,7 +212,7 @@ fn list(rows: Vec<Conversation>) -> Envelope {
 #[test]
 fn in_flight_history_is_drained_without_applying_after_reopen() {
     let mut c = Client::new();
-    c.chat.step(Event::SessionOpened, &c.outbox, 1);
+    c.chat.step(Event::SessionOpened(false), &c.outbox, 1);
     let sent = c.live(list(vec![conv("c"), conv("other")]));
     assert!(sent.iter().any(
         |e| matches!(e, Effect::Send(Envelope::History(h)) if h.conv_id == "c" && h.before.is_none())
@@ -233,7 +235,7 @@ fn in_flight_history_is_drained_without_applying_after_reopen() {
 #[test]
 fn deleted_row_in_a_conv_list_erases_like_conv_update() {
     let mut c = Client::new();
-    c.chat.step(Event::SessionOpened, &c.outbox, 1);
+    c.chat.step(Event::SessionOpened(false), &c.outbox, 1);
     let mut gone = conv("c");
     gone.deleted = true;
     let effects = c.live(list(vec![gone, conv("other")]));
@@ -252,7 +254,7 @@ fn deleted_row_in_a_conv_list_erases_like_conv_update() {
 #[test]
 fn list_omission_keeps_the_open_conversation_and_its_work() {
     let mut c = Client::new();
-    c.chat.step(Event::SessionOpened, &c.outbox, 1);
+    c.chat.step(Event::SessionOpened(false), &c.outbox, 1);
     let effects = c.live(list(vec![conv("other")]));
     assert!(!effects.iter().any(|e| matches!(e, Effect::Erased(_))));
     assert_eq!(c.chat.open.as_ref().unwrap().conv_id, "c");

@@ -282,7 +282,7 @@ impl Harness {
                     );
                 }
                 self.sync
-                    .step(sync::Event::SessionOpened, &self.outbox, *now);
+                    .step(sync::Event::SessionOpened(false), &self.outbox, *now);
             }
             Step::SessionLost { now } => {
                 self.online = false;
