@@ -123,6 +123,17 @@ jobs:
       - run: scripts/release_notes_test.sh
       - run: node --test scripts/comments.test.mjs
       - run: node scripts/comments.mjs check --base "$(git rev-parse HEAD^1)"
+      - name: Check wire kind coverage
+        run: |
+          base=$(git rev-parse HEAD^1)
+          gaps=.github/coverage/contract-kind-gaps.txt
+          previous=$(git ls-tree --name-only "$base" -- "$gaps")
+          if [[ -n "$previous" ]]; then
+            git show "$base:$gaps" > "$RUNNER_TEMP/base-gaps.txt"
+            node .github/coverage/contract-kinds.mjs "$RUNNER_TEMP/base-gaps.txt"
+          else
+            node .github/coverage/contract-kinds.mjs
+          fi
       - run: bash .github/release-mac-windows-attach-guard-test.sh
       - run: bash .github/desktop-mac-signed-hygiene-guard-test.sh
       - name: Windows commit types
