@@ -1,0 +1,180 @@
+{
+  "version": 1,
+  "id": "tool-done-missing-before-reply",
+  "title": "Tool turn whose tool done never arrives",
+  "proves": "A tool left at running must not hold typing: it is off at the final reply.",
+  "optionalSteps": [],
+  "start": {
+    "clockMs": 1800000000000,
+    "convId": "00000000-0000-4000-8000-00000000c001",
+    "peerInfo": {
+      "kind": "peer_info",
+      "data": {
+        "protocolMin": 3,
+        "protocolMax": 3,
+        "app": "0.1.0",
+        "name": "test-host",
+        "capabilities": [
+          "attachments",
+          "devices",
+          "invite",
+          "replies",
+          "reactions",
+          "resume",
+          "unversioned-wire",
+          "presentation",
+          "failure-reasons",
+          "session-report",
+          "pq-kex-1",
+          "pq-push-1"
+        ]
+      }
+    }
+  },
+  "steps": [
+    {
+      "op": "send",
+      "message": {
+        "convId": "00000000-0000-4000-8000-00000000c001",
+        "messageId": "00000000-0000-4000-8000-0000000000a1",
+        "text": "Please check the report."
+      }
+    },
+    {
+      "op": "advance",
+      "ms": 50
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "delivered",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "messageId": "00000000-0000-4000-8000-0000000000a1"
+        }
+      }
+    },
+    {
+      "op": "advance",
+      "ms": 200
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "run_started",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "messageId": "00000000-0000-4000-8000-0000000000a1"
+        }
+      }
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "typing",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "active": true
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "typing": true,
+        "transcript": [
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a1",
+            "text": "Please check the report."
+          }
+        ]
+      },
+      "why": "The host started the run and said typing."
+    },
+    {
+      "op": "advance",
+      "ms": 1000
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "tool",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "messageId": "00000000-0000-4000-8000-0000000000a1",
+          "callId": "call-1",
+          "name": "search",
+          "status": "running"
+        }
+      },
+      "note": "its done is never delivered"
+    },
+    {
+      "op": "advance",
+      "ms": 6000
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "reply",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "messageId": "00000000-0000-4000-8000-0000000000b1",
+          "text": "The report looks complete.",
+          "ts": 1800000007250
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "typing": false,
+        "transcript": [
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a1",
+            "text": "Please check the report."
+          },
+          {
+            "kind": "agent",
+            "id": "00000000-0000-4000-8000-0000000000b1",
+            "text": "The report looks complete."
+          }
+        ]
+      },
+      "why": "A visible reply clears typing at once; the tool left at running holds nothing."
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "typing",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "active": false
+        }
+      }
+    }
+  ],
+  "end": {
+    "state": {
+      "typing": false,
+      "stalled": false,
+      "transcript": [
+        {
+          "kind": "user",
+          "id": "00000000-0000-4000-8000-0000000000a1",
+          "text": "Please check the report."
+        },
+        {
+          "kind": "agent",
+          "id": "00000000-0000-4000-8000-0000000000b1",
+          "text": "The report looks complete."
+        }
+      ]
+    },
+    "thenAdvanceMs": 900000
+  }
+}

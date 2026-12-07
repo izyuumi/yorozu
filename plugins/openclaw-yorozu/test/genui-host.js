@@ -145,6 +145,8 @@ export const channelStoppedPatch = () => ({});
 
 export const loadHostKeys = async () => ({ room: "room", static: { publicKey: Buffer.alloc(32) } });
 export const listCronJobs = async () => [];
+export const checkPluginUpdate = async () => {};
+export const setPluginUpdateRoot = () => {};
 export const announceGatewayState = async () => {};
 export const runRelayHost = async (options) => {
   host.relay = options;

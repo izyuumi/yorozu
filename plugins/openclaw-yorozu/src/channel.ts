@@ -51,7 +51,7 @@ import { applyPatch, setThreadBase, watchSessions } from "./sessions.js";
 import { hostSignInConversationId, isSignInStop } from "./signin.js";
 import { currentConversation, looksLikeOwner, PEER } from "./target.js";
 import { stopTurn } from "./turns.js";
-import { announceGatewayState } from "./updates.js";
+import { announceGatewayState, checkPluginUpdate } from "./updates.js";
 import { b64u } from "./wire.js";
 
 export const CHANNEL_ID = "yorozu";
@@ -160,6 +160,7 @@ async function startAccount(ctx: ChannelGatewayContext<YorozuAccount>): Promise<
       mediaMaxBytes: maxBytes,
       agent,
       hostVersion: runtime.version,
+      checkPluginUpdate: (minimum) => checkPluginUpdate(turn, agent, minimum),
       ...(authHealth && { authHealth }),
       ownerAllowFrom: ctx.cfg.commands?.ownerAllowFrom,
       signInSessionKey,

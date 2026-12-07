@@ -1,18 +1,54 @@
 import { randomUUID } from "node:crypto";
-import { renameSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { registerHooks } from "node:module";
 import { Server } from "node:net";
+import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 
 export const loopback = "127.0.0.1";
 export const model = "yorozu-fixed/reply";
 export const fixedReply = "Yorozu verification reply.";
+export const defaultTrace = "final-reply-typing-stop-dropped";
+
+const traces = join(import.meta.dirname, "../../../../testdata/chat-turn");
+const uuid = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g;
+
+type TraceStep = {
+  op: string; ms?: number; note?: string; state?: { typing?: boolean };
+  message?: { convId: string; messageId: string; text: string };
+  event?: { kind: string; data: { convId: string; messageId?: string; text?: string; ts?: number } };
+};
+
+export function turnPlan(id: string) {
+  if (!/^[a-z0-9-]+$/.test(id)) throw new Error("Unknown trace " + id);
+  const trace = JSON.parse(readFileSync(join(traces, id + ".json"), "utf8")) as {
+    version: number; start: { convId: string }; steps: TraceStep[]; end: { state: { typing: boolean } };
+  };
+  const [send, ...rest] = trace.steps;
+  const last = rest.findLastIndex((step) => step.op === "wire" && step.event?.kind === "reply");
+  const after = rest.slice(last + 1);
+  const expects = (steps: TraceStep[], typing: boolean) =>
+    steps.some((step) => step.op === "expect" && step.state?.typing === typing);
+  const playable = trace.version === 1 && send?.op === "send" && last >= 0
+    && rest.every((step) => ["wire", "advance", "expect"].includes(step.op))
+    && rest.every((step) => step.op !== "wire" || (!step.note?.startsWith("injected decoded event")
+      && ["delivered", "run_started", "typing", "tool", "reply", "error"].includes(step.event!.kind)))
+    && expects(rest.slice(0, last), true) && expects(after, false) && !expects(after, true)
+    && trace.end.state.typing === false;
+  if (!playable) throw new Error("Trace " + id + " has steps the fake-host drive cannot play in real time");
+  return {
+    convId: trace.start.convId, message: send.message!, steps: rest, text: send.message!.text,
+    reply: rest[last].event!.data.text!,
+    holdSeconds: after.reduce((sum, step) => sum + (step.op === "advance" ? step.ms! : 0), 0) / 1000,
+  };
+}
 
 if (import.meta.main) {
   const [, , service, receipt, arg] = process.argv;
-  const port = service === "relay" ? await relay(Number(arg)) : await replyServer();
-  writeFileSync(receipt + ".tmp", JSON.stringify({ pid: process.pid, port }));
+  const endpoint = service === "host" ? await host()
+    : { port: service === "relay" ? await relay(Number(arg)) : await replyServer() };
+  writeFileSync(receipt + ".tmp", JSON.stringify({ pid: process.pid, ...endpoint }));
   renameSync(receipt + ".tmp", receipt);
 }
 
@@ -26,6 +62,12 @@ async function relay(port: number): Promise<number> {
     },
   });
   const { startRelay } = await import("../../../../apps/relay/src/index.ts");
+  const server = await onLoopback(port, () => startRelay(port));
+  process.once("SIGTERM", () => void server.close());
+  return server.port;
+}
+
+function onLoopback<T>(port: number, start: () => Promise<T>): Promise<T> {
   const listen = Server.prototype.listen;
   Server.prototype.listen = function (this: Server, ...args: unknown[]) {
     const first = args[0];
@@ -42,14 +84,84 @@ async function relay(port: number): Promise<number> {
       : Reflect.apply(listen, this, [port, loopback]);
   };
   try {
-    const started = startRelay(port);
-    Server.prototype.listen = listen;
-    const server = await started;
-    process.once("SIGTERM", () => void server.close());
-    return server.port;
+    return start();
   } finally {
     Server.prototype.listen = listen;
   }
+}
+
+async function host(): Promise<{ port: number; control: number }> {
+  const { fakeHost } = await import("../../../../apps/windows/conformance/host/fake-host.ts");
+  const { fingerprint } = await import("../../../../plugins/openclaw-yorozu/src/wire.ts");
+  const say = (entry: object) => console.log(JSON.stringify({ at: new Date().toISOString(), ...entry }));
+  const fake = await onLoopback(0, () => fakeHost());
+  const options = (fake.hub as unknown as { opts?: { onMessage?: unknown; log?: unknown } }).opts;
+  if (typeof options?.onMessage !== "function") throw new Error("The conformance fake host no longer exposes its Hub options");
+  const line = (text: string) => say({ ev: "hub", line: text });
+  options.log = { info: line, warn: line, error: line, debug: line };
+  let armed = defaultTrace;
+  options.onMessage = (message: { convId: string; messageId: string; text: string }) => void (async () => {
+    const trace = armed;
+    const plan = turnPlan(trace);
+    const ids = new Map([[plan.convId, message.convId], [plan.message.messageId, message.messageId]]);
+    const steps = JSON.parse(JSON.stringify(plan.steps)
+      .replace(uuid, (id) => ids.get(id) ?? ids.set(id, randomUUID()).get(id)!)) as TraceStep[];
+    const row = fake.store.get(message.convId) ?? { updatedAt: Date.now(), items: [] };
+    const record = (kind: "user" | "agent", id: string, text: string) => {
+      row.updatedAt = Date.now();
+      row.items.push({ kind, id, seq: (row.items.at(-1)?.seq ?? 0) + 1, ts: row.updatedAt, text });
+      fake.store.set(message.convId, row);
+    };
+    record("user", message.messageId, message.text);
+    say({ ev: "message", trace, convId: message.convId, messageId: message.messageId, text: message.text });
+    for (const step of steps) {
+      if (step.op === "advance") await setTimeout(step.ms);
+      if (step.op !== "wire" || step.event!.kind === "delivered") continue;
+      const { kind, data } = step.event!;
+      if (kind === "reply") {
+        data.ts = Date.now();
+        record("agent", data.messageId!, data.text!);
+      }
+      say({ ev: "wire", kind, sessions: fake.broadcast([step.event as never]), ...data });
+    }
+    say({ ev: "turn-done", trace, messageId: message.messageId });
+  })().catch((error) => say({ ev: "turn-failed", error: String(error) }));
+
+  const control = createServer(async (request, response) => {
+    try {
+      const body = Buffer.concat(await Array.fromAsync(request)).toString();
+      let answer: object;
+      if (request.method === "POST" && request.url === "/pair") {
+        const info = fake.hostInfo();
+        answer = { link: await fake.link(), fingerprint: fingerprint(Buffer.from(info.hostKey, "base64url")) };
+        say({ ev: "pair-link" });
+      } else if (request.method === "POST" && request.url === "/turn") {
+        const { trace } = JSON.parse(body);
+        turnPlan(trace);
+        armed = trace;
+        answer = { trace };
+        say({ ev: "armed", trace });
+      } else {
+        response.writeHead(404).end();
+        return;
+      }
+      response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(answer));
+    } catch (error) {
+      response.writeHead(400).end(String(error));
+    }
+  });
+  await new Promise<void>((resolve, reject) => {
+    control.once("error", reject).listen(0, loopback, resolve);
+  });
+  const address = control.address();
+  if (!address || typeof address === "string") throw new Error("Fake host control has no TCP port");
+  process.once("SIGTERM", () => {
+    control.close();
+    control.closeAllConnections();
+    void fake.stop().finally(() => process.exit(0));
+  });
+  say({ ev: "listening", relay: fake.relay.port, control: address.port });
+  return { port: fake.relay.port, control: address.port };
 }
 
 async function replyServer(): Promise<number> {

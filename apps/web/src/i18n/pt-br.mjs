@@ -42,7 +42,7 @@ export default {
     setupTitle: 'Ou configure você mesmo',
     stepsIntro: 'Você precisa do <a href="https://docs.openclaw.ai/install">OpenClaw</a> em execução com o plugin do Yorozu. Mantenha o computador do Gateway ligado e on-line para falar com o seu agente.',
     steps: [
-      ['Instale o plugin', 'Instale o plugin de canal do Yorozu no seu Gateway do OpenClaw (OpenClaw 2026.9.8 ou posterior). O <a href="https://github.com/izyuumi/yorozu/blob/main/docs/setup.md">guia de configuração</a> (em inglês) tem os comandos e as configurações.'],
+      ['Instale o plugin', 'Instale o plugin de canal do Yorozu no seu Gateway do OpenClaw (OpenClaw 2026.10.5 ou posterior). O <a href="https://github.com/izyuumi/yorozu/blob/main/docs/setup.md">guia de configuração</a> (em inglês) tem os comandos e as configurações.'],
       ['Gere um código de emparelhamento', 'No computador que executa o seu Gateway, rode <code>openclaw yorozu pair</code>. Ele mostra um QR code e um link que funcionam uma única vez e expiram em 10 minutos.'],
       ['Emparelhe seu dispositivo', 'Escaneie o QR com a Câmera ou no Yorozu, ou cole o link. Confira se a impressão digital é igual à que o comando mostrou. Não é preciso ter uma conta Yorozu. Para adicionar um Mac depois, escaneie o código que ele mostra com um iPhone ou iPad emparelhado.'],
     ],
