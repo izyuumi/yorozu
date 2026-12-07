@@ -22,6 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       app: ${{ steps.diff.outputs.app }}
+      verify_ios: ${{ steps.diff.outputs.verify_ios }}
       relay: ${{ steps.diff.outputs.relay }}
       mcp: ${{ steps.diff.outputs.mcp }}
       web: ${{ steps.diff.outputs.web }}
@@ -39,6 +40,7 @@ jobs:
           files=$(git diff --name-only "$BASE" HEAD)
           match() { printf '%s\n' "$files" | grep -qE "$1" && echo true || echo false; }
           echo "app=$(match '^(testdata/|apps/ios/|packages/|plugins/|\.github/workflows/checks\.yml$)')" >> "$GITHUB_OUTPUT"
+          echo "verify_ios=$(match '^(\.claude/skills/verify-yorozu/(bin/|test/ownership\.test\.ts$)|\.github/(scripts/verify-ios-locale\.sh|workflows/checks\.yml)$)')" >> "$GITHUB_OUTPUT"
           # The relay's tests also run the plugin's direct path end to end (src/direct.test.ts).
           echo "relay=$(match '^(apps/relay/|apps/ios/Tests/Fixtures/|plugins/openclaw-yorozu/src/|pnpm-lock\.yaml$|\.github/workflows/checks\.yml$)')" >> "$GITHUB_OUTPUT"
           # The help MCP bundle is generated from these (not CHANGELOG.md: the release PR changes only that).
@@ -272,80 +274,54 @@ jobs:
   verify-ios:
     if: github.event_name == 'workflow_dispatch'
     runs-on: xcode-27
-    timeout-minutes: 34
+    timeout-minutes: 35
     env:
       SIMULATOR_PREFIX: yorozu-ci-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
-        with: { xcode-version: '27.1' }
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 26
-          cache: pnpm
+        timeout-minutes: 1
       - name: Create private attempt directory
+        timeout-minutes: 1
         run: |
           root="$RUNNER_TEMP/verify-ios-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           mkdir -m 700 "$root"
           echo "Simulator drive pending" > "$root/drive.log"
           echo "VERIFY_DRIVE_ROOT=$root" >> "$GITHUB_ENV"
-      - name: Install Tuist (mise.toml)
+      - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
+        timeout-minutes: 1
+        with: { xcode-version: '27.1' }
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        timeout-minutes: 1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        timeout-minutes: 1
+        with:
+          node-version: 26
+          cache: pnpm
+      - name: Install Tuist and relay dependencies
+        timeout-minutes: 2
+        shell: bash
         run: |
+          exec > >(tee -i -a "$VERIFY_DRIVE_ROOT/drive.log") 2>&1
           command -v mise >/dev/null || brew install mise
           tuist=$(sed -n 's/^tuist = "\(.*\)"/\1/p' mise.toml)
           mise use -g "tuist@$tuist"
           mise bin-paths "tuist@$tuist" >> "$GITHUB_PATH"
-      - run: pnpm install --frozen-lockfile --filter @yorozu/relay
-      - name: Warm up the simulator service with a first boot
-        timeout-minutes: 8
-        run: |
-          bounded() {
-            local seconds=$1
-            shift
-            echo "$* ($seconds s)" >&2
-            perl -e 'alarm shift; exec @ARGV or die "exec failed\n"' "$seconds" "$@"
-          }
-          stop() { echo "::error::$1"; exit 1; }
-          type=$(sed -n 's/^const simulatorType = "\(.*\)";$/\1/p' .claude/skills/verify-yorozu/bin/verify.ts)
-          [[ -n "$type" ]] || stop "verify.ts no longer names its simulator device type"
-          answered=
-          for attempt in 1 2 3; do
-            if bounded 15 xcrun simctl list devices -j > /dev/null; then answered=$attempt; break; fi
-            echo "xcrun simctl list did not answer within 15 s (attempt $attempt of 3)"
-          done
-          [[ -n "$answered" ]] || stop "xcrun simctl list never answered"
-          echo "simctl answered after $SECONDS s"
-          runtimes=$(bounded 30 xcrun simctl list runtimes available -j)
-          runtime=$(jq -r --arg type "$type" '[.runtimes[] | select(.platform == "iOS" and any(.supportedDeviceTypes[]?; .identifier == $type))]
-            | sort_by(.version | split(".") | map(tonumber? // 0)) | last | .identifier // empty' <<< "$runtimes")
-          [[ -n "$runtime" ]] || stop "no installed iOS simulator runtime supports $type"
-          udid=$(bounded 30 xcrun simctl create "$SIMULATOR_PREFIX-warm" "$type" "$runtime")
-          echo "WARMUP_UDID=$udid" >> "$GITHUB_ENV"
-          bounded 30 xcrun simctl boot "$udid"
-          bounded 270 xcrun simctl bootstatus "$udid" -b || stop "the first simulator boot on $runtime did not finish within 270 s"
-          echo "first boot finished after $SECONDS s"
-          started=$SECONDS
-          rc=0
-          bounded 60 xcrun simctl shutdown "$udid" || rc=$?
-          if (( rc )); then
-            reason="failed (exit $rc)"
-            if [[ $rc == 142 ]]; then reason="timed out"; fi
-            echo "::warning::simctl shutdown $udid $reason after $((SECONDS - started)) s"
-          fi
+          pnpm install --frozen-lockfile --filter @yorozu/relay
       - name: Drive the app on a simulator against the fake host
         id: drive
-        timeout-minutes: ${{ fromJSON(inputs.drive_timeout_minutes) }}
+        timeout-minutes: 22
         env:
           DRIVE_MINUTES: ${{ inputs.drive_timeout_minutes }}
         shell: bash
         run: |
-          export VERIFY_YOROZU_CI_WORK_TIMEOUT_S=$((60 * DRIVE_MINUTES - 120))
+          export VERIFY_YOROZU_CI_WORK_TIMEOUT_S=1200
+          export VERIFY_YOROZU_BOOT_TIMEOUT_S=270
+          export VERIFY_YOROZU_CI_DRIVE_TIMEOUT_S=$((60 * DRIVE_MINUTES))
           TMPDIR="$VERIFY_DRIVE_ROOT" VERIFY_YOROZU_OUTPUT="$GITHUB_OUTPUT" \
             .claude/skills/verify-yorozu/bin/ci --simulator-prefix "$SIMULATOR_PREFIX" 2>&1 | tee -i -a "$VERIFY_DRIVE_ROOT/drive.log"
       - name: Stop this job's fake host and delete its simulators
         if: always()
-        timeout-minutes: 4
+        timeout-minutes: 3
         env:
           DRIVE_ID: ${{ steps.drive.outputs.run_id }}
         run: |
@@ -386,20 +362,8 @@ jobs:
             if same; then kill -KILL "$pid" || true; sleep 1; fi
             if same; then echo "::error::pid $pid of $record is still running"; status=1; fi
           done
-          if [[ -n "${WARMUP_UDID:-}" ]]; then
-            started=$SECONDS
-            rc=0
-            bounded 90 xcrun simctl delete "$WARMUP_UDID" || rc=$?
-            if [[ $rc == 142 ]]; then
-              echo "::warning::simctl delete $WARMUP_UDID timed out after $((SECONDS - started)) s"
-            elif (( rc )); then
-              echo "::error::simctl delete $WARMUP_UDID failed (exit $rc) after $((SECONDS - started)) s"
-              status=1
-            fi
-          fi
-          if inventory=$(bounded 30 xcrun simctl list devices -j) && udids=$(jq -r --arg prefix "$SIMULATOR_PREFIX" --arg warm "${WARMUP_UDID:-}" '.devices[][]
-            | select(.name as $name | ($warm == "" and $name == $prefix + "-warm") or ($name | startswith($prefix + "-run-")
-              and (ltrimstr($prefix + "-run-") | test("^[A-Za-z0-9]{6}$")))) | .udid' <<< "$inventory"); then
+          if inventory=$(bounded 30 xcrun simctl list devices -j) && udids=$(jq -r --arg prefix "$SIMULATOR_PREFIX" '.devices[][]
+            | select(.name | startswith($prefix + "-run-") and (ltrimstr($prefix + "-run-") | test("^[A-Za-z0-9]{6}$"))) | .udid' <<< "$inventory"); then
             for udid in $udids; do
               bounded 30 xcrun simctl shutdown "$udid" || true
               bounded 60 xcrun simctl delete "$udid" || status=1
@@ -426,8 +390,55 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  verify-ios-ownership:
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.verify_ios == 'true'
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with: { node-version: 26 }
+      - run: node --test .claude/skills/verify-yorozu/test/ownership.test.ts
+
+  verify-ios-locale:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: xcode-27
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        timeout-minutes: 2
+      - name: Create private locale attempt directory
+        timeout-minutes: 1
+        run: |
+          root="$RUNNER_TEMP/verify-ios-locale-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir -m 700 "$root"
+          echo "Locale check pending" > "$root/locale.log"
+          echo "VERIFY_LOCALE_ROOT=$root" >> "$GITHUB_ENV"
+      - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90
+        timeout-minutes: 1
+        with: { xcode-version: '27.1' }
+      - name: Verify locale on first boot
+        timeout-minutes: 7
+        shell: bash
+        run: bash .github/scripts/verify-ios-locale.sh 2>&1 | tee -i -a "$VERIFY_LOCALE_ROOT/locale.log"
+      - name: Delete this attempt's locale simulator
+        if: always() && env.VERIFY_LOCALE_ROOT != ''
+        timeout-minutes: 2
+        shell: bash
+        run: bash .github/scripts/verify-ios-locale.sh cleanup 2>&1 | tee -i -a "$VERIFY_LOCALE_ROOT/locale.log"
+      - name: Upload locale evidence
+        if: always() && env.VERIFY_LOCALE_ROOT != ''
+        timeout-minutes: 2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: verify-ios-locale-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.VERIFY_LOCALE_ROOT }}/locale.log
+          if-no-files-found: error
+          retention-days: 14
+
   all-checks:
-    needs: [changes, app, plugin, plugin-sdk-floor, release-guards, relay, mcp, web, windows-core, windows-core-macos, verify-ios]
+    needs: [changes, app, plugin, plugin-sdk-floor, release-guards, relay, mcp, web, windows-core, windows-core-macos, verify-ios, verify-ios-ownership]
     if: always()
     runs-on: ubuntu-latest
     steps:

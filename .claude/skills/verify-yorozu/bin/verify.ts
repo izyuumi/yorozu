@@ -630,7 +630,7 @@ function simctl(args: string[], timeout = args[0] === "spawn" ? limits.spawn : l
 }
 
 async function sim(...args: string[]) {
-  if (args[0] === "install" || args[0] === "launch") await bootStatus(args[1]);
+  if (!ci && (args[0] === "install" || args[0] === "launch")) await bootStatus(args[1]);
   return checked(await simctl(args), "xcrun simctl " + args[0]);
 }
 
@@ -699,7 +699,7 @@ async function bootStatus(udid: string) {
   checked(await simctl(["bootstatus", udid, "-b"], limits.boot), "simulator bootstatus");
 }
 
-async function bootSimulator() {
+async function prepareSimulator() {
   type Runtime = { platform: string; version: string; identifier: string; supportedDeviceTypes: { identifier: string }[] };
   const { runtimes } = JSON.parse(await sim("list", "runtimes", "available", "-j")) as { runtimes: Runtime[] };
   const runtime = runtimes.filter((entry) => entry.platform === "iOS"
@@ -711,8 +711,13 @@ async function bootSimulator() {
   save(file("create-simulator.json"), { name });
   const udid = await createSimulator(name, runtime.identifier);
   save(file("simulator.json"), { name, udid });
+  return udid;
+}
+
+async function bootSimulator(udid: string) {
   await sim("boot", udid);
   await bootStatus(udid);
+  if (ci) return;
   await sim("spawn", udid, "defaults", "write", "-g", "AppleLanguages", "-array", "en-US");
   await sim("spawn", udid, "defaults", "write", "-g", "AppleLocale", "-string", "en_US");
   console.error("Restarting fresh simulator to apply device-wide en-US language and en_US locale for system prompts");
@@ -721,7 +726,6 @@ async function bootSimulator() {
     await sim("boot", udid);
     await bootStatus(udid);
   });
-  return udid;
 }
 
 function hash(path: string) {
@@ -781,30 +785,36 @@ async function deleteSimulators() {
     + " If it is this run's, delete it by that UDID and run bin/down again");
 }
 
+async function install(udid: string, builtHead: string) {
+  requireThat(head() === builtHead, "HEAD changed during the simulator build");
+  await sim("install", udid, appPath());
+  save(file("app.json"), { head: builtHead, ...appBuild(appPath()) });
+}
+
 async function build(udid: string) {
   const builtHead = head();
   const env = { ...process.env, TUIST_VOICE_INPUT: "0" };
   delete (env as NodeJS.ProcessEnv).SDKROOT;
   const signing = ["CODE_SIGN_IDENTITY=-", "CODE_SIGN_STYLE=Manual", "DEVELOPMENT_TEAM="];
-  const destination = ["-destination", "platform=iOS Simulator,id=" + udid];
-  await logged("build.log", "tuist", ["generate", "--no-open", "--path", "apps/ios"], { env, timeout: 300_000 });
+  const destination = ["-destination", ci ? "generic/platform=iOS Simulator" : "platform=iOS Simulator,id=" + udid];
+  const tuistTimeout = ci ? 480_000 : 300_000;
+  await logged("build.log", "tuist", ["generate", "--no-open", "--path", "apps/ios"], { env, timeout: tuistTimeout });
   await logged("build.log", "xcodebuild", [
     "build", "-workspace", "apps/ios/Yorozu.xcworkspace", "-scheme", "YorozuIOS", "-configuration", "Debug",
     "-destination", "generic/platform=iOS Simulator", "-derivedDataPath", buildDir("app-build"),
     "-clonedSourcePackagesDirPath", buildDir("packages"), "-skipPackagePluginValidation", "-quiet", ...signing,
   ], { env, timeout: 1_200_000 });
-  requireThat(head() === builtHead, "HEAD changed during the simulator build");
-  await sim("install", udid, appPath());
-  save(file("app.json"), { head: builtHead, ...appBuild(appPath()) });
+  if (!ci) await install(udid, builtHead);
   const products = buildDir("runner-build/Build/Products");
   if (existsSync(products)) {
     for (const name of readdirSync(products)) if (name.endsWith(".xctestrun")) rmSync(join(products, name));
   }
-  await logged("build.log", "tuist", ["generate", "--no-open", "--path", runner], { env, timeout: 300_000 });
+  await logged("build.log", "tuist", ["generate", "--no-open", "--path", runner], { env, timeout: tuistTimeout });
   await logged("build.log", "xcodebuild", [
     "build-for-testing", "-workspace", join(runner, "VerifyYorozu.xcworkspace"), "-scheme", "VerifyYorozu", "-configuration", "Debug",
     ...destination, "-derivedDataPath", buildDir("runner-build"), "-parallel-testing-enabled", "NO", "-quiet", ...signing,
   ], { env, timeout: 600_000 });
+  return builtHead;
 }
 
 function ownerOf(fakeRun: boolean) {
@@ -911,6 +921,7 @@ function prepareRun() {
 }
 
 async function up() {
+  const driveLimit = ci ? seconds("VERIFY_YOROZU_CI_DRIVE_TIMEOUT_S", 1800) : undefined;
   await locked(prepareRun);
   await checkpoint();
   if (fake) {
@@ -924,8 +935,16 @@ async function up() {
     await openclaw("config", "set", "channels.yorozu", JSON.stringify({ enabled: true, relayUrl: relayURL(), direct: { enabled: false } }), "--strict-json");
     await startGateway();
   }
-  const udid = await bootSimulator();
-  await build(udid);
+  const udid = await prepareSimulator();
+  if (ci) {
+    const builtHead = await build(udid);
+    await bootSimulator(udid);
+    if (driveLimit) workDeadline = Math.min(workDeadline, Date.now() + driveLimit);
+    await install(udid, builtHead);
+  } else {
+    await bootSimulator(udid);
+    await build(udid);
+  }
   await launch(udid);
   await runUI(udid, [{ action: "ready" }], file("evidence"), "ready");
   save(file("ready.json"), { udid });
@@ -1217,7 +1236,8 @@ async function drive([action, ...args]: string[]) {
         requireThat(args.length === 0, "Usage: drive fresh-device");
         await deleteSimulators();
         rmSync(file("simulator.json"), { force: true });
-        udid = await bootSimulator();
+        udid = await prepareSimulator();
+        await bootSimulator(udid);
         await sim("install", udid, appPath());
         await launch(udid);
         details.udid = udid;
