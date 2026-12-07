@@ -109,7 +109,7 @@ fn open_session_seen(
     (rx, host, seen)
 }
 
-fn send_from_host(driver: &mut Driver, host: &mut Session, envelope: &Envelope) {
+fn send_from_host(driver: &mut Driver, host: &mut Session, envelope: &impl serde::Serialize) {
     let bytes = serde_json::to_vec(envelope).unwrap();
     let frame = host.seal(&bytes).unwrap();
     driver.relay(
@@ -1409,6 +1409,28 @@ fn notice(handle: &Handle) -> (u64, String) {
         .snapshot()
         .notice
         .map_or((0, String::new()), |n| (n.seq, n.text))
+}
+
+#[tokio::test]
+async fn input_mode_responses_leave_the_active_conversation_alone() {
+    let dir = TempDir::new("input-modes");
+    let (handle, mut driver) = paired_driver(&dir.0);
+    let (_rx, mut host) = open_session(&mut driver, peer_with(&["input-modes-1"], None));
+    driver.sync_event(sync::Event::Open(Some(CONV.into())));
+    let typing = |active: bool| json!({"kind":"typing","data":{"convId":CONV,"active":active}});
+    send_from_host(&mut driver, &mut host, &typing(true));
+    for response in [
+        json!({"kind":"input_state","data":{"convId":CONV,"messageId":OTHER,"mode":"queue","state":"queued"}}),
+        json!({"kind":"input_stop","data":{"convId":CONV,"ok":true}}),
+    ] {
+        send_from_host(&mut driver, &mut host, &response);
+        driver.publish();
+        let open = handle.snapshot().open.unwrap();
+        assert!(open.typing && open.items.is_empty(), "{response}");
+    }
+    send_from_host(&mut driver, &mut host, &typing(false));
+    driver.publish();
+    assert!(!handle.snapshot().open.unwrap().typing);
 }
 
 #[tokio::test]
