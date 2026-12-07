@@ -26,10 +26,18 @@ test("workflow SHA bypasses git, rejects invalid input and local git observes HE
     assert.throws(() => head({ VERIFY_SHA: bad, GITHUB_SHA: sha }), /full 40-digit/);
   }
   assert.throws(() => head({ GITHUB_SHA: sha, VERIFY_SHA: "b".repeat(40) }), /disagree/);
+  const { VERIFY_SHA, GITHUB_SHA } = process.env;
+  t.after(() => {
+    for (const [name, value] of Object.entries({ VERIFY_SHA, GITHUB_SHA })) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+  process.env.VERIFY_SHA = process.env.GITHUB_SHA = "invalid";
   for (const revision of [sha, "b".repeat(40), "malformed"]) {
     writeFileSync(join(dir, "git"), '#!/bin/sh\n[ "$*" = "rev-parse HEAD" ] || exit 1\necho ' + revision + "\n", { mode: 0o700 });
     if (revision === "malformed") assert.throws(() => head({}), /git HEAD must be/);
-    else assert.equal(head({}), revision);
+    else assert.equal(head(), revision);
   }
 });
 
@@ -60,7 +68,7 @@ function attempt(t: TestContext) {
   writeFileSync(join(root, "drive.log"), "finished ps elapsed=17ms status=0\n");
   const run = join(root, "yorozu-verify/run-ABC123");
   const output = join(tmp, "outputs");
-  const collect = (id?: string) => spawnSync(process.execPath, [join(import.meta.dirname, "../bin/ci-evidence.ts")], {
+  const collect = (id?: string, options: string[] = []) => spawnSync(process.execPath, [...options, join(import.meta.dirname, "../bin/ci-evidence.ts")], {
     encoding: "utf8", timeout: 5000,
     env: { RUNNER_TEMP: tmp, GITHUB_RUN_ID: "17", GITHUB_RUN_ATTEMPT: "2", GITHUB_OUTPUT: output, VERIFY_DRIVE_ROOT: root, DRIVE_ID: id },
   });
@@ -87,6 +95,21 @@ test("successful CI evidence includes timing, xcode output and attachments, excl
   assert.deepEqual(readdirSync(join(dest, "evidence/pair-a-device")), ["01-pair-01-screen.png"]);
 });
 
+test("a registered run whose evidence directory disappeared still publishes all available logs", t => {
+  const { root, run, collect, output } = attempt(t);
+  const evidence = join(run, "evidence");
+  mkdirSync(evidence, { recursive: true });
+  rmSync(evidence, { recursive: true });
+  writeFileSync(join(run, "build.log"), "partial build");
+  writeFileSync(join(run, "runner.log"), "partial test");
+  const result = collect("run-ABC123");
+  assert.equal(result.status, 0, result.stderr);
+  const dest = join(root, "artifact");
+  assert.equal(readFileSync(output, "utf8").trim(), "path=" + realpathSync(dest));
+  assert.deepEqual(readdirSync(dest).sort(), ["build.log", "drive.log", "runner.log"]);
+  for (const log of ["build.log", "runner.log"]) assert.deepEqual(readFileSync(join(dest, log)), readFileSync(join(run, log)));
+});
+
 test("early failure publishes drive.log without discovering another run", t => {
   const { root, run, collect, output } = attempt(t);
   mkdirSync(join(run, "evidence"), { recursive: true });
@@ -104,16 +127,35 @@ test("early failure publishes drive.log without discovering another run", t => {
 });
 
 test("artifact collection refuses substituted directories, linked files and a different attempt", t => {
-  for (const kind of ["directory", "symlink", "hardlink", "attempt"]) {
+  for (const kind of ["directory", "file", "dangling", "owner", "symlink", "hardlink", "attempt"]) {
     const { root, run, collect, output } = attempt(t);
     mkdirSync(join(run, "evidence"), { recursive: true });
-    if (kind === "directory") {
+    if (["directory", "file", "dangling"].includes(kind)) {
       rmSync(join(run, "evidence"), { recursive: true });
-      symlinkSync(root, join(run, "evidence"));
+      if (kind === "file") writeFileSync(join(run, "evidence"), "");
+      else symlinkSync(kind === "dangling" ? join(root, "absent") : root, join(run, "evidence"));
     }
     if (kind === "symlink") symlinkSync(join(root, "drive.log"), join(run, "build.log"));
     if (kind === "hardlink") linkSync(join(root, "drive.log"), join(run, "runner.log"));
-    const result = collect(kind === "attempt" ? "../verify-ios-17-1" : "run-ABC123");
+    const options = [];
+    if (kind === "owner") {
+      // Model a different uid on the optional directory without privileged chown.
+      const preload = join(root, "foreign-owner.mjs");
+      writeFileSync(preload, `
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const lstat = fs.lstatSync;
+fs.lstatSync = (path, options) => {
+  const stat = lstat(path, options);
+  if (path === ${JSON.stringify(realpathSync(join(run, "evidence")))}) stat.uid++;
+  return stat;
+};
+syncBuiltinESMExports();
+`);
+      options.push("--import", preload);
+    }
+    const result = collect(kind === "attempt" ? "../verify-ios-17-1" : "run-ABC123", options);
+    if (kind === "owner") assert.match(result.stderr, /Unsafe evidence directory/);
     assert.equal(result.status, 1);
     assert.ok(!existsSync(output));
   }

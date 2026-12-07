@@ -188,7 +188,7 @@ The simulator limits apply to every command. Only `ci` reads the work budget. On
 
 | Variable | Default | Allowed | Effect |
 |---|---|---|---|
-| `VERIFY_YOROZU_COMMAND_TIMEOUT_S` | 60 for probes and fake-host startup/stop | whole seconds, 1 to 1800 | Sets the non-simctl child limit. With no override, Tuist gets 300 seconds and Xcode gets 300–1200 seconds depending on the action. A service's limit covers startup checks and teardown separately. |
+| `VERIFY_YOROZU_COMMAND_TIMEOUT_S` | 60 for probes and fake-host startup/stop | whole seconds, 1 to 1800 | Sets the default for probes and commands without an explicit action limit. Each service startup and stop gets this limit separately. Explicit limits still apply, including 300 seconds for Tuist and 300–1200 seconds for Xcode. All limits fit within the remaining CI budget. |
 | `VERIFY_YOROZU_BOOT_TIMEOUT_S` | 180 | whole seconds, 1 to 1800 | Maximum for each `simctl bootstatus <udid> -b` after boot and before install or launch. |
 | `VERIFY_YOROZU_SIMCTL_TIMEOUT_S` | 60 | whole seconds, 1 to 600 | How long any other single `simctl` call may take (list, create, boot, shutdown, install, launch, terminate, delete, screenshot, clipboard), in the release too. The `openurl` for the pairing link keeps its 30 seconds unless this value is larger. |
 | `VERIFY_YOROZU_SPAWN_TIMEOUT_S` | 300 | whole seconds, 1 to 1800 | Maximum for one `simctl spawn` on the booted device. |
@@ -202,7 +202,9 @@ In `bin/ci`, `GITHUB_SHA` or `VERIFY_SHA` identifies the workflow checkout. Each
 
 The manual Checks job allows 12, 14 or 16 minutes for the drive. Work gets 600, 720 or 840 seconds respectively. The remaining 120 seconds cover 90 seconds of release budget and 30 seconds for termination and exit. At the largest setting, warm-up (8 minutes), drive (16), fallback cleanup (4), evidence collection (1) and upload (2) total 31 minutes. Setup and job overhead share the remaining 3 minutes of the 34-minute job.
 
-Each finite command logs its operation and resolved limit before spawn, then elapsed milliseconds and outcome. The fresh simulator restarts after setting AppleLanguages and AppleLocale so system prompts use US English. Shutdown, boot and bootstatus share the remaining work budget and retain their individual caps. On success or failure, the workflow stages the attempt’s drive log, including these timings, the reported run’s available build and runner output, and its automatic CI evidence. A failure before run registration publishes only the attempt’s drive log.
+Each finite command logs its operation and resolved limit before spawn, then elapsed milliseconds and outcome. The fresh simulator restarts after setting AppleLanguages and AppleLocale so system prompts use US English. Shutdown, boot and bootstatus share the remaining work budget and retain their individual caps. On success or failure, the workflow stages the attempt’s drive log, including these timings, the reported run’s available build and runner output, and its automatic CI evidence. If the registered run’s evidence directory is missing, its available logs still upload. A failure before run registration publishes only the attempt’s drive log.
+
+During service cleanup the driver checks the recorded PID and start time before each signal. A failed identity check leaves the record for the workflow’s fallback cleanup.
 
 Evidence and cleanup in a job, without searching any folder:
 

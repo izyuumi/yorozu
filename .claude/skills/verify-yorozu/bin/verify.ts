@@ -156,7 +156,10 @@ function commandLabel(executable: string, args: string[]) {
     if (args[1] === "spawn" && ["AppleLanguages", "AppleLocale"].includes(args[6])) return "xcrun simctl spawn defaults write " + args[6];
   }
   if (executable === "xcrun") return "xcrun " + args.slice(0, 2).join(" ");
-  if (executable === "xcodebuild") return [executable, args[0], args[args.indexOf("-destination") + 1]].join(" ");
+  if (executable === "xcodebuild") {
+    const index = args.indexOf("-destination");
+    return [executable, args[0], index >= 0 && args[index + 1]].filter(Boolean).join(" ");
+  }
   if (executable === "git") return "git rev-parse HEAD";
   return basename(executable);
 }
@@ -222,8 +225,7 @@ async function checkpoint() {
 
 function running(executable: string, args: string[], options: { cwd?: string; env?: NodeJS.ProcessEnv; timeout?: number; stdio?: StdioOptions } = {}) {
   const { timeout: requested = commandTimeout ?? 60_000, ...rest } = options;
-  const simctl = executable === "xcrun" && args[0] === "simctl";
-  const timeout = boundedWait(simctl ? requested : Math.min(requested, commandTimeout ?? Infinity));
+  const timeout = boundedWait(requested);
   return new Promise<Finished>((resolve, reject) => {
     uninterrupted();
     const finish = timing(commandLabel(executable, args), timeout);
@@ -317,9 +319,10 @@ function processStart(pid: number) {
   const result = command("/bin/ps", ["-p", String(pid), "-o", "lstart=", "-o", "stat="], {
     env: { TZ: "UTC", LC_ALL: "C" },
   });
-  const line = checked(result.status === 1 && !result.stderr?.trim() ? { ...result, status: 0 } : result, "ps");
-  const match = line.match(/^(.*\S)\s+(\S+)$/);
-  return match && !match[2].startsWith("Z") ? match[1] : "";
+  if (result.status === 1 && !result.error && !result.stderr?.trim()) return "";
+  const match = checked(result, "ps").match(/^(.*\S)\s+(\S+)$/);
+  requireThat(match, "ps returned no process identity");
+  return match[2].startsWith("Z") ? "" : match[1];
 }
 
 function processListing(pid: number) {
@@ -367,23 +370,39 @@ function start(name: Service, executable: string, args: string[], env: NodeJS.Pr
 async function stop(name: Service) {
   const record = serviceRecord(name);
   if (!record) return;
-  return timedOperation(name + " stop", commandTimeout ?? 60_000, async () => {
-    const waitForExit = async (signal: NodeJS.Signals, ms: number) => {
-      if (alive(record)) {
+  try {
+    await timedOperation(name + " stop", commandTimeout ?? 60_000, async () => {
+      requireThat(Number.isSafeInteger(record.pid) && record.pid > 1 && record.started, "Incomplete process identity");
+      const signalOwned = (signal: NodeJS.Signals) => {
+        if (!alive(record)) return false;
         try {
           process.kill(record.pid, signal);
+          return true;
         } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+          if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+          throw error;
         }
+      };
+      const waitForExit = async () => {
+        while (true) {
+          await delay(boundedWait(100));
+          if (!alive(record)) return;
+        }
+      };
+      if (!signalOwned("SIGTERM")) return;
+      const grace = Math.min(10_000, Math.floor(boundedWait(Infinity) / 2));
+      try {
+        await timedOperation(name + " TERM grace", grace, waitForExit);
+        return;
+      } catch {
+        // A slow or failed probe during grace still leaves time to recheck ownership.
       }
-      const deadline = Date.now() + ms;
-      while (Date.now() < deadline && alive(record)) await delay(Math.min(100, Math.max(0, deadline - Date.now())));
-    };
-    const grace = Math.min(10_000, Math.floor(boundedWait(Infinity) / 2));
-    await waitForExit("SIGTERM", grace);
-    if (alive(record)) await waitForExit("SIGKILL", Math.min(3_000, Math.floor(boundedWait(Infinity) / 2)));
-    requireThat(!alive(record), "Could not stop recorded " + name + " pid " + record.pid);
-  });
+      if (signalOwned("SIGKILL")) await timedOperation(name + " KILL wait", 3_000, waitForExit);
+    });
+  } catch (error) {
+    throw new Error("Could not confirm stop of recorded " + name + " pid " + record.pid
+      + (ci ? "; leaving record for workflow fallback" : "; leaving record for bin/down") + ": " + diagnostic(error));
+  }
 }
 
 async function until(check: () => boolean | Promise<boolean>, message: string, seconds = 30) {

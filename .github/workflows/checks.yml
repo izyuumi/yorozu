@@ -342,7 +342,7 @@ jobs:
         run: |
           export VERIFY_YOROZU_CI_WORK_TIMEOUT_S=$((60 * DRIVE_MINUTES - 120))
           TMPDIR="$VERIFY_DRIVE_ROOT" VERIFY_YOROZU_OUTPUT="$GITHUB_OUTPUT" \
-            .claude/skills/verify-yorozu/bin/ci --simulator-prefix "$SIMULATOR_PREFIX" 2>&1 | tee -a "$VERIFY_DRIVE_ROOT/drive.log"
+            .claude/skills/verify-yorozu/bin/ci --simulator-prefix "$SIMULATOR_PREFIX" 2>&1 | tee -i -a "$VERIFY_DRIVE_ROOT/drive.log"
       - name: Stop this job's fake host and delete its simulators
         if: always()
         timeout-minutes: 4

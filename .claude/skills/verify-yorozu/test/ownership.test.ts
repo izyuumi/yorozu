@@ -45,7 +45,7 @@ const checkout = (t: TestContext) => {
   const home = join(top, "home");
   const temp = join(top, "tmp");
   for (const dir of [bin, ws, home, temp]) mkdirSync(dir, { recursive: true });
-  for (const name of ["verify.ts", "services.ts"]) copyFileSync(resolve(import.meta.dirname, "../bin", name), join(bin, name));
+  for (const name of ["ci", "verify.ts", "services.ts"]) copyFileSync(resolve(import.meta.dirname, "../bin", name), join(bin, name));
   writeFileSync(join(root, "apps/relay/package.json"), "{}");
   writeFileSync(join(ws, "package.json"), JSON.stringify({ name: "ws", main: "index.js" }));
   writeFileSync(join(ws, "index.js"), "");
@@ -92,7 +92,7 @@ syncBuiltinESMExports();
   const record = (id: string, owner = root) => JSON.stringify({ id, root: owner, starter: { pid: 0, started: "" } });
   const environment = (extra: NodeJS.ProcessEnv = {}) => ({ PATH: stub + ":" + process.env.PATH, TMPDIR: temp, ...extra });
   return {
-    top, marker, profile, runs, record, parked, go, stub, lock: join(root, ".build/verify-yorozu/lock"),
+    top, bin, preload, marker, profile, runs, record, parked, go, stub, lock: join(root, ".build/verify-yorozu/lock"),
     start(args: string[], extra?: NodeJS.ProcessEnv) {
       const child = spawn(process.execPath, ["--import", preload, join(bin, "verify.ts"), ...args], { cwd: root, env: environment(extra) });
       t.after(() => child.kill("SIGKILL"));
@@ -547,14 +547,123 @@ test("a child's group is killed at the first deadline and the release starts onl
   assert.ok(exited(host.pid) && !existsSync(marker) && !existsSync(tools.device));
 });
 
+function collectAttempt(tmp: string, root: string, id: string) {
+  const output = join(tmp, "collector-output");
+  const result = spawnSync(process.execPath, [join(import.meta.dirname, "../bin/ci-evidence.ts")], {
+    encoding: "utf8", timeout: 5000, env: { RUNNER_TEMP: tmp, GITHUB_RUN_ID: "17", GITHUB_RUN_ATTEMPT: "2",
+      VERIFY_DRIVE_ROOT: root, DRIVE_ID: id, GITHUB_OUTPUT: output },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readFileSync(output, "utf8").trim(), "path=" + join(root, "artifact"));
+}
+
+for (const loseIdentity of [false, true]) {
+  test("bound CI publishes its owned run and " + (loseIdentity ? "defers unverifiable cleanup" : "kills its TERM-resistant host"), async t => {
+    const { top, bin, preload, marker, stubTools } = checkout(t);
+    stubTools();
+    const root = join(top, "verify-ios-17-2");
+    mkdirSync(root, { mode: 0o700 });
+    const output = join(top, "drive-output");
+    const ready = join(top, "host-started");
+    const term = join(top, "host-received-term");
+    const survived = join(top, "host-survived");
+    // Hold host startup before listen. This exercises cancellation without a socket or simulator.
+    writeFileSync(join(top, "worktree/apps/windows/conformance/host/fake-host.ts"), `
+import fs from "node:fs";
+export async function fakeHost() {
+  process.on("SIGTERM", () => fs.writeFileSync(${JSON.stringify(term)}, ""));
+  fs.writeFileSync(${JSON.stringify(ready)}, "");
+  await new Promise(() => setTimeout(() => {
+    fs.writeFileSync(${JSON.stringify(survived)}, "");
+    process.exit(0);
+  }, 4000));
+}
+`);
+    const ps = join(top, "fixture-ps.mjs");
+    writeFileSync(ps, `
+import cp from "node:child_process";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const { spawn, spawnSync } = cp;
+let host;
+let delayed = false;
+cp.spawn = (file, args, opts) => {
+  const child = spawn(file, args, opts);
+  if (file === process.execPath && args[0] === ${JSON.stringify(join(bin, "services.ts"))}) host = child;
+  return child;
+};
+cp.spawnSync = (file, args, opts) => {
+  if (file !== "/bin/ps") return spawnSync(file, args, opts);
+  const pid = Number(args[1]);
+  if (pid !== process.pid && pid !== host?.pid) throw Error("Unexpected fixture PID");
+  if (pid === host?.pid && fs.existsSync(${JSON.stringify(term)})) {
+    if (${loseIdentity}) return { status: 2, stderr: "fixture ps unavailable" };
+    if (!delayed) {
+      delayed = true;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, opts.timeout);
+      return { status: null, error: Object.assign(new Error("fixture ps timed out"), { code: "ETIMEDOUT" }) };
+    }
+  }
+  if (pid === host?.pid && (host.exitCode !== null || host.signalCode !== null)) return { status: 1 };
+  return { status: 0, stdout: "fixture-" + pid + " S" };
+};
+syncBuiltinESMExports();
+`);
+    const env = {
+      PATH: process.env.PATH, TMPDIR: root, VERIFY_YOROZU_OUTPUT: output, GITHUB_SHA: "a".repeat(40),
+      NODE_OPTIONS: '--import="' + preload + '" --import="' + ps + '"',
+      VERIFY_YOROZU_COMMAND_TIMEOUT_S: "2", VERIFY_YOROZU_CI_WORK_TIMEOUT_S: "20",
+    };
+    const drive = spawn("/bin/bash", ["-o", "pipefail", "-c", '"$1" 2>&1 | tee -i -a "$2"', "drive", join(bin, "ci"), join(root, "drive.log")], {
+      detached: true, env, stdio: "ignore",
+    });
+    const done = new Promise(resolve => drive.once("close", resolve));
+    await eventually(() => existsSync(ready), "stub host never started");
+    const outputs = Object.fromEntries(readFileSync(output, "utf8").trim().split("\n").map(line => line.split("=")));
+    assert.match(outputs.run_id, /^run-[a-zA-Z0-9]{6}$/);
+    assert.equal(outputs.run, join(root, "yorozu-verify", outputs.run_id));
+    assert.equal(outputs.evidence, join(outputs.run, "evidence"));
+    assert.ok(existsSync(outputs.evidence));
+    assert.equal(JSON.parse(readFileSync(marker, "utf8")).id, outputs.run_id);
+    writeFileSync(join(outputs.evidence, "ui.json"), JSON.stringify({ id: outputs.run_id }));
+    process.kill(-drive.pid!, "SIGINT");
+    await done;
+    const log = readFileSync(join(root, "drive.log"), "utf8");
+    assert.match(log, /Interrupted by SIGINT/);
+    assert.ok(existsSync(term), log);
+    if (loseIdentity) {
+      assert.match(log, /leaving record for workflow fallback.*ps failed/);
+      assert.ok(existsSync(marker));
+      await eventually(() => existsSync(survived), "host received an unverified SIGKILL");
+    } else {
+      assert.match(log, /finished ps elapsed=\d+ms status=ETIMEDOUT/);
+      assert.match(log, /finished host KILL wait elapsed=\d+ms status=0/);
+      assert.ok(log.includes("Released run " + outputs.run_id), log);
+      assert.ok(!existsSync(marker));
+    }
+    collectAttempt(top, root, outputs.run_id);
+    assert.equal(readFileSync(join(root, "artifact/drive.log"), "utf8"), log);
+    assert.equal(JSON.parse(readFileSync(join(root, "artifact/evidence/ui.json"), "utf8")).id, outputs.run_id);
+  });
+}
+
 test("ci against the stubs runs up, doctor, pair and turn, exits 0 and releases its run", async (t) => {
-  const { marker, runs, start, stubTools } = checkout(t);
+  const { top, marker, start, stubTools } = checkout(t);
   const tools = stubTools();
   tools.block("fail", "git");
+  const root = join(top, "verify-ios-17-2");
+  mkdirSync(root, { mode: 0o700 });
+  const runs = join(root, "yorozu-verify");
+  const output = join(top, "drive-output");
   const sha = "a".repeat(40);
-  const ci = await start(["ci"], { GITHUB_SHA: sha }).done;
+  const ci = await start(["ci"], { TMPDIR: root, VERIFY_YOROZU_OUTPUT: output, GITHUB_SHA: sha,
+    VERIFY_YOROZU_COMMAND_TIMEOUT_S: "120", VERIFY_YOROZU_CI_WORK_TIMEOUT_S: "1800" }).done;
   assert.equal(ci.status, 0, ci.stdout + ci.stderr);
-  const [id] = readdirSync(runs);
+  const id = readFileSync(output, "utf8").match(/^run_id=(run-[a-zA-Z0-9]{6})$/m)?.[1];
+  assert.ok(id);
+  writeFileSync(join(root, "drive.log"), ci.stdout + ci.stderr);
+  collectAttempt(top, root, id);
+  assert.deepEqual(readdirSync(join(root, "artifact")).sort(), ["build.log", "drive.log", "evidence", "runner.log"]);
   assert.equal(JSON.parse(readFileSync(join(runs, id, "app.json"), "utf8")).head, sha);
   assert.doesNotMatch(ci.stdout + ci.stderr, /git rev-parse|yorozu:\/\/pair\?|"text":/);
   assert.match(ci.stderr, /Restarting fresh simulator to apply device-wide en-US language and en_US locale/);
@@ -564,6 +673,7 @@ test("ci against the stubs runs up, doctor, pair and turn, exits 0 and releases 
     const index = calls.indexOf(action);
     assert.equal(calls[index - 1], "bootstatus", calls.join(" "));
   }
+  assert.match(ci.stderr, /tuist \(300 s\)/);
   assert.match(ci.stderr, /xcodebuild build generic\/platform=iOS Simulator \(1200 s\)/);
   assert.match(ci.stderr, /xcodebuild build-for-testing platform=iOS Simulator,id=.* \(600 s\)/);
   assert.match(ci.stderr, /xcodebuild test-without-building platform=iOS Simulator,id=.* \(300 s\)/);

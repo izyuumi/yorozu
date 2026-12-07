@@ -10,9 +10,11 @@ const root = join(realpathSync(RUNNER_TEMP), name);
 const destination = join(root, "artifact");
 const uid = process.getuid?.();
 
-function directory(path: string) {
-  const stat = lstatSync(path);
-  assert(stat.isDirectory() && stat.uid === uid && realpathSync(path) === path, "Unsafe evidence directory");
+function directory(path: string, optional = false) {
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (!stat && optional) return false;
+  assert(stat?.isDirectory() && stat.uid === uid && realpathSync(path) === path, "Unsafe evidence directory");
+  return true;
 }
 
 function collect(path: string, relative: string, optional = false) {
@@ -43,7 +45,6 @@ if (DRIVE_ID) {
   directory(run);
   for (const log of ["build.log", "runner.log"]) collect(join(run, log), log, true);
   const evidence = join(run, "evidence");
-  directory(evidence);
   function collectEvidence(folder: string, relative: string) {
     for (const entry of readdirSync(folder, { withFileTypes: true })) {
       assert(!entry.isSymbolicLink(), "Symbolic link in evidence");
@@ -57,6 +58,6 @@ if (DRIVE_ID) {
       }
     }
   }
-  collectEvidence(evidence, "evidence");
+  if (directory(evidence, true)) collectEvidence(evidence, "evidence");
 }
 appendFileSync(GITHUB_OUTPUT, "path=" + destination + "\n");
