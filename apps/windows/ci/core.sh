@@ -43,3 +43,9 @@ bash ci/version.test.sh
 
 echo "== version files agree"
 bash ci/version.sh get
+
+echo "== i18n generator tests"
+bash ci/generate-i18n.test.sh
+
+echo "== i18n catalogs up to date"
+node ci/generate-i18n.mjs --check

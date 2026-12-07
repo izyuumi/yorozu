@@ -1,0 +1,216 @@
+name: Desktop Mac signed
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-mac-signed-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  signed-dmg:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: apps/windows/app/package.json
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+          cache: pnpm
+          cache-dependency-path: apps/windows/app/pnpm-lock.yaml
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: desktop-mac-signed-${{ runner.os }}-${{ hashFiles('apps/windows/Cargo.lock', 'apps/windows/rust-toolchain.toml') }}
+          restore-keys: desktop-mac-signed-${{ runner.os }}-
+      - name: Install Rust toolchain
+        working-directory: apps/windows
+        run: |
+          set -euo pipefail
+          rustup show active-toolchain
+          rustc --version
+          cargo --version
+      - name: Test signed bundle check script
+        run: bash apps/windows/ci/macos-signed-check.test.sh
+      - name: Stamp the shared version
+        run: |
+          set -euo pipefail
+          v=$(bash apps/windows/ci/version.sh shared)
+          bash apps/windows/ci/version.sh set "$v"
+          bash apps/windows/ci/version.sh check "$v"
+          echo "shared version: $v"
+      - name: Check no plaintext key store feature
+        working-directory: apps/windows
+        run: |
+          set -euo pipefail
+          tree=$(cargo tree -p yorozu-windows -e features)
+          if grep -qF 'insecure-plaintext-store' <<<"$tree"; then
+            echo "yorozu-windows must not depend on insecure-plaintext-store" >&2
+            exit 1
+          fi
+      - name: Install frontend dependencies
+        working-directory: apps/windows/app
+        run: pnpm install --frozen-lockfile
+      - name: Import signing identity
+        env:
+          DEVELOPER_ID_P12: ${{ secrets.DEVELOPER_ID_P12 }}
+          DEVELOPER_ID_PASSWORD: ${{ secrets.DEVELOPER_ID_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          if [ -z "$DEVELOPER_ID_P12" ] || [ -z "$DEVELOPER_ID_PASSWORD" ]; then
+            echo "DEVELOPER_ID_P12 and DEVELOPER_ID_PASSWORD secrets must be set" >&2
+            exit 1
+          fi
+          keychain="$RUNNER_TEMP/desktop-signing.keychain-db"
+          p12="$RUNNER_TEMP/developer-id.p12"
+          ca="$RUNNER_TEMP/DeveloperIDG2CA.cer"
+          trap 'rm -f "$p12" "$ca"' EXIT
+          keychain_password=$(openssl rand -base64 24)
+          existing=$(security list-keychains -d user)
+          keychains=("$keychain")
+          while read -r path; do
+            path=${path#\"}
+            path=${path%\"}
+            if [ -n "$path" ]; then keychains+=("$path"); fi
+          done <<<"$existing"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          printf '%s' "$DEVELOPER_ID_P12" | base64 -d > "$p12"
+          security import "$p12" -P "$DEVELOPER_ID_PASSWORD" -x -T /usr/bin/codesign -t cert -f pkcs12 -k "$keychain"
+          rm -f "$p12"
+          curl -fsSL -o "$ca" https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
+          if ! ca_out=$(security import "$ca" -t cert -k "$keychain" 2>&1); then
+            if ! grep -qF 'already exists' <<<"$ca_out"; then
+              printf '%s\n' "$ca_out" >&2
+              exit 1
+            fi
+          fi
+          rm -f "$ca"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" >/dev/null
+          security list-keychains -d user -s "${keychains[@]}"
+          security default-keychain -d user -s "$keychain"
+          identities=$(security find-identity -v -p codesigning "$keychain")
+          id_re='"(Developer ID Application:[^"]+)"'
+          identity=
+          while IFS= read -r line; do
+            if [[ $line =~ $id_re ]]; then
+              identity=${BASH_REMATCH[1]}
+              break
+            fi
+          done <<<"$identities"
+          if [ -z "$identity" ]; then
+            echo "DEVELOPER_ID_P12 holds no Developer ID Application identity" >&2
+            exit 1
+          fi
+          printf 'APPLE_SIGNING_IDENTITY=%s\n' "$identity" >> "$GITHUB_ENV"
+      - name: Build signed app and DMG
+        id: build
+        run: |
+          set -euo pipefail
+          rm -rf apps/windows/target/release/bundle
+          (cd apps/windows/app && pnpm tauri build --ci --bundles app,dmg --config ../ci/macos-signed.json)
+          app="apps/windows/target/release/bundle/macos/Yorozu.app"
+          if [ ! -d "$app" ]; then
+            echo "expected app bundle at $app" >&2
+            exit 1
+          fi
+          shopt -s nullglob
+          dmgs=(apps/windows/target/release/bundle/dmg/*.dmg)
+          if [ "${#dmgs[@]}" -ne 1 ]; then
+            echo "expected 1 DMG under apps/windows/target/release/bundle/dmg, found ${#dmgs[@]}" >&2
+            exit 1
+          fi
+          dmg="${dmgs[0]}"
+          codesign --force --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$dmg"
+          codesign --verify --strict --verbose=2 "$dmg"
+          printf 'app=%s\ndmg=%s\n' "$app" "$dmg" >> "$GITHUB_OUTPUT"
+      - name: Verify signed app bundle
+        env:
+          APP: ${{ steps.build.outputs.app }}
+        run: |
+          set -euo pipefail
+          bash apps/windows/ci/macos-signed-check.sh "$APP"
+      - name: Notarize, staple and assess
+        env:
+          APP: ${{ steps.build.outputs.app }}
+          DMG: ${{ steps.build.outputs.dmg }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          umask 077
+          if [ -z "$ASC_KEY_P8" ] || [ -z "$ASC_KEY_ID" ] || [ -z "$ASC_ISSUER_ID" ]; then
+            echo "ASC_KEY_P8, ASC_KEY_ID and ASC_ISSUER_ID secrets must be set" >&2
+            exit 1
+          fi
+          auth_key="$RUNNER_TEMP/AuthKey.p8"
+          trap 'rm -f "$auth_key"' EXIT
+          printf '%s' "$ASC_KEY_P8" | base64 -d > "$auth_key"
+          accepted=0
+          for try in 1 2 3; do
+            if result=$(xcrun notarytool submit "$DMG" \
+              --key "$auth_key" \
+              --key-id "$ASC_KEY_ID" \
+              --issuer "$ASC_ISSUER_ID" \
+              --wait \
+              --output-format json); then
+              status=$(jq -r '.status // empty' <<<"$result")
+              sub_id=$(jq -r '.id // empty' <<<"$result")
+              echo "notarytool status: ${status:-unknown} (id: ${sub_id:-unknown})"
+              if [ "$status" = "Accepted" ]; then
+                accepted=1
+                break
+              fi
+              if [ -n "$sub_id" ]; then
+                xcrun notarytool log "$sub_id" \
+                  --key "$auth_key" \
+                  --key-id "$ASC_KEY_ID" \
+                  --issuer "$ASC_ISSUER_ID" || true
+              fi
+              exit 1
+            fi
+            if [ "$try" -eq 3 ]; then exit 1; fi
+            sleep 60
+          done
+          rm -f "$auth_key"
+          if [ "$accepted" -ne 1 ]; then
+            echo "notarization was not accepted" >&2
+            exit 1
+          fi
+          xcrun stapler staple "$DMG"
+          xcrun stapler validate "$DMG"
+          spctl -a -vv -t open --context context:primary-signature "$DMG"
+          xcrun stapler staple "$APP"
+          xcrun stapler validate "$APP"
+          spctl -a -vv "$APP"
+      - name: Upload signed DMG artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: yorozu-desktop-mac-signed-${{ github.sha }}
+          path: ${{ steps.build.outputs.dmg }}
+          if-no-files-found: error
+          retention-days: 90
+      - name: Clean up signing credentials
+        if: always()
+        run: |
+          set -euo pipefail
+          rm -f "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/DeveloperIDG2CA.cer" "$RUNNER_TEMP/AuthKey.p8"
+          keychain="$RUNNER_TEMP/desktop-signing.keychain-db"
+          if [ -e "$keychain" ]; then
+            security delete-keychain "$keychain"
+          fi

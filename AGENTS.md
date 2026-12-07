@@ -7,6 +7,7 @@ Yorozu is an OpenClaw chat channel (#415): a TypeScript channel plugin inside th
 - When changing the iOS launch screen, use the inner oval mark from the app icon, without the square icon background, with light and dark variants (owner correction, 2026-10-19).
 
 - Write Swift wherever possible, for a native feel, and never Python. Code that has to live in another ecosystem uses its language (for example a TypeScript plugin inside the OpenClaw Gateway); a separate long-running background process of our own is Rust.
+  - Exception, `apps/windows/` only: the Tauri desktop client (Rust core, Tauri shell, React UI) for Windows and, as a parallel beta, the Mac (owner, 2026-11-30; [OWNER_DECISIONS.md](OWNER_DECISIONS.md#tauri-desktop-beta)).
 - Pull requests get compile checks for the client, its unit tests (`YorozuTests`, and `swift test --package-path packages/YorozuVoice` for voice input's text handling), the relay's tests and the plugin's `node --test` tests (`.github/workflows/checks.yml`). Verify by compiling (commands below), by running those tests and by running the app.
 - The repository is public. Commit code and docs only: say "the owner", write paths as `~/…` or repo-relative, and keep names, emails, secrets, key IDs and personal notes out of files and commit messages. Commit only your own changes; the owner's uncommitted files stay as they are.
 - Commit messages follow Conventional Commits and every commit is signed (signing is configured).

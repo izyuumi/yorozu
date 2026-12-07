@@ -36,16 +36,79 @@ fn permissions_are_exact() {
         "allow-cancel-pairing",
         "allow-forget-pairing",
         "allow-pair-again",
+        "allow-import-pairing",
+        "allow-skip-import",
+        "allow-pair-with-this-mac",
         "allow-retry-connection",
         "allow-open-conversation",
         "allow-new-conversation",
         "allow-load-older",
         "allow-send-message",
         "allow-retry-message",
+        "allow-resend-message",
+        "allow-refresh-devices",
+        "allow-remove-device",
+        "allow-request-invite",
+        "allow-revoke-this-device",
+        "allow-react",
+        "allow-dismiss-sign-in",
+        "allow-refresh-crons",
+        "allow-ack-erased",
+        "allow-rename-conversation",
+        "allow-search-conversations",
+        "allow-open-settings",
+        "allow-set-local-network",
+        "allow-explain-local-network",
+        "allow-open-local-network-settings",
+        "allow-pick-attachments",
+        "allow-stage-dropped-attachments",
+        "allow-stage-pasted-attachment",
+        "allow-discard-staged-attachment",
+        "allow-send-attachments",
+        "allow-retry-upload",
+        "allow-fetch-attachment",
+        "allow-read-attachment-preview",
+        "allow-open-attachment",
+        "allow-save-attachment-as",
     ];
-    assert_eq!(capability["permissions"], json!(want));
+    assert_eq!(capability["permissions"], json!(want.as_slice()));
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
-    assert_eq!(fs::read_dir(dir).unwrap().count(), 1, "one capability file");
+    assert_eq!(
+        fs::read_dir(dir).unwrap().count(),
+        1,
+        "one capability file, so the settings window gets no commands and no snapshot"
+    );
+}
+
+#[test]
+fn settings_window_keeps_the_app_menu_for_its_shortcuts() {
+    let settings = read("src/settings.rs");
+    assert!(!settings.contains("remove_menu"));
+    assert!(!settings.contains(".menu("));
+    assert!(read("src/lib.rs").contains(".menu(menu::build)"));
+}
+
+#[test]
+fn the_gear_and_the_menu_open_the_same_settings_window() {
+    assert!(read("src/menu.rs").contains("SETTINGS => crate::settings::open(app)"));
+    assert!(
+        read("src/settings.rs").contains("pub fn open_settings(app: AppHandle) {\n    open(&app);")
+    );
+    let app = read("../src/App.tsx");
+    assert!(app.contains(
+        r#"aria-label={t("Settings")} title={t("Settings")} onClick={() => act(command("open_settings"))}"#
+    ));
+    assert!(app.contains(r#"<h2 id="windows-settings">{t("Connection")}</h2>"#));
+    assert!(app.contains("<Status key={settingsSession} snapshot={snapshot} act={act} />"));
+}
+
+#[test]
+fn opener_plugin_does_not_inject_js_link_handler() {
+    let lib = read("src/lib.rs");
+    assert!(lib.contains(".open_js_links_on_click(false)"));
+    let capability = read("capabilities/default.json");
+    assert!(!capability.contains("opener:"));
+    assert!(!capability.contains("dialog:"));
 }
 
 #[test]

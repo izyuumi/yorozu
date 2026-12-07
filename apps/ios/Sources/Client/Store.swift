@@ -16,6 +16,15 @@ struct Conversation: Codable, Identifiable, Equatable {
     var archived: Bool?
     var pinnedAt: Int64?
 
+    var transcript: [ChatItem] { items.filter { $0.kind != .tools } }
+
+    var answered: Bool { items.last { $0.kind == .user || $0.kind == .agent }?.kind == .agent }
+
+    var turnSteps: Int {
+        let start = items.lastIndex { $0.kind == .user }.map { $0 + 1 } ?? items.startIndex
+        return items[start...].filter { $0.kind == .tools }.reduce(0) { $0 + ($1.tools?.count ?? 0) }
+    }
+
     var readUpTo: Int64 {
         guard let read else { return .min }
         return max(read.ts, items.first { $0.id == read.messageId }?.ts ?? .min)

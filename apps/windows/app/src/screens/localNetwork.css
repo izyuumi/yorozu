@@ -1,0 +1,5 @@
+.local-network-explainer { text-align: center; }
+.local-network-actions { display: grid; gap: var(--yorozu-inner); margin-block-start: var(--yorozu-stack); }
+.local-network-toggle { display: flex; align-items: center; justify-content: space-between; gap: var(--yorozu-stack); min-height: var(--yorozu-target); margin-block-start: var(--yorozu-stack); border-top: 1px solid var(--yorozu-border); cursor: pointer; }
+.local-network-toggle input { flex: none; width: 1.15rem; height: 1.15rem; accent-color: var(--yorozu-accent); cursor: pointer; }
+.local-network-toggle input:focus-visible { outline: var(--yorozu-focus-width) solid var(--yorozu-accent); outline-offset: 2px; }
