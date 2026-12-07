@@ -60,7 +60,7 @@ final class ModelHarness {
             transport: { [transports] _, local in
                 transports.local = local
                 return try transports.make()
-            }, shares: { [] }, notifications: {},
+            }, shares: { [] }, notifications: {}, removeDelivered: { _, _ in },
             defaults: defaults, dateNow: dateNow ?? { [weak self] in self?.clock ?? Date() })
     }
 
