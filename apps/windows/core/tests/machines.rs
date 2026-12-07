@@ -87,6 +87,14 @@ fn pairing_rows_p1_through_p18() {
         (PS::Paired, vec![])
     );
     assert_eq!(
+        p::step(PS::Paired, PE::Terminal(T::Replaced)),
+        (PS::Paired, vec![])
+    );
+    assert_eq!(
+        p::step(PS::Pairing, PE::Terminal(T::Replaced)),
+        (PS::Pairing, vec![])
+    );
+    assert_eq!(
         p::step(PS::Paired, PE::Forget),
         (PS::Unpaired, vec![PF::Stop, PF::Wipe, PF::Notice(p::S10)])
     );
@@ -182,12 +190,15 @@ fn connection_state_event_grid_every_row_and_default() {
         frame(Envelope::Error(ErrorInfo {
             code: "update_required".into(),
             message: "upgrade".into(),
+            conv_id: None,
         })),
         frame(Envelope::MessageError(ChatError {
             code: "update_required".into(),
             message: "upgrade".into(),
             conv_id: None,
             message_id: Some("m".into()),
+            reason: None,
+            provider: None,
         })),
         frame(Envelope::Unknown),
         E::RelayFrame {
@@ -520,30 +531,34 @@ fn backoff_caps_and_resets_only_after_ten_seconds_open_and_timers_are_stale() {
 
 #[test]
 fn status_hints_and_owner_offline_ends_long_open_backoff_streak() {
-    use yorozu_core::status;
+    use yorozu_core::{i18n::Locale, status};
     for state in [S::Dialing, S::AwaitNonce, S::Joining, S::Backoff] {
         assert_eq!(
-            status::text(&machine(state)).as_deref(),
+            status::text_for(Locale::En, &machine(state)).as_deref(),
             Some("Connecting…")
         );
     }
     assert_eq!(
-        status::text(&machine(S::Joined)).as_deref(),
+        status::text_for(Locale::En, &machine(S::Joined)).as_deref(),
         Some("Your host is offline.")
     );
     let mut m = machine(S::Handshaking { keys: false });
     m.inits = 2;
     assert_eq!(
-        status::text(&m).as_deref(),
+        status::text_for(Locale::En, &m).as_deref(),
         Some("Connecting to your host…")
     );
     m.inits = 3;
-    assert_eq!(status::text(&m).as_deref(),Some("Your host isn't answering. Check that its Yorozu plugin is up to date and that this PC's clock is right."));
+    assert_eq!(status::text_for(Locale::En, &m).as_deref(),Some("Your host isn't answering. Check that its Yorozu plugin is up to date and that this PC's clock is right."));
     assert_eq!(
-        status::text(&machine(S::Idle(Some(T::UpdateRequired)))).as_deref(),
+        status::text_for(Locale::En, &machine(S::Idle(Some(T::UpdateRequired)))).as_deref(),
         Some(p::S9)
     );
-    assert_eq!(status::text(&machine(S::Open)), None);
+    assert_eq!(
+        status::text_for(Locale::En, &machine(S::Idle(Some(T::Replaced)))).as_deref(),
+        Some(p::S14)
+    );
+    assert_eq!(status::text_for(Locale::En, &machine(S::Open)), None);
     for state in [
         S::Idle(None),
         S::Joined,
@@ -639,4 +654,114 @@ fn token_join_flow_reset_and_handshake_retry_generations() {
         ),
         (m, vec![])
     );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn imported_pairing_rejection_and_forget_go_to_the_new_device_screen() {
+    use yorozu_core::import_macos::{NOTICE_FORGOTTEN, NOTICE_REVOKED};
+    for state in [PS::Pairing, PS::Paired] {
+        assert_eq!(
+            p::step(state, PE::ImportRejected),
+            (
+                PS::Unpaired,
+                vec![PF::Stop, PF::Wipe, PF::Notice(NOTICE_REVOKED)]
+            )
+        );
+    }
+    assert_eq!(
+        p::step(PS::Paired, PE::ForgetImported),
+        (
+            PS::Unpaired,
+            vec![PF::Stop, PF::Wipe, PF::Notice(NOTICE_FORGOTTEN)]
+        )
+    );
+    for event in [PE::ImportRejected, PE::ForgetImported] {
+        assert_eq!(p::step(PS::Unpaired, event), (PS::Unpaired, vec![]));
+    }
+    assert!(NOTICE_FORGOTTEN.contains("still listed on your host"));
+    assert!(NOTICE_REVOKED.contains("Pair this app as a new device"));
+}
+
+#[test]
+fn close_4102_stops_reconnecting_and_start_redials() {
+    for state in [S::Joined, S::Handshaking { keys: false }, S::Open] {
+        let m = machine(state);
+        let (after, effects) = step(
+            m,
+            E::Close {
+                code: 4102,
+                reason: "replaced".into(),
+            },
+            500,
+        );
+        assert_eq!(after.state, S::Idle(Some(T::Replaced)));
+        assert!(effects.contains(&F::Close));
+        assert!(effects.contains(&F::Terminal(T::Replaced)));
+        assert!(
+            !effects
+                .iter()
+                .any(|f| matches!(f, F::Arm(Timer::Backoff, _, _))),
+            "4102 must not arm backoff"
+        );
+        assert_eq!(
+            effects.iter().filter(|f| matches!(f, F::Cancel(_))).count(),
+            5
+        );
+        let (restarted, start_effects) = step(after, E::Start, 600);
+        assert_eq!(restarted.state, S::Dialing);
+        assert!(start_effects.contains(&F::Dial));
+    }
+}
+#[test]
+fn direct_paired_device_keeps_keys_while_relay_allowlist_catches_up() {
+    for reason in ["unknown token", "expired token", "unknown device"] {
+        let mut start = Machine::new(Standing::CodeOnly);
+        start.direct_paired = true;
+        start.retried_as_known = true;
+        let (m, _) = step(start, E::Start, 0);
+        let (m, _) = step(m, E::SocketOpen, 0);
+        let (m, effects) = step(m, E::Nonce("n".into()), 0);
+        assert!(effects.contains(&F::Join {
+            nonce: "n".into(),
+            token: false
+        }));
+        let (m, effects) = step(
+            m,
+            E::Close {
+                code: 4001,
+                reason: reason.into(),
+            },
+            1,
+        );
+        assert_eq!(m.state, S::Backoff, "{reason}");
+        assert!(
+            !effects.iter().any(|e| matches!(e, F::Terminal(_))),
+            "{reason}"
+        );
+        let generation = m.timer_generations[Timer::Backoff.index()];
+        let (m, effects) = c::step(
+            m,
+            Event {
+                kind: E::Timer(Timer::Backoff),
+                generation: Some(generation),
+                now_ms: 2,
+            },
+        );
+        assert_eq!(m.state, S::Dialing, "{reason}");
+        assert!(effects.contains(&F::Dial));
+        let (m, _) = step(m, E::SocketOpen, 3);
+        let (m, _) = step(m, E::Nonce("n".into()), 3);
+        let (m, effects) = step(
+            m,
+            E::Joined {
+                owner_online: false,
+                flow_control: false,
+            },
+            4,
+        );
+        assert_eq!(m.state, S::Joined);
+        assert!(!m.direct_paired);
+        assert!(effects.contains(&F::PersistKnown));
+    }
 }

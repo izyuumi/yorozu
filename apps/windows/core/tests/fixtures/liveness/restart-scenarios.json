@@ -1,0 +1,2656 @@
+{
+  "version": 1,
+  "description": "Shared data-driven turn-liveness restart, capability, failed-turn, and duplicate/late-frame conformance scenarios.",
+  "scenarios": [
+    {
+      "id": "host-restart-running-interrupted-and-resend",
+      "title": "Host restart while a turn is running produces an Interrupted row and Resend with a fresh derived messageId keeping text, non-failed attachments, and replyTo",
+      "category": "host-restart",
+      "swiftTest": {
+        "file": "apps/ios/Tests/FailedTurnTests.swift",
+        "test": "FailedTurnTests.anInterruptedTurnShowsTheRestartRowWithResendAndStopsAwaiting",
+        "related": [
+          "apps/ios/Tests/FailedTurnTests.swift::FailedTurnTests.resendSendsOneDerivedCopyAndCollapsesTheRow",
+          "apps/ios/Tests/AppModelTurnLivenessTests.swift::AppModelTurnLivenessTests.typingSurvivesAGapWhileNotReady",
+          "packages/YorozuWire/Tests/YorozuWireTests/WireEventTolerantTests.swift::WireEventTolerantTests.resendIdMatchesItsVector"
+        ]
+      },
+      "designRules": [
+        "docs/designs/restart-interrupted-turns.md#solution",
+        "docs/designs/restart-interrupted-turns.md#app-the-interrupted-row",
+        "docs/designs/failed-turn-messages.md#app-shared-resend-resendusermessage"
+      ],
+      "formalRef": null,
+      "overTheWire": true,
+      "steps": [
+        {
+          "op": "sessionOpen",
+          "capabilities": ["failure-reasons", "session-report"],
+          "now": 10000
+        },
+        {
+          "op": "openConversation",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 10000
+        },
+        {
+          "op": "send",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "messageId": "22222222-2222-4222-8222-222222222222",
+          "text": "Summarise the file",
+          "attachments": [
+            {
+              "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+              "name": "a.png",
+              "mime": "image/png",
+              "size": 3,
+              "uploaded": true
+            },
+            {
+              "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+              "name": "b.pdf",
+              "mime": "application/pdf",
+              "size": 4,
+              "failure": "too big"
+            }
+          ],
+          "replyTo": {
+            "messageId": "33333333-3333-4333-8333-333333333333",
+            "text": "the quote as it was sent"
+          },
+          "now": 10000
+        },
+        {
+          "op": "relayAccepted",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "messageId": "22222222-2222-4222-8222-222222222222",
+          "now": 10010
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "delivered",
+            "data": {
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "messageId": "22222222-2222-4222-8222-222222222222"
+            }
+          },
+          "now": 10020
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "run_started",
+            "data": {
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "messageId": "22222222-2222-4222-8222-222222222222"
+            }
+          },
+          "now": 10030
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 10030,
+          "state": "running",
+          "typing": true,
+          "awaiting": true,
+          "hostReady": true,
+          "hostSupports": {
+            "session-report": true,
+            "failure-reasons": true
+          }
+        },
+        {
+          "op": "sessionLost",
+          "now": 11000
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 15000,
+          "typing": true,
+          "awaiting": true,
+          "hostReady": false
+        },
+        {
+          "op": "sessionOpen",
+          "capabilities": ["failure-reasons", "session-report"],
+          "now": 16000,
+          "expectResentIds": []
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "error",
+            "data": {
+              "code": "run_failed",
+              "message": "interrupted by a host restart",
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "messageId": "22222222-2222-4222-8222-222222222222",
+              "reason": "interrupted"
+            }
+          },
+          "now": 16100
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 16100,
+          "state": "interrupted",
+          "typing": false,
+          "awaiting": false,
+          "needsAttention": true,
+          "errorCount": 1,
+          "errorRow": {
+            "messageId": "22222222-2222-4222-8222-222222222222",
+            "present": true,
+            "text": "The host restarted during this reply.",
+            "errorCode": "run_failed",
+            "reason": "interrupted",
+            "command": null,
+            "rawMessage": "interrupted by a host restart",
+            "viewRawMessage": "interrupted by a host restart",
+            "resent": false,
+            "offersResend": true,
+            "canResend": true
+          }
+        },
+        {
+          "op": "resend",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "originalMessageId": "22222222-2222-4222-8222-222222222222",
+          "itemId": "error:22222222-2222-4222-8222-222222222222",
+          "now": 16200,
+          "expect": "send",
+          "expectDerivedId": "2d08bbd9-1819-4742-ac9d-e1cf9daebe20",
+          "expectText": "Summarise the file",
+          "expectAttachments": [
+            {
+              "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+              "name": "a.png",
+              "mime": "image/png",
+              "size": 3
+            }
+          ],
+          "expectReplyTo": {
+            "messageId": "33333333-3333-4333-8333-333333333333",
+            "text": "the quote as it was sent"
+          },
+          "expectNotice": "1 attachment wasn’t resent"
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 16200,
+          "state": "sent",
+          "needsAttention": false,
+          "mergedKinds": ["user", "error", "user"],
+          "notice": {
+            "messageId": "2d08bbd9-1819-4742-ac9d-e1cf9daebe20",
+            "text": "1 attachment wasn’t resent"
+          },
+          "errorRow": {
+            "messageId": "22222222-2222-4222-8222-222222222222",
+            "present": true,
+            "resent": true,
+            "offersResend": false,
+            "canResend": false,
+            "command": null,
+            "viewRawMessage": null
+          }
+        },
+        {
+          "op": "resend",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "originalMessageId": "22222222-2222-4222-8222-222222222222",
+          "itemId": "error:22222222-2222-4222-8222-222222222222",
+          "now": 16250,
+          "expect": "ignored"
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "error",
+            "data": {
+              "code": "run_failed",
+              "message": "second failure",
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "messageId": "2d08bbd9-1819-4742-ac9d-e1cf9daebe20"
+            }
+          },
+          "now": 16300
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 16300,
+          "state": "failed",
+          "needsAttention": true,
+          "errorCount": 2,
+          "errorRow": {
+            "messageId": "2d08bbd9-1819-4742-ac9d-e1cf9daebe20",
+            "present": true,
+            "text": "The agent run failed: second failure",
+            "resent": false,
+            "offersResend": true,
+            "canResend": true
+          }
+        },
+        {
+          "op": "resend",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "originalMessageId": "2d08bbd9-1819-4742-ac9d-e1cf9daebe20",
+          "itemId": "error:2d08bbd9-1819-4742-ac9d-e1cf9daebe20",
+          "now": 16400,
+          "expect": "send",
+          "expectDerivedId": "bf09e6c0-6a98-4d5e-9e61-6162df3ff0b0",
+          "expectText": "Summarise the file",
+          "expectAttachments": [
+            {
+              "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+              "name": "a.png",
+              "mime": "image/png",
+              "size": 3
+            }
+          ],
+          "expectReplyTo": {
+            "messageId": "33333333-3333-4333-8333-333333333333",
+            "text": "the quote as it was sent"
+          }
+        }
+      ]
+    },
+    {
+      "id": "typing-survives-offline-gap-and-lapses-when-silent",
+      "title": "Typing lapses 30 s after the last host frame during an offline gap and a new session does not raise it",
+      "category": "typing-liveness",
+      "swiftTest": {
+        "file": "apps/ios/Tests/AppModelTurnLivenessTests.swift",
+        "test": "AppModelTurnLivenessTests.typingSurvivesAGapWhileNotReady",
+        "related": [
+          "apps/ios/Tests/AppModelTurnLivenessTests.swift::AppModelTurnLivenessTests.typingLapsesAfterAReadySessionStaysSilent"
+        ]
+      },
+      "designRules": [
+        "docs/designs/sync-restart.md#problem",
+        "docs/designs/restart-interrupted-turns.md#solution"
+      ],
+      "formalRef": null,
+      "overTheWire": false,
+      "steps": [
+        {
+          "op": "sessionOpen",
+          "capabilities": ["failure-reasons", "session-report"],
+          "now": 1000000
+        },
+        {
+          "op": "openConversation",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 1000000
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "history",
+            "data": {
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "more": false,
+              "rev": 1,
+              "items": [
+                {
+                  "kind": "user",
+                  "id": "10000000-0000-4000-8000-000000000001",
+                  "seq": 1,
+                  "ts": 340000,
+                  "text": "Hello"
+                }
+              ]
+            }
+          },
+          "now": 1000000
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "run_started",
+            "data": {
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "messageId": "10000000-0000-4000-8000-000000000001"
+            }
+          },
+          "now": 1000000
+        },
+        {
+          "op": "sessionLost",
+          "now": 1001000
+        },
+        {
+          "op": "tick",
+          "now": 1029999,
+          "expectDue": false,
+          "expectChanged": false
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 1029999,
+          "typing": true,
+          "awaiting": true,
+          "hostReady": false
+        },
+        {
+          "op": "tick",
+          "now": 1030000,
+          "expectDue": true,
+          "expectChanged": true
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 1030000,
+          "state": "idle",
+          "typing": false,
+          "awaiting": false,
+          "hostReady": false
+        },
+        {
+          "op": "sessionOpen",
+          "capabilities": ["failure-reasons", "session-report"],
+          "now": 1040000
+        },
+        {
+          "op": "tick",
+          "now": 1070000,
+          "expectDue": false,
+          "expectChanged": false
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 1070000,
+          "state": "idle",
+          "typing": false,
+          "awaiting": false
+        }
+      ]
+    },
+    {
+      "id": "keepalive-after-reconnect-long-turn-and-reply-chunks",
+      "title": "Each reply chunk clears typing, a keepalive raises it again, it lapses in an offline gap and the keepalive after reconnect raises it",
+      "category": "typing-liveness",
+      "swiftTest": {
+        "file": "apps/ios/Tests/AppModelTurnLivenessTests.swift",
+        "test": "AppModelTurnLivenessTests.aKeepaliveAfterReconnectKeepsTheSameRow",
+        "related": [
+          "apps/ios/Tests/AppModelTurnLivenessTests.swift::AppModelTurnLivenessTests.aLongTurnSurvivesAShortGap",
+          "apps/ios/Tests/AppModelTurnLivenessTests.swift::AppModelTurnLivenessTests.replyChunksKeepOneTurn"
+        ]
+      },
+      "designRules": [
+        "docs/designs/sync-restart.md#how-a-message-flows-context",
+        "docs/designs/restart-interrupted-turns.md#solution"
+      ],
+      "formalRef": null,
+      "overTheWire": false,
+      "steps": [
+        {
+          "op": "sessionOpen",
+          "capabilities": ["failure-reasons", "session-report"],
+          "now": 1000000
+        },
+        {
+          "op": "send",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "messageId": "10000000-0000-4000-8000-000000000002",
+          "text": "Long job",
+          "now": 1000000
+        },
+        {
+          "op": "relayAccepted",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "messageId": "10000000-0000-4000-8000-000000000002",
+          "now": 1000010
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "run_started",
+            "data": {
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "messageId": "10000000-0000-4000-8000-000000000002"
+            }
+          },
+          "now": 1000020
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "reply",
+            "data": {
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "messageId": "30000000-0000-4000-8000-000000000001",
+              "text": "Hi",
+              "ts": 1001000
+            }
+          },
+          "now": 1001000
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "reply",
+            "data": {
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "messageId": "30000000-0000-4000-8000-000000000002",
+              "text": "There",
+              "ts": 1002000
+            }
+          },
+          "now": 1002000
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "typing",
+            "data": {
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "active": true
+            }
+          },
+          "now": 1900000
+        },
+        {
+          "op": "sessionLost",
+          "now": 1901000
+        },
+        {
+          "op": "tick",
+          "now": 1931000,
+          "expectDue": true,
+          "expectChanged": true
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 1931000,
+          "state": "replied",
+          "typing": false,
+          "awaiting": false,
+          "stalled": false
+        },
+        {
+          "op": "sessionOpen",
+          "capabilities": ["failure-reasons", "session-report"],
+          "now": 1940000
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "typing",
+            "data": {
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "active": true
+            }
+          },
+          "now": 1950000
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "tool",
+            "data": {
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "messageId": "10000000-0000-4000-8000-000000000002",
+              "callId": "c1",
+              "name": "bash",
+              "status": "running"
+            }
+          },
+          "now": 1960000
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 1979999,
+          "state": "running",
+          "typing": true,
+          "awaiting": true,
+          "stalled": false
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "typing",
+            "data": {
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "active": false
+            }
+          },
+          "now": 1980000
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 1980000,
+          "state": "replied",
+          "typing": false,
+          "awaiting": false
+        }
+      ]
+    },
+    {
+      "id": "held-typing-stall-banner-and-awaiting-window-expiry",
+      "title": "Typing is not held offline: it lapses 30 s after the last host frame, with no stall banner and no awaiting-window hold",
+      "category": "typing-liveness",
+      "swiftTest": {
+        "file": "apps/ios/Tests/AppModelTurnLivenessTests.swift",
+        "test": "AppModelTurnLivenessTests.heldTypingEndsAfterTheAwaitingWindow",
+        "related": [
+          "apps/ios/Tests/AppModelTurnLivenessTests.swift::AppModelTurnLivenessTests.aStallBannerStillShowsWhileTypingIsHeld"
+        ]
+      },
+      "designRules": [
+        "docs/designs/sync-restart.md#problem",
+        "docs/designs/restart-interrupted-turns.md#solution"
+      ],
+      "formalRef": null,
+      "overTheWire": false,
+      "steps": [
+        {
+          "op": "sessionOpen",
+          "capabilities": ["failure-reasons", "session-report"],
+          "now": 1000000
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "run_started",
+            "data": {
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "messageId": "10000000-0000-4000-8000-000000000003"
+            }
+          },
+          "now": 1000000
+        },
+        {
+          "op": "sessionLost",
+          "now": 1001000
+        },
+        {
+          "op": "tick",
+          "now": 1301000,
+          "expectDue": true,
+          "expectChanged": true
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 1301000,
+          "state": "idle",
+          "typing": false,
+          "awaiting": false,
+          "stalled": false,
+          "hostReady": false
+        },
+        {
+          "op": "tick",
+          "now": 1601001,
+          "expectDue": false,
+          "expectChanged": false
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 1601001,
+          "state": "idle",
+          "typing": false,
+          "awaiting": false,
+          "stalled": false
+        }
+      ]
+    },
+    {
+      "id": "unstarted-turn-expires-after-awaiting-window",
+      "title": "A sent turn that never started leaves awaiting once the 10-minute awaiting window expires",
+      "category": "typing-liveness",
+      "swiftTest": {
+        "file": "apps/ios/Tests/AppModelTurnLivenessTests.swift",
+        "test": "AppModelTurnLivenessTests.aTurnThatNeverStartedStillLeavesAfterTheWindow",
+        "related": []
+      },
+      "designRules": [
+        "docs/designs/sync-restart.md#problem",
+        "docs/designs/restart-interrupted-turns.md#start-up-sweep"
+      ],
+      "formalRef": null,
+      "overTheWire": false,
+      "steps": [
+        {
+          "op": "sessionOpen",
+          "capabilities": ["failure-reasons", "session-report"],
+          "now": 5000
+        },
+        {
+          "op": "send",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "messageId": "10000000-0000-4000-8000-000000000004",
+          "text": "Still there?",
+          "now": 5000
+        },
+        {
+          "op": "relayAccepted",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "messageId": "10000000-0000-4000-8000-000000000004",
+          "now": 5000
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 605000,
+          "state": "awaiting",
+          "awaiting": true,
+          "typing": false
+        },
+        {
+          "op": "tick",
+          "now": 605000,
+          "expectDue": false,
+          "expectChanged": false
+        },
+        {
+          "op": "tick",
+          "now": 605001,
+          "expectDue": true,
+          "expectChanged": true
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 605001,
+          "state": "idle",
+          "awaiting": false
+        }
+      ]
+    },
+    {
+      "id": "app-restart-during-awaiting-window-restores-from-history",
+      "title": "App restart during the 10-minute awaiting window restores awaiting from history and expires at the window boundary",
+      "category": "app-restart",
+      "swiftTest": {
+        "file": "apps/ios/Tests/AppModelTurnLivenessTests.swift",
+        "test": null,
+        "related": [
+          "apps/ios/Tests/AppModelTurnLivenessTests.swift::AppModelTurnLivenessTests.aTurnThatNeverStartedStillLeavesAfterTheWindow"
+        ]
+      },
+      "designRules": [
+        "docs/designs/sync-restart.md#problem",
+        "docs/designs/restart-interrupted-turns.md#start-up-sweep"
+      ],
+      "formalRef": null,
+      "overTheWire": true,
+      "steps": [
+        {
+          "op": "sessionOpen",
+          "capabilities": ["failure-reasons", "session-report"],
+          "now": 100000
+        },
+        {
+          "op": "openConversation",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 100000
+        },
+        {
+          "op": "send",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "messageId": "10000000-0000-4000-8000-000000000005",
+          "text": "Check the logs",
+          "now": 100000
+        },
+        {
+          "op": "relayAccepted",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "messageId": "10000000-0000-4000-8000-000000000005",
+          "now": 100010
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "delivered",
+            "data": {
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "messageId": "10000000-0000-4000-8000-000000000005"
+            }
+          },
+          "now": 100020
+        },
+        {
+          "op": "appRestart",
+          "pairing": "pairing-a",
+          "now": 160000
+        },
+        {
+          "op": "sessionOpen",
+          "capabilities": ["failure-reasons", "session-report"],
+          "now": 161000
+        },
+        {
+          "op": "openConversation",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 161000
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "history",
+            "data": {
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "more": false,
+              "rev": 1,
+              "items": [
+                {
+                  "kind": "user",
+                  "id": "10000000-0000-4000-8000-000000000005",
+                  "seq": 1,
+                  "ts": 100000,
+                  "text": "Check the logs"
+                }
+              ]
+            }
+          },
+          "now": 161100
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 161100,
+          "state": "awaiting",
+          "awaiting": true,
+          "typing": false,
+          "errorCount": 0
+        },
+        {
+          "op": "tick",
+          "now": 700001,
+          "expectDue": true,
+          "expectChanged": true
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 700001,
+          "state": "idle",
+          "awaiting": false
+        }
+      ]
+    },
+    {
+      "id": "app-restart-during-awaiting-window-then-interrupted-before-history",
+      "title": "App restart during awaiting window receives session-report Interrupted before history and hydrates Resend payload from history without reviving awaiting",
+      "category": "app-restart",
+      "swiftTest": {
+        "file": "apps/ios/Tests/FailedTurnTests.swift",
+        "test": null,
+        "related": [
+          "apps/ios/Tests/FailedTurnTests.swift::FailedTurnTests.anInterruptedTurnShowsTheRestartRowWithResendAndStopsAwaiting"
+        ]
+      },
+      "designRules": [
+        "docs/designs/restart-interrupted-turns.md#report-at-session-open",
+        "docs/designs/restart-interrupted-turns.md#app-the-interrupted-row"
+      ],
+      "formalRef": null,
+      "overTheWire": true,
+      "steps": [
+        {
+          "op": "appRestart",
+          "pairing": "pairing-a",
+          "now": 130000
+        },
+        {
+          "op": "sessionOpen",
+          "capabilities": ["failure-reasons", "session-report"],
+          "now": 130000
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "error",
+            "data": {
+              "code": "run_failed",
+              "message": "interrupted by a host restart",
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "messageId": "10000000-0000-4000-8000-000000000006",
+              "reason": "interrupted"
+            }
+          },
+          "now": 130050
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 130050,
+          "state": "interrupted",
+          "awaiting": false,
+          "needsAttention": true,
+          "errorRow": {
+            "messageId": "10000000-0000-4000-8000-000000000006",
+            "present": true,
+            "text": "The host restarted during this reply.",
+            "offersResend": true,
+            "canResend": false
+          }
+        },
+        {
+          "op": "openConversation",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 130100
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "history",
+            "data": {
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "more": false,
+              "rev": 1,
+              "items": [
+                {
+                  "kind": "user",
+                  "id": "10000000-0000-4000-8000-000000000006",
+                  "seq": 1,
+                  "ts": 100000,
+                  "text": "Keep every field",
+                  "attachments": [
+                    {
+                      "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                      "name": "doc.png",
+                      "mime": "image/png",
+                      "size": 12
+                    }
+                  ],
+                  "replyTo": {
+                    "messageId": "33333333-3333-4333-8333-333333333333",
+                    "text": "prior answer"
+                  }
+                }
+              ]
+            }
+          },
+          "now": 130200
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 130200,
+          "state": "interrupted",
+          "awaiting": false,
+          "needsAttention": true,
+          "mergedKinds": ["user", "error"],
+          "errorRow": {
+            "messageId": "10000000-0000-4000-8000-000000000006",
+            "present": true,
+            "offersResend": true,
+            "canResend": true
+          }
+        },
+        {
+          "op": "resend",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "originalMessageId": "10000000-0000-4000-8000-000000000006",
+          "itemId": "error:10000000-0000-4000-8000-000000000006",
+          "now": 130300,
+          "expect": "send",
+          "expectDerivedId": "e517c978-df3d-488c-b8fd-286db57e63a3",
+          "expectText": "Keep every field",
+          "expectAttachments": [
+            {
+              "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+              "name": "doc.png",
+              "mime": "image/png",
+              "size": 12
+            }
+          ],
+          "expectReplyTo": {
+            "messageId": "33333333-3333-4333-8333-333333333333",
+            "text": "prior answer"
+          }
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 130300,
+          "needsAttention": false,
+          "errorRow": {
+            "messageId": "10000000-0000-4000-8000-000000000006",
+            "present": true,
+            "resent": true,
+            "offersResend": false
+          }
+        }
+      ]
+    },
+    {
+      "id": "app-restart-preserves-resent-and-cross-device-resend-collapses",
+      "title": "App restart preserves Resent rows, another device's derived resend collapses persisted rows, and a new pairing wipes them",
+      "category": "app-restart",
+      "swiftTest": {
+        "file": "apps/ios/Tests/FailedTurnTests.swift",
+        "test": "FailedTurnTests.aResentRowSkipsAttentionAndSurvivesAReload",
+        "related": [
+          "apps/ios/Tests/FailedTurnTests.swift::FailedTurnTests.seeingTheDerivedIdCollapsesTheRowAndStopsAResend"
+        ]
+      },
+      "designRules": [
+        "docs/designs/failed-turn-messages.md#app-the-failed-row",
+        "docs/designs/failed-turn-messages.md#app-shared-resend-resendusermessage"
+      ],
+      "formalRef": null,
+      "overTheWire": false,
+      "steps": [
+        {
+          "op": "sessionOpen",
+          "capabilities": ["failure-reasons", "session-report"],
+          "now": 1000
+        },
+        {
+          "op": "openConversation",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 1000
+        },
+        {
+          "op": "send",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "messageId": "10000000-0000-4000-8000-000000000007",
+          "text": "First",
+          "now": 1000
+        },
+        {
+          "op": "send",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "messageId": "10000000-0000-4000-8000-000000000008",
+          "text": "Second",
+          "now": 1100
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "error",
+            "data": {
+              "code": "run_failed",
+              "message": "timed out",
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "messageId": "10000000-0000-4000-8000-000000000007",
+              "reason": "timed_out"
+            }
+          },
+          "now": 1200
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "error",
+            "data": {
+              "code": "run_failed",
+              "message": "interrupted by a host restart",
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "messageId": "10000000-0000-4000-8000-000000000008",
+              "reason": "interrupted"
+            }
+          },
+          "now": 1300
+        },
+        {
+          "op": "resend",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "originalMessageId": "10000000-0000-4000-8000-000000000007",
+          "itemId": "error:10000000-0000-4000-8000-000000000007",
+          "now": 1400,
+          "expect": "send",
+          "expectDerivedId": "76471029-24b2-41ad-9c29-61d12b81f310",
+          "expectText": "First"
+        },
+        {
+          "op": "appRestart",
+          "pairing": "pairing-a",
+          "now": 2000
+        },
+        {
+          "op": "sessionOpen",
+          "capabilities": ["failure-reasons", "session-report"],
+          "now": 2000
+        },
+        {
+          "op": "openConversation",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 2000
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 2000,
+          "needsAttention": true,
+          "errorCount": 2,
+          "errorRow": {
+            "messageId": "10000000-0000-4000-8000-000000000007",
+            "present": true,
+            "resent": true,
+            "offersResend": false
+          }
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "history",
+            "data": {
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "more": false,
+              "rev": 4,
+              "items": [
+                {
+                  "kind": "user",
+                  "id": "10000000-0000-4000-8000-000000000007",
+                  "seq": 1,
+                  "ts": 1000,
+                  "text": "First"
+                },
+                {
+                  "kind": "user",
+                  "id": "76471029-24b2-41ad-9c29-61d12b81f310",
+                  "seq": 2,
+                  "ts": 1400,
+                  "text": "First"
+                },
+                {
+                  "kind": "user",
+                  "id": "10000000-0000-4000-8000-000000000008",
+                  "seq": 3,
+                  "ts": 1100,
+                  "text": "Second"
+                },
+                {
+                  "kind": "user",
+                  "id": "496a0181-af3e-4d75-af26-3bccdf172f72",
+                  "seq": 4,
+                  "ts": 1500,
+                  "text": "Second"
+                }
+              ]
+            }
+          },
+          "now": 2100
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 2100,
+          "needsAttention": false,
+          "errorRow": {
+            "messageId": "10000000-0000-4000-8000-000000000008",
+            "present": true,
+            "resent": true,
+            "offersResend": false
+          }
+        },
+        {
+          "op": "resend",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "originalMessageId": "10000000-0000-4000-8000-000000000008",
+          "itemId": "error:10000000-0000-4000-8000-000000000008",
+          "now": 2200,
+          "expect": "ignored"
+        },
+        {
+          "op": "appRestart",
+          "pairing": "pairing-other",
+          "now": 3000
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 3000,
+          "errorCount": 0,
+          "needsAttention": false
+        }
+      ]
+    },
+    {
+      "id": "old-host-without-session-report-leaves-ui-as-today",
+      "title": "An old host without session-report or failure-reasons leaves awaiting window and plain failed-turn UI unchanged",
+      "category": "old-host",
+      "swiftTest": {
+        "file": "apps/ios/Tests/FailedTurnTests.swift",
+        "test": null,
+        "related": [
+          "apps/ios/Tests/FailedTurnTests.swift::FailedTurnTests.noRecognisedReasonKeepsTodaysTextAndResendOnlyOnRunFailed",
+          "apps/ios/Tests/AppModelTurnLivenessTests.swift::AppModelTurnLivenessTests.typingLapsesAfterAReadySessionStaysSilent"
+        ]
+      },
+      "designRules": [
+        "docs/designs/restart-interrupted-turns.md#solution",
+        "docs/designs/restart-interrupted-turns.md#app-the-interrupted-row",
+        "docs/designs/failed-turn-messages.md#wire"
+      ],
+      "formalRef": null,
+      "overTheWire": true,
+      "steps": [
+        {
+          "op": "sessionOpen",
+          "capabilities": ["unversioned-wire"],
+          "now": 10000
+        },
+        {
+          "op": "openConversation",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 10000
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 10000,
+          "hostReady": true,
+          "hostSupports": {
+            "session-report": false,
+            "failure-reasons": false
+          }
+        },
+        {
+          "op": "send",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "messageId": "10000000-0000-4000-8000-000000000009",
+          "text": "Hello old host",
+          "now": 10000
+        },
+        {
+          "op": "relayAccepted",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "messageId": "10000000-0000-4000-8000-000000000009",
+          "now": 10010
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "run_started",
+            "data": {
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "messageId": "10000000-0000-4000-8000-000000000009"
+            }
+          },
+          "now": 10020
+        },
+        {
+          "op": "sessionLost",
+          "now": 12000
+        },
+        {
+          "op": "sessionOpen",
+          "capabilities": ["unversioned-wire"],
+          "now": 15000
+        },
+        {
+          "op": "tick",
+          "now": 45000,
+          "expectDue": true,
+          "expectChanged": true
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 45000,
+          "state": "awaiting",
+          "typing": false,
+          "awaiting": true,
+          "errorCount": 0
+        },
+        {
+          "op": "tick",
+          "now": 610011,
+          "expectDue": true,
+          "expectChanged": true
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 610011,
+          "state": "idle",
+          "awaiting": false,
+          "errorCount": 0
+        },
+        {
+          "op": "send",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "messageId": "10000000-0000-4000-8000-00000000000a",
+          "text": "Plain failure",
+          "now": 620000
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "error",
+            "data": {
+              "code": "run_failed",
+              "message": "boom",
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "messageId": "10000000-0000-4000-8000-00000000000a"
+            }
+          },
+          "now": 620100
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 620100,
+          "state": "failed",
+          "errorCount": 1,
+          "errorRow": {
+            "messageId": "10000000-0000-4000-8000-00000000000a",
+            "present": true,
+            "text": "The agent run failed: boom",
+            "reason": null,
+            "command": null,
+            "viewRawMessage": null,
+            "offersResend": true,
+            "canResend": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "downgraded-interrupted-without-failure-reasons",
+      "title": "A session-report error without reason falls back to today's raw text with Resend and stops awaiting",
+      "category": "old-host",
+      "swiftTest": {
+        "file": "apps/ios/Tests/FailedTurnTests.swift",
+        "test": null,
+        "related": [
+          "apps/ios/Tests/FailedTurnTests.swift::FailedTurnTests.noRecognisedReasonKeepsTodaysTextAndResendOnlyOnRunFailed"
+        ]
+      },
+      "designRules": [
+        "docs/designs/restart-interrupted-turns.md#report-at-session-open"
+      ],
+      "formalRef": null,
+      "overTheWire": false,
+      "steps": [
+        {
+          "op": "sessionOpen",
+          "capabilities": ["session-report"],
+          "now": 10000
+        },
+        {
+          "op": "openConversation",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 10000
+        },
+        {
+          "op": "send",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "messageId": "10000000-0000-4000-8000-00000000000b",
+          "text": "Wait",
+          "now": 10000
+        },
+        {
+          "op": "relayAccepted",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "messageId": "10000000-0000-4000-8000-00000000000b",
+          "now": 10010
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "error",
+            "data": {
+              "code": "run_failed",
+              "message": "interrupted by a host restart",
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "messageId": "10000000-0000-4000-8000-00000000000b"
+            }
+          },
+          "now": 12000
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 12000,
+          "state": "failed",
+          "awaiting": false,
+          "typing": false,
+          "errorRow": {
+            "messageId": "10000000-0000-4000-8000-00000000000b",
+            "present": true,
+            "text": "The agent run failed: interrupted by a host restart",
+            "reason": null,
+            "command": null,
+            "viewRawMessage": null,
+            "offersResend": true,
+            "canResend": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "failed-turns-all-reasons-fallback-and-upsert-rules",
+      "title": "Failed turns show localized sentences, safe-only commands, tolerant decode, fallback wording, and in-place upsert unless Resent",
+      "category": "failed-turn",
+      "swiftTest": {
+        "file": "apps/ios/Tests/FailedTurnTests.swift",
+        "test": "FailedTurnTests.eachRecognisedReasonShowsItsSentenceAndOnlySafeCommands",
+        "related": [
+          "apps/ios/Tests/FailedTurnTests.swift::FailedTurnTests.noRecognisedReasonKeepsTodaysTextAndResendOnlyOnRunFailed",
+          "apps/ios/Tests/FailedTurnTests.swift::FailedTurnTests.aLaterRunFailedUpdatesTheRowInPlaceButNotOnceResent",
+          "apps/ios/Tests/FailedTurnTests.swift::FailedTurnTests.rowsSavedBeforeThisChangeDecodeWithoutTheNewFields",
+          "packages/YorozuWire/Tests/YorozuWireTests/WireEventTolerantTests.swift::WireEventTolerantTests.failureReasonsAndUnknownErrorKeysDecode"
+        ]
+      },
+      "designRules": [
+        "docs/designs/failed-turn-messages.md#implementation-decisions",
+        "docs/designs/failed-turn-messages.md#app-the-failed-row",
+        "docs/designs/restart-interrupted-turns.md#app-the-interrupted-row"
+      ],
+      "formalRef": null,
+      "overTheWire": false,
+      "steps": [
+        {
+          "op": "sessionOpen",
+          "capabilities": ["failure-reasons", "session-report"],
+          "now": 1000
+        },
+        {
+          "op": "openConversation",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 1000
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "error",
+            "data": {
+              "code": "run_failed",
+              "message": "raw signin",
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "messageId": "40000000-0000-4000-8000-000000000001",
+              "reason": "signin_expired",
+              "provider": "OpenAI",
+              "someday": {"a": 1}
+            }
+          },
+          "now": 1001
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 1001,
+          "errorRow": {
+            "messageId": "40000000-0000-4000-8000-000000000001",
+            "present": true,
+            "text": "Couldn’t sign in to openai. On your host, run the command below, then tap Resend.",
+            "textExcludes": ["Mac mini", "<provider>", "openclaw"],
+            "command": "openclaw models auth login --provider openai",
+            "viewRawMessage": "raw signin",
+            "offersResend": true
+          }
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "error",
+            "data": {
+              "code": "run_failed",
+              "message": "hostile",
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "messageId": "40000000-0000-4000-8000-000000000002",
+              "reason": "signin_expired",
+              "provider": "openai; rm -rf ~"
+            }
+          },
+          "now": 1002
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 1002,
+          "errorRow": {
+            "messageId": "40000000-0000-4000-8000-000000000002",
+            "present": true,
+            "text": "Couldn’t sign in to the model provider. On your host, run the command below to sign in again, then tap Resend.",
+            "command": "openclaw configure",
+            "viewRawMessage": "hostile",
+            "offersResend": true
+          }
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "error",
+            "data": {
+              "code": "run_failed",
+              "message": "SqliteIntegrityError",
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "messageId": "40000000-0000-4000-8000-000000000003",
+              "reason": "host_db_damaged"
+            }
+          },
+          "now": 1003
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 1003,
+          "errorRow": {
+            "messageId": "40000000-0000-4000-8000-000000000003",
+            "present": true,
+            "text": "The agent’s database on your host needs repair. On your host, run the command below, then tap Resend.",
+            "command": "openclaw doctor --fix",
+            "viewRawMessage": "SqliteIntegrityError",
+            "offersResend": true
+          }
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "error",
+            "data": {
+              "code": "run_failed",
+              "message": "503",
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "messageId": "40000000-0000-4000-8000-000000000004",
+              "reason": "model_unavailable"
+            }
+          },
+          "now": 1004
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 1004,
+          "errorRow": {
+            "messageId": "40000000-0000-4000-8000-000000000004",
+            "present": true,
+            "text": "The model is busy or unavailable right now. Wait a minute, then tap Resend.",
+            "command": null,
+            "viewRawMessage": "503",
+            "offersResend": true
+          }
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "error",
+            "data": {
+              "code": "run_failed",
+              "message": "ETIMEDOUT",
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "messageId": "40000000-0000-4000-8000-000000000005",
+              "reason": "timed_out"
+            }
+          },
+          "now": 1005
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 1005,
+          "errorRow": {
+            "messageId": "40000000-0000-4000-8000-000000000005",
+            "present": true,
+            "text": "The request timed out. Tap Resend to try again. If it keeps happening, check your host.",
+            "command": null,
+            "viewRawMessage": "ETIMEDOUT",
+            "offersResend": true
+          }
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "error",
+            "data": {
+              "code": "run_failed",
+              "message": "tool crashed",
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "messageId": "40000000-0000-4000-8000-000000000006",
+              "reason": "someday"
+            }
+          },
+          "now": 1006
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 1006,
+          "errorRow": {
+            "messageId": "40000000-0000-4000-8000-000000000006",
+            "present": true,
+            "text": "The agent run failed: tool crashed",
+            "command": null,
+            "viewRawMessage": null,
+            "offersResend": true
+          }
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "error",
+            "data": {
+              "code": "bad_request",
+              "message": "nope",
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "messageId": "40000000-0000-4000-8000-000000000007"
+            }
+          },
+          "now": 1007
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 1007,
+          "errorRow": {
+            "messageId": "40000000-0000-4000-8000-000000000007",
+            "present": true,
+            "text": "The host couldn’t handle this: nope",
+            "offersResend": false,
+            "canResend": false
+          }
+        },
+        {
+          "op": "send",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "messageId": "10000000-0000-4000-8000-00000000000c",
+          "text": "Upsert target",
+          "now": 1008
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "error",
+            "data": {
+              "code": "attachment_missing",
+              "message": "file gone",
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "messageId": "10000000-0000-4000-8000-00000000000c"
+            }
+          },
+          "now": 1009
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "error",
+            "data": {
+              "code": "run_failed",
+              "message": "SqliteIntegrityError",
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "messageId": "10000000-0000-4000-8000-00000000000c",
+              "reason": "host_db_damaged"
+            }
+          },
+          "now": 1010
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 1010,
+          "errorCount": 8,
+          "errorRow": {
+            "messageId": "10000000-0000-4000-8000-00000000000c",
+            "present": true,
+            "command": "openclaw doctor --fix",
+            "offersResend": true,
+            "canResend": true
+          }
+        },
+        {
+          "op": "resend",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "originalMessageId": "10000000-0000-4000-8000-00000000000c",
+          "itemId": "error:10000000-0000-4000-8000-00000000000c",
+          "now": 1011,
+          "expect": "send",
+          "expectDerivedId": "ef669628-8bed-4c66-8653-b02c56ea2dc0",
+          "expectText": "Upsert target"
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "error",
+            "data": {
+              "code": "run_failed",
+              "message": "again",
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "messageId": "10000000-0000-4000-8000-00000000000c",
+              "reason": "timed_out"
+            }
+          },
+          "now": 1012
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 1012,
+          "errorRow": {
+            "messageId": "10000000-0000-4000-8000-00000000000c",
+            "present": true,
+            "resent": true,
+            "rawMessage": "SqliteIntegrityError",
+            "offersResend": false
+          }
+        }
+      ]
+    },
+    {
+      "id": "failed-turn-resend-guards-and-read-cursor-attention",
+      "title": "Resend is disabled offline, without original, or when nothing remains to send; read cursors clear needsAttention",
+      "category": "failed-turn",
+      "swiftTest": {
+        "file": "apps/ios/Tests/FailedTurnTests.swift",
+        "test": "FailedTurnTests.resendIsDisabledWithoutASession",
+        "related": [
+          "apps/ios/Tests/FailedTurnTests.swift::FailedTurnTests.resendIsDisabledWithoutTheOriginal",
+          "apps/ios/Tests/FailedTurnTests.swift::FailedTurnTests.resendDropsFailedAttachmentsAndSaysSo"
+        ]
+      },
+      "designRules": [
+        "docs/designs/failed-turn-messages.md#app-shared-resend-resendusermessage",
+        "docs/designs/restart-interrupted-turns.md#user-stories"
+      ],
+      "formalRef": null,
+      "overTheWire": false,
+      "steps": [
+        {
+          "op": "sessionOpen",
+          "capabilities": ["failure-reasons", "session-report"],
+          "now": 1000
+        },
+        {
+          "op": "openConversation",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 1000
+        },
+        {
+          "op": "send",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "messageId": "10000000-0000-4000-8000-00000000000d",
+          "text": "Keep text",
+          "attachments": [
+            {
+              "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+              "name": "b1.pdf",
+              "mime": "application/pdf",
+              "size": 4,
+              "failure": "too big"
+            },
+            {
+              "id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+              "name": "b2.pdf",
+              "mime": "application/pdf",
+              "size": 5,
+              "failure": "too big"
+            }
+          ],
+          "now": 1000
+        },
+        {
+          "op": "send",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "messageId": "10000000-0000-4000-8000-00000000000e",
+          "text": "",
+          "attachments": [
+            {
+              "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+              "name": "b1.pdf",
+              "mime": "application/pdf",
+              "size": 4,
+              "failure": "too big"
+            }
+          ],
+          "now": 1010
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "error",
+            "data": {
+              "code": "run_failed",
+              "message": "boom",
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "messageId": "10000000-0000-4000-8000-00000000000d"
+            }
+          },
+          "now": 1100
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "error",
+            "data": {
+              "code": "run_failed",
+              "message": "boom",
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "messageId": "10000000-0000-4000-8000-00000000000e"
+            }
+          },
+          "now": 1110
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "error",
+            "data": {
+              "code": "run_failed",
+              "message": "missing original",
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "messageId": "10000000-0000-4000-8000-00000000000f"
+            }
+          },
+          "now": 1120
+        },
+        {
+          "op": "sessionLost",
+          "now": 1200
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 1200,
+          "errorRow": {
+            "messageId": "10000000-0000-4000-8000-00000000000d",
+            "present": true,
+            "offersResend": true,
+            "canResend": false
+          }
+        },
+        {
+          "op": "resend",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "originalMessageId": "10000000-0000-4000-8000-00000000000d",
+          "itemId": "error:10000000-0000-4000-8000-00000000000d",
+          "now": 1210,
+          "expect": "ignored"
+        },
+        {
+          "op": "sessionOpen",
+          "capabilities": ["failure-reasons", "session-report"],
+          "now": 1300
+        },
+        {
+          "op": "resend",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "originalMessageId": "10000000-0000-4000-8000-00000000000f",
+          "itemId": "error:10000000-0000-4000-8000-00000000000f",
+          "now": 1310,
+          "expect": "ignored"
+        },
+        {
+          "op": "resend",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "originalMessageId": "10000000-0000-4000-8000-00000000000e",
+          "itemId": "error:10000000-0000-4000-8000-00000000000e",
+          "now": 1320,
+          "expect": "ignored"
+        },
+        {
+          "op": "resend",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "originalMessageId": "10000000-0000-4000-8000-00000000000d",
+          "itemId": "error:10000000-0000-4000-8000-00000000000d",
+          "now": 1330,
+          "expect": "send",
+          "expectDerivedId": "fb8b2247-a131-4206-8d5a-9d456dd0c3fd",
+          "expectText": "Keep text",
+          "expectAttachments": null,
+          "expectNotice": "2 attachments weren’t resent"
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "error",
+            "data": {
+              "code": "run_failed",
+              "message": "interrupted by a host restart",
+              "convId": "11111111-1111-4111-8111-111111111111",
+              "messageId": "10000000-0000-4000-8000-00000000000f",
+              "reason": "interrupted"
+            }
+          },
+          "now": 2000
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "read_cursor",
+            "data": {
+              "convId": "11111111-1111-4111-8111-111111111111",
+              "messageId": "33333333-3333-4333-8333-333333333333",
+              "ts": 1500,
+              "unread": false
+            }
+          },
+          "now": 2010
+        },
+        {
+          "op": "assert",
+          "convId": "11111111-1111-4111-8111-111111111111",
+          "now": 2010,
+          "needsAttention": true
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "read_cursor",
+            "data": {
+              "convId": "11111111-1111-4111-8111-111111111111",
+              "messageId": "33333333-3333-4333-8333-333333333333",
+              "ts": 2000,
+              "unread": false
+            }
+          },
+          "now": 2020
+        },
+        {
+          "op": "assert",
+          "convId": "11111111-1111-4111-8111-111111111111",
+          "now": 2020,
+          "needsAttention": false
+        }
+      ]
+    },
+    {
+      "id": "duplicate-late-sent-and-delivered-after-interrupted",
+      "title": "Late relay accepted and duplicate delivered arriving after an Interrupted report do not revive awaiting or overwrite Interrupted",
+      "category": "duplicate-late-frames",
+      "swiftTest": {
+        "file": "apps/ios/Tests/FailedTurnTests.swift",
+        "test": null,
+        "related": [
+          "apps/ios/Tests/FailedTurnTests.swift::FailedTurnTests.anInterruptedTurnShowsTheRestartRowWithResendAndStopsAwaiting"
+        ]
+      },
+      "designRules": [
+        "docs/designs/sync-restart.md#claim-and-dedupe",
+        "docs/designs/restart-interrupted-turns.md#app-the-interrupted-row"
+      ],
+      "formalRef": null,
+      "overTheWire": true,
+      "steps": [
+        {
+          "op": "sessionOpen",
+          "capabilities": ["failure-reasons", "session-report"],
+          "now": 10000
+        },
+        {
+          "op": "openConversation",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 10000
+        },
+        {
+          "op": "send",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "messageId": "20000000-0000-4000-8000-000000000001",
+          "text": "Unacked before restart",
+          "now": 10000
+        },
+        {
+          "op": "relayAccepted",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "messageId": "20000000-0000-4000-8000-000000000001",
+          "now": 10010
+        },
+        {
+          "op": "sessionLost",
+          "now": 11000
+        },
+        {
+          "op": "sessionOpen",
+          "capabilities": ["failure-reasons", "session-report"],
+          "now": 12000,
+          "expectResentIds": ["20000000-0000-4000-8000-000000000001"]
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "error",
+            "data": {
+              "code": "run_failed",
+              "message": "interrupted by a host restart",
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "messageId": "20000000-0000-4000-8000-000000000001",
+              "reason": "interrupted"
+            }
+          },
+          "now": 12050
+        },
+        {
+          "op": "relayAccepted",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "messageId": "20000000-0000-4000-8000-000000000001",
+          "now": 12060
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "delivered",
+            "data": {
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "messageId": "20000000-0000-4000-8000-000000000001"
+            }
+          },
+          "now": 12070
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 12070,
+          "state": "interrupted",
+          "typing": false,
+          "awaiting": false,
+          "errorCount": 1,
+          "outboxMark": {
+            "messageId": "20000000-0000-4000-8000-000000000001",
+            "mark": "delivered"
+          }
+        },
+        {
+          "op": "appRestart",
+          "pairing": "pairing-a",
+          "now": 13000
+        },
+        {
+          "op": "sessionOpen",
+          "capabilities": ["failure-reasons", "session-report"],
+          "now": 13000
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "delivered",
+            "data": {
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "messageId": "20000000-0000-4000-8000-000000000001"
+            }
+          },
+          "now": 13050
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 13050,
+          "awaiting": false,
+          "typing": false,
+          "errorCount": 1
+        }
+      ]
+    },
+    {
+      "id": "duplicate-delivered-for-older-message-after-newer-turn",
+      "title": "A late duplicate delivered frame for an older message does not revive awaiting after a newer turn replied",
+      "category": "duplicate-late-frames",
+      "swiftTest": {
+        "file": "apps/ios/Tests/AppModelTurnLivenessTests.swift",
+        "test": null,
+        "related": []
+      },
+      "designRules": [
+        "docs/designs/sync-restart.md#claim-and-dedupe"
+      ],
+      "formalRef": null,
+      "overTheWire": false,
+      "steps": [
+        {
+          "op": "sessionOpen",
+          "capabilities": ["failure-reasons", "session-report"],
+          "now": 10000
+        },
+        {
+          "op": "send",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "messageId": "20000000-0000-4000-8000-000000000002",
+          "text": "First",
+          "now": 10000
+        },
+        {
+          "op": "relayAccepted",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "messageId": "20000000-0000-4000-8000-000000000002",
+          "now": 10010
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "reply",
+            "data": {
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "messageId": "30000000-0000-4000-8000-000000000010",
+              "text": "Answer 1",
+              "ts": 10100
+            }
+          },
+          "now": 10100
+        },
+        {
+          "op": "send",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "messageId": "20000000-0000-4000-8000-000000000003",
+          "text": "Second",
+          "now": 10200
+        },
+        {
+          "op": "relayAccepted",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "messageId": "20000000-0000-4000-8000-000000000003",
+          "now": 10210
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "reply",
+            "data": {
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "messageId": "30000000-0000-4000-8000-000000000011",
+              "text": "Answer 2",
+              "ts": 10300
+            }
+          },
+          "now": 10300
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "delivered",
+            "data": {
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "messageId": "20000000-0000-4000-8000-000000000002"
+            }
+          },
+          "now": 10400
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 10400,
+          "state": "replied",
+          "awaiting": false,
+          "typing": false
+        }
+      ]
+    },
+    {
+      "id": "duplicate-interrupted-error-after-resend-spares-active-turn",
+      "title": "A duplicate or late Interrupted error for a resent or earlier message does not stop typing or awaiting of the active turn",
+      "category": "duplicate-late-frames",
+      "swiftTest": {
+        "file": "apps/ios/Tests/FailedTurnTests.swift",
+        "test": null,
+        "related": [
+          "apps/ios/Tests/FailedTurnTests.swift::FailedTurnTests.aLaterRunFailedUpdatesTheRowInPlaceButNotOnceResent"
+        ]
+      },
+      "designRules": [
+        "docs/designs/failed-turn-messages.md#app-the-failed-row",
+        "docs/designs/restart-interrupted-turns.md#user-stories"
+      ],
+      "formalRef": null,
+      "overTheWire": true,
+      "steps": [
+        {
+          "op": "sessionOpen",
+          "capabilities": ["failure-reasons", "session-report"],
+          "now": 10000
+        },
+        {
+          "op": "openConversation",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 10000
+        },
+        {
+          "op": "send",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "messageId": "20000000-0000-4000-8000-000000000004",
+          "text": "Retry me",
+          "now": 10000
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "error",
+            "data": {
+              "code": "run_failed",
+              "message": "interrupted by a host restart",
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "messageId": "20000000-0000-4000-8000-000000000004",
+              "reason": "interrupted"
+            }
+          },
+          "now": 11000
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "error",
+            "data": {
+              "code": "run_failed",
+              "message": "interrupted by a host restart",
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "messageId": "20000000-0000-4000-8000-000000000004",
+              "reason": "interrupted"
+            }
+          },
+          "now": 11010
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 11010,
+          "errorCount": 1,
+          "state": "interrupted"
+        },
+        {
+          "op": "resend",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "originalMessageId": "20000000-0000-4000-8000-000000000004",
+          "itemId": "error:20000000-0000-4000-8000-000000000004",
+          "now": 11100,
+          "expect": "send",
+          "expectDerivedId": "ac300839-6906-4035-88e9-085e6383e9ed",
+          "expectText": "Retry me"
+        },
+        {
+          "op": "relayAccepted",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "messageId": "ac300839-6906-4035-88e9-085e6383e9ed",
+          "now": 11110
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "run_started",
+            "data": {
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "messageId": "ac300839-6906-4035-88e9-085e6383e9ed"
+            }
+          },
+          "now": 11120
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "error",
+            "data": {
+              "code": "run_failed",
+              "message": "interrupted by a host restart",
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "messageId": "20000000-0000-4000-8000-000000000004",
+              "reason": "interrupted"
+            }
+          },
+          "now": 11200
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 11200,
+          "state": "running",
+          "typing": true,
+          "awaiting": true,
+          "errorCount": 1,
+          "errorRow": {
+            "messageId": "20000000-0000-4000-8000-000000000004",
+            "present": true,
+            "resent": true,
+            "offersResend": false
+          }
+        },
+        {
+          "op": "send",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "messageId": "20000000-0000-4000-8000-000000000005",
+          "text": "Fresh turn",
+          "now": 12000
+        },
+        {
+          "op": "relayAccepted",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "messageId": "20000000-0000-4000-8000-000000000005",
+          "now": 12010
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "run_started",
+            "data": {
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "messageId": "20000000-0000-4000-8000-000000000005"
+            }
+          },
+          "now": 12020
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "error",
+            "data": {
+              "code": "run_failed",
+              "message": "late error for earlier resent turn",
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "messageId": "ac300839-6906-4035-88e9-085e6383e9ed",
+              "reason": "timed_out"
+            }
+          },
+          "now": 12100
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 12100,
+          "state": "running",
+          "typing": true,
+          "awaiting": true,
+          "errorCount": 2,
+          "errorRow": {
+            "messageId": "ac300839-6906-4035-88e9-085e6383e9ed",
+            "present": true,
+            "reason": "timed_out",
+            "offersResend": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "stale-history-and-late-frames-after-restart",
+      "title": "Stale history never revives awaiting after a live reply or clears awaiting of a newer resend; late typing(false), tool, and resumed replies settle cleanly",
+      "category": "duplicate-late-frames",
+      "swiftTest": {
+        "file": "apps/ios/Tests/AppModelTurnLivenessTests.swift",
+        "test": null,
+        "related": [
+          "apps/ios/Tests/AppModelSyncTests.swift::AppModelSyncTests.aLateHistoryAnswerIsAppliedWithoutAdvancingTheNextRequest"
+        ]
+      },
+      "designRules": [
+        "docs/designs/restart-interrupted-turns.md#risks",
+        "docs/designs/sync-restart.md#problem"
+      ],
+      "formalRef": null,
+      "overTheWire": false,
+      "steps": [
+        {
+          "op": "sessionOpen",
+          "capabilities": ["failure-reasons", "session-report"],
+          "now": 10000
+        },
+        {
+          "op": "openConversation",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 10000
+        },
+        {
+          "op": "send",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "messageId": "20000000-0000-4000-8000-000000000006",
+          "text": "One",
+          "now": 10000
+        },
+        {
+          "op": "relayAccepted",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "messageId": "20000000-0000-4000-8000-000000000006",
+          "now": 10010
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "reply",
+            "data": {
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "messageId": "30000000-0000-4000-8000-000000000020",
+              "text": "Done",
+              "ts": 10100
+            }
+          },
+          "now": 10100
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "history",
+            "data": {
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "more": false,
+              "rev": 1,
+              "items": [
+                {
+                  "kind": "user",
+                  "id": "20000000-0000-4000-8000-000000000006",
+                  "seq": 1,
+                  "ts": 10000,
+                  "text": "One"
+                }
+              ]
+            }
+          },
+          "now": 10150
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 10150,
+          "state": "replied",
+          "awaiting": false
+        },
+        {
+          "op": "send",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "messageId": "20000000-0000-4000-8000-000000000007",
+          "text": "Two",
+          "now": 20000
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "error",
+            "data": {
+              "code": "run_failed",
+              "message": "interrupted by a host restart",
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "messageId": "20000000-0000-4000-8000-000000000007",
+              "reason": "interrupted"
+            }
+          },
+          "now": 21000
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "typing",
+            "data": {
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "active": false
+            }
+          },
+          "now": 21010
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "tool",
+            "data": {
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "messageId": "20000000-0000-4000-8000-000000000007",
+              "callId": "t1",
+              "name": "bash",
+              "status": "done"
+            }
+          },
+          "now": 21020
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 21020,
+          "state": "interrupted",
+          "typing": false,
+          "awaiting": false
+        },
+        {
+          "op": "resend",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "originalMessageId": "20000000-0000-4000-8000-000000000007",
+          "itemId": "error:20000000-0000-4000-8000-000000000007",
+          "now": 22000,
+          "expect": "send",
+          "expectDerivedId": "b3fdac4c-f28c-4394-98b0-37fa9255c68a",
+          "expectText": "Two"
+        },
+        {
+          "op": "relayAccepted",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "messageId": "b3fdac4c-f28c-4394-98b0-37fa9255c68a",
+          "now": 22010
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "history",
+            "data": {
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "more": false,
+              "rev": 3,
+              "items": [
+                {
+                  "kind": "user",
+                  "id": "20000000-0000-4000-8000-000000000006",
+                  "seq": 1,
+                  "ts": 10000,
+                  "text": "One"
+                },
+                {
+                  "kind": "agent",
+                  "id": "30000000-0000-4000-8000-000000000020",
+                  "seq": 2,
+                  "ts": 10100,
+                  "text": "Done"
+                },
+                {
+                  "kind": "user",
+                  "id": "20000000-0000-4000-8000-000000000007",
+                  "seq": 3,
+                  "ts": 20000,
+                  "text": "Two"
+                }
+              ]
+            }
+          },
+          "now": 22050
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 22050,
+          "state": "awaiting",
+          "awaiting": true
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "reply",
+            "data": {
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "messageId": "30000000-0000-4000-8000-000000000021",
+              "text": "Resumed answer",
+              "ts": 23000
+            }
+          },
+          "now": 23000
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 23000,
+          "state": "replied",
+          "awaiting": false
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "history",
+            "data": {
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "more": false,
+              "rev": 5,
+              "items": [
+                {
+                  "kind": "agent",
+                  "id": "30000000-0000-4000-8000-000000000021",
+                  "seq": 4,
+                  "ts": 23000,
+                  "text": "Resumed answer"
+                },
+                {
+                  "kind": "user",
+                  "id": "20000000-0000-4000-8000-000000000008",
+                  "seq": 5,
+                  "ts": 30000,
+                  "text": "From another device"
+                }
+              ]
+            }
+          },
+          "now": 31000
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 31000,
+          "state": "awaiting",
+          "awaiting": true
+        },
+        {
+          "op": "tick",
+          "now": 630001,
+          "expectDue": true,
+          "expectChanged": true
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 630001,
+          "state": "idle",
+          "awaiting": false
+        }
+      ]
+    },
+    {
+      "id": "legacy-error-row-without-message-id-blocks-history-awaiting",
+      "title": "A legacy persisted error row lacking errorCode and messageId offers no Resend and keeps history from reviving awaiting for that message",
+      "category": "app-restart",
+      "swiftTest": {
+        "file": "apps/ios/Tests/FailedTurnTests.swift",
+        "test": "FailedTurnTests.rowsSavedBeforeThisChangeDecodeWithoutTheNewFields",
+        "related": []
+      },
+      "designRules": [
+        "docs/designs/failed-turn-messages.md#app-the-failed-row"
+      ],
+      "formalRef": null,
+      "overTheWire": false,
+      "steps": [
+        {
+          "op": "seedLegacyError",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "row": {
+            "id": "error:20000000-0000-4000-8000-000000000009",
+            "text": "old error",
+            "ts": 5000
+          },
+          "now": 6000
+        },
+        {
+          "op": "sessionOpen",
+          "capabilities": ["failure-reasons", "session-report"],
+          "now": 6000
+        },
+        {
+          "op": "openConversation",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 6000
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "history",
+            "data": {
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "more": false,
+              "rev": 1,
+              "items": [
+                {
+                  "kind": "user",
+                  "id": "20000000-0000-4000-8000-000000000009",
+                  "seq": 1,
+                  "ts": 4000,
+                  "text": "Old failed message"
+                }
+              ]
+            }
+          },
+          "now": 6100
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 6100,
+          "awaiting": false,
+          "errorRow": {
+            "messageId": "20000000-0000-4000-8000-000000000009",
+            "present": true,
+            "text": "old error",
+            "offersResend": false,
+            "canResend": false
+          }
+        }
+      ]
+    },
+    {
+      "id": "clear-on-unpair-or-new-pairing-resets-turns",
+      "title": "Clearing liveness on unpair, demo mode, or a new pairing stops typing, awaiting, and stall state immediately",
+      "category": "typing-liveness",
+      "swiftTest": {
+        "file": "apps/ios/Tests/AppModelTurnLivenessTests.swift",
+        "test": "AppModelTurnLivenessTests.unpairClearsTyping",
+        "related": [
+          "apps/ios/Tests/AppModelTurnLivenessTests.swift::AppModelTurnLivenessTests.demoClearsTyping",
+          "apps/ios/Tests/AppModelTurnLivenessTests.swift::AppModelTurnLivenessTests.aNewPairingClearsTyping"
+        ]
+      },
+      "designRules": [
+        "docs/designs/sync-restart.md#goals"
+      ],
+      "formalRef": null,
+      "overTheWire": false,
+      "steps": [
+        {
+          "op": "sessionOpen",
+          "capabilities": ["failure-reasons", "session-report"],
+          "now": 10000
+        },
+        {
+          "op": "wire",
+          "envelope": {
+            "kind": "run_started",
+            "data": {
+              "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+              "messageId": "20000000-0000-4000-8000-00000000000a"
+            }
+          },
+          "now": 10000
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 10000,
+          "typing": true,
+          "awaiting": true,
+          "state": "running"
+        },
+        {
+          "op": "clear"
+        },
+        {
+          "op": "tick",
+          "now": 400000,
+          "expectDue": false,
+          "expectChanged": false
+        },
+        {
+          "op": "assert",
+          "convId": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          "now": 400000,
+          "state": "idle",
+          "typing": false,
+          "awaiting": false,
+          "stalled": false,
+          "errorCount": 0
+        }
+      ]
+    }
+  ]
+}

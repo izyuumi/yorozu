@@ -25,7 +25,58 @@ impl ToolCall {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attachment {
+    pub id: String,
     pub name: String,
+    pub mime: String,
+    pub size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uploaded: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<String>,
+}
+impl Attachment {
+    pub fn to_wire(&self) -> Option<Attachment> {
+        if self.id.is_empty() {
+            return None;
+        }
+        let name = self.name.trim();
+        let name = if name.is_empty() {
+            "file".to_owned()
+        } else {
+            name.chars().take(255).collect()
+        };
+        let mime = self.mime.trim();
+        let mime = if mime.is_empty() || mime.chars().count() > 255 {
+            "application/octet-stream".to_owned()
+        } else {
+            mime.to_owned()
+        };
+        Some(Attachment {
+            id: self.id.clone(),
+            name,
+            mime,
+            size: self.size,
+            uploaded: None,
+            failure: None,
+        })
+    }
+}
+fn opt_attachments<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<Attachment>, D::Error> {
+    let values = Option::<Vec<serde_json::Value>>::deserialize(deserializer)?.unwrap_or_default();
+    let total = values.len();
+    let list: Vec<Attachment> = values
+        .into_iter()
+        .filter_map(|v| serde_json::from_value(v).ok())
+        .collect();
+    log_dropped_attachments(total - list.len());
+    Ok(list)
+}
+pub(crate) fn log_dropped_attachments(count: usize) {
+    if count > 0 {
+        eprintln!("yorozu: dropped {count} malformed history attachment(s)");
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -38,8 +89,18 @@ pub struct Item {
     pub text: String,
     #[serde(default)]
     pub tools: Vec<ToolCall>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "opt_attachments")]
     pub attachments: Vec<Attachment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<crate::liveness::ReplyTo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reactions: Option<crate::reactions::Reactions>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::presentation::lossy"
+    )]
+    pub presentation: Option<crate::presentation::Presentation>,
     #[serde(skip)]
     pub arrival: u64,
     #[serde(skip)]
@@ -55,25 +116,50 @@ impl Item {
             text: text.into(),
             tools: vec![],
             attachments: vec![],
+            reply_to: None,
+            reactions: None,
+            presentation: None,
             arrival: 0,
             run_failed: false,
         }
     }
+    pub fn card(&self) -> Option<(crate::presentation::Presentation, bool)> {
+        self.presentation.as_ref()?.shown(&self.text)
+    }
     pub fn same_key(&self, other: &Self) -> bool {
         self.kind == other.kind && self.id == other.id
     }
+    pub fn view(&self) -> (String, Option<crate::presentation::Presentation>) {
+        match self.card() {
+            Some((card, true)) => (self.compose(""), Some(card)),
+            card => (self.display_text(), card.map(|c| c.0)),
+        }
+    }
+    pub fn body_view(&self) -> (String, Option<crate::presentation::Presentation>) {
+        match self.card() {
+            Some((card, true)) => (String::new(), Some(card)),
+            card => (self.text.clone(), card.map(|c| c.0)),
+        }
+    }
     pub fn display_text(&self) -> String {
-        let mut text = self.text.clone();
+        self.compose(&self.text)
+    }
+    pub fn compose_for(&self, locale: crate::i18n::Locale, body: &str) -> String {
+        let mut text = body.to_owned();
         for a in &self.attachments {
             if !text.is_empty() {
                 text.push_str("\n\n");
             }
-            text.push_str(&format!(
-                "(Attachment: {}; update Yorozu to open it.)",
-                a.name
+            text.push_str(&crate::i18n::format(
+                locale,
+                "(Attachment: %@; update Yorozu to open it.)",
+                &[crate::i18n::Arg::from(a.name.as_str())],
             ));
         }
         text
+    }
+    fn compose(&self, body: &str) -> String {
+        self.compose_for(crate::i18n::Locale::system(), body)
     }
 }
 pub fn valid_id(id: &str) -> bool {
