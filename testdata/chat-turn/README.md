@@ -28,6 +28,11 @@ All ids, names and text are synthetic. Never paste a real conversation, relay UR
 | `follow-up-while-turn-runs.json` | A message sent mid-turn runs after the first; each reply clears typing, the second run raises it, both answers show. |
 | `late-reply-of-previous-turn.json` | Accepted limit: a late reply of the previous turn, injected as a decoded event, clears the running turn's typing at once; the next keepalive raises it again. |
 | `error-ends-turn.json` | `error run_failed` ends typing by itself and shows a failed row; late tool events do not raise typing. |
+| `delete-survives-stale-list-and-reply.json` | Local delete emits the erase patch. After confirmation, a stale list answer and a late reply must each leave the chat erased. |
+| `rename-archive-round-trip.json` | Rename reaches the host. Archive removes the chat from the active list. Restoring it brings back the confirmed title. |
+| `reaction-both-ways.json` | The host receives the user's reaction. Its echo and an agent reaction appear in separate slots on the same reply. |
+| `reply-with-attachment.json` | A reply displays its file with the correct id, name, MIME type and byte count. |
+| `attachment-missing.json` | A missing file produces a warning on the original message without offering resend. The turn still receives a reply. |
 
 ## Typing rule
 
@@ -43,11 +48,11 @@ So the checkpoint right after a visible reply always requires typing off. Those 
 
 ## Shape
 
-One JSON object per file, `version` 1. A replay fails on any key or `op` it does not know.
+One JSON object per file, with an explicit `version`. A replay fails on any key or `op` it does not know.
 
 | Key | Meaning |
 |---|---|
-| `version` | `1`. Bump only with a format change made on purpose. |
+| `version` | `1` or `2`. Bump only with a format change made on purpose. |
 | `id` | The file name without `.json`. |
 | `title`, `proves` | What the trace is and the behaviour it pins. |
 | `bug` | Optional: the owner bug the trace reproduces. |
@@ -82,13 +87,38 @@ Each step has an `op`. `wire`, `connect`, `disconnect`, `background`, `foregroun
 
 ### State
 
-What the user sees in the conversation. A checkpoint lists only the keys it asserts; `end.state` lists all three.
+What the user sees in the conversation. A checkpoint lists only the keys it asserts; `end.state` lists all three in v1 and also lists `conversations` in v2.
 
 | Key | Meaning |
 |---|---|
 | `typing` | The typing indicator of the conversation is visible. |
 | `stalled` | The banner saying the agent has not responded is visible. |
 | `transcript` | The visible rows, complete and in order. `{"kind": "user" \| "agent", "id", "text"}`: a message with that id and text. `{"kind": "error", "messageId"}`: the failed row of the user message `messageId`; its text is the client's own and not asserted. A tool call is never a visible row, so a transcript never lists one. The replay compares the rows the client really shows; it does not filter tool rows out in a test adapter. |
+
+### Version 2
+
+V2 adds host `conv_update`, host `reaction`, and optional wire-format `attachments` on `reply` and `send.message`. A send with files starts after upload. The host can return `error` with code `attachment_missing` if it no longer holds one of those files.
+
+Four local actions target `start.convId`. Each replay checks the emitted wire payload before applying the next host event.
+
+| Operation | Additional fields | Outbound event |
+|---|---|---|
+| `rename` | `title` | `conv_patch` with the new title |
+| `archive` | `archived` (boolean) | `conv_patch` with the archive flag |
+| `delete` | none | `conv_patch` with `deleted: true` |
+| `react` | `messageId`, `emoji` | `reaction` for that message and emoji, with `remove: true` when toggling off |
+
+`conversations` gives the complete conversation state in ascending id order. Each entry requires `id`, `title` (the assigned title, empty if unset), `archived` and `deleted`. A confirmed deletion removes the chat from the list and emits the client’s erase notification. Its entry has `archived: false` and `deleted: true`.
+
+Every transcript row also requires `reactions` (an object with optional `user` and `agent` emoji) and `attachments` (an ordered array of objects with `id`, `name`, `mime` and integer `size`). Empty objects and arrays assert absence. Error rows also require `errorCode` and `offersResend`. A closed conversation has no visible rows, typing indicator or stall banner.
+
+Windows has no local archive control or archived list. Its rename/archive replay reports the optional `archive` action and archived metadata as skipped. It still checks the outgoing rename, closure and removal from the active list on the host archive, and the restored listing. [Issue 860](https://github.com/izyuumi/yorozu/issues/860)
+
+Both clients check the local delete patch and confirmed removal before applying stale traffic. A repeated erase confirmation separates the stale-list and late-reply probes. Both clients report the known resurrection when it occurs, and the fixture requires deletion at both checkpoints. [Issue 912](https://github.com/izyuumi/yorozu/issues/912)
+
+The Windows negative controls replay in-memory copies with an ineffective erase, an ineffective archive, a changed reaction, missing reply attachments, and a changed error code. Each must fail its state assertion.
+
+The PR9 simulator reader currently accepts v1. The Swift model and Windows core replays read both versions.
 
 ### Invariants
 

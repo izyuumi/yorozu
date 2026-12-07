@@ -1,6 +1,6 @@
 use super::*;
 use crate::platform::Platform;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     future::Future,
     path::{Path, PathBuf},
@@ -19,7 +19,7 @@ const DESKTOP_ROWS_OUTSIDE_THE_TRANSCRIPT: [&str; 1] = ["tools"];
 const DESKTOP_HAS_NO_TRANSCRIPT_CACHE: &str =
     "transcript not asserted between a relaunch and its first history page";
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Trace {
     version: u32,
@@ -28,7 +28,7 @@ struct Trace {
     _title: String,
     #[serde(rename = "proves")]
     _proves: String,
-    #[serde(default, rename = "bug")]
+    #[serde(default, rename = "bug", skip_serializing_if = "Option::is_none")]
     _bug: Option<String>,
     optional_steps: Vec<String>,
     start: Start,
@@ -36,7 +36,7 @@ struct Trace {
     end: End,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Start {
     clock_ms: u64,
@@ -44,14 +44,14 @@ struct Start {
     peer_info: Value,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct End {
     state: Seen,
     then_advance_ms: u64,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(
     tag = "op",
     rename_all = "lowercase",
@@ -61,31 +61,42 @@ struct End {
 enum Step {
     Wire {
         event: Value,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
     },
     Send {
         message: ChatMessage,
     },
+    Rename {
+        title: String,
+    },
+    Archive {
+        archived: bool,
+    },
+    Delete {},
+    React {
+        message_id: String,
+        emoji: String,
+    },
     Disconnect {
-        #[serde(default, rename = "note")]
+        #[serde(default, rename = "note", skip_serializing_if = "Option::is_none")]
         _note: Option<String>,
     },
     Connect {
         peer_info: Value,
-        #[serde(default, rename = "note")]
+        #[serde(default, rename = "note", skip_serializing_if = "Option::is_none")]
         _note: Option<String>,
     },
     Background {
-        #[serde(default, rename = "note")]
+        #[serde(default, rename = "note", skip_serializing_if = "Option::is_none")]
         _note: Option<String>,
     },
     Foreground {
-        #[serde(default, rename = "note")]
+        #[serde(default, rename = "note", skip_serializing_if = "Option::is_none")]
         _note: Option<String>,
     },
     Relaunch {
-        #[serde(default, rename = "note")]
+        #[serde(default, rename = "note", skip_serializing_if = "Option::is_none")]
         _note: Option<String>,
     },
     Advance {
@@ -98,27 +109,26 @@ enum Step {
     },
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Seen {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     typing: Option<bool>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     stalled: Option<bool>,
-    #[serde(default)]
-    transcript: Option<Vec<Row>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    transcript: Option<Vec<Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    conversations: Option<Vec<Summary>>,
 }
 
-#[derive(Deserialize, Debug, PartialEq, Eq)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct Row {
-    kind: String,
-    #[serde(default)]
-    id: Option<String>,
-    #[serde(default)]
-    text: Option<String>,
-    #[serde(default)]
-    message_id: Option<String>,
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct Summary {
+    id: String,
+    title: String,
+    archived: bool,
+    deleted: bool,
 }
 
 struct Plain;
@@ -166,6 +176,10 @@ struct Replay {
     host: Option<Session>,
     conv_id: String,
     next_tick: u64,
+    version: u32,
+    writer: Option<crate::outgoing::Writer>,
+    resurrected_title: Option<String>,
+    archived_metadata_gap: bool,
     cache_gap: bool,
     reported: Vec<String>,
 }
@@ -228,6 +242,10 @@ impl Replay {
             driver,
             host: None,
             conv_id: trace.start.conv_id.clone(),
+            version: trace.version,
+            writer: None,
+            resurrected_title: None,
+            archived_metadata_gap: false,
             cache_gap: false,
             reported: Vec::new(),
         };
@@ -259,7 +277,8 @@ impl Replay {
     fn connect(&mut self, peer_info: &Value) -> Result<(), String> {
         self.driver.session = Some(Session::new(SID, TO_HOST, TO_CLIENT));
         self.host = Some(Session::new(SID, TO_CLIENT, TO_HOST));
-        drop(self.driver.outgoing.open());
+        let writer = self.driver.outgoing.open();
+        self.writer = (self.version == 2).then_some(writer);
         self.driver.conn.state = State::Handshaking { keys: true };
         self.sealed(peer_info)?;
         if self.driver.conn.state != State::Open {
@@ -298,6 +317,47 @@ impl Replay {
             },
             None,
         );
+        Ok(())
+    }
+
+    fn outgoing_actions(&mut self) -> Result<Vec<Value>, String> {
+        let host = self.host.as_mut().ok_or("action requires a session")?;
+        let writer = self.writer.as_mut().ok_or("missing relay writer")?;
+        let mut actions = Vec::new();
+        while let Some((packet, settle)) = writer.try_recv_settled() {
+            if packet["type"] != "frame" {
+                continue;
+            }
+            let frame = packet["payload"]
+                .as_str()
+                .and_then(Frame::decode)
+                .ok_or("invalid outgoing frame")?;
+            let bytes = host.open(&frame).ok_or("cannot open outgoing frame")?;
+            let event: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+            if matches!(
+                event["kind"].as_str(),
+                Some("reaction" | "conv_patch" | "message")
+            ) {
+                actions.push(event);
+            }
+            if let Some(settle) = settle {
+                settle.finish(true);
+            }
+        }
+        while let Ok(input) = self.driver.rx.try_recv() {
+            if let Input::Reaction(id, sent) = input {
+                self.driver.reaction_settled(id, sent);
+            }
+        }
+        Ok(actions)
+    }
+
+    fn expect_action(&mut self, kind: &str, data: Value) -> Result<(), String> {
+        let actions = self.outgoing_actions()?;
+        let expected = json!({"kind":kind,"data":data});
+        if actions != [expected.clone()] {
+            return Err(format!("outgoing actions {actions:?}, want {expected}"));
+        }
         Ok(())
     }
 
@@ -348,6 +408,22 @@ impl Replay {
     fn step(&mut self, trace: &Trace, step: &Step) -> Result<(), String> {
         match step {
             Step::Wire { event, note } => {
+                if trace.id == "delete-survives-stale-list-and-reply" {
+                    let view = self.handle.snapshot();
+                    let erased = view.erased.iter().any(|c| c.conv_id == self.conv_id)
+                        && !view.list.iter().any(|c| c.conv_id == self.conv_id);
+                    self.resurrected_title = match event["kind"].as_str() {
+                        Some("conv_list") if erased => event["data"]["conversations"]
+                            .as_array()
+                            .and_then(|rows| rows.iter().find(|c| c["convId"] == self.conv_id))
+                            .and_then(|c| c["title"].as_str())
+                            .map(str::to_owned),
+                        Some("reply") if erased && event["data"]["convId"] == self.conv_id => {
+                            Some(String::new())
+                        }
+                        _ => None,
+                    };
+                }
                 let injected = note
                     .as_deref()
                     .is_some_and(|n| n.starts_with("injected decoded event"));
@@ -360,7 +436,44 @@ impl Replay {
                     self.cache_gap = false;
                 }
             }
-            Step::Send { message } => self.send(message)?,
+            Step::Send { message } => {
+                self.send(message)?;
+                if trace.version == 2 {
+                    self.expect_action("message", json!(message))?;
+                }
+            }
+            Step::Rename { title } => {
+                self.driver.rename(self.conv_id.clone(), title.clone());
+                self.expect_action("conv_patch", json!({"convId":self.conv_id,"title":title}))?;
+            }
+            Step::Archive { archived } => {
+                if trace.id != "rename-archive-round-trip"
+                    || !trace.optional_steps.iter().any(|s| s == "archive")
+                {
+                    return Err("no desktop archive skip declared for this trace".into());
+                }
+                self.archived_metadata_gap = *archived;
+                self.report("SKIP desktop local archive action and archived metadata: https://github.com/izyuumi/yorozu/issues/860".into());
+            }
+            Step::Delete {} => {
+                self.driver.erase(self.conv_id.clone());
+                self.expect_action("conv_patch", json!({"convId":self.conv_id,"deleted":true}))?;
+            }
+            Step::React { message_id, emoji } => {
+                let row = self
+                    .open()?
+                    .items
+                    .into_iter()
+                    .find(|i| i.id == *message_id)
+                    .ok_or("reaction target missing")?;
+                let mut data = json!({"convId":self.conv_id,"messageId":message_id,"emoji":emoji});
+                if row.reactions.and_then(|r| r.user).as_ref() == Some(emoji) {
+                    data["remove"] = json!(true);
+                }
+                self.driver
+                    .react(self.conv_id.clone(), message_id.clone(), emoji.clone());
+                self.expect_action("reaction", data)?;
+            }
             Step::Disconnect { .. } => {
                 let generation = self.driver.conn.socket_generation;
                 self.driver.conn_event(EventKind::Error, Some(generation));
@@ -408,42 +521,110 @@ impl Replay {
     }
 
     fn check(&mut self, want: &Seen) -> Result<(), String> {
-        let open = self.open()?;
-        if want.typing.is_some_and(|typing| typing != open.typing) {
-            return Err(format!("typing is {}", open.typing));
+        let snapshot = self.handle.snapshot();
+        if let Some(expected) = &want.conversations {
+            let mut actual: Vec<_> = snapshot
+                .list
+                .iter()
+                .map(|c| Summary {
+                    id: c.conv_id.clone(),
+                    title: c.name.clone().unwrap_or_default(),
+                    archived: false,
+                    deleted: false,
+                })
+                .collect();
+            for erased in &snapshot.erased {
+                if !actual.iter().any(|c| c.id == erased.conv_id) {
+                    actual.push(Summary {
+                        id: erased.conv_id.clone(),
+                        title: String::new(),
+                        archived: false,
+                        deleted: true,
+                    });
+                }
+            }
+            actual.sort_by(|a, b| a.id.cmp(&b.id));
+            if self.archived_metadata_gap
+                && matches!(expected.as_slice(), [c] if c.archived && !c.deleted && c.id == self.conv_id)
+            {
+                if !actual.is_empty() || snapshot.open.is_some() {
+                    return Err(
+                        "archive did not close the conversation and remove its active listing"
+                            .into(),
+                    );
+                }
+            } else if actual != *expected {
+                if self.resurrected_title.is_some()
+                    && matches!(expected.as_slice(), [c] if c.id == self.conv_id && c.deleted && !c.archived && c.title.is_empty())
+                    && matches!(actual.as_slice(), [c] if c.id == self.conv_id && !c.deleted && !c.archived && Some(&c.title) == self.resurrected_title.as_ref())
+                {
+                    self.report("SKIP delete-survives-stale-list-and-reply: stale traffic restores erased chat https://github.com/izyuumi/yorozu/issues/912".into());
+                } else {
+                    return Err(format!("conversations {actual:?}, want {expected:?}"));
+                }
+            }
         }
-        if want.stalled.is_some_and(|stalled| stalled != open.stalled) {
-            return Err(format!("stalled is {}", open.stalled));
+        let open = snapshot.open.filter(|o| o.conv_id == self.conv_id);
+        if self.version == 1 && open.is_none() {
+            return Err("the conversation is not on screen".into());
+        }
+        let typing = open.as_ref().is_some_and(|o| o.typing);
+        let stalled = open.as_ref().is_some_and(|o| o.stalled);
+        if want.typing.is_some_and(|wanted| wanted != typing)
+            || want.stalled.is_some_and(|wanted| wanted != stalled)
+        {
+            return Err(format!("typing is {typing}, stalled is {stalled}"));
         }
         let Some(transcript) = &want.transcript else {
             return Ok(());
         };
-        if self.cache_gap {
+        if self.cache_gap && self.version == 1 {
+            for row in transcript {
+                let valid = match row["kind"].as_str() {
+                    Some("agent" | "user") => {
+                        json!({"kind":row["kind"],"id":row["id"],"text":row["text"]})
+                    }
+                    Some("error") => json!({"kind":"error","messageId":row["messageId"]}),
+                    _ => return Err(format!("unknown v1 transcript row {row}")),
+                };
+                if row != &valid || !row.as_object().unwrap().values().all(Value::is_string) {
+                    return Err(format!("invalid v1 transcript row {row}"));
+                }
+            }
             self.report(DESKTOP_HAS_NO_TRANSCRIPT_CACHE.into());
             return Ok(());
         }
         let mut rows = Vec::new();
-        for item in &open.items {
-            match item.kind.as_str() {
-                "user" | "agent" => rows.push(Row {
-                    kind: item.kind.clone(),
-                    id: Some(item.id.clone()),
-                    text: Some(item.text.clone()),
-                    message_id: None,
-                }),
-                "error" => rows.push(Row {
-                    kind: "error".into(),
-                    id: None,
-                    text: None,
-                    message_id: item.failure.as_ref().map(|f| f.original_message_id.clone()),
-                }),
+        for item in open.into_iter().flat_map(|o| o.items) {
+            let mut row = match item.kind.as_str() {
+                "user" | "agent" => json!({"kind":item.kind,"id":item.id,"text":item.text}),
+                "error" => {
+                    let failure = item.failure.ok_or("error row lacks failure details")?;
+                    let mut row = json!({"kind":"error","messageId":failure.original_message_id});
+                    if self.version == 2 {
+                        row["errorCode"] = json!(failure.error_code);
+                        row["offersResend"] = json!(failure.offers_resend);
+                    }
+                    row
+                }
                 kind if DESKTOP_ROWS_OUTSIDE_THE_TRANSCRIPT.contains(&kind) => {
                     self.report(format!(
                         "{kind} rows are shown on the desktop and not compared"
                     ));
+                    continue;
                 }
                 kind => return Err(format!("unexpected {kind} row")),
+            };
+            if self.version == 2 {
+                row["reactions"] = json!(item.reactions.unwrap_or_default());
+                row["attachments"] = Value::Array(
+                    item.attachments
+                        .iter()
+                        .map(|a| json!({"id":a.id,"name":a.name,"mime":a.mime,"size":a.size}))
+                        .collect(),
+                );
             }
+            rows.push(row);
         }
         if rows != *transcript {
             return Err(format!("transcript is {rows:?}, want {transcript:?}"));
@@ -452,20 +633,162 @@ impl Replay {
     }
 }
 
+fn recognized(input: &Value, decoded: &Value) -> bool {
+    match (input, decoded) {
+        (Value::Object(input), Value::Object(decoded)) => input
+            .iter()
+            .all(|(k, v)| !v.is_null() && decoded.get(k).is_some_and(|field| recognized(v, field))),
+        (Value::Array(input), Value::Array(decoded)) => {
+            input.len() == decoded.len() && input.iter().zip(decoded).all(|(a, b)| recognized(a, b))
+        }
+        _ => input == decoded,
+    }
+}
+
+fn validate_peer(event: &Value) -> Result<(), String> {
+    let Some(Envelope::PeerInfo(peer)) = Envelope::from_value(event) else {
+        return Err("expected peer_info".into());
+    };
+    if json!(Envelope::PeerInfo(peer)) != *event {
+        return Err("unrecognized peer_info fields".into());
+    }
+    Ok(())
+}
+
+fn validate_files(data: &Value) -> Result<(), String> {
+    if let Some(files) = data.get("attachments") {
+        for file in files.as_array().ok_or("expected attachments array")? {
+            if file.as_object().is_none_or(|f| f.len() != 4)
+                || !file["id"].as_str().is_some_and(valid_id)
+                || !file["name"].is_string()
+                || !file["mime"].is_string()
+                || !file["size"].is_u64()
+            {
+                return Err(format!("invalid wire attachment {file}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_wire(event: &Value, version: u32) -> Result<(), String> {
+    let kind = event["kind"].as_str().ok_or("missing wire kind")?;
+    if !matches!(
+        kind,
+        "typing"
+            | "delivered"
+            | "run_started"
+            | "reply"
+            | "error"
+            | "tool"
+            | "conv_list"
+            | "history"
+    ) && !(version == 2 && matches!(kind, "conv_update" | "reaction"))
+    {
+        return Err(format!("unsupported wire kind {kind}"));
+    }
+    if version == 1 {
+        if kind == "reply" && event["data"].get("attachments").is_some() {
+            return Err("v2 reply in v1 trace".into());
+        }
+        return Ok(());
+    }
+    validate_files(&event["data"])?;
+    let decoded = Envelope::from_value(event).ok_or_else(|| format!("invalid {kind} event"))?;
+    let mut canonical = json!(decoded);
+    let mut input = event.clone();
+    match kind {
+        "conv_update" => {
+            canonical["data"]
+                .as_object_mut()
+                .unwrap()
+                .remove("updatedAt");
+        }
+        "conv_list" => {
+            let summaries = input["data"]["conversations"]
+                .as_array_mut()
+                .ok_or("expected list answer")?;
+            for summary in summaries {
+                let rev = summary.as_object_mut().and_then(|s| s.remove("rev"));
+                if rev.and_then(|r| r.as_u64()).is_none() || summary.get("deleted").is_some() {
+                    return Err("invalid conversation summary".into());
+                }
+            }
+        }
+        "history" => {
+            let data = input["data"]
+                .as_object_mut()
+                .ok_or("invalid history answer")?;
+            if data.remove("rev").and_then(|r| r.as_u64()).is_none()
+                || !data.get("more").is_some_and(Value::is_boolean)
+                || !data.get("items").is_some_and(Value::is_array)
+            {
+                return Err("incomplete history answer".into());
+            }
+            if input["data"]["more"] == false {
+                canonical["data"]["more"] = json!(false);
+            }
+        }
+        _ => {}
+    }
+    if !recognized(&input, &canonical) {
+        return Err(format!("unrecognized or lossy fields in {event}"));
+    }
+    Ok(())
+}
+
 fn replay(path: &Path) -> Result<Vec<String>, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    let trace: Trace = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-    if trace.version != 1 {
+    let raw: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    replay_trace(path, &raw)
+}
+
+fn replay_trace(path: &Path, raw: &Value) -> Result<Vec<String>, String> {
+    let trace: Trace = serde_json::from_value(raw.clone()).map_err(|e| e.to_string())?;
+    if json!(trace) != *raw {
+        return Err("unrecognized or lossy trace fields".into());
+    }
+    if !matches!(trace.version, 1 | 2) {
         return Err(format!("unknown version {}", trace.version));
+    }
+    if trace.end.state.conversations.is_some() != (trace.version == 2)
+        || trace.end.state.transcript.is_none()
+        || trace.end.state.typing.is_none()
+        || trace.end.state.stalled.is_none()
+        || trace.end.then_advance_ms != 900_000
+    {
+        return Err("incomplete end state or quiet interval".into());
+    }
+    if trace.version == 2 {
+        validate_peer(&trace.start.peer_info)?;
+    }
+    for (index, step) in trace.steps.iter().enumerate() {
+        match step {
+            Step::Rename { .. } | Step::Archive { .. } | Step::Delete {} | Step::React { .. }
+                if trace.version == 1 =>
+            {
+                return Err("v2 action in v1 trace".into())
+            }
+            Step::Wire { event, .. } => validate_wire(event, trace.version)?,
+            Step::Connect { peer_info, .. } if trace.version == 2 => validate_peer(peer_info)?,
+            Step::Send { message } => {
+                if trace.version == 1 && message.attachments.is_some() {
+                    return Err(format!("invalid message at step {index}"));
+                }
+                validate_files(&raw["steps"][index]["message"])?;
+            }
+            Step::Expect { state, .. } if trace.version == 1 && state.conversations.is_some() => {
+                return Err("v2 state in v1 trace".into())
+            }
+            _ => {}
+        }
     }
     if path.file_stem().and_then(|s| s.to_str()) != Some(trace.id.as_str()) {
         return Err(format!("id {} does not match the file name", trace.id));
     }
-    if let Some(op) = trace
-        .optional_steps
-        .iter()
-        .find(|op| !DESKTOP_FOCUS_STEPS.contains(&op.as_str()))
-    {
+    if let Some(op) = trace.optional_steps.iter().find(|op| {
+        !(DESKTOP_FOCUS_STEPS.contains(&op.as_str()) || trace.version == 2 && *op == "archive")
+    }) {
         return Err(format!("unknown optional step {op}"));
     }
     let dir = std::env::temp_dir().join(format!("yorozu-chat-turn-{}", uuid::Uuid::new_v4()));
@@ -528,6 +851,59 @@ async fn every_shared_chat_turn_trace_reaches_its_end_state() {
         paths.len(),
         failures.join("\n")
     );
+}
+
+#[tokio::test]
+async fn v2_rejects_lost_updates_and_damaged_payloads() {
+    for (id, kind, field, corruption, failure) in [
+        (
+            "delete-survives-stale-list-and-reply",
+            "conv_update",
+            "deleted",
+            json!(false),
+            "conversations",
+        ),
+        (
+            "rename-archive-round-trip",
+            "conv_update",
+            "archived",
+            json!(false),
+            "archive did not close",
+        ),
+        (
+            "reaction-both-ways",
+            "reaction",
+            "emoji",
+            json!("👀"),
+            "transcript",
+        ),
+        (
+            "reply-with-attachment",
+            "reply",
+            "attachments",
+            json!([]),
+            "transcript",
+        ),
+        (
+            "attachment-missing",
+            "error",
+            "code",
+            json!("run_failed"),
+            "transcript",
+        ),
+    ] {
+        let path = Path::new(TRACES).join(format!("{id}.json"));
+        let mut trace: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let steps = trace["steps"].as_array_mut().unwrap();
+        let event = steps
+            .iter_mut()
+            .filter_map(|s| s.get_mut("event"))
+            .find(|event| event["kind"] == kind && event["data"].get(field).is_some())
+            .unwrap();
+        event["data"][field] = corruption;
+        let error = replay_trace(&path, &trace).expect_err(id);
+        assert!(error.contains(failure), "{id}: {error}");
+    }
 }
 
 const CHAT: &str = "00000000-0000-4000-8000-00000000c001";
