@@ -45,7 +45,7 @@ const checkout = (t: TestContext) => {
   const home = join(top, "home");
   const temp = join(top, "tmp");
   for (const dir of [bin, ws, home, temp]) mkdirSync(dir, { recursive: true });
-  for (const name of ["ci", "verify.ts", "services.ts"]) copyFileSync(resolve(import.meta.dirname, "../bin", name), join(bin, name));
+  for (const name of ["ci", "verify.ts", "services.ts", "replay.ts"]) copyFileSync(resolve(import.meta.dirname, "../bin", name), join(bin, name));
   writeFileSync(join(root, "apps/relay/package.json"), "{}");
   writeFileSync(join(ws, "package.json"), JSON.stringify({ name: "ws", main: "index.js" }));
   writeFileSync(join(ws, "index.js"), "");

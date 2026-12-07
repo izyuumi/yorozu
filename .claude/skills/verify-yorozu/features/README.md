@@ -24,7 +24,46 @@ The maintained source for verifying Yorozu's user-facing behaviour on the iPhone
 - Record the feature id, the host and the entry point with every artifact.
 - Report an unreachable path with the command tried and the unmet precondition. Never report a skipped entry point as verified through another.
 
-Proof status: `pair-link`, `pair-fingerprint`, `send-new-chat`, `send-delivered`, `send-reply`, and `send-once` were proven on `2b662a2a9364b68e43438233992a71f9cd47e121` (2026-11-30, Asia/Tokyo), against the isolated gateway. `pair-link`, `pair-fingerprint`, `send-new-chat`, `send-delivered`, `send-typing`, `send-reply`, and `send-typing-clears` (typing gone once the final reply is visible, trace `final-reply-typing-stop-dropped`) were proven against the fake host in one `bin/ci` run on `3fca86e9b0bc60d6817e4c79d97517cde6b91a87` with this PR's changes (2026-12-07, Asia/Tokyo), evidence kept, before that in one `bin/ci` run on `dad82d0aa6804950f8696e4b059a5af0cffbeecc` with the changes of this PR's first commit (same date), and before that on `15821a0232e1e537e73ad28b5ac93932168f9ff3` with the fix of #918 (same date), twice: step by step (launch, doctor, `drive pair`, `drive turn`, `down <run id>`) and in one `bin/ci` run. Interrupts, on `dad82d0aa6804950f8696e4b059a5af0cffbeecc` with the changes of this PR's first commit (2026-12-07, Asia/Tokyo), not repeated since: SIGINT during the simulator boot, before the build, and SIGTERM during a build that was replaced by a long sleep for that run only each stopped the running child, released the host, the simulator and the run record, kept the evidence, and exited 130 and 143. Red run, on `15821a0232e1e537e73ad28b5ac93932168f9ff3` and the same date, not repeated since: with a host changed for that run only to send `typing true` 2 seconds after the final reply, `bin/ci` failed at "typing does not come back", exited 1, kept the evidence (dots under the reply in the last screenshot) and released its host and simulator. That shows the check fails when the dots are on screen after the reply; it was not run against an app with the t603 bug. Unproven, for later PRs: offline banner, conversations, resend after reconnect including host restart, paste/cancel, fresh device, relay down/up, gateway restart, sign-in, approval cards, follow-up queue and steer, and every `bin/drive turn` trace but `final-reply-typing-stop-dropped`.
+Proof status: `pair-link`, `pair-fingerprint`, `send-new-chat`, `send-delivered`, `send-reply`, and `send-once` were proven on `2b662a2a9364b68e43438233992a71f9cd47e121` (2026-11-30, Asia/Tokyo), against the isolated gateway. `pair-link`, `pair-fingerprint`, `send-new-chat`, `send-delivered`, `send-typing`, `send-reply`, and `send-typing-clears` (typing gone once the final reply is visible, trace `final-reply-typing-stop-dropped`) were proven against the fake host in one `bin/ci` run on `3fca86e9b0bc60d6817e4c79d97517cde6b91a87` with this PR's changes (2026-12-07, Asia/Tokyo), evidence kept, before that in one `bin/ci` run on `dad82d0aa6804950f8696e4b059a5af0cffbeecc` with the changes of this PR's first commit (same date), and before that on `15821a0232e1e537e73ad28b5ac93932168f9ff3` with the fix of #918 (same date), twice: step by step (launch, doctor, `drive pair`, `drive turn`, `down <run id>`) and in one `bin/ci` run. Interrupts, on `dad82d0aa6804950f8696e4b059a5af0cffbeecc` with the changes of this PR's first commit (2026-12-07, Asia/Tokyo), not repeated since: SIGINT during the simulator boot, before the build, and SIGTERM during a build that was replaced by a long sleep for that run only each stopped the running child, released the host, the simulator and the run record, kept the evidence, and exited 130 and 143. Red run, on `15821a0232e1e537e73ad28b5ac93932168f9ff3` and the same date, not repeated since: with a host changed for that run only to send `typing true` 2 seconds after the final reply, `bin/ci` failed at "typing does not come back", exited 1, kept the evidence (dots under the reply in the last screenshot) and released its host and simulator. That shows the check fails when the dots are on screen after the reply; it was not run against an app with the t603 bug. Cancel, fresh device, gateway restart, sign-in, approval cards and steer still lack simulator proof.
+
+## Expanded fake-host run
+
+PR9 on base `ad4c8b7e` (2026-12-07) has **no new simulator proof yet**. Both invocations below stopped before acquisition at `spawnSync /bin/ps EPERM`. The sandbox also refused CoreSimulatorService and binding a loopback listener. No new screenshots or live teardown measurements were produced.
+
+| Drive | Simulator and host checks awaiting a run |
+|---|---|
+| `pair-paste-code` | Paste the host invitation through the system Paste button, compare fingerprint and relay, confirm, see Chats and one session. |
+| `turn <id>` | Discover every shared JSON trace (20 on this base, zero named skips). Send through the composer, deliver frames through the Hub, check ordered message text, delivery, typing, failed rows and stall state. Reconnect and relaunch cases answer actual sync requests. The 15-minute virtual-clock tail belongs to the unit replays. |
+| `offline-banner` | Stop and restore the owned relay on its original port. Check the banner during outage, after recovery, after background/foreground and after quick flips. |
+| `resend-after-reconnect` | Lose the first acknowledgement, drop the host session, observe the pending row, reconnect and observe delivery and one reply. Across a second reconnect require two receipts for one ID and one host execution. Host process restart remains gateway-only. |
+| `conversations` | Create and send, rename, archive, relaunch, expand Archived, search message text and open the result. Require the host to serve the renamed archived row. |
+
+Run from this worktree on the simulator-capable mini:
+
+```sh
+suite=.claude/skills/verify-yorozu/bin/ci
+proof=$(mktemp -d)
+VERIFY_YOROZU_OUTPUT="$proof/positive" "$suite" --all-traces --simulator-prefix prnine-positive
+VERIFY_YOROZU_OUTPUT="$proof/negative" VERIFY_YOROZU_DROP_REPLY=final-reply-typing-stop-dropped "$suite" --all-traces --simulator-prefix prnine-negative
+```
+
+Expected statuses are 0 and 1 respectively. For the negative run check the failed trace's action JSON, its `screen.png` attachment and the `drop-reply` entry in its host excerpt. A setup failure returning 1 does not establish the negative control. Both output files name their run and evidence directory. For each completed teardown, the following checks should find zero owned simulators, zero owned listeners and no run record.
+
+```sh
+for result in "$proof/positive" "$proof/negative"; do
+  run=$(sed -n 's/^run=//p' "$result")
+  test -f "$run/host.json" || break
+  xcrun simctl list devices -j > "$proof/inventory.json" || break
+  for receipt in "$run"/simulators/*; do
+    jq -e --arg id "$(cat "$receipt")" '[.devices[][] | select(.udid == $id)] | length == 0' "$proof/inventory.json"
+  done
+  pid=$(jq -r .pid "$run/host.json")
+  for port in $(jq -r '.port, .control' "$run/host.json"); do
+    lsof -nP -a -p "$pid" -iTCP:"$port" -sTCP:LISTEN
+  done
+done
+test ! -e .build/verify-yorozu/run.json
+```
 
 ## Feature entry contract
 

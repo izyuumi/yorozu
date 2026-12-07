@@ -38,7 +38,7 @@ From the worktree root, pick one:
 
 `up --fake-host` does, in order, and stops on the first failure:
 
-1. Starts the fake host (`bin/services.ts host`): the desktop conformance suite's `fakeHost` (`apps/windows/conformance/host/fake-host.ts`), which runs the plugin's real `Hub`, pairing and Noise code against the shipped Node relay (`startRelay`), all inside one process. The relay listens on a free loopback port. A second loopback port takes the driver's two requests (a pairing link, the trace for the next turn). The host answers every message by replaying one trace from `testdata/chat-turn/` in real time. Its pid and ports go to `$RUN/host.json`, its log to `$RUN/host.log`.
+1. Starts the fake host (`bin/services.ts host`): the desktop conformance suite's `fakeHost` (`apps/windows/conformance/host/fake-host.ts`), which runs the plugin's real `Hub`, pairing and Noise code against the shipped Node relay (`startRelay`), all inside one process. The relay listens on a free loopback port. A second loopback port takes the driver's pairing, trace and recipe requests. The host answers every message by replaying one trace from `testdata/chat-turn/` in real time. Its pid and ports go to `$RUN/host.json`, its log to `$RUN/host.log`.
 2. Creates and boots the simulator, builds and installs the app, builds the XCUITest runner and checks the pairing screen, as step 4 below. Build output goes to `.build/verify-yorozu/` in the worktree, so a second run and a CI cache reuse it.
 
 `up` (gateway) does, in order, and stops on the first failure:
@@ -99,7 +99,7 @@ Both hosts:
 
 Fake host only:
 
-- `bin/drive turn [trace id]` plays one chat turn from `testdata/chat-turn/<trace id>.json` (default `final-reply-typing-stop-dropped`). It opens a new chat, sends the trace's message through the composer, and the fake host answers with the trace's wire events at the trace's pace. One XCUITest watches the whole turn: delivered mark, typing indicator visible, final reply visible, typing indicator absent at the first look after the reply is seen (no grace period), and the typing indicator not coming back at any point of the trace's quiet period after the reply (31 seconds for the default). At the end of that period it checks once that the reply is still shown and the stall banner is not. Then the driver checks the host's log: the message arrived once, every event reached one session, the trace finished. Traces that need a second send, a lost connection, a relaunch, a `history` answer or an injected event are refused; `test/fake-host.test.ts` lists the ones accepted.
+- `bin/drive turn [trace id]` plays one chat turn from `testdata/chat-turn/<trace id>.json` (default `final-reply-typing-stop-dropped`). It opens a new chat, sends the trace's message through the composer, and the fake host answers with the trace's wire events at the trace's pace. One XCUITest watches the whole turn: delivered mark, typing indicator visible, final reply visible, typing indicator absent at the first look after the reply is seen (no grace period), and the typing indicator not coming back at any point of the trace's quiet period after the reply (31 seconds for the default). At the end of that period it checks once that the reply is still shown and the stall banner is not. Then the driver checks the host's log: the message arrived once, every event reached one session, the trace finished. This is the default smoke drive. With an explicit ID the runner opens a fresh trace conversation, sends each composer message, drives lifecycle steps and checks the shared fixture checkpoints against the screen. The host holds Hub receipts until their scripted delivery, maps IDs across real sessions and answers the client’s sync requests. Duplicate decoded events are sent as newly sealed events.
 
 Gateway only (a fake-host run refuses them and says so):
 
@@ -167,7 +167,7 @@ All in `.claude/skills/verify-yorozu/bin/`, executable, no comments (the repo ba
 | `doctor` | `bin/doctor` |
 | `drive` | `bin/drive <action> [args]`, actions above |
 | `down` | `bin/down [run id]` |
-| `ci` | `bin/ci [--simulator-prefix <prefix>]` (fake host: up, doctor, pair, turn, and always the cleanup) |
+| `ci` | `bin/ci [--all-traces] [--simulator-prefix <prefix>]` (fake host: up, doctor, pair, turn, and always the cleanup) |
 
 `node --test '.claude/skills/verify-yorozu/test/*.test.ts'` checks the helpers themselves without a simulator.
 
@@ -181,6 +181,8 @@ pnpm install --frozen-lockfile --filter @yorozu/relay
 ```
 
 `bin/ci` is one process that runs `up --fake-host`, `doctor`, `drive pair` and `drive turn`, stops at the first failure, and in every case (success, a failed step, SIGINT, SIGTERM or SIGHUP at any point, the build included) releases the run it started before it exits: host stopped, simulator deleted, run record removed. It exits 0 only when every step passed. When a command it ran failed, it exits with that command's own status (65 for a failed `xcodebuild` build or XCUITest); any other failure exits 1; after a signal it exits 130, 143 or 129 (see Launch, Interrupts). The failing step's error is printed first. It never touches a run it did not start: when the worktree already has a run it fails at once and leaves that run alone. Do not add a `down` step after it. Give the job's cancellation enough grace for the release, because it shuts down and deletes a simulator, and a child that ignores SIGTERM adds up to 10 seconds. Measured from the signal to the exit on an earlier revision of this driver: 27 seconds while the simulator was still booting, and 4 seconds during the build step when that step was a sleeping process put in place of `xcodebuild` for the measurement. A cancellation during a real compile has not been measured.
+
+With `--all-traces`, CI pairs by paste, drives every shared trace in filename order, then drives the offline-banner, resend-after-reconnect and conversations recipes. Each recipe also runs as `bin/drive <recipe>` on the fake host. Paste submits the link itself. Its first retained screenshot shows the paired app. The runner omits paste evidence on failure before confirmation. A failed named trace assertion with a retained screenshot exits 1. Operator commands and current proof status are in [the feature map](features/README.md#expanded-fake-host-run).
 
 Afterwards, also when the job failed, upload `$RUN/evidence/`. A `bin/ci` run's evidence holds no pairing link (see Evidence). Cache `.build/verify-yorozu/`.
 

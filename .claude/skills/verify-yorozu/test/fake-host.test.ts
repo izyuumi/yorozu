@@ -4,6 +4,9 @@ import { resolve } from "node:path";
 import { test } from "node:test";
 import { defaultTrace, turnPlan } from "../bin/services.ts";
 
+import { readTrace, replay, replaySteps, traceIds } from "../bin/replay.ts";
+import type { Event } from "../../../../plugins/openclaw-yorozu/src/envelope.ts";
+
 const traces = readdirSync(resolve(import.meta.dirname, "../../../../testdata/chat-turn"))
   .filter((name) => name.endsWith(".json")).map((name) => name.slice(0, -5));
 const playable = traces.filter((id) => {
@@ -24,7 +27,7 @@ test("the default turn is the dropped typing stop, watched for the trace's quiet
     && (step.event.data as { active?: boolean }).active === false));
 });
 
-test("only traces a live host can play in real time are accepted", () => {
+test("the smoke driver rejects turns requiring another send, lifecycle steps or injected events", () => {
   assert.deepEqual(playable, [
     "final-reply-typing-stop-dropped",
     "interim-reply-more-tools-final-reply",
@@ -34,4 +37,39 @@ test("only traces a live host can play in real time are accepted", () => {
     "tool-turn-done-reply-stop",
   ]);
   assert.throws(() => turnPlan("../chat-turn/plain-turn-host-stop"), /Unknown trace/);
+});
+
+test("one run can drop its reply while a concurrent replay delivers its own", async () => {
+  const trace = "plain-turn-host-stop";
+  async function play(drop: boolean) {
+    const wire: Event[] = [];
+    const run = replay({} as Parameters<typeof replay>[0], trace, events => {
+      wire.push(...events);
+      return 1;
+    }, drop, {});
+    const messageId = crypto.randomUUID();
+    run.messages.push({ convId: run.convId, messageId, text: "Please check the report." });
+    run.receipts.add(messageId);
+    for (const i of readTrace(trace).steps.keys()) await run.step(i);
+    run.finish();
+    assert.ok(wire.some(e => e.kind === "delivered" && e.data.messageId === messageId));
+    return wire.filter(e => e.kind === "reply").map(e => e.data.text);
+  }
+  const [normal, dropped] = await Promise.all([play(false), play(true)]);
+  assert.deepEqual(normal, ["The report looks complete."]);
+  assert.deepEqual(dropped, []);
+});
+
+test("all shared checkpoints can be driven and an unknown screen expectation fails closed", () => {
+  for (const id of traceIds()) replaySteps(readTrace(id), id, "http://127.0.0.1");
+  const fixture = readTrace(defaultTrace);
+  Object.assign(fixture.steps.find(step => step.op === "expect")!.state!, { newInvariant: true });
+  assert.throws(() => replaySteps(fixture, defaultTrace, "http://127.0.0.1"), /Unsupported screen expectation/);
+});
+
+test("an error checkpoint expects the failure message and a separate retry button", () => {
+  const fixture = readTrace("error-ends-turn");
+  const state = replaySteps(fixture, fixture.id, "http://127.0.0.1").at(-1)!;
+  assert.deepEqual(state.labels, ["You: Please check the report.", "The agent run failed: the model did not answer"]);
+  assert.equal(state.resendButtons, 1);
 });

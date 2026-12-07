@@ -30,7 +30,7 @@ Preconditions:
 - **Turn.** Run `bin/drive turn`. It plays `testdata/chat-turn/final-reply-typing-stop-dropped.json`: the message "Please check the report.", delivered, `typing true`, a tool call, a keepalive, then the reply "The report looks complete." about 9 seconds after the send, and no `typing false` at all.
 - **What the runner asserts, in order.** The row "You: Please check the report." appears. Delivered or Read appears (`delivered` screenshot). "The agent is typing" appears (`typing` screenshot). The reply text appears, and at the next look, with no grace period, "The agent is typing" is not there (`reply` screenshot, taken at that look whether it passes or fails; `typing-gone` screenshot after it passed). For the trace's 31 quiet seconds it never comes back (watched the whole time). At the end the reply is still there and "The agent hasn’t responded in 5 minutes." is not (checked once, `quiet` screenshot).
 - **Host side.** The action's JSON lists `hostSent`: `run_started`, `typing true`, `tool running`, `tool done`, `typing true`, `reply`, and no `typing false`. The driver fails unless the fake host took exactly one message with the trace's text and every event reached exactly one session.
-- **Another trace.** `bin/drive turn plain-turn-host-stop` (or any id `test/fake-host.test.ts` lists) plays that trace with the same assertions. Only `final-reply-typing-stop-dropped` is proven.
+- **Another trace.** `bin/drive turn plain-turn-host-stop` plays the named fixture and checks its screen checkpoints. See the [expanded fake-host run](README.md#expanded-fake-host-run). Only `final-reply-typing-stop-dropped` is proven.
 
 Isolated gateway (`bin/up`), the path for `send-once` and the host transcript:
 

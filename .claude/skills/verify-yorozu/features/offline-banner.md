@@ -2,7 +2,7 @@
 
 When the relay or host becomes unreachable while the app is in use, the app shows the offline banner; it clears when the session is back. Sending the app to the background and back must not show the banner by itself (#741).
 
-Proof status: unproven. `banner-outage`, `banner-clears`, `banner-no-false`, and relay down/up are for later PRs.
+Proof status: simulator run pending. See [expanded fake-host run](README.md#expanded-fake-host-run).
 
 ## Sub-features
 
@@ -15,6 +15,8 @@ Proof status: unproven. `banner-outage`, `banner-clears`, `banner-no-false`, and
 - Use the app while the network or host goes away; leave the app and come back.
 
 ## Driving it with bin/drive
+
+Fake host, paired: `bin/drive offline-banner`. The manual gateway steps follow.
 
 Preconditions:
 

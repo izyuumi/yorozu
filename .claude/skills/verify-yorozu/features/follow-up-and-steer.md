@@ -24,9 +24,8 @@ Preconditions:
 
 - Paired (`bin/drive pair`).
 
-- **Blocked on the fake host.** `testdata/chat-turn/follow-up-while-turn-runs.json` is the trace for `follow-up-delivered`, `follow-up-runs-after` and `follow-up-typing-clears`. `bin/drive turn` refuses it: the trace has a second `send` step, and a `turn` sends once and then only watches. It needs a `turn` that sends the trace's second message when the trace says so and asserts the checkpoints between the two replies.
+- **Fake host.** `bin/drive turn follow-up-while-turn-runs` sends both messages through one open composer and checks the fixture checkpoints between replies. Simulator proof pending.
 - **Blocked on the isolated gateway.** The fixed reply backend answers in about 4 seconds and the order of two fixed replies cannot be told apart. It needs a reply backend that holds the first run open and answers each message with its own text. Whether OpenClaw queues or steers a mid-run message is its own setting; record which one the profile uses with the evidence.
-- **Not a substitute.** One drive runs at a time, so a second message cannot be sent while `bin/drive turn` watches the first. Do not report a follow-up as driven from two separate turns.
 
 ## Gotchas
 

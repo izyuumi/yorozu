@@ -9,6 +9,7 @@ import { constants, tmpdir, userInfo } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { defaultTrace, fixedReply, loopback, model, turnPlan } from "./services.ts";
+import { type DriveStep as Step, readTrace, replaySteps, traceIds } from "./replay.ts";
 
 const root = realpathSync(resolve(import.meta.dirname, "../../../.."));
 const runner = resolve(import.meta.dirname, "../runner");
@@ -16,7 +17,7 @@ const fakeBuilds = join(root, ".build/verify-yorozu");
 const fakeOwner = join(fakeBuilds, "run.json");
 const lock = join(fakeBuilds, "lock");
 const fakeActions = new Set([
-  "pair", "turn", "relaunch", "tap", "press", "type", "wait", "absent", "background", "foreground", "fast-flips", "screenshot",
+  "pair-paste-code", "resend-after-reconnect", "offline-banner", "conversations", "pair", "turn", "relaunch", "tap", "press", "type", "wait", "absent", "background", "foreground", "fast-flips", "screenshot",
 ]);
 const plugin = join(root, "plugins/openclaw-yorozu");
 const profile = "yorozu-verify";
@@ -41,7 +42,6 @@ type Service = "relay" | "reply" | "gateway" | "host";
 type Endpoint = { port: number; pid: number; control?: number };
 type Finished = { status: number | null; signal?: NodeJS.Signals | null; error?: Error; stdout?: string; stderr?: string };
 type Device = { name: string; udid: string; state: string };
-type Step = { action: string; target?: string; text?: string; seconds?: number };
 type History = {
   sessionKey: string;
   messages: { role: string; content: unknown; __openclaw?: { transport?: { messageId?: string } } }[];
@@ -223,15 +223,16 @@ async function checkpoint() {
   uninterrupted();
 }
 
-function running(executable: string, args: string[], options: { cwd?: string; env?: NodeJS.ProcessEnv; timeout?: number; stdio?: StdioOptions } = {}) {
-  const { timeout: requested = commandTimeout ?? 60_000, ...rest } = options;
+function running(executable: string, args: string[], options: { cwd?: string; env?: NodeJS.ProcessEnv; timeout?: number; stdio?: StdioOptions; input?: string } = {}) {
+  const { input, timeout: requested = commandTimeout ?? 60_000, ...rest } = options;
   const timeout = boundedWait(requested);
   return new Promise<Finished>((resolve, reject) => {
     uninterrupted();
     const finish = timing(commandLabel(executable, args), timeout);
     const shielded = releasing;
-    const child = spawn(executable, args, { cwd: root, stdio: ["ignore", "pipe", "pipe"], ...rest, detached: true });
+    const child = spawn(executable, args, { cwd: root, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"], ...rest, detached: true });
     let error: Error | undefined;
+    if (input !== undefined) child.stdin!.once("error", failure => { error = failure; }).end(input);
     let escalation: NodeJS.Timeout | undefined;
     let stdout = "";
     let stderr = "";
@@ -1088,6 +1089,7 @@ async function runUI(udid: string, steps: Step[], evidence: string, prefix: stri
   const screenshots: Attachment[] = [];
   let clipboardCode: string | undefined;
   let testError: unknown;
+  let driveFailure: string | undefined;
   try {
     try {
       await logged("runner.log", "xcodebuild", [
@@ -1106,7 +1108,10 @@ async function runUI(udid: string, steps: Step[], evidence: string, prefix: stri
       for (const attachment of results.flatMap((entry) => entry.attachments)) {
         const source = join(exported, attachment.exportedFileName);
         const label = attachment.suggestedHumanReadableName.split(/[_\.]/)[0];
-        if (label === "ui") {
+        if (label === "drive-failure" && steps.some(({ action }) =>
+          ["host-step", "offline-banner", "resend-after-reconnect", "conversations"].includes(action))) {
+          driveFailure = readFileSync(source, "utf8");
+        } else if (label === "ui") {
           copyFileSync(source, join(evidence, prefix + "-ui.json"));
           copyFileSync(source, join(evidence, "ui.json"));
         } else if (label === "clipboard-code" && steps.some(({ action }) => action === "clipboard-code")) {
@@ -1118,6 +1123,7 @@ async function runUI(udid: string, steps: Step[], evidence: string, prefix: stri
         }
       }
     }
+    if (testError && driveFailure && screenshots.length) throw new Error(driveFailure);
     if (testError) throw testError;
     requireThat(screenshots.length > 0 && existsSync(join(evidence, prefix + "-ui.json")), "XCUITest did not export drive evidence");
     return { screenshots, clipboardCode };
@@ -1189,6 +1195,7 @@ async function drive([action, ...args]: string[]) {
   const name = action === "relay" || action === "gateway" ? action + "-" + subaction : action;
   requireThat(!fake || fakeActions.has(action), "drive " + action + " needs the isolated gateway; a fake-host run cannot do it");
   const feature = process.env.YOROZU_VERIFY_FEATURE ?? ({
+    "pair-paste-code": "pair-a-device", "resend-after-reconnect": "resend-after-reconnect", "offline-banner": "offline-banner",
     pair: "pair-a-device", "pair-code": "pair-a-device", devices: "pair-a-device", "fresh-device": "pair-a-device",
     send: subaction === "--queued" ? "resend-after-reconnect" : "send-and-reply", turn: "send-and-reply",
     relay: "offline-banner", background: "offline-banner", foreground: "offline-banner",
@@ -1212,13 +1219,18 @@ async function drive([action, ...args]: string[]) {
 
   try {
     switch (action) {
+      case "pair-paste-code":
       case "pair":
       case "pair-code": {
         requireThat(args.length === 0, "Usage: drive " + action);
+        requireThat(action !== "pair-paste-code" || fake, "Paste recipe needs the fake host");
         const code = fake ? await hostPairCode() : await pairCode();
         const saved = { ...code, link: "[pairing link redacted]" };
         save(join(evidence, prefix + "-code.json"), saved);
-        if (action === "pair") {
+        if (action === "pair-paste-code") {
+          checked(await running("xcrun", ["simctl", "pbcopy", udid], { input: code.link, timeout: limits.simctl }), "simctl pbcopy");
+          steps = [{ action, target: loopback, text: code.fingerprint }];
+        } else if (action === "pair") {
           openURL = code.link;
           steps = [{ action, target: loopback, text: code.fingerprint }];
         } else {
@@ -1257,9 +1269,28 @@ async function drive([action, ...args]: string[]) {
         steps = [{ action: queued ? "queue" : "send", text, target: fixedReply }];
         break;
       }
+      case "offline-banner":
+      case "conversations":
+      case "resend-after-reconnect": {
+        requireThat(fake && !args.length, "Recipe requires the fake host and no arguments");
+        const target = "http://" + loopback + ":" + hostEndpoint().control;
+        if (action === "conversations") await hostCall("/turn", { trace: "plain-turn-host-stop" });
+        if (action === "resend-after-reconnect") await hostCall("/resend");
+        const text = action === "conversations" ? "Verify archive search " + index : undefined;
+        steps = [{ action, target, text: action === "resend-after-reconnect" ? fixedReply : text, index }];
+        break;
+      }
       case "turn": {
         requireThat(fake && args.length <= 1, "Usage: drive turn [trace id], in a fake-host run");
         const trace = subaction ?? defaultTrace;
+        if (subaction) {
+          const fixture = readTrace(trace);
+          const { title } = await hostCall<{ title: string }>("/replay", { trace, dropReply: ci && trace === process.env.VERIFY_YOROZU_DROP_REPLY });
+          const target = "http://" + loopback + ":" + hostEndpoint().control;
+          details.trace = trace;
+          steps = replaySteps(fixture, title, target);
+          break;
+        }
         const plan = turnPlan(trace);
         requireThat(plan.holdSeconds <= 60, "Trace " + trace + " stays quiet longer than one drive can watch");
         await hostCall("/turn", { trace });
@@ -1342,13 +1373,41 @@ async function drive([action, ...args]: string[]) {
     }
     if (fake) {
       const events = () => hostEvents(gatewayExcerpt());
-      if (action === "pair") {
+      if (action === "pair" || action === "pair-paste-code") {
         await until(() => events().some(({ ev, line }) => ev === "hub" && String(line).includes("peer_info received")),
           "Fake host did not open the paired session");
         requireThat(events().some(({ ev, line }) => ev === "hub" && String(line).includes("session open over relay (1 device)")),
           "Expected exactly one device on the fake host");
       }
-      if (action === "turn") {
+      if (action === "offline-banner") {
+        const log = events();
+        const down = log.findIndex(event => event.ev === "relay-down");
+        const up = log.findIndex(event => event.ev === "relay-up");
+        requireThat(down >= 0 && up > down && log[down].port === log[up].port &&
+          log.slice(up + 1).some(event => event.ev === "hub" && String(event.line).includes("peer_info received")),
+          "Expected a new paired session after restoring the relay on its original port");
+      }
+      if (action === "conversations") {
+        const row = await hostCall<{ convId?: string; title?: string; archived?: boolean }>("/conversation", { text: steps[0].text });
+        requireThat(row.convId && row.title === "Archived verification " + index && row.archived, "Missing renamed and archived host conversation");
+        const log = events();
+        const archive = log.findIndex(event => event.ev === "archive" && event.convId === row.convId);
+        const reopened = log.findIndex((event, i) => i > archive && event.ev === "hub" && String(event.line).includes("peer_info received"));
+        requireThat(archive >= 0 && reopened > archive && log.slice(reopened + 1).some(event =>
+          event.ev === "archived-list" && event.convId === row.convId && event.title === row.title),
+          "Simulator did not fetch the archived conversation from the host");
+        details.conversation = row;
+      }
+      if (action === "resend-after-reconnect") {
+        const receipts = events().filter(row => row.ev === "receipt");
+        const messages = events().filter(row => row.ev === "message");
+        requireThat(messages.length === 1 && messages[0].text === "Verify resend" && receipts.length === 2 && receipts.every(row => row.messageId === messages[0].messageId)
+          && events().filter(row => row.ev === "resend-reply" && row.sessions === 1).length === 1,
+          "Expected one execution, two receipts for the same message and one delivered reply");
+      }
+      if (action === "turn" && subaction) {
+        await hostCall("/finish");
+      } else if (action === "turn") {
         await until(() => events().some(({ ev }) => ev === "turn-done" || ev === "turn-failed"), "Fake host did not finish the trace");
         const messages = events().filter(({ ev }) => ev === "message");
         const wire = events().filter(({ ev }) => ev === "wire");
@@ -1467,9 +1526,20 @@ if (import.meta.main) {
       case "ci":
         fake = action === "ci" || args[0] === "--fake-host";
         if (args[0] === "--fake-host") args.shift();
+        let allTraces = ci && args[0] === "--all-traces";
+        if (allTraces) args.shift();
         if (args[0] === "--simulator-prefix") simulatorPrefix = args.splice(0, 2)[1] ?? "";
+        if (ci && !allTraces && args[0] === "--all-traces") {
+          args.shift();
+          allTraces = true;
+        }
         requireThat(!args.length && /^[a-z][a-z0-9-]*$/.test(simulatorPrefix),
-          "Usage: bin/up [--fake-host] [--simulator-prefix <lowercase letters, digits, hyphens>], or bin/ci [--simulator-prefix <prefix>]");
+          "Usage: bin/up [--fake-host] [--simulator-prefix <lowercase letters, digits, hyphens>], or bin/ci [--all-traces] [--simulator-prefix <prefix>]");
+        if (process.env.VERIFY_YOROZU_DROP_REPLY !== undefined) {
+          const trace = process.env.VERIFY_YOROZU_DROP_REPLY;
+          requireThat(allTraces && traceIds().includes(trace) && readTrace(trace).steps.some(step => step.event?.kind === "reply"),
+            "VERIFY_YOROZU_DROP_REPLY requires ci --all-traces and a trace with a wire reply");
+        }
         createRoot();
         await up();
         if (action === "ci") {
@@ -1477,8 +1547,17 @@ if (import.meta.main) {
           await doctor();
           requireThat(!process.exitCode, "bin/doctor failed");
           await checkpoint();
-          await drive(["pair"]);
-          await drive(["turn"]);
+          if (allTraces) {
+            await drive(["pair-paste-code"]);
+            for (const trace of traceIds()) {
+              console.log("drive turn " + trace);
+              await drive(["turn", trace]);
+            }
+            for (const recipe of ["offline-banner", "resend-after-reconnect", "conversations"]) await drive([recipe]);
+          } else {
+            await drive(["pair"]);
+            await drive(["turn"]);
+          }
         }
         break;
       case "doctor":

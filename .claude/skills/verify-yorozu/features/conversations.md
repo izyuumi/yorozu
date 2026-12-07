@@ -2,7 +2,7 @@
 
 The user creates, renames, archives and searches conversations from the conversation list, and the host keeps the same list (a second device or a relaunch sees it).
 
-Proof status: unproven. `conv-new`, `conv-rename`, `conv-archive`, and `conv-search` are for later PRs.
+Proof status: simulator run pending. See [expanded fake-host run](README.md#expanded-fake-host-run).
 
 ## Sub-features
 
@@ -16,6 +16,8 @@ Proof status: unproven. `conv-new`, `conv-rename`, `conv-archive`, and `conv-sea
 - Conversation list: New (`conversations.new`), a row's context menu for Rename and Archive, Archived (`conversations.archived`), the search field.
 
 ## Driving it with bin/drive
+
+Fake host, paired: `bin/drive conversations`. The manual gateway steps follow.
 
 Preconditions:
 
