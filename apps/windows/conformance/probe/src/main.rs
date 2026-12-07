@@ -241,6 +241,10 @@ async fn main() {
                         .map(str::to_owned)
                         .collect(),
                 ),
+                Some("erase") => match value.get("convId").and_then(Value::as_str) {
+                    Some(id) => Command::Erase(id.into()),
+                    None => continue,
+                },
                 Some("rename") => match (
                     value.get("convId").and_then(Value::as_str),
                     value.get("title").and_then(Value::as_str),

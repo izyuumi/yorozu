@@ -2,8 +2,9 @@ import type { ChannelGatewayContext } from "openclaw/plugin-sdk/channel-contract
 import type { OpenClawConfig } from "openclaw/plugin-sdk/channel-core";
 import { generateConversationLabel } from "openclaw/plugin-sdk/reply-runtime";
 import { deleteSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
-import { isId, type ConvPatch, type ConvUpdate, type Event } from "./envelope.js";
+import { isId, type ConvPatch, type ConvUpdate, type Event, type JournalRow } from "./envelope.js";
 import { forgetCards } from "./presentations.js";
+import { generationHost } from "./generation-host.js";
 import { forgetCursor } from "./reads.js";
 import { broadcast } from "./relay.js";
 import { yorozuRuntime } from "./runtime.js";
@@ -38,17 +39,35 @@ const stateOf = (convId: string, entry: Entry | undefined): ConvUpdate => {
   };
 };
 
-const sent = new Map<string, string>();
+const sent = new Map<string, { legacy: string; versioned: string }>();
 const SENT_MAX = 4000;
 
 export async function announce(agent: string, convId: string): Promise<void> {
-  const update = stateOf(convId, await sessionEntry({ agentId: agent, sessionKey: prefix(agent) + convId }));
-  const key = JSON.stringify(update);
-  if (sent.get(convId) === key) return;
+  const host = generationHost(agent);
+  if (host) return host.serial(async () => {
+    const row = await host.refresh(convId);
+    if (!row) return publish(agent, { convId, deleted: true });
+    publishCommitted(agent, row);
+  });
+  publish(agent, stateOf(convId, await sessionEntry({ agentId: agent, sessionKey: prefix(agent) + convId })));
+}
+
+export function publishCommitted(agent: string, row: JournalRow) {
+  const { seq: _, updatedAt: _at, rev: _rev, ...update } = row;
+  publish(agent, { ...update, ...(row.state === "erased" && { deleted: true }) });
+}
+
+function publish(agent: string, update: ConvUpdate) {
+  const convId = prefix(agent) + update.convId;
+  const versioned = JSON.stringify(update);
+  const previous = sent.get(convId);
+  if (previous?.versioned === versioned) return;
+  const { generation: _, state: _state, transcriptRev: _tr, metadataRev: _mr, ...plain } = update;
+  const legacy = JSON.stringify(plain);
   sent.delete(convId);
-  sent.set(convId, key);
+  sent.set(convId, { legacy, versioned });
   for (const old of sent.keys()) if (sent.size > SENT_MAX) sent.delete(old);
-  broadcast([{ kind: "conv_update", data: update }]);
+  broadcast([{ kind: "conv_update", data: update }], previous?.legacy === legacy);
 }
 
 let watchedAgent: string | undefined;
@@ -84,59 +103,69 @@ export function watchSessions(agent: string, signal: AbortSignal, log?: ChannelG
 }
 
 export async function applyPatch(agent: string, patch: ConvPatch, log?: ChannelGatewayContext["log"]): Promise<Event | undefined> {
-  const { convId } = patch;
-  const sessionKey = prefix(agent) + convId;
   try {
-    const entry = await sessionEntry({ agentId: agent, sessionKey });
-    if (!entry) {
-      if (patch.deleted) await forgetCards(convId);
-      sent.delete(convId);
-      await announce(agent, convId);
-      return undefined;
-    }
-    if (patch.deleted) {
-      if (entry.archivedAt === undefined) await archive(agent, sessionKey, true);
-      await forgetCards(convId);
-      await deleteSessionEntry({ agentId: agent, sessionKey, archiveTranscript: true });
-      await forgetCursor(convId);
-    } else {
-      if (patch.title !== undefined) {
-        const label = clip(patch.title.trim());
-        await patchEntry({ agentId: agent, sessionKey, change: () => ({ label: label || undefined }) });
-      }
-      if (patch.archived !== undefined) await archive(agent, sessionKey, patch.archived);
-      if (patch.pinned !== undefined) {
-        if (patch.pinned && (await sessionEntry({ agentId: agent, sessionKey }))?.archivedAt !== undefined) {
-          return { kind: "error", data: { code: "bad_request", message: "cannot pin an archived conversation", convId } };
-        }
-        await pin(agent, sessionKey, patch.pinned);
-      }
-    }
-    await announce(agent, convId);
+    const host = generationHost(agent);
+    const error = host ? await host.patch(patch) : await mutateSession(agent, patch);
+    if (error) return error;
+    await announce(agent, patch.convId);
     return undefined;
   } catch (error) {
     log?.warn(`yorozu: conv_patch failed: ${String(error)}`);
-    return { kind: "error", data: { code: "internal", message: String(error).slice(0, 500), convId } };
+    return { kind: "error", data: { code: "internal", message: String(error).slice(0, 500), convId: patch.convId } };
   }
 }
 
-async function archive(agent: string, sessionKey: string, archived: boolean): Promise<void> {
+export async function mutateSession(agent: string, patch: ConvPatch, expectedSessionId?: string | null): Promise<Extract<Event, {kind: "error"}> | undefined> {
+  const { convId } = patch;
+  const sessionKey = prefix(agent) + convId;
+  const entry = await sessionEntry({ agentId: agent, sessionKey });
+  if (!entry) {
+    if (patch.deleted) {
+      await forgetCards(convId, expectedSessionId ?? undefined);
+      await forgetCursor(convId);
+    }
+    sent.delete(sessionKey);
+    return undefined;
+  }
+  if (expectedSessionId !== undefined && entry.sessionId !== expectedSessionId) return undefined;
+  if (patch.deleted) {
+    if (entry.archivedAt === undefined) await archive(agent, sessionKey, true, entry.sessionId);
+    await forgetCards(convId, expectedSessionId ?? undefined);
+    const removed = await deleteSessionEntry({ agentId: agent, sessionKey, archiveTranscript: true, expectedSessionId: entry.sessionId });
+    if (removed !== false || !await sessionEntry({ agentId: agent, sessionKey })) await forgetCursor(convId);
+  } else {
+    if (patch.title !== undefined) {
+      const label = clip(patch.title.trim());
+      await patchEntry({ agentId: agent, sessionKey, change: current => current.sessionId === entry.sessionId ? { label: label || undefined } : null });
+    }
+    if (patch.archived !== undefined) await archive(agent, sessionKey, patch.archived, entry.sessionId);
+    if (patch.pinned !== undefined) {
+      if (patch.pinned && (await sessionEntry({ agentId: agent, sessionKey }))?.archivedAt !== undefined) {
+        return { kind: "error", data: { code: "bad_request", message: "cannot pin an archived conversation", convId } };
+      }
+      await pin(agent, sessionKey, patch.pinned, entry.sessionId);
+    }
+  }
+  return undefined;
+}
+
+async function archive(agent: string, sessionKey: string, archived: boolean, sessionId: string): Promise<void> {
   await patchEntry({
     agentId: agent,
     sessionKey,
     change: (entry) =>
-      archived
+      entry.sessionId !== sessionId ? null : archived
         ? entry.archivedAt === undefined ? { archivedAt: Date.now(), archiveReason: "manual", pinnedAt: undefined } : null
         : entry.archivedAt === undefined ? null : { archivedAt: undefined, archiveReason: undefined, archivedBy: undefined },
   });
 }
 
-async function pin(agent: string, sessionKey: string, pinned: boolean): Promise<void> {
+async function pin(agent: string, sessionKey: string, pinned: boolean, sessionId: string): Promise<void> {
   await patchEntry({
     agentId: agent,
     sessionKey,
     change: (entry) =>
-      pinned
+      entry.sessionId !== sessionId ? null : pinned
         ? entry.pinnedAt === undefined ? { pinnedAt: Date.now() } : null
         : entry.pinnedAt === undefined ? null : { pinnedAt: undefined },
   });
@@ -146,11 +175,13 @@ const titling = new Set<string>();
 
 export async function maybeTitle(cfg: OpenClawConfig, agent: string, convId: string, log?: ChannelGatewayContext["log"]): Promise<void> {
   const sessionKey = prefix(agent) + convId;
+  const host = generationHost(agent);
   if (titling.has(sessionKey)) return;
   titling.add(sessionKey);
   try {
     const entry = await sessionEntry({ agentId: agent, sessionKey });
     if (!entry?.sessionId || titleOf(entry)) return;
+    const generation = host && (await host.serial(() => host.refresh(convId)))?.generation;
     const source = await firstUserText(agent, sessionKey, entry.sessionId);
     if (!source) return;
     const raw = await generateConversationLabel({
@@ -163,17 +194,19 @@ export async function maybeTitle(cfg: OpenClawConfig, agent: string, convId: str
     });
     const title = raw ? normalizeTitle(raw) : null;
     if (!title) return;
-    await patchEntry({
-      agentId: agent,
-      sessionKey,
-      change: (current) => (titleOf(current) ? null : { displayName: title }),
-    });
+    if (host) await host.title(convId, entry.sessionId, generation, title);
+    else await writeGeneratedTitle(agent, convId, entry.sessionId, title);
     await announce(agent, convId);
   } catch (error) {
     log?.warn(`yorozu: title failed: ${String(error)}`);
   } finally {
     titling.delete(sessionKey);
   }
+}
+
+export function writeGeneratedTitle(agent: string, convId: string, sessionId: string, title: string) {
+  return patchEntry({ agentId: agent, sessionKey: prefix(agent) + convId,
+    change: entry => entry.sessionId === sessionId && !titleOf(entry) ? { displayName: title } : null });
 }
 
 const clip = (text: string) => [...text].slice(0, TITLE_MAX).join("");

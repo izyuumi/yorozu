@@ -399,3 +399,28 @@ fn a_history_error_for_the_open_conversation_still_releases_the_queue() {
         vec![json!({"kind":"history","data":{"convId":A}})]
     );
 }
+
+#[test]
+fn erase_waits_for_the_host_and_can_be_retried_after_refusal() {
+    let (mut m, o) = online(vec![conv(A)]);
+    let erase = || Event::Erase(A.into());
+    assert!(sent(&m.step(Event::Erase(B.into()), &o, 1)).is_empty());
+    let expected = vec![patch(json!({"convId":A,"deleted":true}))];
+    assert_eq!(sent(&m.step(erase(), &o, 2)), expected);
+    assert!(sent(&m.step(erase(), &o, 3)).is_empty());
+    assert!(m
+        .step(failed(A), &o, 4)
+        .iter()
+        .any(|effect| matches!(effect, Effect::Notice(_))));
+    assert!(m.hosted(A));
+    assert_eq!(sent(&m.step(erase(), &o, 5)), expected);
+    let deleted = Conversation {
+        deleted: true,
+        ..conv(A)
+    };
+    let effects = m.step(Event::Live(Envelope::ConvUpdate(deleted)), &o, 6);
+    assert!(effects
+        .iter()
+        .any(|effect| matches!(effect, Effect::Erased(id) if id == A)));
+    assert!(!m.hosted(A));
+}
