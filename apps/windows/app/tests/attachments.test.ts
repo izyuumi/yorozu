@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { MESSAGE_LIMIT } from "../src/screens/automation.ts";
 import { createTranslator } from "../src/i18n/core.ts";
 import {
   DEFAULT_MAX_BYTES,
   MAX_ATTACHMENTS,
-  MESSAGE_CHAR_LIMIT,
   activeUploadTransfers,
   attachmentDisplayState,
   attachmentLabels,
@@ -96,7 +96,7 @@ test("composerAttachmentState enforces text, count, size and host-capability lim
   assert.equal(shrunkLimit.canSend, false);
   assert.equal(shrunkLimit.limitMessage, "“pack.zip” is 2 KB. Yorozu sends files up to 1 KB.");
 
-  const tooLong = composerAttachmentState("a".repeat(MESSAGE_CHAR_LIMIT + 1), undefined, [staged("f1")], DEFAULT_MAX_BYTES, true, enLabels);
+  const tooLong = composerAttachmentState("a".repeat(MESSAGE_LIMIT + 1), undefined, [staged("f1")], DEFAULT_MAX_BYTES, true, enLabels);
   assert.equal(tooLong.tooLong, true);
   assert.equal(tooLong.canSend, false);
   assert.equal(tooLong.limitMessage, enLabels.tooLong);
