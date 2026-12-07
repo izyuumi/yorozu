@@ -550,9 +550,15 @@ test("a child's group is killed at the first deadline and the release starts onl
 test("ci against the stubs runs up, doctor, pair and turn, exits 0 and releases its run", async (t) => {
   const { marker, runs, start, stubTools } = checkout(t);
   const tools = stubTools();
-  const ci = await start(["ci"]).done;
+  tools.block("fail", "git");
+  const sha = "a".repeat(40);
+  const ci = await start(["ci"], { GITHUB_SHA: sha }).done;
   assert.equal(ci.status, 0, ci.stdout + ci.stderr);
   const [id] = readdirSync(runs);
+  assert.equal(JSON.parse(readFileSync(join(runs, id, "app.json"), "utf8")).head, sha);
+  assert.doesNotMatch(ci.stdout + ci.stderr, /git rev-parse|yorozu:\/\/pair\?|"text":/);
+  assert.match(ci.stderr, /Restarting fresh simulator to apply device-wide en-US language and en_US locale/);
+  assert.match(ci.stderr, /finished simulator locale restart elapsed=\d+ms status=0/);
   const calls = ci.stderr.split("\n").filter((line) => line.startsWith("xcrun simctl ")).map((line) => line.split(" ")[2]);
   for (const action of ["spawn", "install", "launch"]) {
     const index = calls.indexOf(action);

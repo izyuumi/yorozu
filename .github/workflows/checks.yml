@@ -284,6 +284,12 @@ jobs:
         with:
           node-version: 26
           cache: pnpm
+      - name: Create private attempt directory
+        run: |
+          root="$RUNNER_TEMP/verify-ios-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir -m 700 "$root"
+          echo "Simulator drive pending" > "$root/drive.log"
+          echo "VERIFY_DRIVE_ROOT=$root" >> "$GITHUB_ENV"
       - name: Install Tuist (mise.toml)
         run: |
           command -v mise >/dev/null || brew install mise
@@ -328,19 +334,20 @@ jobs:
             echo "::warning::simctl shutdown $udid $reason after $((SECONDS - started)) s"
           fi
       - name: Drive the app on a simulator against the fake host
+        id: drive
         timeout-minutes: ${{ fromJSON(inputs.drive_timeout_minutes) }}
         env:
           DRIVE_MINUTES: ${{ inputs.drive_timeout_minutes }}
         shell: bash
         run: |
-          root="$RUNNER_TEMP/verify-ios-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          mkdir -m 700 "$root"
-          echo "VERIFY_DRIVE_ROOT=$root" >> "$GITHUB_ENV"
           export VERIFY_YOROZU_CI_WORK_TIMEOUT_S=$((60 * DRIVE_MINUTES - 120))
-          TMPDIR="$root" .claude/skills/verify-yorozu/bin/ci --simulator-prefix "$SIMULATOR_PREFIX" 2>&1 | tee "$root/drive.log"
+          TMPDIR="$VERIFY_DRIVE_ROOT" VERIFY_YOROZU_OUTPUT="$GITHUB_OUTPUT" \
+            .claude/skills/verify-yorozu/bin/ci --simulator-prefix "$SIMULATOR_PREFIX" 2>&1 | tee -a "$VERIFY_DRIVE_ROOT/drive.log"
       - name: Stop this job's fake host and delete its simulators
         if: always()
         timeout-minutes: 4
+        env:
+          DRIVE_ID: ${{ steps.drive.outputs.run_id }}
         run: |
           bounded() {
             local seconds=$1
@@ -351,7 +358,15 @@ jobs:
           status=0
           shopt -s nullglob
           root="$RUNNER_TEMP/verify-ios-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          for record in "$root"/yorozu-verify/run-??????/*.process.json; do
+          records=()
+          if [[ "${VERIFY_DRIVE_ROOT:-}" == "$root" && "$DRIVE_ID" =~ ^run-[A-Za-z0-9]{6}$ ]]; then
+            run="$root/yorozu-verify/$DRIVE_ID"
+            if [[ -d "$run" && ! -L "$root" && ! -L "$root/yorozu-verify" && ! -L "$run" ]]; then
+              records=("$run/host.process.json")
+            fi
+          fi
+          for record in "${records[@]}"; do
+            [[ -f "$record" && ! -L "$record" ]] || continue
             pid=$(jq -r '.pid | select(type == "number")' "$record") || pid=
             started=$(jq -r '.started | select(type == "string")' "$record") || started=
             if [[ ! "$pid" =~ ^[0-9]+$ || "$pid" -le 1 || -z "$started" ]]; then
@@ -394,36 +409,21 @@ jobs:
             status=1
           fi
           exit "$status"
-      - name: Find the evidence folder
+      - name: Collect evidence from this attempt
         id: evidence
-        if: failure()
+        if: always() && env.VERIFY_DRIVE_ROOT != ''
         timeout-minutes: 1
-        run: |
-          shopt -s nullglob
-          root="$RUNNER_TEMP/verify-ios-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          if [[ "${VERIFY_DRIVE_ROOT:-}" != "$root" || ! -d "$root" || -L "$root" ]]; then echo "no run folder"; exit 0; fi
-          root=$(cd "$root" && pwd -P)
-          found=("$root"/yorozu-verify/run-??????/evidence)
-          refuse() { echo "::error::$1; nothing uploaded"; exit 1; }
-          [[ ${#found[@]} -le 1 ]] || refuse "more than one run under $root"
-          paths=()
-          if [[ -f "$root/drive.log" && ! -L "$root/drive.log" ]]; then paths+=("$root/drive.log"); fi
-          if (( ${#found[@]} )); then
-            evidence=${found[0]}
-            [[ -d "$evidence" && "$(cd "$evidence" && pwd -P)" == "$evidence" ]] || refuse "$evidence does not resolve to a folder inside $root"
-            [[ -z "$(find "$evidence" -type l -print -quit)" ]] || refuse "$evidence contains a symbolic link"
-            paths+=("$evidence")
-          fi
-          if (( ${#paths[@]} )); then
-            { echo 'path<<EOF'; printf '%s\n' "${paths[@]}"; echo EOF; } >> "$GITHUB_OUTPUT"
-          fi
+        env:
+          DRIVE_ID: ${{ steps.drive.outputs.run_id }}
+        run: node .claude/skills/verify-yorozu/bin/ci-evidence.ts
       - name: Upload evidence
-        if: failure() && steps.evidence.outputs.path != ''
+        if: always() && steps.evidence.outcome == 'success' && steps.evidence.outputs.path != ''
         timeout-minutes: 2
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: verify-ios-evidence
           path: ${{ steps.evidence.outputs.path }}
+          if-no-files-found: error
           retention-days: 14
 
   all-checks:
