@@ -19,7 +19,22 @@ struct WireEventTolerantTests {
             {"kind":"peer_info","data":{"protocolMin":3,"protocolMax":3,"app":"yorozu","capabilities":["resume","someday"],"x":true}}
             """)
         guard case .peerInfo(let info) = peer else { Issue.record("not peer_info: \(peer)"); return }
+        #expect(info.minPluginVersion == nil)
         #expect(info.capabilities == ["resume", "someday"])
+    }
+
+    @Test func minimumPluginVersionOnTheWire() throws {
+        let minimum = PeerInfo.requiredPluginVersion
+        let number = #"(?:0|[1-9][0-9]*)"#
+        let pre = "(?:\(number)|[0-9]*[A-Za-z-][A-Za-z0-9-]*)"
+        let semver = try Regex(#"\#(number)\.\#(number)\.\#(number)(?:-\#(pre)(?:\.\#(pre))*)?(?:\+[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)?"#)
+        #expect(minimum.wholeMatch(of: semver) != nil)
+        let event = WireEvent.peerInfo(PeerInfo(app: "test", minPluginVersion: minimum))
+        let encoded = try JSONEncoder().encode(event)
+        #expect(try JSONDecoder().decode(WireEvent.self, from: encoded) == event)
+        #expect(try decode("""
+            {"kind":"peer_info","data":{"protocolMin":3,"protocolMax":3,"app":"test","capabilities":[],"min_plugin_version":"\(minimum)","future":42}}
+            """) == event)
     }
 
     @Test func failureReasonsAndUnknownErrorKeysDecode() throws {

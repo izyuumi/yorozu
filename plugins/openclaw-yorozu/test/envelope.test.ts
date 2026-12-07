@@ -13,7 +13,7 @@ registerHooks({
     return next(specifier, context);
   },
 });
-const { DIRECT, PUSH_PROXY, parseEvent } = await import("../src/envelope.ts");
+const { DIRECT, PUSH_PROXY, encodeEvent, parseEvent } = await import("../src/envelope.ts");
 
 const CONV = "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b";
 const MSG = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
@@ -62,4 +62,17 @@ test("push_token takes a hex token only", () => {
   assert.equal(parse({ kind: "push_token", data: { token: "00ab" } })?.kind, "push_token");
   assert.equal(parse({ kind: "push_token", data: { token: "00ab", extra: 1 } })?.kind, "push_token");
   for (const token of ["", "abc", "zz", 7]) assert.equal(parse({ kind: "push_token", data: { token } })?.kind, "invalid");
+});
+
+test("pre-update plugin decoder accepts an Apple peer_info with a plugin minimum", () => {
+  function oldPeerInfo(plain: Buffer) {
+    const { kind, data } = JSON.parse(plain.toString("utf8"));
+    return kind === "peer_info" && Number.isSafeInteger(data.protocolMin) && Number.isSafeInteger(data.protocolMax) &&
+      typeof data.app === "string" && (data.name === undefined || typeof data.name === "string") &&
+      Array.isArray(data.capabilities) && data.capabilities.every((s: unknown) => typeof s === "string") &&
+      (data.mediaMaxBytes === undefined || Number.isSafeInteger(data.mediaMaxBytes) && data.mediaMaxBytes >= 0);
+  }
+  assert.equal(oldPeerInfo(encodeEvent({
+    kind: "peer_info", data: { app: "0.18.0", protocolMin: 3, protocolMax: 3, capabilities: [], min_plugin_version: "0.18.0" },
+  })), true);
 });
