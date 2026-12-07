@@ -15,6 +15,8 @@ All ids, names and text are synthetic. Never paste a real conversation, relay UR
 | `tool-events-duplicate-replayed-out-of-order.json` | Duplicate, stale, out-of-order and late `tool` events, injected as decoded events, change nothing visible and never raise typing. |
 | `final-reply-typing-stop-dropped.json` | t603: final reply visible, `typing false` dropped; typing is off at the reply and stays off. |
 | `final-reply-via-history-catch-up.json` | t603: reply and stop both lost in a gap; typing outlives the 20 s gap, and the `history` page after reconnect shows the reply and clears it. |
+| `overlapping-history-fills-earlier-gap.json` | Given a newest page that supplies a missing reply at seq 2, the transcript inserts it between existing rows 1 and 3 and shows the new reply at seq 4. |
+| `pending-send-survives-reconnect-history.json` | The user sends before disconnect. A reconnect page contains only the earlier reply. The pending user row stays visible exactly once through the page and the later `delivered`. |
 | `trailing-keepalive-after-final-reply.json` | t603: `typing false` dropped, then a trailing `typing true`: it raises typing again, on 29 s after that frame, off at 31 s. |
 | `reconnect-mid-turn.json` | A short gap, the reconnect and a `history` page without an answer neither clear nor extend typing; the turn ends normally. |
 | `session-reopens-without-host-frames.json` | The session reopens three times within 30 s and no host typing frame arrives: typing is on 29 s after the last frame, off at 31 s. |
