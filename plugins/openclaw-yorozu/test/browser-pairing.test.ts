@@ -31,6 +31,7 @@ test("browser credentials commit only after confirmation, survive rotation/resta
     const persisted = new Map<string, { browser: true } | { staticPub: string }>();
     const sent: string[] = [];
     const received: string[] = [];
+    const bound: unknown[] = [];
     const link = { path: "relay" as const, send: (payloads: string[]) => sent.push(...payloads) };
     const peer = { protocolMin: 3, protocolMax: 3, app: "test", capabilities: ["browser-ephemeral-v1"] };
     const createHub = () => new Hub({
@@ -49,6 +50,7 @@ test("browser credentials commit only after confirmation, survive rotation/resta
           return true;
         },
       },
+      bind: async message => { bound.push({ ...message }); return true; },
       onMessage: (message) => received.push(message.text),
       dispatch: async () => false,
     });
@@ -99,7 +101,9 @@ test("browser credentials commit only after confirmation, survive rotation/resta
     const beforeHints = sent.length;
     hub.broadcast([{kind:"direct_hints",data:{port:8738,lan:[{address:"192.0.2.2",prefix:24}],tailscale:[]}}]);
     assert.equal(sent.length,beforeHints);
-    assert.equal(await first({kind:"message",data:{convId:"055890de-de0f-48be-88f3-5e009fd04491",messageId:"055890de-de0f-48be-88f3-5e009fd04492",text:"active"}}), true);
+    const message = { convId: "055890de-de0f-48be-88f3-5e009fd04491", messageId: "055890de-de0f-48be-88f3-5e009fd04492", text: "active" };
+    assert.equal(await first({ kind: "message", data: { ...message, generation: 12, turnId: 34 } }), true);
+    assert.deepEqual(bound, [message]);
     assert.deepEqual(received, ["active"]);
 
     const replayAfterRestart = createHub();

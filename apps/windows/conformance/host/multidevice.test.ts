@@ -39,7 +39,7 @@ async function devices(t: TestContext) {
 
 type View = {
   unread: number;
-  list: { convId: string }[];
+  list: { convId: string; renamable?: boolean }[];
   open: { convId: string; items: { id: string; kind: string; text: string; reactions?: { user?: string } }[] } | null;
 };
 
@@ -79,8 +79,6 @@ test("B sees A’s message and A sees B’s reaction", async t => {
   await expectView(a, "A should show B’s reaction on the reply", s =>
     s.open?.convId === convId && s.open.items.some(i => i.id === replyId && i.reactions?.user === "👍"));
 });
-
-const issue = "https://github.com/izyuumi/yorozu/issues/936";
 
 test("reading on A clears B’s unread badge while B stays outside the chat", async t => {
   const { a, b, host } = await devices(t);
@@ -130,17 +128,18 @@ test("B closes a host-erased chat and keeps it out of the list after relaunch", 
   await verifyErased();
 });
 
-test(`strict xfail: A erases a chat and B keeps it out of the list after relaunch (${issue})`, async t => {
-  const { a, convId, verifyErased } = await prepareErase(t);
-  const from = a.events.length;
+test("A erases a chat and B keeps it out of the list after relaunch", async t => {
+  const { a, host, convId, verifyErased } = await prepareErase(t);
+  host.update({ convId, title: "Erase this conversation" });
+  await expectView(a, "A should see the host-confirmed conversation", s =>
+    s.list.some(c => c.convId === convId && c.renamable));
+  host.held.add("conv_patch");
   a.send({ cmd: "erase", convId });
-  a.send({ cmd: "snapshot" });
-  const snapshot = await a.wait(e => e.ev === "snapshot", from);
-  const response = a.events.slice(from, a.events.indexOf(snapshot));
-  if (response.some(e => e.ev === "unsupported" && e.cmd === "erase")) {
-    assert.equal(snapshot.open?.convId, convId);
-    return;
-  }
+  await host.parkedRequest();
+  await expectView(a, "A should keep the chat until the host applies the erase", s => s.open?.convId === convId);
+  await host.release();
+  assert.deepEqual(host.patches, [{ convId, deleted: true }]);
+  assert.equal(host.store.has(convId), false);
+  await expectView(a, "A should apply the host erase", s => s.open === null && !s.list.some(c => c.convId === convId));
   await verifyErased();
-  assert.fail("Unexpected pass: A erased the chat and B still excludes it after relaunch");
 });

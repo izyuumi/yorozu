@@ -40,3 +40,38 @@ If every ledger write fails, PrepareRun has already put the user message in the 
 - A Report liveness property: fair Report, `acked ~> runs > 0 \/ reported`.
 - An incremental transcript scan past the cached rev. The claim path still rescans the transcript per message, and the timeout cannot cancel a synchronous read.
 - A behaviour test in place of the `relay.ts` source grep in `keyed-queue.test.ts`.
+
+## Generation and erase
+
+`GenerationLedger` projects one durable ordinary message ID onto two conversations. Conversation A starts live at 1, erases at 2 and recreates at 3. B stays live at 1 so a conversation-only collision has the same generation. A bound claim may target the next generation after a tombstone. Interrupted reports require a live row. Turn 0 represents an absent turn ID. Claim admission and the effect target record what happened at the time of the action so an erase after a valid emission cannot retroactively invalidate it.
+
+| Actions | Implementation and bounds |
+|---|---|
+| `Claim` | The hub awaits `GenerationHost.bind` before ledger claim. The journal persists the first (conversation, generation, optional turn ID) for the message ID and checks the entire tuple on subsequent binds. A matching resend gets past binding. Duplicate dispatch decisions remain in `RunLedger`. |
+| `Start`, `RestartAndSweep`, `OfferInterrupted` | The ordinary accepted write takes its stamp from the body. Bodyless writes inherit it from the prior record. A restart loses callbacks and loads durable rows and bindings. The sweep can requeue an accepted body or owe Interrupted. The ledger takes the report identity from the row. The channel refreshes under serialization and settles a stamped report that no longer matches a live generation. |
+| `AdvanceGeneration`, `EmitCallback` | Journal observation of a removed or replacement session advances the generation. A callback can remain runnable across erase. Serialized emit/effect refreshes and checks the bound generation when the callback executes. |
+| `Park`, `DrainRetry` | A parked message survives restart. A sweep can also copy an accepted body to the retry store. Draining binds the stored message, consumes the entry and dispatches only on a match. The retry effect records dispatch admission. Later output must still pass the callback check. |
+| `Schedule`, `OriginlessSendText` | With no delivery origin the host requires a live conversation and stamps the generation at delivery. The stronger schedule-generation invariant fails for schedule at 1, erase, recreate, deliver at 3. [Contract and #942](../../../docs/ios-relay-contract.md) |
+
+This projection assumes successful durable writes and an already generation-bound ordinary message. It combines reload and sweep, abstracts a successful park, and omits unbound pre-upgrade records, journal rollback, transcript revisions, client filtering and transport delivery. The original model separately explores write failures, deadlines, multiple boots, at-most-once execution and the official recovery gate.
+
+### Proof attempt on implementation head `faf4034c`
+
+The standard `bin/check` verified the pinned 1.7.4 jar. TLC 2.19 with Java 27 and one worker exited 255 on all ten breadth-first searches before generating states. Its fingerprint store tried to open an RMI listener and received `java.net.SocketException: Operation not permitted`. Node 26.12.1 produced the expected missing-transcript replay assertion (two runs, expected one). Overall checker exit was 1. The table at the top records the earlier breadth-first run.
+
+A separate run used the same jar with `-workers 1 -dfid 80` for RunLedger and `-workers 1 -dfid 40` for GenerationLedger. Each positive search reported completion before the level limit. Each negative search exited 12 on its named invariant.
+
+| Config | Depth-first verdict | States generated / distinct |
+|---|---|---:|
+| f1 | PASS | 506430 / 10058 |
+| f1b3 | PASS | 1307629 / 22208 |
+| f2 | PASS | 108938 / 3076 |
+| f2b3 | PASS | 231725 / 6429 |
+| silently-lost-witness | PASS | 231725 / 6429 |
+| not-lost-after-delivered | NotLostAfterDelivered violated | 528 / 142 |
+| signin-f1 | PASS | 21778 / 907 |
+| signin-not-f2 | OfficialF2 violated | 769 / 160 |
+| generation | PASS | 39763 / 2015 |
+| originless | OriginlessKeepsScheduleGeneration violated | 2063 / 600 |
+
+Six independent scratch mutations produced TLC exit 12 with the production invariants intact. Skipping the existing journal binding check admitted a conflicting identity (`ClaimIdentity`). Losing the turn ID on the started write violated `LedgerIdentity`. Omitting the live-generation filter or dropping the turn ID from an offered report each violated `InterruptedIdentity`. Skipping the callback check or draining a retry without binding each admitted work from generation 1 after erase (`BoundEffectsCurrent`).

@@ -1,8 +1,8 @@
 import type { Keyed } from "./cards.js";
-import type { Event, Message } from "./envelope.js";
+import type { Event, Message, TurnStamp } from "./envelope.js";
 
 export type RunState = "accepted" | "handed" | "started" | "parked" | "interrupted" | "settled";
-export type RunRecord = {
+export type RunRecord = TurnStamp & {
   convId: string;
   at: number;
   boot: string;
@@ -79,10 +79,13 @@ export function createLedger({ runs, now, bootId, log, inTranscript, turnStatus,
     const previous = records.get(messageId);
     const body = KEEPS_BODY.includes(state) && !extra.requeued ? extra.body ?? previous?.body : undefined;
     const deviceKey = extra.deviceKey ?? previous?.deviceKey;
+    const generation = extra.generation ?? extra.body?.generation ?? previous?.generation;
+    const turnId = extra.turnId ?? extra.body?.turnId ?? previous?.turnId;
     const value: RunRecord = {
       convId, at: previous?.at ?? at, boot: bootId, state,
       ...(body && { body }),
       ...(deviceKey && { deviceKey }),
+      ...(generation !== undefined && { generation }), ...(turnId && { turnId }),
       ...((extra.requeued || previous?.requeued) && { requeued: true as const }),
       ...((extra.afterReturn || previous?.afterReturn) && { afterReturn: true as const }),
     };
@@ -286,7 +289,9 @@ export function createLedger({ runs, now, bootId, log, inTranscript, turnStatus,
           log.info(`yorozu: turn not reported ${messageId} ${status === "gone" ? "session gone" : "reply arrived"}`);
           void write(messageId, convId, "settled");
         } else {
-          events.push({ kind: "error", data: { code: "run_failed", message: INTERRUPTED, convId, messageId, reason: "interrupted" } });
+          events.push({ kind: "error", data: { code: "run_failed", message: INTERRUPTED, convId, messageId, reason: "interrupted",
+            ...(record.generation !== undefined && { generation: record.generation }), ...(record.turnId && { turnId: record.turnId }),
+          } });
         }
       } catch (error) {
         log.warn(`yorozu: turn report check failed ${messageId}: ${String(error)}`);

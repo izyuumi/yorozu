@@ -349,6 +349,37 @@ for (const timing of ["before", "after"] as const) {
   });
 }
 
+test("a queue eviction after erase and recreation settles the old input without reporting it to the new conversation", async () => {
+  const { GenerationHost } = await import("../src/generation-host.ts");
+  const m = message("waiting", "queue");
+  const key = `agent:main:yorozu:direct:owner:thread:${m.convId}`;
+  host.sessions.set(key, { sessionId: "before-erase" });
+  const generations = await GenerationHost.open("main");
+  try {
+    assert.equal(await generations.bind(m), true);
+    let seen!: Turn;
+    host.queued = true;
+    run((_deliver, _start, _ctx, turn) => {
+      seen = turn;
+      return { deferredToActiveRun: "followup" };
+    });
+    await send(m, { ...(ctx as object), generations } as never);
+    assert.deepEqual(states(), [state(m, "queued")]);
+    await generations.patch({ convId: m.convId, deleted: true });
+    host.sessions.set(key, { sessionId: "after-erase" });
+    assert.equal((await generations.refresh(m.convId))?.generation, 3);
+    seen.replyOptions.onFollowupQueueDisposition!("queue-cap-old");
+    await ledger.idle();
+    await ticks();
+    await generations.serial(async () => {});
+    assert.equal(runRows().get(m.messageId)?.state, "settled");
+    assert.deepEqual(states(), [state(m, "queued")]);
+  } finally {
+    host.sessions.delete(key);
+    await generations.close();
+  }
+});
+
 test("a queued message that is still waiting at a restart is resubmitted once, as before", async () => {
   host.queued = true;
   run(() => ({ deferredToActiveRun: "followup" }));

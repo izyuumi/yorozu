@@ -231,6 +231,7 @@ pub fn run() {
             commands::refresh_crons,
             commands::ack_erased,
             conversations::rename_conversation,
+            conversations::erase_conversation,
             conversations::search_conversations,
             settings::open_settings,
             local_network::set_local_network,
