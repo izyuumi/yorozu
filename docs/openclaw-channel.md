@@ -1,6 +1,6 @@
 # OpenClaw SDK surface for the Yorozu channel
 
-This page lists what `plugins/openclaw-yorozu` relies on from OpenClaw, and the Gateway behaviour that shaped it. The plugin's own behaviour is in [its README](../plugins/openclaw-yorozu/README.md). Statements about OpenClaw internals come from the OpenClaw source at the minimum version in `package.json` (`peerDependencies.openclaw`, `>=2026.9.8`). Check them against the OpenClaw source before relying on them for a newer version.
+This page lists what `plugins/openclaw-yorozu` relies on from OpenClaw, and the Gateway behaviour that shaped it. The plugin's own behaviour is in [its README](../plugins/openclaw-yorozu/README.md). The minimum version is 2026.10.5 (`peerDependencies.openclaw` in `package.json`, `>=2026.10.5`): the first release whose `openclaw/plugin-sdk/fetch-runtime` exports `captureEffectAuthority`, which `src/relay.ts` imports. The `plugin-sdk-floor` job of `checks.yml` checks every SDK import of the plugin against that release ([README](../plugins/openclaw-yorozu/README.md#package)). Statements about OpenClaw internals come from the OpenClaw source at 2026.9.8, the minimum when they were read, unless they name another version. Check them against the OpenClaw source before relying on them for a newer version.
 
 ## Trust level
 
