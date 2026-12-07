@@ -272,6 +272,7 @@ async fn main() {
                     let mut value = json!({
                         "ev": "snapshot",
                         "list": snapshot.list,
+                        "unread": snapshot.unread,
                         "open": snapshot.open,
                         "canPatch": snapshot.can_patch,
                         "replaced": snapshot.replaced,
@@ -290,6 +291,10 @@ async fn main() {
                 Some("forget") => Command::Forget,
                 Some("drop") => Command::Drop,
                 Some("quit") => Command::Quit,
+                Some(cmd) => {
+                    println!("{}", json!({"ev":"unsupported","cmd":cmd}));
+                    continue;
+                }
                 _ => continue,
             };
             if reader.command(command).is_err() {
