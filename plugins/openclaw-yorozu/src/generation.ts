@@ -33,6 +33,8 @@ function replace(file: string, data: unknown) {
 }
 
 const counter = (n: number) => Number.isSafeInteger(n) && n >= 0;
+const validBinding = (binding: Binding) => isId(binding?.convId) && isId(binding.messageId) &&
+  counter(binding.generation) && (binding.turnId === undefined || typeof binding.turnId === "string");
 const next = (n: number) => {
   if (!counter(n + 1)) throw new Error("conversation counter exhausted");
   return n + 1;
@@ -68,10 +70,8 @@ export class GenerationJournal {
         continue;
       }
       if ("binding" in record) {
-        const { convId, messageId, generation, turnId } = record.binding;
-        if (!isId(convId) || !isId(messageId) || !counter(generation) || (turnId !== undefined && typeof turnId !== "string"))
-          throw new Error("invalid conversation turn binding");
-        this.bindings.set(messageId, record.binding);
+        if (!validBinding(record.binding)) throw new Error("invalid conversation turn binding");
+        this.bindings.set(record.binding.messageId, record.binding);
         continue;
       }
       const row = record.row;
@@ -169,6 +169,7 @@ export class GenerationJournal {
   }
 
   bind(binding: Binding) {
+    if (!validBinding(binding)) return false;
     const previous = this.bindings.get(binding.messageId);
     if (previous) return previous.convId === binding.convId && previous.generation === binding.generation && previous.turnId === binding.turnId;
     this.write({ binding });

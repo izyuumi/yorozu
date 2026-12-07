@@ -317,7 +317,7 @@ export class Hub {
       return true;
     };
     if (!generation) {
-      if (event.kind === "message" && !entry.browser) event = legacyConversation(event);
+      if (event.kind === "message") event = legacyConversation(event);
       if (event.kind === "history") {
         const { generation: _, ...data } = event.data;
         event = { kind: "history", data };

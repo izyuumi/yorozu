@@ -79,8 +79,9 @@ export class GenerationHost {
       const row = await this.refresh(message.convId);
       const generation = row?.state === "live" ? row.generation : (row?.generation ?? 0) + 1;
       if (message.generation !== undefined && message.generation !== generation) return false;
+      if (!this.journal.bind({ convId: message.convId, messageId: message.messageId, generation, turnId: message.turnId })) return false;
       message.generation = generation;
-      return this.journal.bind({ convId: message.convId, messageId: message.messageId, generation, turnId: message.turnId });
+      return true;
     });
   }
 

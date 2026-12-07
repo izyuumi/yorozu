@@ -17,6 +17,25 @@ const item = (n: number): Materialized => ({
   summary: { convId: `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`, updatedAt: n, rev: 1 },
 });
 
+test("rejected bindings leave the journal unchanged and a subsequent valid binding survives reload", t => {
+  const dir = directory(t);
+  const live = item(1);
+  const binding = { convId: live.summary.convId, messageId: item(2).summary.convId, generation: 1 };
+  let journal = new GenerationJournal(dir, [live]);
+  t.after(() => journal.close());
+  const file = path.join(dir, "journal.jsonl");
+  const before = readFileSync(file);
+  for (const invalid of [{ convId: "" }, { messageId: "" }, { generation: -1 }, { turnId: 42 as unknown as string }]) {
+    assert.equal(journal.bind({ ...binding, ...invalid }), false);
+  }
+  assert.deepEqual(readFileSync(file), before);
+  assert.equal(journal.bind(binding), true);
+  journal.close([live]);
+  journal = new GenerationJournal(dir, [live]);
+  assert.equal(journal.bind({ ...binding, turnId: "different" }), false);
+  assert.equal(journal.bind(binding), true);
+});
+
 test("a list and all journal pages share the initial bound across erase and recreation", t => {
   const rows = Array.from({ length: 2001 }, (_, n) => item(n));
   const journal = new GenerationJournal(directory(t), rows);
