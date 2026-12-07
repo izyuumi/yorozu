@@ -1588,7 +1588,6 @@ impl Driver {
                     .on_session_opened(self.host_capabilities.clone());
                 self.outbox_event(outbox::Event::SessionOpened);
                 self.read_event(reads::Event::SessionOpened);
-                self.sync_event(sync::Event::SessionOpened);
                 self.session_opened_followups();
             }
             Effect::Terminal(terminal) => {
@@ -1611,6 +1610,12 @@ impl Driver {
         }
     }
     fn session_opened_followups(&mut self) {
+        let history_ids = self.host_peer.as_ref().is_some_and(|peer| {
+            peer.capabilities
+                .iter()
+                .any(|c| c == crate::events::HISTORY_REQUEST_ID)
+        });
+        self.sync_event(sync::Event::SessionOpened(history_ids));
         let (attachments, resumable, media_max_bytes) =
             self.host_peer
                 .as_ref()
@@ -1733,6 +1738,7 @@ impl Driver {
                     self.persist_liveness();
                 }
             }
+            Envelope::History(h) if !self.chat.accepts_page(h) => return,
             Envelope::History(h) => {
                 if let Some(items) = &h.items {
                     let newest = h.before.is_none();
@@ -1945,7 +1951,6 @@ impl Driver {
                 self.pair_event(PairEvent::SessionOpened(self.platform.now_ms()));
                 self.outbox_event(outbox::Event::SessionOpened);
                 self.read_event(reads::Event::SessionOpened);
-                self.sync_event(sync::Event::SessionOpened);
                 self.session_opened_followups();
                 if unseen {
                     self.notice_key(host::DIRECT_UNSEEN);
@@ -3160,7 +3165,7 @@ mod desktop_tests {
         driver.focus(true);
         driver.sync_event(sync::Event::Open(Some(B.into())));
         driver.read_event(reads::Event::SessionOpened);
-        driver.sync_event(sync::Event::SessionOpened);
+        driver.sync_event(sync::Event::SessionOpened(false));
         driver.execute(Effect::Chat(Envelope::ConvList(crate::events::ConvList {
             conversations: Some(vec![]),
             raw: 0,
@@ -3168,6 +3173,7 @@ mod desktop_tests {
         driver.focus(false);
         reply(&mut driver, B, "b1", 10);
         driver.execute(Effect::Chat(Envelope::History(crate::events::History {
+            request_id: None,
             conv_id: B.into(),
             items: Some(vec![crate::model::Item::live("agent", "b1", "hi", 10)]),
             more: false,

@@ -21,6 +21,7 @@ fn item(id: &str, seq: Option<i64>) -> Item {
 }
 fn page(c: &str, before: Option<i64>, items: Vec<Item>, more: bool) -> Envelope {
     Envelope::History(History {
+        request_id: None,
         conv_id: c.into(),
         before,
         items: Some(items),
@@ -49,7 +50,7 @@ fn list_drop_rule_and_three_exceptions() {
         reply_to: None,
     }));
     m.step(Event::Open(Some("open".into())), &o, 0);
-    m.step(Event::SessionOpened, &o, 0);
+    m.step(Event::SessionOpened(false), &o, 0);
     live(&mut m, list(&[]), &o, 1);
     assert_eq!(
         m.list
@@ -60,7 +61,7 @@ fn list_drop_rule_and_three_exceptions() {
     );
     m.step(Event::SessionLost, &o, 2);
     m.list.push(conv("capped"));
-    m.step(Event::SessionOpened, &o, 3);
+    m.step(Event::SessionOpened(false), &o, 3);
     let rows = (0..2000).map(|n| conv(&n.to_string())).collect();
     live(
         &mut m,
@@ -74,7 +75,7 @@ fn list_drop_rule_and_three_exceptions() {
     assert!(m.list.iter().any(|c| c.conv_id == "capped"));
     m.step(Event::SessionLost, &o, 5);
     m.list = vec![conv("raw")];
-    m.step(Event::SessionOpened, &o, 6);
+    m.step(Event::SessionOpened(false), &o, 6);
     let mut rows = vec![serde_json::json!({"convId":"malformed"})];
     for n in 0..1999 {
         let id = format!("00000000-0000-0000-0000-{n:012}");
@@ -91,7 +92,7 @@ fn newest_replaces_except_pending_and_late_seqless_then_older_pages_merge() {
     let mut m = Machine::default();
     let mut o = outbox::Machine::default();
     m.step(Event::Open(Some("c".into())), &o, 0);
-    m.step(Event::SessionOpened, &o, 0);
+    m.step(Event::SessionOpened(false), &o, 0);
     live(&mut m, list(&["c"]), &o, 1);
     o.step(outbox::Event::Send(Message {
         conv_id: "c".into(),
@@ -158,7 +159,7 @@ fn newest_replaces_except_pending_and_late_seqless_then_older_pages_merge() {
     assert!(!m.open.as_ref().unwrap().older_more);
     assert_eq!(m.open.as_ref().unwrap().items[0].id, "older");
     m.step(Event::SessionLost, &o, 6);
-    m.step(Event::SessionOpened, &o, 7);
+    m.step(Event::SessionOpened(false), &o, 7);
     live(&mut m, list(&["c"]), &o, 8);
     live(&mut m, page("c", None, vec![], false), &o, 9);
     assert_eq!(
@@ -190,7 +191,7 @@ fn opened_machine() -> (Machine, outbox::Machine) {
     let mut m = Machine::default();
     let o = outbox::Machine::default();
     m.step(Event::Open(Some("c".into())), &o, 0);
-    m.step(Event::SessionOpened, &o, 0);
+    m.step(Event::SessionOpened(false), &o, 0);
     live(&mut m, list(&["c"]), &o, 0);
     (m, o)
 }
@@ -213,7 +214,7 @@ fn reply_to(m: &mut Machine, o: &outbox::Machine, c: &str, id: &str, text: &str,
     );
 }
 fn request(m: &mut Machine, o: &outbox::Machine) {
-    m.step(Event::SessionOpened, o, 2);
+    m.step(Event::SessionOpened(false), o, 2);
     live(m, list(&["c"]), o, 2);
 }
 fn refresh(m: &mut Machine, o: &outbox::Machine, rows: Vec<Item>) {
@@ -464,7 +465,7 @@ fn conv_update_full_state_unarchives_and_closes_with_notice() {
 fn queue_releases_on_answer_unscoped_error_timeout_and_loss() {
     let mut m = Machine::default();
     let o = outbox::Machine::default();
-    m.step(Event::SessionOpened, &o, 0);
+    m.step(Event::SessionOpened(false), &o, 0);
     m.step(Event::Open(Some("c".into())), &o, 0);
     assert!(live(&mut m, page("c", None, vec![], false), &o, 1).is_empty());
     assert!(live(
@@ -520,7 +521,7 @@ fn open_keeps_pending_rows_and_live_run_fetches_after_current_page() {
     }));
     m.step(Event::Open(Some("c".into())), &o, 0);
     assert_eq!(m.open.as_ref().unwrap().items.len(), 1);
-    m.step(Event::SessionOpened, &o, 0);
+    m.step(Event::SessionOpened(false), &o, 0);
     live(&mut m, list(&["c"]), &o, 1);
     assert_eq!(m.title(&m.list[0]), "First line");
     live(
@@ -612,7 +613,7 @@ fn only_the_first_newest_page_after_open_is_marked_opened() {
     let mut m = Machine::default();
     let o = outbox::Machine::default();
     m.step(Event::Open(Some("c".into())), &o, 0);
-    m.step(Event::SessionOpened, &o, 0);
+    m.step(Event::SessionOpened(false), &o, 0);
     live(&mut m, list(&["c"]), &o, 1);
     let first = live(&mut m, page("c", None, span(1, 2), true), &o, 2);
     assert_eq!(opened(&first), Some(true));
@@ -626,7 +627,7 @@ fn only_the_first_newest_page_after_open_is_marked_opened() {
     let refetch = live(&mut m, page("c", None, span(1, 3), false), &o, 5);
     assert_eq!(opened(&refetch), Some(false));
     m.step(Event::SessionLost, &o, 6);
-    m.step(Event::SessionOpened, &o, 7);
+    m.step(Event::SessionOpened(false), &o, 7);
     live(&mut m, list(&["c"]), &o, 8);
     let restart = live(&mut m, page("c", None, span(1, 3), false), &o, 9);
     assert_eq!(opened(&restart), Some(false));
@@ -640,7 +641,7 @@ fn newest_page_drops_a_queued_older_request_and_answers_match_before() {
     let mut m = Machine::default();
     let o = outbox::Machine::default();
     m.step(Event::Open(Some("c".into())), &o, 0);
-    m.step(Event::SessionOpened, &o, 0);
+    m.step(Event::SessionOpened(false), &o, 0);
     live(&mut m, list(&["c"]), &o, 1);
     live(&mut m, page("c", None, span(121, 180), true), &o, 2);
     assert_eq!(
@@ -671,7 +672,7 @@ fn newest_page_drops_a_queued_older_request_and_answers_match_before() {
 fn history_request_wire_shape_and_retried_item_removal() {
     let mut m = Machine::default();
     let o = outbox::Machine::default();
-    m.step(Event::SessionOpened, &o, 0);
+    m.step(Event::SessionOpened(false), &o, 0);
     live(&mut m, list(&[]), &o, 1);
     let effects = m.step(Event::Open(Some("c".into())), &o, 2);
     let Some(Effect::Send(request)) = effects.first() else {
@@ -716,7 +717,7 @@ fn failure(c: &str) -> Envelope {
 fn cold_open(c: &str) -> (Machine, outbox::Machine, Vec<Option<i64>>) {
     let mut m = Machine::default();
     let o = outbox::Machine::default();
-    m.step(Event::SessionOpened, &o, 0);
+    m.step(Event::SessionOpened(false), &o, 0);
     live(&mut m, list(&[c]), &o, 0);
     let sent = history_sends(&m.step(Event::Open(Some(c.into())), &o, 0));
     (m, o, sent)
@@ -836,7 +837,7 @@ fn a_chat_switch_or_session_loss_cancels_the_pending_newest_page_retry() {
     m.step(Event::SessionLost, &o, 500);
     assert!(!m.due(1_000));
     assert!(run(&mut m, &o, 1_000, 100_000).is_empty());
-    assert!(history_sends(&m.step(Event::SessionOpened, &o, 100_001)).is_empty());
+    assert!(history_sends(&m.step(Event::SessionOpened(false), &o, 100_001)).is_empty());
     assert_eq!(
         history_sends(&live(&mut m, list(&["c"]), &o, 100_002)),
         [None]
@@ -853,7 +854,7 @@ fn session_loss_unconfirms_an_empty_chat_until_the_next_empty_answer() {
     assert!(confirmed_empty(&m));
     m.step(Event::SessionLost, &o, 2);
     assert!(!confirmed_empty(&m));
-    assert!(history_sends(&m.step(Event::SessionOpened, &o, 3)).is_empty());
+    assert!(history_sends(&m.step(Event::SessionOpened(false), &o, 3)).is_empty());
     assert!(!confirmed_empty(&m));
     assert_eq!(history_sends(&live(&mut m, list(&["c"]), &o, 4)), [None]);
     assert!(!confirmed_empty(&m));
@@ -868,7 +869,7 @@ fn a_message_from_another_device_during_the_outage_replaces_the_empty_chat() {
     assert!(confirmed_empty(&m));
     m.step(Event::SessionLost, &o, 2);
     assert!(!confirmed_empty(&m));
-    m.step(Event::SessionOpened, &o, 3);
+    m.step(Event::SessionOpened(false), &o, 3);
     live(&mut m, list(&["c"]), &o, 4);
     live(
         &mut m,
@@ -892,7 +893,7 @@ fn a_chat_with_rows_keeps_its_paging_state_across_session_loss() {
     assert!(!open.fresh && open.older_more);
     assert_eq!(ids(&m).join(","), before);
     assert!(history_sends(&m.step(Event::Older("c".into()), &o, 5)).is_empty());
-    assert!(history_sends(&m.step(Event::SessionOpened, &o, 6)).is_empty());
+    assert!(history_sends(&m.step(Event::SessionOpened(false), &o, 6)).is_empty());
     let open = m.open.as_ref().unwrap();
     assert!(!open.fresh && open.older_more);
     assert_eq!(history_sends(&live(&mut m, list(&["c"]), &o, 7)), [None]);
@@ -953,7 +954,7 @@ fn an_empty_page_after_a_reselection_or_a_new_session_keeps_the_rows() {
     let (mut m, o, _) = cold_open("c");
     assert!(run(&mut m, &o, 0, 30_000).is_empty());
     m.step(Event::SessionLost, &o, 30_100);
-    m.step(Event::SessionOpened, &o, 30_200);
+    m.step(Event::SessionOpened(false), &o, 30_200);
     assert_eq!(
         history_sends(&live(&mut m, list(&["c"]), &o, 30_300)),
         [None]
@@ -990,7 +991,7 @@ fn an_old_session_answer_on_the_new_session_does_not_use_up_the_new_request() {
     let (mut m, o, sent) = cold_open("c");
     assert_eq!(sent, [None]);
     m.step(Event::SessionLost, &o, 100);
-    assert!(history_sends(&m.step(Event::SessionOpened, &o, 200)).is_empty());
+    assert!(history_sends(&m.step(Event::SessionOpened(false), &o, 200)).is_empty());
     assert_eq!(history_sends(&live(&mut m, list(&["c"]), &o, 300)), [None]);
     live(&mut m, page("c", None, vec![], false), &o, 400);
     live(
@@ -1008,7 +1009,7 @@ fn requests_that_are_never_answered_do_not_hold_back_a_later_answer() {
     let (mut m, o, _) = cold_open("c");
     for round in 0..20 {
         m.step(Event::SessionLost, &o, round * 10);
-        m.step(Event::SessionOpened, &o, round * 10 + 1);
+        m.step(Event::SessionOpened(false), &o, round * 10 + 1);
         live(&mut m, list(&["c"]), &o, round * 10 + 2);
     }
     let answer = live(&mut m, page("c", None, span(5, 6), true), &o, 300);
@@ -1046,7 +1047,7 @@ fn a_late_answer_cancels_the_retry_queued_behind_a_rename() {
 }
 fn replace_session(m: &mut Machine, o: &outbox::Machine, c: &str, now: u64) -> Vec<Option<i64>> {
     m.step(Event::SessionLost, o, now);
-    assert!(history_sends(&m.step(Event::SessionOpened, o, now + 1)).is_empty());
+    assert!(history_sends(&m.step(Event::SessionOpened(false), o, now + 1)).is_empty());
     history_sends(&live(m, list(&[c]), o, now + 2))
 }
 fn remote(c: &str, seq: i64, more: bool) -> Envelope {
@@ -1093,7 +1094,7 @@ fn an_old_empty_answer_during_the_list_leaves_a_failed_replacement_request_retri
     let (mut m, o, sent) = cold_open("c");
     assert_eq!(sent, [None]);
     m.step(Event::SessionLost, &o, 2);
-    assert!(history_sends(&m.step(Event::SessionOpened, &o, 3)).is_empty());
+    assert!(history_sends(&m.step(Event::SessionOpened(false), &o, 3)).is_empty());
     assert!(history_sends(&live(&mut m, empty("c"), &o, 5)).is_empty());
     assert!(!confirmed_empty(&m));
     assert_eq!(history_sends(&live(&mut m, list(&["c"]), &o, 10)), [None]);
@@ -1111,7 +1112,7 @@ fn an_old_empty_answer_during_the_list_leaves_a_dropped_replacement_request_retr
     let (mut m, o, sent) = cold_open("c");
     assert_eq!(sent, [None]);
     m.step(Event::SessionLost, &o, 2);
-    assert!(history_sends(&m.step(Event::SessionOpened, &o, 3)).is_empty());
+    assert!(history_sends(&m.step(Event::SessionOpened(false), &o, 3)).is_empty());
     assert!(history_sends(&live(&mut m, empty("c"), &o, 5)).is_empty());
     assert!(!confirmed_empty(&m));
     assert_eq!(history_sends(&live(&mut m, list(&["c"]), &o, 10)), [None]);
@@ -1356,4 +1357,189 @@ fn load_older_on_shown_rows_while_an_answer_may_be_owed_asks_for_the_newest_page
     assert!(run(&mut m, &o, 101_000, 1_000_000).is_empty());
     assert!(!m.retry(1_000_001));
     assert!(history_sends(&m.step(Event::Older("c".into()), &o, 1_000_001)).is_empty());
+}
+
+fn sent_history(effects: Vec<Effect>) -> History {
+    let mut pages = effects.into_iter().filter_map(|e| match e {
+        Effect::Send(Envelope::History(h)) => Some(h),
+        _ => None,
+    });
+    let request = pages.next().expect("history request");
+    assert!(pages.next().is_none());
+    assert_eq!(
+        yorozu_core::frame::unb64(request.request_id.as_ref().unwrap())
+            .unwrap()
+            .len(),
+        16
+    );
+    request
+}
+
+fn matched_list(m: &mut Machine, o: &outbox::Machine, now: u64) -> History {
+    sent_history(live(m, list(&["c"]), o, now))
+}
+
+fn matched_open() -> (Machine, outbox::Machine, History) {
+    let mut m = Machine::default();
+    let o = outbox::Machine::default();
+    m.step(Event::Open(Some("c".into())), &o, 0);
+    m.step(Event::SessionOpened(true), &o, 0);
+    let request = matched_list(&mut m, &o, 0);
+    (m, o, request)
+}
+
+fn answer(request: &History, items: Vec<Item>, more: bool) -> Envelope {
+    Envelope::History(History {
+        items: Some(items),
+        more,
+        ..request.clone()
+    })
+}
+
+fn rejected(request: &History) -> Envelope {
+    let Envelope::Error(error) = failure("c") else {
+        unreachable!()
+    };
+    Envelope::HistoryError {
+        request_id: request.request_id.clone().unwrap(),
+        error,
+    }
+}
+
+#[test]
+fn matched_duplicate_empty_then_error_retries_the_replacement() {
+    let (mut m, o, a) = matched_open();
+    live(&mut m, answer(&a, vec![], false), &o, 101);
+    assert!(confirmed_empty(&m));
+    m.step(Event::SessionLost, &o, 102);
+    m.step(Event::SessionOpened(true), &o, 103);
+    let b = matched_list(&mut m, &o, 103);
+    assert_ne!(a.request_id, b.request_id);
+    assert!(live(&mut m, answer(&a, vec![], false), &o, 110).is_empty());
+    assert!(live(&mut m, empty("c"), &o, 110).is_empty());
+    let mut wrong_page = b.clone();
+    wrong_page.before = Some(3);
+    assert!(live(&mut m, answer(&wrong_page, span(1, 2), true), &o, 110).is_empty());
+    let mut wrong_error = rejected(&b);
+    if let Envelope::HistoryError { error, .. } = &mut wrong_error {
+        error.conv_id = Some("other".into());
+    }
+    live(&mut m, wrong_error, &o, 110);
+    assert!(live(&mut m, failure("c"), &o, 111).is_empty());
+    assert!(live(&mut m, rejected(&a), &o, 112).is_empty());
+    assert!(!m.retry(113));
+    live(&mut m, rejected(&b), &o, 114);
+    let retry = sent_history(m.step(Event::Tick, &o, 1114));
+    assert_ne!(retry.request_id, b.request_id);
+    live(&mut m, answer(&retry, span(1, 2), false), &o, 1115);
+    assert_eq!(ids(&m), ["i1", "i2"]);
+}
+
+#[test]
+fn matched_page_during_list_then_error_allows_manual_retry_on_shown_rows() {
+    let (mut m, o, seed) = matched_open();
+    live(&mut m, answer(&seed, span(1, 1), false), &o, 101);
+    m.step(Event::SessionOpened(true), &o, 102);
+    let a = matched_list(&mut m, &o, 102);
+    m.step(Event::SessionOpened(true), &o, 103);
+    assert!(live(&mut m, answer(&a, span(2, 2), true), &o, 104).is_empty());
+    let mut b = matched_list(&mut m, &o, 105);
+    let mut now = 110;
+    for delay in [1000, 5000, 15000] {
+        live(&mut m, rejected(&b), &o, now);
+        now += delay;
+        let next = sent_history(m.step(Event::Tick, &o, now));
+        assert_ne!(next.request_id, b.request_id);
+        b = next;
+    }
+    live(&mut m, rejected(&b), &o, now);
+    assert_eq!(ids(&m), ["i1"]);
+    assert!(!m.open.as_ref().unwrap().fresh && m.retry(now));
+    let retry = sent_history(m.step(Event::Older("c".into()), &o, now));
+    assert!(retry.before.is_none() && !m.retry(now));
+    live(&mut m, answer(&retry, span(1, 2), false), &o, now);
+    assert!(!m.retry(now) && !m.due(now + 100_000));
+}
+
+#[test]
+fn matched_superseded_page_never_sends_before_three() {
+    let (mut m, o, a) = matched_open();
+    m.step(Event::SessionOpened(true), &o, 102);
+    let b = matched_list(&mut m, &o, 102);
+    assert!(live(&mut m, answer(&a, span(3, 62), true), &o, 200).is_empty());
+    assert!(m.step(Event::Older("c".into()), &o, 201).is_empty());
+    live(&mut m, answer(&b, span(64, 123), true), &o, 202);
+    let older = sent_history(m.step(Event::Older("c".into()), &o, 204));
+    assert_eq!(older.before, Some(64));
+    live(&mut m, answer(&older, span(4, 63), true), &o, 205);
+    assert!(ids(&m).contains(&"i63"));
+}
+
+#[test]
+fn matched_older_floor_crosses_overlapping_cached_rows_to_fill_the_gap() {
+    let (mut m, o, a) = matched_open();
+    live(&mut m, answer(&a, span(1, 1), false), &o, 101);
+    m.step(Event::SessionOpened(true), &o, 102);
+    let b = matched_list(&mut m, &o, 102);
+    live(&mut m, answer(&b, span(3, 62), true), &o, 103);
+    m.step(Event::SessionOpened(true), &o, 202);
+    let c = matched_list(&mut m, &o, 202);
+    live(&mut m, answer(&c, span(63, 122), true), &o, 300);
+    assert!(live(&mut m, answer(&b, span(3, 62), true), &o, 400).is_empty());
+    assert!(live(&mut m, answer(&a, span(1, 1), false), &o, 500).is_empty());
+    let older = sent_history(m.step(Event::Older("c".into()), &o, 501));
+    assert_eq!(older.before, Some(63));
+    live(&mut m, answer(&older, span(3, 62), true), &o, 502);
+    let gap = sent_history(m.step(Event::Older("c".into()), &o, 503));
+    assert_eq!(gap.before, Some(3));
+    live(&mut m, answer(&gap, span(1, 2), false), &o, 504);
+    assert_eq!(ids(&m).len(), 122);
+}
+
+#[test]
+fn matched_nine_obsolete_empties_leave_the_tenth_request_and_older_more_intact() {
+    let (mut m, o, mut current) = matched_open();
+    let mut obsolete = vec![];
+    for _ in 0..9 {
+        obsolete.push(current);
+        m.step(Event::SessionOpened(true), &o, 100);
+        current = matched_list(&mut m, &o, 100);
+        assert!(obsolete.iter().all(|h| h.request_id != current.request_id));
+    }
+    for old in &obsolete {
+        assert!(live(&mut m, answer(old, vec![], false), &o, 110).is_empty());
+        assert!(m.open.as_ref().unwrap().fresh);
+    }
+    live(&mut m, answer(&current, span(70, 71), true), &o, 111);
+    assert!(live(&mut m, answer(&obsolete[0], vec![], false), &o, 112).is_empty());
+    let older = sent_history(m.step(Event::Older("c".into()), &o, 1114));
+    assert_eq!(older.before, Some(70));
+}
+
+#[test]
+fn matched_obsolete_empty_cannot_confirm_a_failed_replacement() {
+    let (mut m, o, old) = matched_open();
+    m.step(Event::SessionOpened(true), &o, 110);
+    assert!(live(&mut m, answer(&old, vec![], false), &o, 111).is_empty());
+    let current = matched_list(&mut m, &o, 111);
+    live(&mut m, rejected(&current), &o, 112);
+    assert!(m.open.as_ref().unwrap().fresh && m.retry(112));
+    let retry = sent_history(m.step(Event::Tick, &o, 1112));
+    live(&mut m, answer(&retry, vec![], false), &o, 1113);
+    assert!(confirmed_empty(&m));
+}
+
+#[test]
+fn legacy_owed_answers_survive_an_intervening_matched_session() {
+    let (mut m, o, _) = cold_open("c");
+    m.step(Event::SessionOpened(true), &o, 100);
+    let tagged = matched_list(&mut m, &o, 100);
+    live(&mut m, answer(&tagged, vec![], false), &o, 101);
+    assert!(confirmed_empty(&m) && !m.retry(101));
+    assert!(run(&mut m, &o, 102, 500).is_empty());
+    assert_eq!(replace_session(&mut m, &o, "c", 600), [None]);
+    live(&mut m, empty("c"), &o, 700);
+    assert!(!confirmed_empty(&m));
+    live(&mut m, remote("c", 1, false), &o, 800);
+    assert_eq!(ids(&m), ["remote"]);
 }

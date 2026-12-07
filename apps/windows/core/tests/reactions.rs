@@ -122,6 +122,7 @@ fn a_history_item_without_reactions_omits_the_key() {
         .get("reactions")
         .is_none());
     let history = serde_json::to_string(&Envelope::History(History {
+        request_id: None,
         conv_id: CONV.into(),
         items: Some(vec![item]),
         more: false,
@@ -175,7 +176,7 @@ fn reactions(m: &Machine) -> Option<Reactions> {
 
 fn reconnect(m: &mut Machine, o: &outbox::Machine, item: &Item) {
     m.step(Event::SessionLost, o, 0);
-    m.step(Event::SessionOpened, o, 0);
+    m.step(Event::SessionOpened(false), o, 0);
     m.step(
         Event::Live(Envelope::ConvList(ConvList {
             conversations: Some(vec![]),
@@ -186,6 +187,7 @@ fn reconnect(m: &mut Machine, o: &outbox::Machine, item: &Item) {
     );
     m.step(
         Event::Live(Envelope::History(History {
+            request_id: None,
             conv_id: CONV.into(),
             before: None,
             items: Some(vec![item.clone()]),

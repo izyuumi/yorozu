@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+pub const HISTORY_REQUEST_ID: &str = "history-request-id";
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PeerInfo {
@@ -22,6 +23,13 @@ pub struct ErrorInfo {
 pub enum Envelope {
     PeerInfo(PeerInfo),
     Error(ErrorInfo),
+    #[serde(rename = "error")]
+    HistoryError {
+        #[serde(rename = "requestId")]
+        request_id: String,
+        #[serde(flatten)]
+        error: ErrorInfo,
+    },
     #[serde(rename = "error")]
     MessageError(ChatError),
     #[serde(rename = "error")]
@@ -67,6 +75,7 @@ impl PeerInfo {
                 "devices".into(),
                 "unversioned-wire".into(),
                 "presentation".into(),
+                HISTORY_REQUEST_ID.into(),
                 crate::reactions::CAPABILITY.into(),
                 crate::host::AUTH_HEALTH.into(),
                 crate::transfer::CAPABILITY.into(),
@@ -118,6 +127,18 @@ impl Envelope {
             return Some(Self::Unknown);
         }
         let data = object.get("data")?.as_object()?;
+        if matches!(kind, "history" | "error")
+            && data.get("requestId").is_some_and(|v| {
+                !v.as_str().is_some_and(|id| {
+                    id.len() == 22
+                        && id
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                })
+            })
+        {
+            return None;
+        }
         if kind == "reaction" {
             return crate::reactions::Reaction::decode(object.get("data")?).map(Self::Reaction);
         }
@@ -150,7 +171,12 @@ impl Envelope {
                     return None;
                 }
             }
-            if data.contains_key("messageId") {
+            if let Some(id) = data.get("requestId") {
+                Some(Self::HistoryError {
+                    request_id: id.as_str()?.to_owned(),
+                    error: serde_json::from_value(object.get("data")?.clone()).ok()?,
+                })
+            } else if data.contains_key("messageId") {
                 Some(Self::MessageError(
                     serde_json::from_value(object.get("data")?.clone()).ok()?,
                 ))
@@ -254,7 +280,7 @@ mod tests {
         let value = serde_json::to_value(&peer).unwrap();
         assert_eq!(
             value,
-            json!({"kind":"peer_info","data":{"protocolMin":3,"protocolMax":3,"app":crate::VERSION,"name":"語".repeat(64),"capabilities":["devices","unversioned-wire","presentation","reactions","auth-health","attachments","resume","failure-reasons","session-report"]}})
+            json!({"kind":"peer_info","data":{"protocolMin":3,"protocolMax":3,"app":crate::VERSION,"name":"語".repeat(64),"capabilities":["devices","unversioned-wire","presentation","history-request-id","reactions","auth-health","attachments","resume","failure-reasons","session-report"]}})
         );
         assert_eq!(
             Envelope::decode(&serde_json::to_vec(&value).unwrap()),
@@ -352,6 +378,8 @@ pub struct ConvList {
 #[serde(rename_all = "camelCase")]
 pub struct History {
     pub conv_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub before: Option<i64>,
     #[serde(
