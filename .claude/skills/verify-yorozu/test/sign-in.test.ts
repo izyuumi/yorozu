@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 
 const root = resolve(import.meta.dirname, "../../../..");
-const verify = join(root, ".claude/skills/verify-yorozu/bin/verify.ts");
+const verify = resolve(import.meta.dirname, "../bin/verify.ts");
 const scenario = (t: TestContext, extraEnv: NodeJS.ProcessEnv = {}) => {
   const home = mkdtempSync(join(root, ".verify-test-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
@@ -55,43 +55,64 @@ export async function updateAuthProfileStoreWithLock({ stateDir, updater }) {
   const preload = join(home, "preload.mjs");
   writeFileSync(preload, `
 import child from "node:child_process";
+import { EventEmitter } from "node:events";
 import os from "node:os";
 import { syncBuiltinESMExports } from "node:module";
-import { appendFileSync, mkdirSync, readFileSync, watchFile, unwatchFile, writeFileSync } from "node:fs";
+import fs, { appendFileSync, mkdirSync, readFileSync, watchFile, unwatchFile, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const home = ${JSON.stringify(home)};
+const exists = fs.existsSync;
+fs.existsSync = (path) => path !== ${JSON.stringify(join(realpathSync(root), ".build/verify-yorozu/run.json"))} && exists(path);
 const config = ${JSON.stringify(config)};
 const run = ${JSON.stringify(run)};
 os.userInfo = () => ({ homedir: home });
 const original = child.spawnSync;
-const ok = (stdout = "") => ({ status: 0, stdout, stderr: "" });
-child.spawnSync = (exe, args, options) => {
-  if (exe === "/bin/ps") return ok("fixture S");
-  if (exe === "/usr/sbin/lsof") return ok("p42");
-  if (exe === "which" && args[0] === "openclaw") return ok(${JSON.stringify(join(fixtureSdk, "openclaw.mjs"))});
-  if (exe === "openclaw") return ok('{"sessions":[]}');
-  if (exe === "plutil") return ok('{"TestConfigurations":[{"TestTargets":[{}]}]}');
+const quick = (exe, args) => {
+  if (exe === "/bin/ps") return "fixture S";
+  if (exe === "/usr/sbin/lsof") return "p42";
+  if (exe === "which" && args[0] === "openclaw") return ${JSON.stringify(join(fixtureSdk, "openclaw.mjs"))};
+  if (exe === "plutil") return '{"TestConfigurations":[{"TestTargets":[{}]}]}';
+};
+const slow = (exe, args) => {
+  if (exe === "openclaw") return '{"sessions":[]}';
   if (exe === "xcodebuild") {
     mkdirSync(args[args.indexOf("-resultBundlePath") + 1]);
-    return ok();
+    return "";
   }
-  if (exe === "xcrun") {
-    if (args[1] === "list") return ok(${JSON.stringify(JSON.stringify({ devices: { fixture: [simulator] } }))});
-    if (args[1] === "pbpaste") return ok(process.env.TEST_CLIPBOARD ?? "FAKE-123");
-    if (args[0] === "xcresulttool") {
-      const exported = args[args.indexOf("--output-path") + 1];
-      mkdirSync(exported);
-      const contents = { "ui.json": "{}", "screen.png": "", "clipboard-code.txt": "FAKE-123" };
-      for (const [name, value] of Object.entries(contents)) writeFileSync(join(exported, name), value);
-      writeFileSync(join(exported, "manifest.json"), JSON.stringify([{ attachments: Object.keys(contents).map(name => ({
-        exportedFileName: name, suggestedHumanReadableName: name
-      })) }]));
-      return ok();
-    }
-    throw new Error("Unexpected xcrun command");
+  if (exe !== "xcrun") return;
+  if (args[1] === "list") return ${JSON.stringify(JSON.stringify({ devices: { fixture: [simulator] } }))};
+  if (args[1] === "pbpaste") return process.env.TEST_CLIPBOARD ?? "FAKE-123";
+  if (args[0] === "xcresulttool") {
+    const exported = args[args.indexOf("--output-path") + 1];
+    mkdirSync(exported);
+    const contents = { "ui.json": "{}", "screen.png": "", "clipboard-code.txt": "FAKE-123" };
+    for (const [name, value] of Object.entries(contents)) writeFileSync(join(exported, name), value);
+    writeFileSync(join(exported, "manifest.json"), JSON.stringify([{ attachments: Object.keys(contents).map(name => ({
+      exportedFileName: name, suggestedHumanReadableName: name
+    })) }]));
+    return "";
   }
-  return original(exe, args, options);
+  throw new Error("Unexpected xcrun command");
+};
+child.spawnSync = (exe, args, options) => {
+  const stdout = quick(exe, args);
+  return stdout === undefined ? original(exe, args, options) : { status: 0, stdout, stderr: "" };
+};
+const spawn = child.spawn;
+child.spawn = (exe, args, options) => {
+  const stdout = slow(exe, args);
+  if (stdout === undefined) return spawn(exe, args, options);
+  const done = new EventEmitter();
+  done.stdout = new EventEmitter();
+  done.stdout.setEncoding = () => done.stdout;
+  done.stderr = new EventEmitter();
+  done.stderr.setEncoding = () => done.stderr;
+  setImmediate(() => {
+    done.stdout.emit("data", stdout);
+    done.emit("close", 0, null);
+  });
+  return done;
 };
 syncBuiltinESMExports();
 watchFile(config, { interval: 50, persistent: false }, () => {
@@ -112,7 +133,7 @@ function succeeded(result: ReturnType<ReturnType<typeof scenario>["invoke"]>) {
 }
 
 test("sign-in recipe and feature accept the isolated drive", (t) => {
-  const recipe = readFileSync(join(root, ".claude/skills/verify-yorozu/features/sign-in.md"), "utf8");
+  const recipe = readFileSync(resolve(import.meta.dirname, "../features/sign-in.md"), "utf8");
   assert.match(recipe, /\[login URL redacted\]/);
   assert.match(recipe, /\[login code redacted\]/);
   assert.match(recipe, /Agent was aborted/);

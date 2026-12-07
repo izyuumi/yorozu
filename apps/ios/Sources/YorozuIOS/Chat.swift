@@ -40,7 +40,7 @@ struct ChatView: View {
 
     var body: some View {
         let conversation = model.conversations[convId]
-        let items = conversation?.items ?? []
+        let items = conversation?.transcript ?? []
         let typing = model.typing.contains(convId)
         let latestReply = typing ? nil : items.last(where: { $0.kind == .agent })?.id
         ScrollView {
@@ -400,7 +400,7 @@ struct ItemRow: View {
             case .user: user
             case .agent: agent
             case .error: error
-            case .tools: ToolsRow(calls: item.tools ?? [])
+            case .tools: EmptyView()
             case .reset: reset
             }
         }
@@ -632,55 +632,6 @@ private struct ReplyActions: View {
         Image(systemName: name)
             .frame(width: iconWidth, height: controlTarget)
             .contentShape(Rectangle())
-    }
-}
-
-private struct ToolsRow: View {
-    let calls: [ToolCall]
-
-    var body: some View {
-        DisclosureGroup {
-            VStack(alignment: .leading, spacing: LayoutMetrics.tight) {
-                ForEach(calls) { call in
-                    Label {
-                        Text(call.name).textStyle(.footnote, monospaced: true)
-                    } icon: {
-                        icon(call.status)
-                    }
-                    .accessibilityValue(word(call.status))
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        } label: {
-            Label {
-                Text("\(calls.count) tool calls")
-            } icon: {
-                if calls.contains(where: { $0.status == .running }) {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Image(systemName: "wrench.and.screwdriver")
-                }
-            }
-            .textStyle(.footnote)
-        }
-        .foregroundStyle(.secondary)
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    @ViewBuilder private func icon(_ status: Tool.Status) -> some View {
-        switch status {
-        case .running: ProgressView().controlSize(.mini)
-        case .done: Image(systemName: "checkmark.circle")
-        case .failed: Image(systemName: "xmark.circle").foregroundStyle(YorozuPalette.warning)
-        }
-    }
-
-    private func word(_ status: Tool.Status) -> String {
-        switch status {
-        case .running: String(localized: "Running")
-        case .done: String(localized: "Done")
-        case .failed: String(localized: "Failed")
-        }
     }
 }
 

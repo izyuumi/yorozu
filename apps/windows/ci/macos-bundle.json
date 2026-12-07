@@ -1,0 +1,6 @@
+{
+  "identifier": "to.yumi.yorozu.desktop",
+  "bundle": {
+    "targets": ["app"]
+  }
+}

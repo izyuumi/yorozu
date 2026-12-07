@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Yorozu connects directly to your host on the same network, for faster messages.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_yorozu._tcp</string>
+	</array>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Yorozu turns what you say into a message, on this device, when you use voice input.</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+</dict>
+</plist>

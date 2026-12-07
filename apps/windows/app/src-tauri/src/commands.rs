@@ -23,7 +23,7 @@ pub fn snapshot(
 fn send(core: State<'_, Core>, cmd: Command) -> Result<(), String> {
     core.0
         .as_ref()
-        .ok_or("connection driver unavailable")?
+        .ok_or_else(|| yorozu_core::i18n::t("connection driver unavailable").to_owned())?
         .command(cmd)
 }
 #[tauri::command]
@@ -55,6 +55,22 @@ pub fn pair_again(core: State<'_, Core>) -> Result<(), String> {
     send(core, Command::PairAgain)
 }
 #[tauri::command]
+pub fn import_pairing(core: State<'_, Core>) -> Result<(), String> {
+    send(core, Command::ImportPairing)
+}
+#[tauri::command]
+pub fn skip_import(core: State<'_, Core>) -> Result<(), String> {
+    send(core, Command::SkipImport)
+}
+#[tauri::command]
+pub fn pair_with_this_mac(core: State<'_, Core>) -> Result<(), String> {
+    send(core, Command::PairWithThisMac)
+}
+#[tauri::command]
+pub fn retry_upload(core: State<'_, Core>) -> Result<(), String> {
+    send(core, Command::RetryUpload)
+}
+#[tauri::command]
 pub fn retry_connection(core: State<'_, Core>) -> Result<(), String> {
     send(core, Command::Retry)
 }
@@ -63,8 +79,8 @@ pub fn open_conversation(core: State<'_, Core>, conv_id: Option<String>) -> Resu
     send(core, Command::OpenConversation(conv_id))
 }
 #[tauri::command]
-pub fn new_conversation(core: State<'_, Core>) -> Result<(), String> {
-    send(core, Command::NewConversation)
+pub fn new_conversation(core: State<'_, Core>, conv_id: Option<String>) -> Result<(), String> {
+    send(core, Command::NewConversation(conv_id))
 }
 #[tauri::command]
 pub fn load_older(core: State<'_, Core>, conv_id: String) -> Result<(), String> {
@@ -82,6 +98,38 @@ pub fn send_message(core: State<'_, Core>, conv_id: String, text: String) -> Res
     )
 }
 #[tauri::command]
+pub fn refresh_devices(core: State<'_, Core>) -> Result<(), String> {
+    send(core, Command::RefreshDevices)
+}
+#[tauri::command]
+pub fn remove_device(core: State<'_, Core>, id: String) -> Result<(), String> {
+    send(core, Command::RemoveDevice(id))
+}
+#[tauri::command]
+pub fn request_invite(core: State<'_, Core>) -> Result<(), String> {
+    send(core, Command::RequestInvite)
+}
+#[tauri::command]
+pub fn revoke_this_device(core: State<'_, Core>) -> Result<(), String> {
+    send(core, Command::RevokeThisDevice)
+}
+#[tauri::command]
+pub fn react(
+    core: State<'_, Core>,
+    conv_id: String,
+    message_id: String,
+    emoji: String,
+) -> Result<(), String> {
+    send(
+        core,
+        Command::React {
+            conv_id,
+            message_id,
+            emoji,
+        },
+    )
+}
+#[tauri::command]
 pub fn retry_message(
     core: State<'_, Core>,
     conv_id: String,
@@ -94,4 +142,32 @@ pub fn retry_message(
             message_id,
         },
     )
+}
+#[tauri::command]
+pub fn resend_message(
+    core: State<'_, Core>,
+    conv_id: String,
+    original_message_id: String,
+    item_id: String,
+) -> Result<(), String> {
+    send(
+        core,
+        Command::ResendMessage {
+            conv_id,
+            original_message_id,
+            item_id,
+        },
+    )
+}
+#[tauri::command]
+pub fn dismiss_sign_in(core: State<'_, Core>, ids: Vec<String>) -> Result<(), String> {
+    send(core, Command::DismissSignIn(ids))
+}
+#[tauri::command]
+pub fn ack_erased(core: State<'_, Core>, seq: u64) -> Result<(), String> {
+    send(core, Command::AckErased(seq))
+}
+#[tauri::command]
+pub fn refresh_crons(core: State<'_, Core>) -> Result<(), String> {
+    send(core, Command::RefreshCrons)
 }

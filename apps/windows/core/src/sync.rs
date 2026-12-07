@@ -1,25 +1,51 @@
 use crate::{
     events::{ConvList, Envelope, History, Message},
+    i18n::{self, Locale},
     model::{Conversation, Item},
     outbox,
+    patch::{clip_title, ConvPatch},
 };
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 pub const REMOVED: &str = "This conversation was archived or deleted on another device.";
+pub const RENAME_FAILED: &str = "The host couldn’t rename this conversation.";
 #[derive(Default)]
 pub struct Machine {
     pub list: Vec<Conversation>,
     pub open: Option<Open>,
+    pub erased: Vec<(u64, String)>,
+    erased_seq: u64,
+    stash: HashMap<String, Vec<Item>>,
+    seen: HashMap<String, Vec<Item>>,
+    floors: HashMap<String, i64>,
+    hosted: HashSet<String>,
+    renames: Vec<(String, String)>,
     online: bool,
     queue: VecDeque<Request>,
     flight: Option<Flight>,
     arrival: u64,
+    revision: u64,
+    cards: Vec<(String, Item)>,
+    retries: usize,
+    retry_at: Option<u64>,
+    owed: Vec<Owed>,
+    requeued: bool,
 }
 pub struct Open {
     pub conv_id: String,
     pub items: Vec<Item>,
     pub older_more: bool,
-    pub typing_until: Option<u64>,
+    floor: Option<i64>,
     pub fresh: bool,
+}
+impl Open {
+    pub fn message_mut(&mut self, conv_id: &str, id: &str) -> Option<&mut Item> {
+        if self.conv_id != conv_id {
+            return None;
+        }
+        self.items
+            .iter_mut()
+            .find(|i| matches!(i.kind.as_str(), "user" | "agent") && i.id == id)
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Request {
@@ -28,11 +54,24 @@ enum Request {
         conv_id: String,
         before: Option<i64>,
     },
+    Rename {
+        conv_id: String,
+        title: String,
+    },
 }
+const RENAME_WINDOW: u64 = 5_000;
+const RETRY_DELAYS: [u64; 3] = [1_000, 5_000, 15_000];
+const REQUEST_WINDOW: u64 = 30_000;
 struct Flight {
     request: Request,
-    arrival: u64,
     deadline: u64,
+    obsolete: bool,
+}
+struct Owed {
+    conv_id: String,
+    arrival: u64,
+    until: u64,
+    alone: bool,
 }
 pub enum Event {
     SessionOpened,
@@ -41,7 +80,8 @@ pub enum Event {
     New(String),
     Older(String),
     Outgoing(Message),
-    Retried(String),
+    Retried { conv_id: String, message_id: String },
+    Rename { conv_id: String, title: String },
     Live(Envelope),
     Tick,
 }
@@ -49,6 +89,7 @@ pub enum Event {
 pub enum Effect {
     Send(Envelope),
     Notice(&'static str),
+    Erased(String),
     Listed,
     Page {
         conv_id: String,
@@ -56,33 +97,61 @@ pub enum Effect {
         more: bool,
         newest: bool,
         opened: bool,
+        replied: bool,
+    },
+    Reacted {
+        conv_id: String,
+        message_id: String,
+        reactions: crate::reactions::Reactions,
     },
 }
 impl Machine {
-    pub fn title(&self, conv: &Conversation) -> String {
+    pub fn title_for(&self, locale: Locale, conv: &Conversation) -> String {
         conv.title
             .clone()
             .or_else(|| {
-                self.open
-                    .as_ref()
-                    .filter(|o| o.conv_id == conv.conv_id)
-                    .and_then(|o| {
-                        o.items
-                            .iter()
-                            .find(|i| i.kind == "user")
-                            .and_then(|i| i.text.lines().next())
-                            .map(str::to_owned)
-                    })
+                self.items(&conv.conv_id)
+                    .iter()
+                    .find(|i| i.kind == "user")
+                    .and_then(|i| i.text.lines().next())
+                    .map(str::to_owned)
             })
-            .unwrap_or_else(|| "New conversation".into())
+            .unwrap_or_else(|| i18n::lookup(locale, "New conversation").to_owned())
+    }
+    pub fn title(&self, conv: &Conversation) -> String {
+        self.title_for(Locale::system(), conv)
+    }
+    pub fn items(&self, conv_id: &str) -> &[Item] {
+        match &self.open {
+            Some(o) if o.conv_id == conv_id => &o.items,
+            _ => self.seen.get(conv_id).map_or(&[], Vec::as_slice),
+        }
+    }
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
     pub fn step(&mut self, event: Event, outbox: &outbox::Machine, now: u64) -> Vec<Effect> {
         let mut effects = vec![];
+        let quiet = matches!(
+            event,
+            Event::Tick
+                | Event::Live(
+                    Envelope::Typing(_)
+                        | Envelope::ReadCursor(_)
+                        | Envelope::Delivered(_)
+                        | Envelope::RunStarted(_)
+                        | Envelope::Tool(_)
+                )
+        );
         match event {
             Event::SessionOpened => {
                 self.online = true;
+                self.drop_renames(&mut effects);
                 self.queue.clear();
                 self.flight = None;
+                self.owed.iter_mut().for_each(|d| d.alone = false);
+                self.rest();
+                self.hosted.clear();
                 self.queue.push_back(Request::List);
                 if let Some(o) = &self.open {
                     self.queue.push_back(Request::History {
@@ -93,21 +162,31 @@ impl Machine {
             }
             Event::SessionLost => {
                 self.online = false;
+                self.drop_renames(&mut effects);
                 self.queue.clear();
                 self.flight = None;
+                self.rest();
                 if let Some(o) = &mut self.open {
-                    o.typing_until = None;
+                    o.fresh |= !o.older_more && o.items.iter().all(|i| i.kind == "tools");
                 }
             }
             Event::Open(id) => {
                 if self.open.as_ref().map(|o| &o.conv_id) == id.as_ref() {
                     return effects;
                 }
+                self.rest();
+                self.owed.iter_mut().for_each(|d| d.alone = false);
+                if let Some(o) = self.open.take().filter(|o| !o.items.is_empty()) {
+                    if let Some(floor) = o.floor {
+                        self.floors.insert(o.conv_id.clone(), floor);
+                    }
+                    self.seen.insert(o.conv_id, o.items);
+                }
                 self.open = id.map(|conv_id| Open {
+                    items: self.seen.remove(&conv_id).unwrap_or_default(),
+                    floor: self.floors.remove(&conv_id),
                     conv_id,
-                    items: vec![],
                     older_more: false,
-                    typing_until: None,
                     fresh: true,
                 });
                 if let Some(o) = &mut self.open {
@@ -123,11 +202,30 @@ impl Machine {
                             &row.message.text,
                             now as i64,
                         );
+                        item.attachments = row
+                            .message
+                            .attachments
+                            .clone()
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|a| crate::model::Attachment {
+                                uploaded: Some(true),
+                                ..a
+                            })
+                            .collect();
+                        item.reply_to = row.message.reply_to.clone();
                         item.arrival = self.arrival;
+                        if !o.items.iter().any(|i| i.same_key(&item)) {
+                            o.items.push(item);
+                        }
+                    }
+                    for item in self.stash.remove(&o.conv_id).unwrap_or_default() {
+                        o.items.retain(|i| !i.same_key(&item));
                         o.items.push(item);
                     }
                 }
-                self.queue.retain(|r| matches!(r, Request::List));
+                self.queue
+                    .retain(|r| matches!(r, Request::List | Request::Rename { .. }));
                 if let Some(o) = &self.open {
                     if self.online {
                         self.queue.push_back(Request::History {
@@ -148,17 +246,25 @@ impl Machine {
                 effects.extend(self.step(Event::Open(Some(id)), outbox, now));
             }
             Event::Older(id) => {
-                if let Some(o) = self
-                    .open
-                    .as_ref()
-                    .filter(|o| o.conv_id == id && o.older_more)
-                {
-                    if let Some(before) = o.items.iter().filter_map(|i| i.seq).min() {
-                        self.enqueue(Request::History {
-                            conv_id: id,
-                            before: Some(before),
-                        });
+                let Some(o) = self.open.as_ref().filter(|o| o.conv_id == id) else {
+                    return effects;
+                };
+                let owed = self.retry_at.is_some()
+                    || self.owed.iter().any(|d| d.conv_id == id && now < d.until);
+                let before = o.floor.or(o.items.iter().filter_map(|i| i.seq).min());
+                if o.fresh || (owed && !o.older_more) {
+                    if self.enqueue(Request::History {
+                        conv_id: id,
+                        before: None,
+                    }) {
+                        self.requeued = true;
+                        self.retry_at = None;
                     }
+                } else if let Some(before) = before.filter(|_| o.older_more) {
+                    self.enqueue(Request::History {
+                        conv_id: id,
+                        before: Some(before),
+                    });
                 }
             }
             Event::Outgoing(message) => {
@@ -171,172 +277,393 @@ impl Machine {
                         deleted: false,
                     });
                 }
-                self.add(
-                    &message.conv_id,
-                    Item::live("user", &message.message_id, &message.text, now as i64),
-                );
+                let mut item = Item::live("user", &message.message_id, &message.text, now as i64);
+                item.attachments = message
+                    .attachments
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|a| crate::model::Attachment {
+                        uploaded: Some(true),
+                        ..a
+                    })
+                    .collect();
+                item.reply_to = message.reply_to.clone();
+                self.add(&message.conv_id, item);
             }
-            Event::Retried(id) => {
-                if let Some(o) = &mut self.open {
-                    o.items.retain(|i| i.kind != "user" || i.id != id);
+            Event::Retried {
+                conv_id,
+                message_id,
+            } => {
+                if let Some(o) = self.open.as_mut().filter(|o| o.conv_id == conv_id) {
+                    o.items.retain(|i| i.kind != "user" || i.id != message_id);
+                }
+                if let Some(items) = self.seen.get_mut(&conv_id) {
+                    items.retain(|i| i.kind != "user" || i.id != message_id);
+                }
+            }
+            Event::Rename { conv_id, title } => {
+                let title = clip_title(&title);
+                let renaming = |r: &Request| matches!(r, Request::Rename { conv_id: id, .. } if *id == conv_id);
+                let outstanding = self.queue.iter().any(renaming)
+                    || self.flight.as_ref().is_some_and(|f| renaming(&f.request));
+                let same = self
+                    .list
+                    .iter()
+                    .find(|c| c.conv_id == conv_id)
+                    .is_some_and(|c| c.title.as_deref().unwrap_or("") == title);
+                if self.online && self.hosted(&conv_id) && (outstanding || !same) {
+                    self.queue.retain(|r| !renaming(r));
+                    self.queue.push_back(Request::Rename { conv_id, title });
                 }
             }
             Event::Tick => {
                 if self.flight.as_ref().is_some_and(|f| now >= f.deadline) {
-                    self.flight = None;
+                    self.fail(now);
                 }
-                if let Some(o) = &mut self.open {
-                    if o.typing_until.is_some_and(|t| now >= t) {
-                        o.typing_until = None;
+                if self.retry_at.is_some_and(|at| now >= at) {
+                    self.retry_at = None;
+                    if let Some(conv_id) = self.open.as_ref().map(|o| o.conv_id.clone()) {
+                        self.requeued |= self.enqueue(Request::History {
+                            conv_id,
+                            before: None,
+                        });
                     }
                 }
             }
-            Event::Live(event) => {
-                match event {
-                    Envelope::ConvList(ConvList {
-                        conversations: Some(rows),
-                        raw,
-                    }) if matches!(
-                        self.flight.as_ref().map(|f| &f.request),
-                        Some(Request::List)
-                    ) =>
-                    {
-                        let capped = raw.max(rows.len()) >= 2000;
-                        self.list.retain(|c| {
-                            !rows.iter().any(|r| r.conv_id == c.conv_id)
-                                && (capped
-                                    || self.open.as_ref().is_some_and(|o| o.conv_id == c.conv_id)
-                                    || outbox.pending(&c.conv_id, None))
-                        });
-                        for c in rows {
+            Event::Live(event) => match event {
+                Envelope::ConvList(ConvList {
+                    conversations: Some(rows),
+                    raw,
+                }) if matches!(
+                    self.flight.as_ref().map(|f| &f.request),
+                    Some(Request::List)
+                ) =>
+                {
+                    let capped = raw.max(rows.len()) >= 2000;
+                    self.list.retain(|c| {
+                        !rows.iter().any(|r| r.conv_id == c.conv_id)
+                            && (capped
+                                || self.open.as_ref().is_some_and(|o| o.conv_id == c.conv_id)
+                                || outbox.pending(&c.conv_id, None))
+                    });
+                    for c in rows {
+                        if c.deleted {
+                            self.erase(&c.conv_id, &mut effects);
+                        } else {
+                            self.hosted.insert(c.conv_id.clone());
                             self.upsert(c);
                         }
-                        self.flight = None;
-                        effects.push(Effect::Listed);
                     }
-                    Envelope::History(History {
-                        conv_id,
-                        items: Some(items),
-                        more,
+                    self.flight = None;
+                    effects.push(Effect::Listed);
+                }
+                Envelope::History(History {
+                    conv_id,
+                    items: Some(items),
+                    more,
+                    before,
+                }) => {
+                    let newest = before.is_none();
+                    let asked = Request::History {
+                        conv_id: conv_id.clone(),
                         before,
-                    }) => {
-                        if let Some(flight) = self.flight.as_ref().filter(|f| {
-                            matches!(&f.request, Request::History {conv_id:id,before:b} if *id==conv_id && *b==before)
-                        }) {
-                            let newest = before.is_none();
-                            if let Some(o) = self.open.as_mut().filter(|o|o.conv_id==conv_id) {
-                                let opened = newest && std::mem::take(&mut o.fresh);
-                                if newest {
-                                    self.queue.retain(|r| !matches!(r, Request::History {conv_id:id,before:Some(_)} if *id==conv_id));
-                                    o.items.retain(|i| {
-                                        (i.kind=="user" && outbox.pending(&conv_id,Some(&i.id)))
-                                        || (i.seq.is_none() && i.arrival>flight.arrival && !items.iter().any(|p|p.same_key(i)))
-                                    });
-                                }
-                                for item in &items {
-                                    o.items.retain(|i|!i.same_key(item));
-                                    o.items.push(item.clone());
-                                }
-                                o.older_more=more;
-                                effects.push(Effect::Page {conv_id,items:items.len(),more,newest,opened});
-                            }
-                            self.flight=None;
-                        }
+                    };
+                    let flight = self.flight.take_if(|f| f.request == asked);
+                    let stale = flight.as_ref().is_some_and(|f| f.obsolete);
+                    let selected = self.open.as_ref().is_some_and(|o| o.conv_id == conv_id);
+                    let live = newest && self.online && !stale && selected;
+                    let debt = if newest && self.online && !stale {
+                        self.settle(&conv_id, now)
+                    } else {
+                        None
+                    };
+                    let sure = debt.as_ref().is_some_and(|d| d.alone);
+                    let merge = match newest {
+                        true => live && (sure || !items.is_empty()),
+                        false => selected && flight.is_some() && !stale,
+                    };
+                    let unsure = live && !merge && (debt.is_some() || flight.is_some());
+                    let mark = debt.map_or(0, |d| d.arrival);
+                    if let Some(o) = self.open.as_ref().filter(|_| unsure) {
+                        effects.push(Effect::Page {
+                            conv_id: conv_id.clone(),
+                            items: 0,
+                            more: o.older_more,
+                            newest,
+                            opened: false,
+                            replied: false,
+                        });
                     }
-                    Envelope::Error(_) => self.flight = None,
-                    Envelope::MessageError(e) if e.code == "run_failed" => {
-                        if let Some(o) = self
-                            .open
-                            .as_mut()
-                            .filter(|o| e.conv_id.as_ref().is_none_or(|c| *c == o.conv_id))
-                        {
-                            for item in &mut o.items {
-                                if item.kind == "user" && e.message_id.as_ref() == Some(&item.id) {
-                                    item.run_failed = true;
-                                }
-                            }
-                        }
-                    }
-                    Envelope::ConvUpdate(mut c) => {
-                        if c.archived || c.deleted {
-                            self.list.retain(|old| old.conv_id != c.conv_id);
-                            if self.open.as_ref().is_some_and(|o| o.conv_id == c.conv_id) {
-                                self.open = None;
-                                effects.push(Effect::Notice(REMOVED));
-                            }
-                        } else {
-                            c.updated_at = self
-                                .list
-                                .iter()
-                                .find(|old| old.conv_id == c.conv_id)
-                                .map_or(now as i64, |old| old.updated_at);
-                            self.upsert(c);
-                        }
-                        effects.push(Effect::Listed);
-                    }
-                    Envelope::Reply(r) => {
-                        if let Some(c) = self.list.iter_mut().find(|c| c.conv_id == r.conv_id) {
-                            c.updated_at = c.updated_at.max(r.ts);
-                        } else {
-                            self.upsert(Conversation {
-                                conv_id: r.conv_id.clone(),
-                                updated_at: r.ts,
-                                title: None,
-                                archived: false,
-                                deleted: false,
+                    if let Some(o) = self.open.as_mut().filter(|_| merge) {
+                        let opened = newest && std::mem::take(&mut o.fresh);
+                        let seqs = || o.items.iter().filter_map(|i| i.seq);
+                        let top = seqs().max();
+                        let cursor = top.and(o.floor.or(seqs().min()));
+                        let replied = newest
+                            && items.iter().any(|p| {
+                                p.kind == "agent"
+                                    && p.seq.is_none_or(|s| top.is_none_or(|t| s > t))
+                                    && !o.items.iter().any(|i| i.same_key(p))
+                            });
+                        if newest {
+                            self.retries = 0;
+                            self.retry_at = None;
+                            let again = std::mem::take(&mut self.requeued);
+                            self.queue.retain(|r| !matches!(r, Request::History {conv_id:id,before} if *id==conv_id && (again || before.is_some())));
+                            o.items.retain(|i| {
+                                i.seq.is_some()
+                                    || (i.kind == "user"
+                                        && (outbox.pending(&conv_id, Some(&i.id))
+                                            || outbox.failed(&conv_id, &i.id)))
+                                    || (i.arrival > mark && !items.iter().any(|p| p.same_key(i)))
                             });
                         }
-                        if let Some(o) = self.open.as_mut().filter(|o| o.conv_id == r.conv_id) {
-                            o.typing_until = None;
+                        let low = items.iter().filter_map(|i| i.seq).min();
+                        let cap = before.unwrap_or(i64::MAX);
+                        let joined = low.is_some_and(|l| {
+                            o.items
+                                .iter()
+                                .any(|i| i.seq.is_some_and(|s| s >= l && s < cap))
+                        });
+                        let high = items.iter().filter_map(|i| i.seq).max();
+                        match (low.zip(high), cursor) {
+                            _ if !newest => {
+                                o.floor = match low {
+                                    Some(l) if more && !joined => Some(l),
+                                    None if more => o.floor,
+                                    _ => None,
+                                };
+                                o.older_more = more;
+                            }
+                            (Some((_, h)), Some(c)) if h < c => o.floor = Some(c),
+                            (Some((l, _)), Some(c)) if l > c => {
+                                if more && top.is_some_and(|t| t < l) {
+                                    o.floor = Some(l);
+                                }
+                                o.older_more |= more;
+                            }
+                            (Some((l, _)), _) => {
+                                o.floor = more.then_some(l);
+                                o.older_more = more;
+                            }
+                            (None, None) => {
+                                o.floor = None;
+                                o.older_more = more;
+                            }
+                            (None, Some(_)) => {}
                         }
-                        self.add(
-                            &r.conv_id,
-                            Item::live("agent", &r.message_id, &r.text, r.ts),
-                        );
+                        let more = o.older_more;
+                        for item in &items {
+                            o.items.retain(|i| !i.same_key(item));
+                            let mut item = item.clone();
+                            if item.kind != "agent" {
+                                item.presentation = None;
+                            }
+                            o.items.push(item);
+                        }
+                        effects.push(Effect::Page {
+                            conv_id: conv_id.clone(),
+                            items: items.len(),
+                            more,
+                            newest,
+                            opened,
+                            replied,
+                        });
                     }
-                    Envelope::RunStarted(r) => {
-                        if self.open.as_ref().is_some_and(|o| {
-                            o.conv_id == r.conv_id
-                                && !o
-                                    .items
-                                    .iter()
-                                    .any(|i| i.kind == "user" && i.id == r.message_id)
-                        }) {
-                            let request = Request::History {
-                                conv_id: r.conv_id,
+                    let owed = self.owed.iter().filter(|d| d.conv_id == conv_id);
+                    match owed.map(|d| d.until).max() {
+                        _ if !live || !(merge || unsure) => {}
+                        Some(until) => {
+                            self.retry_at.get_or_insert(until);
+                        }
+                        None if self.awaits_newest(&conv_id) => {
+                            self.requeued |= self.enqueue(Request::History {
+                                conv_id: conv_id.clone(),
                                 before: None,
-                            };
-                            if self.online && !self.queue.contains(&request) {
-                                self.queue.push_back(request);
-                            }
+                            });
                         }
+                        None => self.retry_at = None,
                     }
-                    Envelope::Typing(t) => {
-                        if let Some(o) = self.open.as_mut().filter(|o| o.conv_id == t.conv_id) {
-                            o.typing_until = t.active.then_some(now + 30_000);
-                        }
+                    if merge && !items.is_empty() {
+                        self.hosted.insert(conv_id);
                     }
-                    Envelope::Tool(t) if t.call.known() => {
-                        if let Some(o) = self.open.as_mut().filter(|o| o.conv_id == t.conv_id) {
-                            if let Some(i) = o
-                                .items
-                                .iter_mut()
-                                .find(|i| i.kind == "tools" && i.id == t.message_id)
-                            {
-                                i.tools.retain(|c| c.call_id != t.call.call_id);
-                                i.tools.push(t.call);
-                            } else {
-                                let mut item = Item::live("tools", &t.message_id, "", now as i64);
-                                item.tools.push(t.call);
-                                self.add(&t.conv_id, item);
-                            }
-                        }
-                    }
-                    _ => {}
                 }
-            }
+                Envelope::Error(e) => {
+                    let scoped = |id: &String| e.conv_id.as_ref().is_none_or(|c| c == id);
+                    let flying = match self.flight.as_ref().map(|f| &f.request) {
+                        Some(Request::Rename { conv_id, .. }) => Some(conv_id.clone()),
+                        _ => None,
+                    };
+                    let renamed = match &e.conv_id {
+                        Some(id) => self.renames.iter().position(|r| r.0 == *id),
+                        None => flying
+                            .as_ref()
+                            .and_then(|id| self.renames.iter().rposition(|r| r.0 == *id)),
+                    };
+                    match self.flight.as_ref().map(|f| &f.request) {
+                        _ if renamed.is_some() => {
+                            let (id, _) = self.renames.remove(renamed.unwrap_or_default());
+                            effects.push(Effect::Notice(RENAME_FAILED));
+                            if flying.as_ref() == Some(&id) {
+                                self.flight = None;
+                            }
+                        }
+                        Some(Request::Rename { conv_id, .. }) if scoped(conv_id) => {
+                            effects.push(Effect::Notice(RENAME_FAILED));
+                            self.flight = None;
+                        }
+                        Some(Request::History { conv_id, before }) if scoped(conv_id) => {
+                            if let Some(id) = before.is_none().then(|| conv_id.clone()) {
+                                self.settle(&id, now);
+                            }
+                            self.fail(now);
+                        }
+                        _ if e.conv_id.is_none() => self.flight = None,
+                        _ => {}
+                    }
+                }
+                Envelope::MessageError(e) if e.code == "run_failed" => {
+                    if let Some(o) = self
+                        .open
+                        .as_mut()
+                        .filter(|o| e.conv_id.as_ref().is_none_or(|c| *c == o.conv_id))
+                    {
+                        for item in &mut o.items {
+                            if item.kind == "user" && e.message_id.as_ref() == Some(&item.id) {
+                                item.run_failed = true;
+                            }
+                        }
+                    }
+                }
+                Envelope::ConvUpdate(mut c) => {
+                    if self.flight.as_ref().is_some_and(|f| {
+                            matches!(&f.request, Request::Rename { conv_id, .. } if *conv_id == c.conv_id)
+                        }) {
+                            self.flight = None;
+                        }
+                    if let Some(at) = self.renames.iter().position(|(id, title)| {
+                        *id == c.conv_id && (c.deleted || c.title.as_deref().unwrap_or("") == title)
+                    }) {
+                        self.renames.remove(at);
+                    }
+                    if c.deleted {
+                        self.erase(&c.conv_id, &mut effects);
+                    } else if c.archived {
+                        self.list.retain(|old| old.conv_id != c.conv_id);
+                        self.close(&c.conv_id, &mut effects);
+                    } else {
+                        c.updated_at = self
+                            .list
+                            .iter()
+                            .find(|old| old.conv_id == c.conv_id)
+                            .map_or(now as i64, |old| old.updated_at);
+                        self.hosted.insert(c.conv_id.clone());
+                        self.upsert(c);
+                    }
+                    effects.push(Effect::Listed);
+                }
+                Envelope::Reply(r) => {
+                    let open = self.open.as_ref().is_some_and(|o| o.conv_id == r.conv_id);
+                    let listed = self.list.iter().any(|c| c.conv_id == r.conv_id);
+                    if !open && (!listed || self.stash.contains_key(&r.conv_id)) {
+                        self.arrival += 1;
+                        let mut item = Item::live("agent", &r.message_id, &r.text, r.ts);
+                        item.arrival = self.arrival;
+                        let stash = self.stash.entry(r.conv_id.clone()).or_default();
+                        stash.retain(|i| !i.same_key(&item));
+                        stash.push(item);
+                    }
+                    if let Some(c) = self.list.iter_mut().find(|c| c.conv_id == r.conv_id) {
+                        c.updated_at = c.updated_at.max(r.ts);
+                    } else {
+                        self.upsert(Conversation {
+                            conv_id: r.conv_id.clone(),
+                            updated_at: r.ts,
+                            title: None,
+                            archived: false,
+                            deleted: false,
+                        });
+                    }
+                    let mut item = Item::live("agent", &r.message_id, &r.text, r.ts);
+                    item.attachments = r.attachments.unwrap_or_default();
+                    item.presentation = r.presentation;
+                    if item.presentation.is_some() {
+                        self.arrival += 1;
+                        item.arrival = self.arrival;
+                        self.cards
+                            .retain(|(c, i)| *c != r.conv_id || !i.same_key(&item));
+                        self.cards.push((r.conv_id.clone(), item.clone()));
+                    }
+                    self.add(&r.conv_id, item);
+                }
+                Envelope::RunStarted(r) => {
+                    if self.open.as_ref().is_some_and(|o| {
+                        o.conv_id == r.conv_id
+                            && !o
+                                .items
+                                .iter()
+                                .any(|i| i.kind == "user" && i.id == r.message_id)
+                    }) {
+                        let request = Request::History {
+                            conv_id: r.conv_id,
+                            before: None,
+                        };
+                        self.requeued = false;
+                        if self.online && !self.queue.contains(&request) {
+                            self.queue.push_back(request);
+                        }
+                    }
+                }
+                Envelope::Tool(t) if t.call.known() => {
+                    if let Some(o) = self.open.as_mut().filter(|o| o.conv_id == t.conv_id) {
+                        if let Some(i) = o
+                            .items
+                            .iter_mut()
+                            .find(|i| i.kind == "tools" && i.id == t.message_id)
+                        {
+                            i.tools.retain(|c| c.call_id != t.call.call_id);
+                            i.tools.push(t.call);
+                        } else {
+                            let mut item = Item::live("tools", &t.message_id, "", now as i64);
+                            item.tools.push(t.call);
+                            self.add(&t.conv_id, item);
+                        }
+                    }
+                }
+                Envelope::Reaction(r) => {
+                    let open = self.open.as_mut();
+                    if let Some(item) = open.and_then(|o| o.message_mut(&r.conv_id, &r.message_id))
+                    {
+                        if crate::reactions::apply(&mut item.reactions, &r) {
+                            effects.push(Effect::Reacted {
+                                conv_id: r.conv_id,
+                                message_id: r.message_id,
+                                reactions: item.reactions.clone().unwrap_or_default(),
+                            });
+                        }
+                    }
+                }
+                _ => {}
+            },
         }
         if let Some(o) = &mut self.open {
+            for (_, card) in self.cards.iter().filter(|(c, _)| *c == o.conv_id) {
+                if o.items
+                    .iter()
+                    .any(|i| i.same_key(card) && i.presentation == card.presentation)
+                {
+                    continue;
+                }
+                if let Some(i) = o
+                    .items
+                    .iter_mut()
+                    .find(|i| i.same_key(card) && i.presentation.is_none())
+                {
+                    i.presentation.clone_from(&card.presentation);
+                } else {
+                    o.items.push(card.clone());
+                }
+            }
             o.items
                 .sort_by_key(|i| (i.seq.is_none(), i.seq.unwrap_or(0), i.arrival));
         }
@@ -354,31 +681,141 @@ impl Machine {
                         items: None,
                         more: false,
                     }),
+                    Request::Rename { conv_id, title } => {
+                        self.renames.push((conv_id.clone(), title.clone()));
+                        Envelope::ConvPatch(ConvPatch {
+                            conv_id: conv_id.clone(),
+                            title: Some(title.clone()),
+                        })
+                    }
                 };
+                let wait = match request {
+                    Request::Rename { .. } => RENAME_WINDOW,
+                    _ => REQUEST_WINDOW,
+                };
+                if let Request::History {
+                    conv_id,
+                    before: None,
+                } = &request
+                {
+                    self.owed.retain(|d| now < d.until);
+                    let mut alone = true;
+                    for d in self.owed.iter_mut().filter(|d| d.conv_id == *conv_id) {
+                        d.alone = false;
+                        alone = false;
+                    }
+                    self.owed.push(Owed {
+                        conv_id: conv_id.clone(),
+                        arrival: self.arrival,
+                        until: now + 2 * REQUEST_WINDOW,
+                        alone,
+                    });
+                }
                 self.flight = Some(Flight {
                     request,
-                    arrival: self.arrival,
-                    deadline: now + 30_000,
+                    deadline: now + wait,
+                    obsolete: false,
                 });
                 effects.push(Effect::Send(envelope));
             }
+        }
+        if !quiet {
+            self.revision += 1;
         }
         effects
     }
     pub fn due(&self, now: u64) -> bool {
         self.flight.as_ref().is_some_and(|f| now >= f.deadline)
-            || self
-                .open
-                .as_ref()
-                .is_some_and(|o| o.typing_until.is_some_and(|t| now >= t))
+            || self.retry_at.is_some_and(|at| now >= at)
     }
-    fn enqueue(&mut self, request: Request) {
-        if self.online
-            && !self.queue.contains(&request)
-            && !self.flight.as_ref().is_some_and(|f| f.request == request)
+    fn rest(&mut self) {
+        self.retries = 0;
+        self.retry_at = None;
+        self.requeued = false;
+    }
+    fn settle(&mut self, conv_id: &str, now: u64) -> Option<Owed> {
+        self.owed.retain(|d| now < d.until);
+        let oldest = self.owed.iter().position(|d| d.conv_id == conv_id)?;
+        Some(self.owed.remove(oldest))
+    }
+    fn awaits_newest(&self, conv_id: &str) -> bool {
+        self.open
+            .as_ref()
+            .is_some_and(|o| o.fresh && o.conv_id == conv_id)
+    }
+    fn fail(&mut self, now: u64) {
+        let Some(flight) = self.flight.take() else {
+            return;
+        };
+        let newest = matches!(&flight.request, Request::History { conv_id, before: None } if self.awaits_newest(conv_id));
+        if newest && !flight.obsolete && self.retry_at.is_none() {
+            if let Some(delay) = RETRY_DELAYS.get(self.retries) {
+                self.retries += 1;
+                self.retry_at = Some(now + delay);
+            }
+        }
+    }
+    pub fn reset(&mut self) {
+        *self = Self {
+            erased_seq: self.erased_seq,
+            ..Self::default()
+        };
+    }
+    pub fn acknowledge(&mut self, seq: u64) {
+        self.erased.retain(|e| e.0 > seq);
+    }
+    fn close(&mut self, conv_id: &str, effects: &mut Vec<Effect>) {
+        if self.open.as_ref().is_some_and(|o| o.conv_id == conv_id) {
+            self.open = None;
+            effects.push(Effect::Notice(REMOVED));
+        }
+    }
+    fn erase(&mut self, conv_id: &str, effects: &mut Vec<Effect>) {
+        self.list.retain(|c| c.conv_id != conv_id);
+        self.close(conv_id, effects);
+        self.stash.remove(conv_id);
+        self.seen.remove(conv_id);
+        self.floors.remove(conv_id);
+        self.hosted.remove(conv_id);
+        self.renames.retain(|r| r.0 != conv_id);
+        self.cards.retain(|(id, _)| id != conv_id);
+        self.owed.retain(|d| d.conv_id != conv_id);
+        self.queue.retain(|r| {
+            !matches!(r, Request::History { conv_id: id, .. } | Request::Rename { conv_id: id, .. } if id == conv_id)
+        });
+        if let Some(f) = self
+            .flight
+            .as_mut()
+            .filter(|f| matches!(&f.request, Request::History { conv_id: id, .. } if id == conv_id))
         {
+            f.obsolete = true;
+        }
+        self.erased_seq += 1;
+        self.erased.push((self.erased_seq, conv_id.to_owned()));
+        effects.push(Effect::Erased(conv_id.to_owned()));
+    }
+    pub fn hosted(&self, conv_id: &str) -> bool {
+        self.hosted.contains(conv_id)
+    }
+    fn drop_renames(&mut self, effects: &mut Vec<Effect>) {
+        self.renames.clear();
+        let rename = |r: &Request| matches!(r, Request::Rename { .. });
+        if self.queue.iter().any(rename) || self.flight.as_ref().is_some_and(|f| rename(&f.request))
+        {
+            effects.push(Effect::Notice(RENAME_FAILED));
+        }
+    }
+    fn enqueue(&mut self, request: Request) -> bool {
+        let added = self.online
+            && !self.queue.contains(&request)
+            && !self
+                .flight
+                .as_ref()
+                .is_some_and(|f| f.request == request && !f.obsolete);
+        if added {
             self.queue.push_back(request);
         }
+        added
     }
     fn upsert(&mut self, conv: Conversation) {
         self.list.retain(|c| c.conv_id != conv.conv_id);
@@ -387,11 +824,16 @@ impl Machine {
         }
     }
     fn add(&mut self, conv_id: &str, mut item: Item) {
-        if let Some(o) = self.open.as_mut().filter(|o| o.conv_id == conv_id) {
-            self.arrival += 1;
-            item.arrival = self.arrival;
-            o.items.retain(|i| !i.same_key(&item));
-            o.items.push(item);
-        }
+        let items = match self.open.as_mut().filter(|o| o.conv_id == conv_id) {
+            Some(o) => &mut o.items,
+            None if self.list.iter().any(|c| c.conv_id == conv_id) => {
+                self.seen.entry(conv_id.to_owned()).or_default()
+            }
+            None => return,
+        };
+        self.arrival += 1;
+        item.arrival = self.arrival;
+        items.retain(|i| !i.same_key(&item));
+        items.push(item);
     }
 }

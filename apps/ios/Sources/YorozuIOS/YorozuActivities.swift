@@ -109,7 +109,7 @@ final class YorozuActivities {
             }
             await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
                 let once = ResumeOnce(done)
-                withObservationTracking { _ = model.conversations; _ = model.typing; _ = model.sessionsOpened } onChange: { once.resume() }
+                withObservationTracking { _ = model.awaitingReply; _ = model.sessionsOpened } onChange: { once.resume() }
                 Task { try? await Task.sleep(for: .seconds(30)); once.resume() }
             }
         }
@@ -154,11 +154,7 @@ final class YorozuActivities {
         }
     }
 
-    private func steps(_ convId: String) -> Int {
-        let items = model.conversations[convId]?.items ?? []
-        let start = items.lastIndex { $0.kind == .user }.map { $0 + 1 } ?? items.startIndex
-        return items[start...].filter { $0.kind == .tools }.reduce(0) { $0 + ($1.tools?.count ?? 0) }
-    }
+    private func steps(_ convId: String) -> Int { model.conversations[convId]?.turnSteps ?? 0 }
 
     private func enqueue(_ work: @escaping @MainActor () async -> Void) {
         let previous = queue
