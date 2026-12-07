@@ -6,7 +6,7 @@ import {
 } from "node:fs";
 import { createRequire } from "node:module";
 import { constants, tmpdir, userInfo } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, isAbsolute, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { defaultTrace, fixedReply, loopback, model, turnPlan } from "./services.ts";
 
@@ -26,14 +26,15 @@ const owner = join(state, "verify-run.json");
 const port = 19422;
 const bundle = "to.yumi.yorozu.ios";
 const simulatorType = "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max";
-const base = join(realpathSync(tmpdir()), profile);
+const udidShape = /^[\da-f-]{36}$/i;
+export const limits = { boot: 180_000, simctl: 60_000, openurl: 30_000 };
 const features = new Set([
   "pair-a-device", "send-and-reply", "resend-after-reconnect", "offline-banner", "conversations", "sign-in",
   "approval-cards", "follow-up-and-steer",
 ]);
 const signInModel = "openai/gpt-6.1-sol";
 
-type Run = { id: string; root: string; starter: ProcessRecord };
+type Run = { id: string; root: string; starter: ProcessRecord; dir?: string };
 type Owned = { id: string; fake: boolean };
 type ProcessRecord = { pid: number; started: string };
 type Service = "relay" | "reply" | "gateway" | "host";
@@ -62,9 +63,50 @@ let interrupt: NodeJS.Signals | undefined;
 const halts = new Set<() => void>();
 let fake = false;
 let simulatorPrefix = profile;
+let freshRoot: string | undefined;
 
 function requireThat(ok: unknown, message: string): asserts ok {
   if (!ok) throw new Error(message);
+}
+
+export function readLimits() {
+  const seconds = (name: string, most: number) => {
+    const text = process.env[name];
+    if (text === undefined) return;
+    requireThat(/^[1-9]\d{0,5}$/.test(text) && Number(text) <= most,
+      name + " must be a whole number of seconds from 1 to " + most + ", not " + JSON.stringify(text) + ". Nothing was started");
+    return Number(text) * 1000;
+  };
+  limits.boot = seconds("VERIFY_YOROZU_BOOT_TIMEOUT_S", 1800) ?? limits.boot;
+  const simctl = seconds("VERIFY_YOROZU_SIMCTL_TIMEOUT_S", 600);
+  if (!simctl) return;
+  limits.simctl = simctl;
+  limits.openurl = Math.max(limits.openurl, simctl);
+}
+
+function outputFile() {
+  const path = process.env.VERIFY_YOROZU_OUTPUT;
+  requireThat(path === undefined || isAbsolute(path), "VERIFY_YOROZU_OUTPUT must be an absolute file path. Nothing was started");
+  return path;
+}
+
+function createRoot() {
+  outputFile();
+  const wanted = process.env.VERIFY_YOROZU_ROOT;
+  if (wanted === undefined) return;
+  requireThat(isAbsolute(wanted) && !/[\0-\x1f\x7f]/.test(wanted),
+    "VERIFY_YOROZU_ROOT must be an absolute path without control characters. Nothing was started");
+  try {
+    mkdirSync(wanted, { mode: 0o700 });
+  } catch (error) {
+    throw new Error("VERIFY_YOROZU_ROOT must name a directory that does not exist yet; this command creates it. Creating "
+      + wanted + " failed (" + ((error as NodeJS.ErrnoException).code ?? String(error)) + "). Nothing was started");
+  }
+  freshRoot = realpathSync(wanted);
+}
+
+function defaultBase() {
+  return join(realpathSync(tmpdir()), profile);
 }
 
 function json<T>(path: string): T {
@@ -492,13 +534,25 @@ if (!store) process.exitCode = 1;
   await saveAndReload(config, /^agents\.defaults\.model\.fallbacks(?:\.|$)/);
 }
 
+function simctl(args: string[], timeout = limits.simctl) {
+  return running("xcrun", ["simctl", ...args], { timeout });
+}
+
 async function sim(...args: string[]) {
-  return checked(await running("xcrun", ["simctl", ...args]), "xcrun simctl " + args[0]);
+  return checked(await simctl(args), "xcrun simctl " + args[0]);
 }
 
 async function devices(): Promise<Device[]> {
-  const list = JSON.parse(await sim("list", "devices", "-j")) as { devices: Record<string, Device[]> };
-  return Object.values(list.devices).flat();
+  const output = await sim("list", "devices", "-j");
+  let groups: unknown;
+  try {
+    groups = (JSON.parse(output) as { devices?: unknown } | null)?.devices;
+  } catch {
+    groups = undefined;
+  }
+  requireThat(groups && typeof groups === "object" && !Array.isArray(groups) && Object.values(groups).every(Array.isArray),
+    "xcrun simctl list devices -j printed " + (output ? "no device inventory" : "nothing") + ", so no simulator was checked or deleted");
+  return Object.values(groups).flat() as Device[];
 }
 
 function simulatorName() {
@@ -509,13 +563,38 @@ function simulatorName() {
 
 async function runDevice() {
   const receipt = file("simulator.json");
-  if (!existsSync(file("create-simulator.json"))) return;
-  const name = simulatorName();
-  const candidates = (await devices()).filter((device) => device.name === name);
-  requireThat(candidates.length <= 1, "Multiple simulators named " + name);
-  const device = candidates[0];
-  if (device && existsSync(receipt)) requireThat(device.udid === json<Device>(receipt).udid, "Simulator UDID changed");
-  return device;
+  if (!existsSync(receipt)) return;
+  const { udid } = json<Device>(receipt);
+  return (await devices()).find((device) => device.udid === udid);
+}
+
+async function createSimulator(name: string, runtime: string) {
+  const receipts = file("simulators");
+  mkdirSync(receipts, { recursive: true });
+  const receipt = join(receipts, String(readdirSync(receipts).length + 1));
+  const fd = openSync(receipt, "wx");
+  try {
+    checked(await running("xcrun", ["simctl", "create", name, simulatorType, runtime], {
+      timeout: limits.simctl, stdio: ["ignore", fd, "pipe"],
+    }), "xcrun simctl create");
+  } finally {
+    closeSync(fd);
+  }
+  const udid = readFileSync(receipt, "utf8").trim();
+  requireThat(udidShape.test(udid), "simctl create did not return a UDID");
+  return udid;
+}
+
+function recordedSimulators() {
+  const receipts = file("simulators");
+  const created = existsSync(receipts)
+    ? readdirSync(receipts).map((name) => readFileSync(join(receipts, name), "utf8").trim())
+    : [];
+  if (existsSync(file("simulator.json"))) created.push(json<Device>(file("simulator.json")).udid);
+  return {
+    udids: [...new Set(created.filter((text) => udidShape.test(text)))],
+    unrecorded: created.some((text) => !udidShape.test(text)) || (!created.length && existsSync(file("create-simulator.json"))),
+  };
 }
 
 async function bootedDevice() {
@@ -534,16 +613,15 @@ async function bootSimulator() {
   const name = simulatorName();
   requireThat(!(await devices()).some((device) => device.name === name), "Simulator name already exists");
   save(file("create-simulator.json"), { name });
-  const udid = await sim("create", name, simulatorType, runtime.identifier);
-  requireThat(/^[\da-f-]{36}$/i.test(udid), "simctl create did not return a UDID");
+  const udid = await createSimulator(name, runtime.identifier);
   save(file("simulator.json"), { name, udid });
   await sim("boot", udid);
-  checked(await running("xcrun", ["simctl", "bootstatus", udid, "-b"], { timeout: 180_000 }), "simulator bootstatus");
+  checked(await simctl(["bootstatus", udid, "-b"], limits.boot), "simulator bootstatus");
   await sim("spawn", udid, "defaults", "write", "-g", "AppleLanguages", "-array", "en-US");
   await sim("spawn", udid, "defaults", "write", "-g", "AppleLocale", "-string", "en_US");
   await sim("shutdown", udid);
   await sim("boot", udid);
-  checked(await running("xcrun", ["simctl", "bootstatus", udid, "-b"], { timeout: 180_000 }), "simulator bootstatus");
+  checked(await simctl(["bootstatus", udid, "-b"], limits.boot), "simulator bootstatus");
   return udid;
 }
 
@@ -572,12 +650,24 @@ async function launch(udid: string) {
   await sim("launch", udid, bundle, "-AppleLanguages", "(en)", "-AppleLocale", "en_US");
 }
 
-async function deleteSimulator() {
-  const device = await runDevice();
-  if (!device) return;
-  if (device.state !== "Shutdown") await running("xcrun", ["simctl", "shutdown", device.udid]);
-  const removal = await running("xcrun", ["simctl", "delete", device.udid]);
-  if (removal.status !== 0 && await runDevice()) checked(removal, "xcrun simctl delete");
+async function deleteSimulators() {
+  const { udids, unrecorded } = recordedSimulators();
+  if (!udids.length && !unrecorded) return;
+  const refusals: string[] = [];
+  for (const device of (await devices()).filter(({ udid }) => udids.includes(udid))) {
+    if (device.state !== "Shutdown") await simctl(["shutdown", device.udid]);
+    const removal = await simctl(["delete", device.udid]);
+    if (removal.status !== 0) refusals.push(removal.error?.message || removal.stderr?.trim() || "exit " + String(removal.status));
+  }
+  const after = await devices();
+  const left = after.filter(({ udid }) => udids.includes(udid)).map(({ udid }) => udid);
+  requireThat(!left.length, "Could not delete this run's simulator " + left.join(", ") + ": " + refusals.join("; "));
+  if (!unrecorded) return;
+  const name = simulatorName();
+  const strays = after.filter((device) => device.name === name).map(({ udid }) => udid);
+  requireThat(!strays.length, "A simulator create of this run ended without a recorded UDID, and " + strays.join(", ")
+    + " carries this run's simulator name " + name + ". Not deleted, because this run has no record of it."
+    + " If it is this run's, delete it by that UDID and run bin/down again");
 }
 
 async function build(udid: string) {
@@ -674,11 +764,12 @@ function prepareRun() {
     requireThat(listeners(port).length === 0, "Port 19422 is already in use");
   }
   createRequire(join(root, "apps/relay/package.json")).resolve("ws");
-  mkdirSync(base, { recursive: true, mode: 0o700 });
+  const base = freshRoot ? join(freshRoot, profile) : defaultBase();
+  mkdirSync(base, { recursive: !freshRoot, mode: 0o700 });
   const dir = lstatSync(base);
   requireThat(dir.isDirectory() && dir.uid === process.getuid?.() && !(dir.mode & 0o077), "Run base must be a private directory");
   run = mkdtempSync(join(base, "run-"));
-  current = { id: basename(run), root, starter: { pid: process.pid, started: processStart(process.pid) } };
+  current = { id: basename(run), root, starter: { pid: process.pid, started: processStart(process.pid) }, dir: run };
   requireThat(current.starter.started, "Could not identify bin/up process");
   mkdirSync(file("evidence"));
   if (fake) {
@@ -703,6 +794,8 @@ function prepareRun() {
   }
   acquired = { id: current.id, fake };
   console.log("run id=" + current.id + "\nRUN=" + run);
+  const report = outputFile();
+  if (report) appendFileSync(report, "run_id=" + current.id + "\nrun=" + run + "\nevidence=" + file("evidence") + "\n");
   for (const dir of ["home", "tmp", "workspace"]) mkdirSync(file(dir));
 }
 
@@ -739,8 +832,8 @@ function loadRun(want = acquired) {
   current = record;
   requireThat(current.root === root && /^run-[a-zA-Z0-9]{6}$/.test(current.id), "Verification profile belongs to another worktree or run");
   requireThat(!want || current.id === want.id, "Run " + want?.id + " no longer owns this worktree's verification record");
-  run = join(base, current.id);
-  requireThat(realpathSync(run) === run, "Run directory moved");
+  run = current.dir ?? join(defaultBase(), current.id);
+  requireThat(basename(run) === current.id && realpathSync(run) === run, "Run directory moved");
 }
 
 async function doctor() {
@@ -816,7 +909,7 @@ async function openURLOnceTestingStarts(udid: string, link: string, over: () => 
   }
   await delay(500);
   try {
-    const result = await running("xcrun", ["simctl", "openurl", udid, link], { timeout: 30_000 });
+    const result = await simctl(["openurl", udid, link], limits.openurl);
     note("openurl status=" + (result.error?.message ?? result.status));
   } catch (error) {
     note("openurl " + String(error));
@@ -1011,7 +1104,7 @@ async function drive([action, ...args]: string[]) {
         break;
       case "fresh-device":
         requireThat(args.length === 0, "Usage: drive fresh-device");
-        await deleteSimulator();
+        await deleteSimulators();
         rmSync(file("simulator.json"), { force: true });
         udid = await bootSimulator();
         await sim("install", udid, appPath());
@@ -1108,7 +1201,7 @@ async function drive([action, ...args]: string[]) {
     details.screenshots = ui.screenshots.map(({ exportedFileName }) => exportedFileName);
     if (action === "clipboard-matches") {
       requireThat(ui.clipboardCode && /^[A-Z0-9][A-Z0-9-]{3,15}$/.test(ui.clipboardCode), "Expected a sign-in code on screen");
-      const paste = await running("xcrun", ["simctl", "pbpaste", udid]);
+      const paste = await simctl(["pbpaste", udid]);
       requireThat(paste.status === 0, "Could not read the simulator clipboard");
       const match = paste.stdout === ui.clipboardCode;
       save(actionFile, { ok: match, ...details });
@@ -1193,7 +1286,7 @@ async function down(want?: Owned) {
     }
   }
   try {
-    await deleteSimulator();
+    await deleteSimulators();
   } catch (error) {
     failures.push(error);
   }
@@ -1232,6 +1325,7 @@ if (import.meta.main) {
     });
   }
   try {
+    readLimits();
     switch (action) {
       case "up":
       case "ci":
@@ -1240,6 +1334,7 @@ if (import.meta.main) {
         if (args[0] === "--simulator-prefix") simulatorPrefix = args.splice(0, 2)[1] ?? "";
         requireThat(!args.length && /^[a-z][a-z0-9-]*$/.test(simulatorPrefix),
           "Usage: bin/up [--fake-host] [--simulator-prefix <lowercase letters, digits, hyphens>], or bin/ci [--simulator-prefix <prefix>]");
+        createRoot();
         await up();
         if (action === "ci") {
           await checkpoint();

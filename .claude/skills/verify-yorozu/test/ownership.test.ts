@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync,
+} from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { limits, readLimits } from "../bin/verify.ts";
 
 async function eventually(check: () => boolean | Promise<boolean>, message: string) {
   for (const deadline = Date.now() + 20_000; !(await check()); await delay(50)) assert.ok(Date.now() < deadline, message);
@@ -89,7 +92,7 @@ syncBuiltinESMExports();
   const record = (id: string, owner = root) => JSON.stringify({ id, root: owner, starter: { pid: 0, started: "" } });
   const environment = (extra: NodeJS.ProcessEnv = {}) => ({ PATH: stub + ":" + process.env.PATH, TMPDIR: temp, ...extra });
   return {
-    marker, profile, runs, record, parked, go, stub, lock: join(root, ".build/verify-yorozu/lock"),
+    top, marker, profile, runs, record, parked, go, stub, lock: join(root, ".build/verify-yorozu/lock"),
     start(args: string[], extra?: NodeJS.ProcessEnv) {
       const child = spawn(process.execPath, ["--import", preload, join(bin, "verify.ts"), ...args], { cwd: root, env: environment(extra) });
       t.after(() => child.kill("SIGKILL"));
@@ -146,10 +149,12 @@ export async function fakeHost() {
 `);
       writeFileSync(join(stub, "tool.mjs"), `
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 const here = import.meta.dirname;
+const inventory = join(here, "inventory");
+const foreign = join(here, "foreign.json");
 const [tool, ...args] = process.argv.slice(2);
 const stage = tool === "xcrun" ? args[args[0] === "simctl" ? 1 : 0] : tool === "xcodebuild" ? args[0] : tool;
 const value = (flag) => args[args.indexOf(flag) + 1];
@@ -193,15 +198,27 @@ if (stage === "delete" && existsSync(blocked)) {
 if (stage === "list" && args[2] === "runtimes") {
   console.log(JSON.stringify({ runtimes: [{ platform: "iOS", version: "1.0", identifier: "stub",
     supportedDeviceTypes: [{ identifier: "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max" }] }] }));
+} else if (stage === "list" && existsSync(inventory)) {
+  const answer = readFileSync(inventory, "utf8");
+  if (answer === "fail") process.exit(1);
+  process.stdout.write(answer);
 } else if (stage === "list") {
   const devices = existsSync(device) ? [{ name: readFileSync(device, "utf8"), udid, state: "Booted" }] : [];
+  if (existsSync(foreign)) devices.push(...JSON.parse(readFileSync(foreign, "utf8")));
   console.log(JSON.stringify({ devices: { stub: devices } }));
 }
 if (stage === "create") {
   writeFileSync(device, args[2]);
   console.log(udid);
 }
-if (stage === "delete") rmSync(device);
+if (stage === "delete") {
+  appendFileSync(join(here, "deletes"), args[2] + "\\n");
+  if (args[2] === udid) rmSync(device);
+}
+if (where === stage && mode === "linger") {
+  writeFileSync(blocked, JSON.stringify([process.pid]));
+  await new Promise((never) => setTimeout(never, 120000));
+}
 if (stage === "build") {
   const app = join(value("-derivedDataPath"), "Build/Products/Debug-iphonesimulator/Yorozu.app");
   mkdirSync(app, { recursive: true });
@@ -245,7 +262,13 @@ if (stage === "xcresulttool") {
       }
       return {
         device: join(stub, "device"), blocked: join(stub, "blocked"), aliveAtDelete: join(stub, "alive-at-delete"),
-        block: (mode: "hold" | "pause" | "fail" | "stubborn", stage: string) => writeFileSync(join(stub, "block"), mode + " " + stage),
+        block: (mode: "hold" | "pause" | "fail" | "stubborn" | "linger", stage: string) => writeFileSync(join(stub, "block"), mode + " " + stage),
+        udid: "00000000-0000-0000-0000-000000000000",
+        deletes: () => existsSync(join(stub, "deletes")) ? readFileSync(join(stub, "deletes"), "utf8").trim().split("\n") : [],
+        foreign: (devices: { name: string; udid: string; state: string }[]) => writeFileSync(join(stub, "foreign.json"), JSON.stringify(devices)),
+        inventory: (answer?: string) => answer === undefined
+          ? rmSync(join(stub, "inventory"), { force: true })
+          : writeFileSync(join(stub, "inventory"), answer),
       };
     },
     fakeRun(id: string) {
@@ -588,4 +611,284 @@ test("ci exits with the failing command's own status and releases its run", (t) 
   assert.match(ci.stderr, /xcodebuild \(see .*build\.log\) failed: exit 65/);
   assert.match(ci.stderr, new RegExp("Released run " + id));
   assert.ok(!existsSync(tools.device) && !existsSync(marker) && existsSync(join(runs, id, "evidence")));
+});
+
+const limitNames = ["VERIFY_YOROZU_BOOT_TIMEOUT_S", "VERIFY_YOROZU_SIMCTL_TIMEOUT_S"] as const;
+
+test("without the limit variables the boot wait is 180 s, a simctl call 60 s and the pairing link 30 s", (t) => {
+  const saved = { ...limits };
+  const env = limitNames.map((name) => process.env[name]);
+  const restore = () => {
+    Object.assign(limits, saved);
+    limitNames.forEach((name, index) => env[index] === undefined ? delete process.env[name] : process.env[name] = env[index]);
+  };
+  t.after(restore);
+  for (const name of limitNames) delete process.env[name];
+  readLimits();
+  assert.deepEqual(limits, { boot: 180_000, simctl: 60_000, openurl: 30_000 });
+  process.env.VERIFY_YOROZU_BOOT_TIMEOUT_S = "600";
+  readLimits();
+  assert.deepEqual(limits, { boot: 600_000, simctl: 60_000, openurl: 30_000 });
+  process.env.VERIFY_YOROZU_SIMCTL_TIMEOUT_S = "180";
+  readLimits();
+  assert.deepEqual(limits, { boot: 600_000, simctl: 180_000, openurl: 180_000 });
+  Object.assign(limits, saved);
+  process.env.VERIFY_YOROZU_SIMCTL_TIMEOUT_S = "20";
+  readLimits();
+  assert.deepEqual(limits, { boot: 600_000, simctl: 20_000, openurl: 30_000 });
+  for (const [name, most] of [[limitNames[0], 1800], [limitNames[1], 600]] as const) {
+    restore();
+    process.env[name] = String(most);
+    readLimits();
+    for (const bad of ["", "0", "-5", "1.5", "60s", " 60", "1e2", String(most + 1), "99999999999"]) {
+      process.env[name] = bad;
+      assert.throws(readLimits, new RegExp(name + " must be a whole number of seconds from 1 to " + most), bad);
+    }
+  }
+});
+
+for (const [name, stage, message] of [
+  [limitNames[0], "bootstatus", /simulator bootstatus failed: timed out after 2 s/],
+  [limitNames[1], "boot", /xcrun simctl boot failed: timed out after 2 s/],
+] as const) {
+  test(name + " bounds a stalled simctl " + stage + " and the run is released", async (t) => {
+    const { marker, runs, start, stubTools } = checkout(t);
+    const tools = stubTools();
+    tools.block("hold", stage);
+    const began = Date.now();
+    const up = await start(["up", "--fake-host"], { [name]: "2" }).done;
+    assert.equal(up.status, 1, up.stdout + up.stderr);
+    assert.match(up.stderr, message);
+    assert.ok(Date.now() - began < 30_000, "the default limit applied, not the variable's");
+    const [id] = readdirSync(runs);
+    assert.match(up.stderr, new RegExp("Released run " + id));
+    assert.deepEqual(tools.deletes(), [tools.udid]);
+    assert.ok(!existsSync(tools.device) && !existsSync(marker));
+  });
+}
+
+test("a bad limit value is refused before a run, a host or a simulator exists", async (t) => {
+  const { marker, runs, start, stubTools } = checkout(t);
+  const tools = stubTools();
+  for (const [action, name, value] of [
+    ["ci", limitNames[0], "0"], ["up", limitNames[1], "ten"], ["ci", limitNames[1], "601"], ["down", limitNames[0], "1801"],
+  ]) {
+    const result = await start([action], { [name]: value }).done;
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stderr, new RegExp(name + " must be a whole number of seconds from 1 to \\d+, not " + JSON.stringify(value)));
+    assert.doesNotMatch(result.stdout, /run id=/);
+  }
+  assert.ok(!existsSync(runs) && !existsSync(marker) && !existsSync(tools.device));
+});
+
+const lookalike = (name: string, digit: string) => ({ name, udid: tools36(digit), state: "Shutdown" });
+const tools36 = (digit: string) => [8, 4, 4, 4, 12].map((length) => digit.repeat(length)).join("-");
+
+test("down deletes the recorded UDID and leaves simulators with look-alike names alone", async (t) => {
+  const { marker, runs, invoke, stubTools } = checkout(t);
+  const tools = stubTools();
+  assert.equal(invoke("up", "--fake-host").status, 0);
+  const [id] = readdirSync(runs);
+  const name = readFileSync(tools.device, "utf8");
+  assert.equal(name, "yorozu-verify-" + id);
+  assert.equal(readFileSync(join(runs, id, "simulators/1"), "utf8").trim(), tools.udid);
+  const others = [
+    lookalike(name + "-copy", "1"), lookalike("Backup-" + name, "2"), lookalike("yorozu-verify-run-AAAAAA", "3"),
+    lookalike("yorozu-verify-warm", "4"), lookalike(name.toUpperCase(), "5"),
+  ];
+  tools.foreign(others);
+  const down = invoke("down", id);
+  assert.equal(down.status, 0, down.stdout + down.stderr);
+  assert.deepEqual(tools.deletes(), [tools.udid]);
+  assert.ok(!existsSync(tools.device) && !existsSync(marker));
+});
+
+test("a foreign simulator with the run's exact name does not confuse doctor or down and is not deleted", async (t) => {
+  const { marker, runs, invoke, stubTools } = checkout(t);
+  const tools = stubTools();
+  assert.equal(invoke("up", "--fake-host").status, 0);
+  const [id] = readdirSync(runs);
+  const twin = { ...lookalike(readFileSync(tools.device, "utf8"), "1"), state: "Booted" };
+  tools.foreign([twin, { ...twin, udid: tools36("2") }]);
+  const doctor = invoke("doctor");
+  assert.equal(doctor.status, 0, doctor.stdout + doctor.stderr);
+  const down = invoke("down", id);
+  assert.equal(down.status, 0, down.stdout + down.stderr);
+  assert.deepEqual(tools.deletes(), [tools.udid]);
+  assert.ok(!existsSync(tools.device) && !existsSync(marker));
+});
+
+test("down after a driver killed inside simctl create deletes the simulator from the UDID the create left on disk", async (t) => {
+  const { marker, runs, invoke, start, stubTools } = checkout(t);
+  const tools = stubTools();
+  tools.block("linger", "create");
+  const up = start(["up", "--fake-host"]);
+  await eventually(() => existsSync(tools.blocked), "up never reached simctl create");
+  const [id] = readdirSync(runs);
+  const [creating] = JSON.parse(readFileSync(tools.blocked, "utf8")) as number[];
+  t.after(() => exited(creating) || process.kill(creating, "SIGKILL"));
+  const host = JSON.parse(readFileSync(join(runs, id, "host.json"), "utf8")) as { pid: number; port: number };
+  up.child.kill("SIGKILL");
+  await up.done;
+  assert.ok(existsSync(tools.device) && existsSync(marker) && !exited(host.pid));
+  assert.ok(!existsSync(join(runs, id, "simulator.json")), "the driver was meant to die before it read the create's answer");
+  assert.equal(readFileSync(join(runs, id, "simulators/1"), "utf8").trim(), tools.udid);
+  tools.foreign([lookalike("yorozu-verify-" + id + "-warm", "1")]);
+  const down = invoke("down", id);
+  assert.equal(down.status, 0, down.stdout + down.stderr);
+  assert.deepEqual(tools.deletes(), [tools.udid]);
+  assert.ok(!existsSync(tools.device) && !existsSync(marker) && exited(host.pid) && await closed(host.port));
+  assert.ok(existsSync(join(runs, id, "evidence")));
+});
+
+test("a simulator whose create left no UDID on disk is reported, never deleted, and keeps the run record", async (t) => {
+  const { marker, runs, invoke, stubTools } = checkout(t);
+  const tools = stubTools();
+  assert.equal(invoke("up", "--fake-host").status, 0);
+  const [id] = readdirSync(runs);
+  writeFileSync(join(runs, id, "simulators/2"), "");
+  const stray = lookalike("yorozu-verify-" + id, "1");
+  tools.foreign([stray]);
+  const refused = invoke("down", id);
+  assert.equal(refused.status, 1, refused.stdout + refused.stderr);
+  assert.match(refused.stderr, new RegExp("without a recorded UDID, and " + stray.udid + " carries this run's simulator name"));
+  assert.deepEqual(tools.deletes(), [tools.udid]);
+  assert.ok(existsSync(marker));
+  tools.foreign([]);
+  const down = invoke("down", id);
+  assert.equal(down.status, 0, down.stdout + down.stderr);
+  assert.deepEqual(tools.deletes(), [tools.udid]);
+  assert.ok(!existsSync(marker));
+});
+
+for (const [kind, answer, message] of [
+  ["empty", "", /list devices -j printed nothing, so no simulator was checked or deleted/],
+  ["failing", "fail", /xcrun simctl list failed: exit 1/],
+  ["non-JSON", "== Devices ==\n", /list devices -j printed no device inventory/],
+  ["JSON without a device map", "{}\n", /list devices -j printed no device inventory/],
+  ["JSON with a device list in place of the map", '{"devices":[]}\n', /list devices -j printed no device inventory/],
+] as const) {
+  test("down fails on " + kind + " simulator inventory output, deletes nothing and keeps the run record", async (t) => {
+    const { marker, runs, invoke, stubTools } = checkout(t);
+    const tools = stubTools();
+    assert.equal(invoke("up", "--fake-host").status, 0);
+    const [id] = readdirSync(runs);
+    tools.inventory(answer);
+    const refused = invoke("down", id);
+    assert.equal(refused.status, 1, refused.stdout + refused.stderr);
+    assert.match(refused.stderr, message);
+    assert.deepEqual(tools.deletes(), []);
+    assert.ok(existsSync(tools.device) && existsSync(marker));
+    tools.inventory();
+    const down = invoke("down", id);
+    assert.equal(down.status, 0, down.stdout + down.stderr);
+    assert.deepEqual(tools.deletes(), [tools.udid]);
+    assert.ok(!existsSync(tools.device) && !existsSync(marker));
+  });
+}
+
+test("an interrupted ci whose release meets an empty inventory reports the failed cleanup and leaves the record for down", async (t) => {
+  const { marker, runs, invoke, start, stubTools } = checkout(t);
+  const tools = stubTools();
+  tools.block("hold", "tuist");
+  const ci = start(["ci"]);
+  await eventually(() => existsSync(tools.blocked), "ci never reached the build");
+  tools.inventory("");
+  ci.child.kill("SIGTERM");
+  const result = await ci.done;
+  assert.equal(result.status, 143, result.stdout + result.stderr);
+  const [id] = readdirSync(runs);
+  assert.match(result.stderr, new RegExp("Cleanup of run " + id + " failed: .*printed nothing"));
+  assert.deepEqual(tools.deletes(), []);
+  assert.ok(existsSync(tools.device) && existsSync(marker));
+  tools.inventory();
+  assert.equal(invoke("down", id).status, 0);
+  assert.deepEqual(tools.deletes(), [tools.udid]);
+  assert.ok(!existsSync(tools.device) && !existsSync(marker));
+});
+
+const outputs = (path: string) => Object.fromEntries(readFileSync(path, "utf8").trim().split("\n").map((line) => line.split(/=(.*)/s).slice(0, 2)));
+
+for (const [kind, prepare, code] of [
+  ["an existing directory", (path: string) => mkdirSync(join(path, "yorozu-verify/run-OLDOLD/evidence"), { recursive: true }), "EEXIST"],
+  ["a symbolic link to a directory", (path: string) => {
+    mkdirSync(path + "-target/yorozu-verify/run-OLDOLD/evidence", { recursive: true });
+    symlinkSync(path + "-target", path);
+  }, "EEXIST"],
+  ["a dangling symbolic link", (path: string) => symlinkSync(path + "-nowhere", path), "EEXIST"],
+  ["a path whose parent is missing", () => {}, "ENOENT"],
+] as const) {
+  test("VERIFY_YOROZU_ROOT naming " + kind + " is refused before anything is started and nothing is reported", async (t) => {
+    const { top, marker, runs, start, stubTools } = checkout(t);
+    const tools = stubTools();
+    const wanted = code === "ENOENT" ? join(top, "missing/root") : join(top, "root");
+    const report = join(top, "outputs");
+    prepare(wanted);
+    for (const action of ["ci", "up"]) {
+      const result = await start([action], { VERIFY_YOROZU_ROOT: wanted, VERIFY_YOROZU_OUTPUT: report }).done;
+      assert.equal(result.status, 1, result.stdout + result.stderr);
+      assert.match(result.stderr, new RegExp("VERIFY_YOROZU_ROOT must name a directory that does not exist yet.*failed \\(" + code + "\\)\\. Nothing was started"));
+      assert.doesNotMatch(result.stdout + result.stderr, /run id=|Evidence|run-OLDOLD/);
+    }
+    assert.ok(!existsSync(report) && !existsSync(runs) && !existsSync(marker) && !existsSync(tools.device));
+    assert.deepEqual(tools.deletes(), []);
+    if (code === "EEXIST" && existsSync(wanted)) assert.deepEqual(readdirSync(join(wanted, "yorozu-verify")), ["run-OLDOLD"]);
+  });
+}
+
+test("a relative VERIFY_YOROZU_ROOT or VERIFY_YOROZU_OUTPUT is refused before anything is started", async (t) => {
+  const { top, marker, start } = checkout(t);
+  for (const env of [{ VERIFY_YOROZU_ROOT: "root" }, { VERIFY_YOROZU_ROOT: "" }, { VERIFY_YOROZU_ROOT: join(top, "root"), VERIFY_YOROZU_OUTPUT: "" }]) {
+    const result = await start(["ci"], env).done;
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stderr, /VERIFY_YOROZU_(ROOT|OUTPUT) must be an absolute/);
+    assert.doesNotMatch(result.stdout, /run id=/);
+  }
+  assert.ok(!existsSync(join(top, "root")) && !existsSync(marker));
+});
+
+test("a failed ci under a fresh VERIFY_YOROZU_ROOT reports its own run and evidence and no other tree", async (t) => {
+  const { top, marker, runs, start, stubTools } = checkout(t);
+  const tools = stubTools();
+  mkdirSync(join(runs, "run-OLDOLD/evidence"), { recursive: true, mode: 0o700 });
+  mkdirSync(join(top, "root-old/yorozu-verify/run-OLDOLD/evidence"), { recursive: true });
+  tools.block("fail", "build");
+  const wanted = join(top, "root");
+  const report = join(top, "outputs");
+  const ci = await start(["ci"], { VERIFY_YOROZU_ROOT: wanted, VERIFY_YOROZU_OUTPUT: report }).done;
+  assert.equal(ci.status, 65, ci.stdout + ci.stderr);
+  const [id, ...more] = readdirSync(join(wanted, "yorozu-verify"));
+  assert.deepEqual(more, []);
+  assert.notEqual(id, "run-OLDOLD");
+  assert.deepEqual(outputs(report), {
+    run_id: id, run: join(wanted, "yorozu-verify", id), evidence: join(wanted, "yorozu-verify", id, "evidence"),
+  });
+  assert.match(ci.stdout, new RegExp("^RUN=" + join(wanted, "yorozu-verify", id) + "$", "m"));
+  assert.match(ci.stderr, new RegExp("Released run " + id));
+  assert.ok(existsSync(join(wanted, "yorozu-verify", id, "build.log")) && existsSync(outputs(report).evidence));
+  assert.deepEqual(readdirSync(runs), ["run-OLDOLD"]);
+  assert.deepEqual(tools.deletes(), [tools.udid]);
+  assert.ok(!existsSync(tools.device) && !existsSync(marker));
+  const second = await start(["ci"], { VERIFY_YOROZU_ROOT: wanted, VERIFY_YOROZU_OUTPUT: report }).done;
+  assert.equal(second.status, 1);
+  assert.match(second.stderr, /failed \(EEXIST\)/);
+  assert.equal(outputs(report).run_id, id);
+  assert.equal(readFileSync(report, "utf8").trim().split("\n").length, 3);
+});
+
+test("doctor and down find a run under VERIFY_YOROZU_ROOT from the run record, without the variable", async (t) => {
+  const { top, marker, runs, invoke, start, stubTools } = checkout(t);
+  const tools = stubTools();
+  const wanted = join(top, "root");
+  const up = await start(["up", "--fake-host"], { VERIFY_YOROZU_ROOT: wanted }).done;
+  assert.equal(up.status, 0, up.stdout + up.stderr);
+  const [id] = readdirSync(join(wanted, "yorozu-verify"));
+  assert.ok(!existsSync(runs) && existsSync(join(wanted, "yorozu-verify", id, "ready.json")));
+  const doctor = invoke("doctor");
+  assert.equal(doctor.status, 0, doctor.stdout + doctor.stderr);
+  const down = invoke("down", id);
+  assert.equal(down.status, 0, down.stdout + down.stderr);
+  assert.match(down.stdout, new RegExp("^Evidence: " + join(wanted, "yorozu-verify", id, "evidence") + "$", "m"));
+  assert.deepEqual(tools.deletes(), [tools.udid]);
+  assert.ok(!existsSync(tools.device) && !existsSync(marker));
 });
