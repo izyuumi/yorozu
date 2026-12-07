@@ -122,6 +122,8 @@ pub struct OpenConv {
     pub stalled: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub fresh: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub retry: bool,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -219,6 +221,7 @@ mod tests {
             awaiting: false,
             stalled: false,
             fresh: false,
+            retry: false,
         });
         let got = serde_json::to_string(&snapshot).unwrap();
         assert!(got.contains(r#""notice":{"seq":1,"text":"n"}"#), "{got}");

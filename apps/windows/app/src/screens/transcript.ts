@@ -19,9 +19,9 @@ export function transcript(items: Item[], typing: boolean) {
   };
 }
 
-export function historyControls(s: { visible: number; olderMore: boolean; fresh: boolean; typing: boolean }) {
+export function historyControls(s: { visible: number; olderMore: boolean; fresh: boolean; typing: boolean; retry?: boolean }) {
   return {
-    older: s.olderMore || (s.fresh && !s.visible),
+    older: s.olderMore || !!s.retry || (s.fresh && !s.visible),
     empty: !s.visible && !s.fresh && !s.olderMore && !s.typing,
   };
 }

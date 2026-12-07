@@ -575,6 +575,10 @@ fn kinds(handle: &Handle) -> Vec<String> {
 }
 
 fn confirmed_empty_chat() -> (Handle, Driver) {
+    empty_chat(|_| {})
+}
+
+fn empty_chat(notify: impl Fn(Notification) + Send + Sync + 'static) -> (Handle, Driver) {
     let clock = Arc::new(Clock {
         dir: std::env::temp_dir().join(format!("yorozu-chat-turn-{}", uuid::Uuid::new_v4())),
         now: AtomicU64::new(1_000),
@@ -587,7 +591,7 @@ fn confirmed_empty_chat() -> (Handle, Driver) {
             direct_enabled: false,
         },
         "test",
-        |_| {},
+        notify,
     );
     driver.focus(true);
     driver.sync_event(sync::Event::New(CHAT.into()));
@@ -639,4 +643,44 @@ async fn an_error_only_chat_stays_confirmed_across_session_loss() {
     assert_eq!(kinds(&handle), ["error"]);
     let open = on_screen(&handle);
     assert!(!open.fresh && !open.older_more);
+}
+
+#[tokio::test]
+async fn a_chat_erased_by_a_list_and_brought_back_shows_no_failure_of_the_erased_one() {
+    let (handle, mut driver) = confirmed_empty_chat();
+    wire(
+        &mut driver,
+        json!({"kind":"error","data":{"code":"run_failed","message":"no answer","convId":CHAT,"messageId":"00000000-0000-4000-8000-0000000000a1"}}),
+    );
+    assert_eq!(kinds(&handle), ["error"]);
+    driver.on_session_lost();
+    driver.sync_event(sync::Event::SessionOpened);
+    wire(
+        &mut driver,
+        json!({"kind":"conv_list","data":{"conversations":[{"convId":CHAT,"updatedAt":1,"deleted":true}]}}),
+    );
+    assert!(handle.snapshot().open.is_none());
+    wire(
+        &mut driver,
+        json!({"kind":"conv_update","data":{"convId":CHAT,"updatedAt":1,"deleted":false}}),
+    );
+    driver.sync_event(sync::Event::Open(Some(CHAT.into())));
+    driver.publish();
+    assert!(on_screen(&handle).items.is_empty());
+}
+
+#[tokio::test]
+async fn the_first_live_reply_in_an_open_chat_produces_a_reply_notification() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (handle, mut driver) = empty_chat(move |n| {
+        if let Notification::Reply { conv_id, text, .. } = n {
+            tx.send((conv_id, text)).unwrap();
+        }
+    });
+    wire(
+        &mut driver,
+        json!({"kind":"reply","data":{"convId":CHAT,"messageId":"00000000-0000-4000-8000-0000000000b1","text":"hello","ts":5}}),
+    );
+    assert_eq!(kinds(&handle), ["agent"]);
+    assert_eq!(rx.try_recv().unwrap(), (CHAT.into(), "hello".into()));
 }

@@ -135,6 +135,12 @@ test("the rendered transcript shows Start a chat only for confirmed empty histor
   assert.equal(count(typing, "typing-indicator"), 1);
 });
 
+test("Load earlier messages appears beside shown rows when the newest page can be retried", () => {
+  const items = [item("u1", "user"), item("a1", "agent")];
+  assert.equal(count(markup({ items }), "history-control"), 0);
+  assert.equal(count(markup({ items, retry: true }), "history-control"), 1);
+});
+
 test("Message and Conversation render no tools row", () => {
   assert.doesNotMatch(message, /tools/);
   assert.match(message, /item: VisibleItem;/);
