@@ -20,7 +20,7 @@ fn conv(id: &str) -> Conversation {
 fn online(rows: Vec<Conversation>) -> (Machine, outbox::Machine) {
     let mut m = Machine::default();
     let o = outbox::Machine::default();
-    m.step(Event::SessionOpened, &o, 0);
+    m.step(Event::SessionOpened(false), &o, 0);
     m.step(
         Event::Live(Envelope::ConvList(ConvList {
             raw: rows.len(),
@@ -33,6 +33,7 @@ fn online(rows: Vec<Conversation>) -> (Machine, outbox::Machine) {
 }
 fn page(conv_id: &str, items: Vec<Item>) -> Event {
     Event::Live(Envelope::History(History {
+        request_id: None,
         conv_id: conv_id.into(),
         before: None,
         items: Some(items),
@@ -333,6 +334,7 @@ fn equal_timestamps_break_by_conversation_id_and_results_are_capped() {
 
 fn newest(conv_id: &str, items: Vec<Item>, more: bool) -> Event {
     Event::Live(Envelope::History(History {
+        request_id: None,
         conv_id: conv_id.into(),
         before: None,
         items: Some(items),
@@ -365,6 +367,7 @@ fn a_newest_page_refresh_keeps_older_cached_pages() {
     m.step(newest(A, vec![n(3, "c"), n(4, "d")], true), &o, 2);
     m.step(Event::Older(A.into()), &o, 3);
     let older = Event::Live(Envelope::History(History {
+        request_id: None,
         conv_id: A.into(),
         before: Some(3),
         items: Some(vec![n(1, "oldest note"), n(2, "b")]),
@@ -401,6 +404,7 @@ fn a_newest_page_refresh_keeps_older_cached_pages() {
 
 fn older_page(items: Vec<Item>, before: i64, more: bool) -> Event {
     Event::Live(Envelope::History(History {
+        request_id: None,
         conv_id: A.into(),
         before: Some(before),
         items: Some(items),
@@ -430,7 +434,7 @@ fn reconnecting_with_the_chat_open_merges_an_overlapping_page() {
     );
     assert_eq!(seqs(&m), vec![1, 2, 3, 4]);
     m.step(Event::SessionLost, &o, 5);
-    m.step(Event::SessionOpened, &o, 6);
+    m.step(Event::SessionOpened(false), &o, 6);
     m.step(
         Event::Live(Envelope::ConvList(ConvList {
             raw: 1,

@@ -2,7 +2,9 @@ name: Release OpenClaw host
 on:
   push:
     branches: [main]
-    paths: ['plugins/openclaw-yorozu/**']
+    paths:
+      - 'plugins/openclaw-yorozu/**'
+      - '!plugins/openclaw-yorozu/test/**'
   workflow_run:
     workflows: ['Release Mac', 'Promote']
     types: [completed]

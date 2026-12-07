@@ -126,6 +126,9 @@ test("the rendered transcript shows Start a chat only for confirmed empty histor
   const loaded = markup({ items: [item("u1", "user"), tools("u1"), tools("t2")], olderMore: true });
   assert.equal(count(loaded, "empty-chat"), 0);
   assert.equal(count(loaded, "data-message-anchor=\"u1\""), 1);
+  const retry = markup({ retry: true });
+  assert.equal(count(retry, "history-control"), 1);
+  assert.equal(count(retry, "empty-chat"), 0);
   assert.equal(count(markup({}), "empty-chat"), 1);
   assert.equal(count(markup({}), "history-control"), 0);
   assert.equal(count(markup({ items: [tools("t1")] }), "empty-chat"), 1);

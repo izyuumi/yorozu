@@ -2,7 +2,15 @@ name: Release iOS
 on:
   push:
     branches: [main]
-    paths: ['apps/ios/**', 'packages/**', 'scripts/upload_ios.sh', 'scripts/asc_lib.sh', 'scripts/version.sh', 'scripts/build-number.sh']
+    paths:
+      - 'apps/ios/**'
+      - 'packages/**'
+      - 'scripts/upload_ios.sh'
+      - 'scripts/asc_lib.sh'
+      - 'scripts/version.sh'
+      - 'scripts/build-number.sh'
+      - '!apps/ios/Tests/**'
+      - '!packages/*/Tests/**'
   workflow_dispatch:
 
 concurrency:
