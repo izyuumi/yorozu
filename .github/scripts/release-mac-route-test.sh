@@ -28,4 +28,21 @@ check_route "$squash" "$squash^" publish=true
 check_route "$squash^" "$squash^^" publish=true
 check_route "$host" "$host^" publish=false
 check_route "$host" "$host^^" 'A host-only release marker requires a single reviewed host/browser commit.' 1
+
+(
+  objects=$(mktemp -d)
+  trap 'rm -rf "$objects"' EXIT
+  alternates=$(git rev-parse --path-format=absolute --git-path objects)
+  export GIT_OBJECT_DIRECTORY="$objects" GIT_ALTERNATE_OBJECT_DIRECTORIES="$alternates"
+  before=$(git rev-parse "$squash^")
+  message=$(git show -s --format=%B "$squash")
+  mixed=$(printf '%s\n\nRelease-Target: host-only\n' "$message" |
+    git -c user.name=Fixture -c user.email=fixture@example.invalid commit-tree "$squash^{tree}" -p "$before")
+  [[ $(git show -s --format='%(trailers:key=Release-Target,valueonly,unfold)' "$mixed") == host-only ]]
+  [[ $(git rev-list --count "$before..$mixed") == 1 ]]
+  files=$(git diff --name-only --no-renames "$before" "$mixed")
+  grep -Fxq 'plugins/openclaw-yorozu/README.md' <<< "$files"
+  grep -Fxq 'docs/ios-relay-contract.md' <<< "$files"
+  check_route "$mixed" "$before" 'A host-only release marker requires a single reviewed host/browser commit.' 1
+)
 echo "Mac release route cases passed"
