@@ -656,6 +656,7 @@ test("ci against the stubs runs up, doctor, pair and turn, exits 0 and releases 
   const output = join(top, "drive-output");
   const sha = "a".repeat(40);
   const ci = await start(["ci"], { TMPDIR: root, VERIFY_YOROZU_OUTPUT: output, GITHUB_SHA: sha,
+    VERIFY_YOROZU_CI_INSTALL_TIMEOUT_S: "180",
     VERIFY_YOROZU_COMMAND_TIMEOUT_S: "120", VERIFY_YOROZU_CI_WORK_TIMEOUT_S: "1800" }).done;
   assert.equal(ci.status, 0, ci.stdout + ci.stderr);
   const id = readFileSync(output, "utf8").match(/^run_id=(run-[a-zA-Z0-9]{6})$/m)?.[1];
@@ -672,6 +673,8 @@ test("ci against the stubs runs up, doctor, pair and turn, exits 0 and releases 
     "xcodebuild build-for-testing generic/platform=iOS Simulator", "xcrun simctl boot",
     "xcrun simctl bootstatus", "xcrun simctl install", "xcrun simctl launch",
   ]);
+  assert.match(ci.stderr, /^xcrun simctl install \(180 s\)$/m);
+  assert.match(ci.stderr, /^xcrun simctl launch \(60 s\)$/m);
   assert.match(ci.stderr, /tuist \(480 s\)/);
   assert.match(ci.stderr, new RegExp("xcodebuild test-without-building platform=iOS Simulator,id=" + tools.udid));
   assert.equal(ci.stdout.match(/^OK /gm)?.length, 3, ci.stdout);
@@ -824,6 +827,7 @@ test("a bad limit value is refused before a run, a host or a simulator exists", 
   const { marker, runs, start, stubTools } = checkout(t);
   const tools = stubTools();
   for (const [action, name, value] of [
+    ["ci", "VERIFY_YOROZU_CI_INSTALL_TIMEOUT_S", "601"],
     ["ci", "VERIFY_YOROZU_CI_DRIVE_TIMEOUT_S", "0"], ["ci", limitNames[0], "0"], ["up", limitNames[1], "ten"], ["ci", limitNames[1], "601"], ["down", limitNames[0], "1801"],
   ]) {
     const result = await start([action], { [name]: value }).done;
