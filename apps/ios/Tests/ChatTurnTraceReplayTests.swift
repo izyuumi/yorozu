@@ -5,8 +5,9 @@ import YorozuWire
 private func chatTurnFiles() throws -> [URL] {
     let directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         .appendingPathComponent("../../../testdata/chat-turn").standardizedFileURL
-    let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-        .filter { $0.pathExtension == "json" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+    let entries: [URL] = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+    var files: [URL] = entries.filter { $0.pathExtension == "json" }
+    files.sort { $0.lastPathComponent < $1.lastPathComponent }
     try #require(!files.isEmpty)
     return files
 }
@@ -15,12 +16,17 @@ private func chatTurnFiles() throws -> [URL] {
 @Suite(.serialized) struct ChatTurnTraceReplayTests {
     @Test(arguments: try chatTurnFiles())
     func replay(_ file: URL) async throws {
-        let trace = try ChatTurnTrace.decode(ChatTurnTrace.self, from: Data(contentsOf: file))
+        let data = try Data(contentsOf: file)
+        let trace = try ChatTurnTrace.decode(ChatTurnTrace.self, from: data)
+        let fileID = file.deletingPathExtension().lastPathComponent
+        let quietMs: Int64 = 900_000
         try #require(trace.version == 1)
-        try #require(trace.id == file.deletingPathExtension().lastPathComponent)
-        try #require(trace.end.thenAdvanceMs == 15 * 60 * 1000)
+        try #require(trace.id == fileID)
+        try #require(trace.end.thenAdvanceMs == quietMs)
         let end = trace.end.state
-        try #require(end.typing != nil && end.stalled != nil && end.transcript != nil)
+        try #require(end.typing != nil)
+        try #require(end.stalled != nil)
+        try #require(end.transcript != nil)
 
         let replay = try Replay(start: trace.start)
         do {
@@ -71,9 +77,12 @@ private final class Replay {
         try await connect(start.peerInfo)
         model.open(id)
         let summary = ConvSummary(convId: id, updatedAt: start.clockMs, rev: 0)
-        try await emit(.event(.convList(ConvList(conversations: [summary]))))
-        try await emit(.event(.history(History(convId: id, items: [], more: false, rev: 0))))
-        try #require(!model.catchingUp.contains(id))
+        let list = ConvList(conversations: [summary])
+        try await emit(.event(.convList(list)))
+        let history = History(convId: id, items: [], more: false, rev: 0)
+        try await emit(.event(.history(history)))
+        let catchingUp = model.catchingUp.contains(id)
+        try #require(!catchingUp)
         try check(.init(typing: false, stalled: false, transcript: []), "start")
     }
 
@@ -112,8 +121,10 @@ private final class Replay {
         case .send:
             let message = try fields.take("message", as: Message.self)
             model.send(message.text, in: message.convId, messageId: message.messageId)
-            let sending = await harness.settled {
-                self.model.conversations[message.convId]?.items.first { $0.id == message.messageId }?.status == .sending
+            let sending = await harness.settled { () -> Bool in
+                let conversation: Conversation? = self.model.conversations[message.convId]
+                let item: ChatItem? = conversation?.items.first { $0.id == message.messageId }
+                return item?.status == .sending
             }
             try #require(sending)
             let sent = await transport.messages.last
@@ -142,7 +153,8 @@ private final class Replay {
             let why = try fields.take("why", as: String.self)
             try check(fields.take("state", as: ChatTurnTrace.State.self), "\(location) \(why)")
         }
-        try #require(fields.isEmpty, "\(location) unexpected fields \(fields.keys.sorted())")
+        let keys: [String] = fields.keys.sorted()
+        try #require(keys.isEmpty, "\(location) unexpected fields \(keys)")
         clock.observe(model, in: id)
     }
 
@@ -152,11 +164,18 @@ private final class Replay {
 
     func check(_ expected: ChatTurnTrace.State, _ checkpoint: String) throws {
         let context = Comment(rawValue: "\(checkpoint) at \(clock.wallMs) ms")
-        if let typing = expected.typing { #expect(model.typing.contains(id) == typing, context) }
-        if let stalled = expected.stalled { #expect(model.stalled.contains(id) == stalled, context) }
+        if let typing = expected.typing {
+            let actualTyping = model.typing.contains(id)
+            #expect(actualTyping == typing, context)
+        }
+        if let stalled = expected.stalled {
+            let actualStalled = model.stalled.contains(id)
+            #expect(actualStalled == stalled, context)
+        }
         if let transcript = expected.transcript {
-            let conversation = try #require(model.conversations[id], context)
-            let rows = conversation.transcript.map { item in
+            let saved: Conversation? = model.conversations[id]
+            let conversation = try #require(saved, context)
+            let rows: [[String: String]] = conversation.transcript.map { (item: ChatItem) -> [String: String] in
                 if let failed = item.failedMessageId {
                     return ["kind": "error", "messageId": failed]
                 }

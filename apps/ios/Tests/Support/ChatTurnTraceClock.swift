@@ -27,7 +27,9 @@ final class ChatTurnTraceClock {
 
     var wallMs: Int64 {
         let elapsed = (instant - origin).components
-        return epochMs + elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000
+        let wholeMs: Int64 = elapsed.seconds * 1000
+        let fractionalMs: Int64 = elapsed.attoseconds / 1_000_000_000_000_000
+        return epochMs + wholeMs + fractionalMs
     }
 
     var date: Date { Date(timeIntervalSince1970: Double(wallMs) / 1000) }
@@ -37,9 +39,15 @@ final class ChatTurnTraceClock {
         stall.observe(model.stallTimers[id], due: instant + model.stallTimeout)
     }
 
+    private var nextDeadline: ContinuousClock.Instant? {
+        let deadlines: [ContinuousClock.Instant?] = [typing.due, stall.due]
+        let scheduled: [ContinuousClock.Instant] = deadlines.compactMap { $0 }
+        return scheduled.min()
+    }
+
     func advance(_ ms: Int64, model: AppModel, in id: String, check: () throws -> Void) rethrows {
         let target = instant + .milliseconds(ms)
-        while let next = [typing.due, stall.due].compactMap({ $0 }).min(), next <= target {
+        while let next = nextDeadline, next <= target {
             instant = next
             if typing.due == next {
                 typing.due = nil
