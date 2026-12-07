@@ -57,14 +57,17 @@ export function host(options: Partial<Pick<HubOptions, "log" | "onPeer" | "check
     ik.readMessage(response.message);
     const session = ik.split(message.subarray(0, 8));
 
-    function wire(): unknown[] {
+    function plaintext(): string[] {
       return sent.splice(0).map((payload) => {
         const frame = decodeFrame(payload);
         assert.ok(frame?.type === "box");
         const plain = session.open(frame);
         assert.ok(plain, "the intended session can decrypt its reply");
-        return JSON.parse(plain.toString("utf8"));
+        return plain.toString("utf8");
       });
+    }
+    function wire(): unknown[] {
+      return plaintext().map((plain) => JSON.parse(plain));
     }
     function drain() {
       return wire().map((value) => {
@@ -85,7 +88,7 @@ export function host(options: Partial<Pick<HubOptions, "log" | "onPeer" | "check
       assert.ok(opened, "the original link opens its session's frame before replacement/end");
       return opened;
     }
-    return { deviceKey, link, sent, closed, wire, drain, seal, open, send: (event: Event) => hub.handle(open(event)) };
+    return { deviceKey, link, sent, closed, plaintext, wire, drain, seal, open, send: (event: Event) => hub.handle(open(event)) };
   }
   return { hub, deviceKey, messages, connect };
 }

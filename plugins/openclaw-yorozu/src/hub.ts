@@ -1,4 +1,5 @@
 import {
+  answering,
   ATTACHMENTS,
   DIRECT,
   type DirectHints,
@@ -24,6 +25,8 @@ import { acceptHandshake, b64u, HANDSHAKE_MAX_AGE_MS, type AcceptedHandshake, ty
 
 const TAKEN_MS = 24 * 60 * 60 * 1000;
 const TAKEN_MAX = 10_000;
+
+const untagged = <T extends { requestId?: string }>(data: T): T => ({ ...data, requestId: undefined });
 
 export const CLOSE = { unauthorized: 4101, replaced: 4102, tooLarge: 4103 } as const;
 
@@ -266,10 +269,12 @@ export class Hub {
       if (challenge.accepted.kex === "pq1") await this.pin(deviceKey);
     }
     if (this.served.get(deviceKey) !== entry) return;
+    const taggedHistory = event?.kind === "history" && event.data.requestId !== undefined;
     const refuse = (data: ErrorInfo) => {
       log?.warn(`yorozu: refused a device event: ${data.code}: ${data.message}`);
       const now = this.served.get(deviceKey);
-      if (now) now.link.send([seal(now.session, { kind: "error", data })]);
+      if (!now || (now.session !== entry.session && taggedHistory)) return;
+      now.link.send([seal(now.session, { kind: "error", data })]);
     };
     if (entry.phase === "live" && (event === null || event.kind === "invalid" || event.kind === "unknown")) {
       return refuse(rejection(event));
@@ -280,7 +285,12 @@ export class Hub {
     const reply = (events: Event[]): boolean => {
       const now = this.served.get(deviceKey);
       if (now?.phase !== "live") return false;
-      const allowed = now.browser ? events.flatMap(browserOutput) : events.map((answer) => downgrade(answer, now.peer));
+      const answers = now.session === entry.session ? events : events.flatMap((answer): Event[] => {
+        if (answer.kind === "error" && taggedHistory) return [];
+        if (answer.kind === "history") return [{ kind: "history", data: untagged(answer.data) }];
+        return [answer];
+      });
+      const allowed = now.browser ? answers.flatMap(browserOutput) : answers.map((answer) => downgrade(answer, now.peer));
       if (allowed.length) now.link.send(allowed.map((answer) => seal(now.session, answer)));
       for (const answer of allowed) {
         if (answer.kind === "auth_health") now.authHealthKey = JSON.stringify(answer.data);
@@ -364,7 +374,7 @@ export class Hub {
     if (event.kind === "push_preview_key" && entry.session.kex !== "pq1") {
       return refuse({ code: "unsupported", message: "a preview key needs a pq1 session" });
     }
-    if (!(await this.opts.dispatch(request))) refuse({ code: "unsupported", message: `a device cannot send "${event.kind}"` });
+    if (!(await this.opts.dispatch(request))) refuse({ code: "unsupported", message: `a device cannot send "${event.kind}"`, ...answering(event) });
   }
 
   broadcast(events: Event[]): number {

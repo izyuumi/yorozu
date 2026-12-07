@@ -334,6 +334,22 @@ test("runRelayHost over a real Noise device session", { skip, timeout: 60_000 },
     });
   }
 
+  await t.test("a host that does not answer history refuses the request with its id", async (t) => {
+    const f = await fixture(t, { liveActivity: true, activityTimestamp: true });
+    const requestId = Buffer.alloc(16, 7).toString("base64url");
+    const refusal = { code: "unsupported", message: 'this host does not answer "history"' };
+    const refused = async () => {
+      let answer = await f.phone.received();
+      while (answer?.kind !== "error") answer = await f.phone.received();
+      return answer;
+    };
+    assert.ok(f.phone.peer.capabilities.includes("history-request-id"));
+    await f.phone.event({ kind: "history", data: { convId: CONV, requestId } });
+    assert.deepEqual(await refused(), { kind: "error", data: { ...refusal, requestId } });
+    await f.phone.event({ kind: "history", data: { convId: CONV } });
+    assert.deepEqual(await refused(), { kind: "error", data: refusal });
+  });
+
   await t.test("LA-2i M2-revoke [behaviour] unpair retains five-field terminal tombstone", async (t) => {
     const f = await fixture(t, { liveActivity: true, activityTimestamp: true });
     await f.sendReport(true);
