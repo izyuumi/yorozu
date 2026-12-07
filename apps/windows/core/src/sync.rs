@@ -249,10 +249,8 @@ impl Machine {
                 let Some(o) = self.open.as_ref().filter(|o| o.conv_id == id) else {
                     return effects;
                 };
-                let owed = self.retry_at.is_some()
-                    || self.owed.iter().any(|d| d.conv_id == id && now < d.until);
                 let before = o.floor.or(o.items.iter().filter_map(|i| i.seq).min());
-                if o.fresh || (owed && !o.older_more) {
+                if self.newest_due(now) {
                     if self.enqueue(Request::History {
                         conv_id: id,
                         before: None,
@@ -805,17 +803,39 @@ impl Machine {
             effects.push(Effect::Notice(RENAME_FAILED));
         }
     }
+    fn newest_due(&self, now: u64) -> bool {
+        self.open.as_ref().is_some_and(|o| {
+            let owed = self.retry_at.is_some()
+                || self
+                    .owed
+                    .iter()
+                    .any(|d| d.conv_id == o.conv_id && now < d.until);
+            o.fresh || (owed && !o.older_more)
+        })
+    }
+    pub fn retry(&self, now: u64) -> bool {
+        self.open.as_ref().is_some_and(|o| {
+            self.newest_due(now)
+                && self.idle(&Request::History {
+                    conv_id: o.conv_id.clone(),
+                    before: None,
+                })
+        })
+    }
     fn enqueue(&mut self, request: Request) -> bool {
-        let added = self.online
-            && !self.queue.contains(&request)
-            && !self
-                .flight
-                .as_ref()
-                .is_some_and(|f| f.request == request && !f.obsolete);
+        let added = self.idle(&request);
         if added {
             self.queue.push_back(request);
         }
         added
+    }
+    fn idle(&self, request: &Request) -> bool {
+        self.online
+            && !self.queue.contains(request)
+            && !self
+                .flight
+                .as_ref()
+                .is_some_and(|f| f.request == *request && !f.obsolete)
     }
     fn upsert(&mut self, conv: Conversation) {
         self.list.retain(|c| c.conv_id != conv.conv_id);
