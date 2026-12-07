@@ -254,7 +254,7 @@ jobs:
   verify-ios:
     if: github.event_name == 'workflow_dispatch'
     runs-on: xcode-27
-    timeout-minutes: 25
+    timeout-minutes: 40
     env:
       SIMULATOR_PREFIX: yorozu-ci-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
@@ -274,7 +274,7 @@ jobs:
           mise bin-paths "tuist@$tuist" >> "$GITHUB_PATH"
       - run: pnpm install --frozen-lockfile --filter @yorozu/relay
       - name: Warm up the simulator service with a first boot
-        timeout-minutes: 7
+        timeout-minutes: 15
         run: |
           bounded() { perl -e 'alarm shift; exec @ARGV or die "exec failed\n"' "$@"; }
           stop() { echo "::error::$1"; exit 1; }
@@ -292,11 +292,18 @@ jobs:
             | sort_by(.version | split(".") | map(tonumber? // 0)) | last | .identifier // empty' <<< "$runtimes")
           [[ -n "$runtime" ]] || stop "no installed iOS simulator runtime supports $type"
           udid=$(bounded 60 xcrun simctl create "$SIMULATOR_PREFIX-warm" "$type" "$runtime")
+          echo "WARMUP_UDID=$udid" >> "$GITHUB_ENV"
           bounded 60 xcrun simctl boot "$udid"
           bounded 300 xcrun simctl bootstatus "$udid" -b || stop "the first simulator boot on $runtime did not finish within 300 s"
           echo "first boot finished after $SECONDS s"
-          bounded 60 xcrun simctl shutdown "$udid"
-          bounded 60 xcrun simctl delete "$udid"
+          started=$SECONDS
+          rc=0
+          bounded 180 xcrun simctl shutdown "$udid" || rc=$?
+          if (( rc )); then
+            reason="failed (exit $rc)"
+            if [[ $rc == 142 ]]; then reason="timed out"; fi
+            echo "::warning::simctl shutdown $udid $reason after $((SECONDS - started)) s"
+          fi
       - name: Drive the app on a simulator against the fake host
         timeout-minutes: 11
         run: |
@@ -305,7 +312,7 @@ jobs:
           TMPDIR="$root" .claude/skills/verify-yorozu/bin/ci --simulator-prefix "$SIMULATOR_PREFIX"
       - name: Stop this job's fake host and delete its simulators
         if: always()
-        timeout-minutes: 2
+        timeout-minutes: 6
         run: |
           status=0
           shopt -s nullglob
@@ -330,8 +337,19 @@ jobs:
             if same; then kill -KILL "$pid" || true; sleep 1; fi
             if same; then echo "::error::pid $pid of $record is still running"; status=1; fi
           done
-          if inventory=$(xcrun simctl list devices -j) && udids=$(jq -r --arg prefix "$SIMULATOR_PREFIX" '.devices[][]
-            | select(.name as $name | $name == $prefix + "-warm" or ($name | startswith($prefix + "-run-")
+          if [[ -n "${WARMUP_UDID:-}" ]]; then
+            started=$SECONDS
+            rc=0
+            perl -e 'alarm 180; exec @ARGV or die "exec failed\n"' xcrun simctl delete "$WARMUP_UDID" || rc=$?
+            if [[ $rc == 142 ]]; then
+              echo "::warning::simctl delete $WARMUP_UDID timed out after $((SECONDS - started)) s"
+            elif (( rc )); then
+              echo "::error::simctl delete $WARMUP_UDID failed (exit $rc) after $((SECONDS - started)) s"
+              status=1
+            fi
+          fi
+          if inventory=$(xcrun simctl list devices -j) && udids=$(jq -r --arg prefix "$SIMULATOR_PREFIX" --arg warm "${WARMUP_UDID:-}" '.devices[][]
+            | select(.name as $name | ($warm == "" and $name == $prefix + "-warm") or ($name | startswith($prefix + "-run-")
               and (ltrimstr($prefix + "-run-") | test("^[A-Za-z0-9]{6}$")))) | .udid' <<< "$inventory"); then
             for udid in $udids; do
               xcrun simctl shutdown "$udid" 2>/dev/null || true
