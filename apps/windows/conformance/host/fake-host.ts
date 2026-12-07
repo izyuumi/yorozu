@@ -162,6 +162,12 @@ export async function fakeHost(arg: string[] | HostOptions = {}) {
       }
       if (event.kind === "conv_patch") {
         const patch=event.data;patches.push(patch);const row=store.get(patch.convId);
+        if (patch.deleted) {
+          store.delete(patch.convId);
+          cursors.delete(patch.convId);
+          hub.broadcast([{kind:"conv_update",data:{convId:patch.convId,deleted:true}}]);
+          return true;
+        }
         if (!row) {hub.broadcast([{kind:"conv_update",data:{convId:patch.convId,deleted:true}}]);return true;}
         if (patch.title!==undefined) row.title=[...patch.title.trim()].slice(0,60).join("").trim() || undefined;
         hub.broadcast([{kind:"conv_update",data:{convId:patch.convId,...(row.title ? {title:row.title}:{})}}]);return true;

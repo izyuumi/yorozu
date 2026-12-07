@@ -133,7 +133,6 @@ export class GenerationHost {
   private async apply(intent: PatchIntent) {
     const { patch, sessionId } = intent;
     const current = await materializedConversation(this.agent, patch.convId);
-    // An unknown writer may have recreated the entry while we were down.
     if (!current || current.sessionId === sessionId) {
       const result = intent.autoTitle !== undefined && sessionId
         ? await writeGeneratedTitle(this.agent, patch.convId, sessionId, intent.autoTitle)
@@ -184,7 +183,6 @@ export class GenerationHost {
         return { kind: event.kind, data };
       }
       const { convId } = event.data;
-      // The Control UI writes outside this queue. Retry if it moved the snapshot.
       for (let attempt = 0; attempt < 3; attempt++) {
         const row = await this.refresh(convId);
         const page = await historyPage(cfg, this.agent, event.data, undefined, true);

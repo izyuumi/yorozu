@@ -21,7 +21,7 @@ export function useConversationSearch(act: Act): SearchField {
   return { query, setQuery };
 }
 
-function RenameMenu({ conv, x, y, enabled, close, rename }: { conv: Conv; x: number; y: number; enabled: boolean; close: () => void; rename: () => void }) {
+function ConversationMenu({ conv, x, y, enabled, close, rename, erase }: { conv: Conv; x: number; y: number; enabled: boolean; close: () => void; rename: () => void; erase: () => void }) {
   const { t } = useI18n();
   const ref = useRef<HTMLDivElement>(null);
   const [at, setAt] = useState({ left: x, top: y });
@@ -38,6 +38,7 @@ function RenameMenu({ conv, x, y, enabled, close, rename }: { conv: Conv; x: num
   return <div className="conv-menu-layer" onClick={close} onContextMenu={e => { e.preventDefault(); close(); }}>
     <div ref={ref} role="menu" tabIndex={-1} aria-label={conv.title} className="conv-menu" style={at} onClick={e => e.stopPropagation()} onKeyDown={keys}>
       <button role="menuitem" disabled={!enabled} onClick={() => { close(); rename(); }}>{t("Rename…")}</button>
+      <button role="menuitem" disabled={!enabled} onClick={() => { close(); erase(); }}>{t("Delete…")}</button>
     </div>
   </div>;
 }
@@ -68,13 +69,14 @@ export function List({ conversations, activeId, act, automations, canPatch = fal
   const { t } = useI18n();
   const id = useId();
   const [menu, setMenu] = useState<{ conv: Conv; x: number; y: number; from: HTMLElement | null } | null>(null);
-  const [renaming, setRenaming] = useState<Conv | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [editing, setEditing] = useState<Conv | null>(null);
   const [title, setTitle] = useState("");
   const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => { if (renaming) dialog.current?.showModal(); }, [renaming]);
+  useEffect(() => { if (editing) dialog.current?.showModal(); }, [editing]);
   const open = (convId: string) => act(command("open_conversation", { convId }));
   const searching = !!field && searchTerms(field.query).length > 0;
-  const renamable = (conv: Conv) => canPatch && !!conversations.find(c => c.convId === conv.convId)?.renamable;
+  const patchable = (conv: Conv) => canPatch && !!conversations.find(c => c.convId === conv.convId)?.renamable;
   const closeMenu = () => { menu?.from?.focus(); setMenu(null); };
   const showMenu = (c: Conv) => (e: MouseEvent<HTMLElement>) => {
     e.preventDefault();
@@ -100,20 +102,24 @@ export function List({ conversations, activeId, act, automations, canPatch = fal
         {c.needsAttention && <span className="attention-dot" role="img" aria-label={needsAttention} title={needsAttention} />}
       </button></li>)}</ul>
     </>}
-    {menu && <RenameMenu conv={menu.conv} x={menu.x} y={menu.y} enabled={renamable(menu.conv)} close={closeMenu}
-      rename={() => { setTitle(menu.conv.name ?? ""); setRenaming(menu.conv); }} />}
-    <dialog ref={dialog} className="settings-dialog conv-dialog" aria-labelledby={`${id}-rename`} aria-describedby={`${id}-rename-note`} onClose={() => setRenaming(null)}>
+    {menu && <ConversationMenu conv={menu.conv} x={menu.x} y={menu.y} enabled={patchable(menu.conv)} close={closeMenu}
+      erase={() => { setDeleting(true); setEditing(menu.conv); }}
+      rename={() => { setDeleting(false); setTitle(menu.conv.name ?? ""); setEditing(menu.conv); }} />}
+    <dialog ref={dialog} className="settings-dialog conv-dialog" aria-labelledby={`${id}-rename`} aria-describedby={`${id}-rename-note`} onClose={() => setEditing(null)}>
       <form onSubmit={e => {
         e.preventDefault();
-        if (renaming && renamable(renaming)) act(command("rename_conversation", { convId: renaming.convId, title }));
+        if (editing && patchable(editing)) {
+          const convId = editing.convId;
+          act(deleting ? command("erase_conversation", { convId }) : command("rename_conversation", { convId, title }));
+        }
         dialog.current?.close();
       }}>
-        <h2 id={`${id}-rename`}>{t("Rename Conversation")}</h2>
-        <p id={`${id}-rename-note`}>{t("Leave it empty to use the automatic title.")}</p>
-        <input aria-label={t("Title")} placeholder={t("Title")} value={title} onChange={e => setTitle(e.target.value)} autoFocus />
+        <h2 id={`${id}-rename`}>{deleting ? t("Delete this conversation?") : t("Rename Conversation")}</h2>
+        <p id={`${id}-rename-note`}>{deleting ? t("It is deleted on the host and on every device, with its history.") : t("Leave it empty to use the automatic title.")}</p>
+        {!deleting && <input aria-label={t("Title")} placeholder={t("Title")} value={title} onChange={e => setTitle(e.target.value)} autoFocus />}
         <div className="dialog-actions">
-          <button type="button" onClick={() => dialog.current?.close()}>{t("Cancel")}</button>
-          <button type="submit" className="primary-button" disabled={!renaming || !renamable(renaming)}>{t("Rename")}</button>
+          <button type="button" autoFocus={deleting} onClick={() => dialog.current?.close()}>{t("Cancel")}</button>
+          <button type="submit" className={deleting ? "danger-button" : "primary-button"} disabled={!editing || !patchable(editing)}>{deleting ? t("Delete") : t("Rename")}</button>
         </div>
       </form>
     </dialog>

@@ -1,4 +1,3 @@
-// One journal per agent. Sequence numbers index immutable committed snapshots.
 import { randomUUID } from "node:crypto";
 import { closeSync, fstatSync, fsyncSync, ftruncateSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -87,7 +86,9 @@ export class GenerationJournal {
       const previous = JSON.parse(readFileSync(this.sidecar, "utf8")) as Sidecar;
       matches = end === bytes.length && previous.clean === true && isId(previous.epoch) &&
         JSON.stringify(previous.fingerprint) === JSON.stringify(fingerprint);
-    } catch { /* Missing or unreadable writer marker requires a generation advance. */ }
+    } catch {
+      matches = false;
+    }
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     replace(this.sidecar, { clean: false, epoch: this.epoch });
     this.fd = openSync(file, "a", 0o600);

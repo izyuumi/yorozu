@@ -65,7 +65,7 @@ test("clean restart retains generations, legacy byte edit and dirty restart adva
   j = open();
   assert.deepEqual(generations(), [2, 2, 3]);
   assert.equal(j.state(ids[2]!)!.state, "erased");
-  j.close(); // simulate exit with dirty marker intact
+  j.close();
   j = open();
   assert.deepEqual(generations(), [3, 3, 4]);
   assert.deepEqual(readFileSync(transcript), original);

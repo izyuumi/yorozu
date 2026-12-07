@@ -62,7 +62,39 @@ test("history and final evidence survive restart, erase retries card cleanup bef
   }
 });
 
+test("a delayed generation-1 cron sendText enters the recreated generation 3 (#942)", async () => {
+  const { yorozuPlugin } = await import("../src/channel.ts");
+  const cronConv = "44444444-4444-4444-8444-444444444444";
+  const cronKey = key.replace(convId, cronConv);
+  gateway.sessions.set(cronKey, { sessionId: "cron-first" });
+  const h = await GenerationHost.open(agent);
+  try {
+    assert.equal(h.journal.state(cronConv)?.generation, 1);
+    const release = Promise.withResolvers<void>();
+    const sendText = () => yorozuPlugin.outbound!.sendText!({ cfg: {}, to: "owner", threadId: cronConv, text: "late cron" });
+    const delayed = release.promise.then(sendText);
+    await h.patch({ convId: cronConv, deleted: true });
+    assert.equal(h.journal.state(cronConv)?.generation, 2);
+    await assert.rejects(sendText(), /conversation is not live/);
+    gateway.sessions.set(cronKey, { sessionId: "cron-second" });
+    const live = await h.refresh(cronConv);
+    assert.equal(live?.generation, 3);
+    release.resolve();
+    const { messageId: id } = await delayed;
+    const reply = gateway.sent.find((e: Event) => e.kind === "reply" && e.data.messageId === id);
+    assert.equal(reply?.data.generation, 3, "flip when #942 supplies durable cron origin identity");
+    assert.equal(reply.data.turnId, undefined);
+    assert.ok(reply.data.transcriptRev > live!.transcriptRev);
+    assert.equal(reply.data.transcriptRev, h.journal.state(cronConv)?.transcriptRev);
+    assert.deepEqual(await cardKeys(cronConv), [`cron-second:media:${id}`]);
+  } finally {
+    await h.close();
+  }
+});
+
 test("the host offer and each device hello independently gate journal paging and broadcasts", async () => {
+  const { PEER_INFO } = await import("../src/envelope.ts");
+  assert.ok(caps.every(cap => PEER_INFO.capabilities.includes(cap)));
   const row = { convId, updatedAt: 5, rev: 2, generation: 3, state: "live" as const, metadataRev: 1, transcriptRev: 2 };
   const versioned: Event = { kind: "conv_list", data: { conversations: [row], journalAfter: 0, journalThrough: 1, journalNext: 1, journal: [{ ...row, seq: 1 }] } };
   const legacy = { kind: "conv_list", data: { conversations: [{ convId, updatedAt: 5, rev: 2 }] } };
@@ -76,17 +108,22 @@ test("the host offer and each device hello independently gate journal paging and
     } });
     const a = await h.connect();
     const b = await h.connect(newDevice());
+    const idsOnly = await h.connect(newDevice());
     await a.send({ kind: "peer_info", data: { ...peer, capabilities: caps } });
     await b.send({ kind: "peer_info", data: { ...peer, capabilities: caps.slice(1) } });
+    await idsOnly.send({ kind: "peer_info", data: { ...peer, capabilities: caps.slice(0, 1) } });
     const request: Event = { kind: "conv_list", data: { journalAfter: 0 } };
     await a.send(request);
     await b.send(request);
-    assert.deepEqual(flags, [offered === caps, false]);
+    await idsOnly.send(request);
+    assert.deepEqual(flags, [offered === caps, false, false]);
     assert.deepEqual(a.wire(), [offered === caps ? versioned : legacy]);
     assert.deepEqual(b.wire(), [legacy]);
+    assert.deepEqual(idsOnly.wire(), [legacy]);
     h.hub.broadcast([versioned]);
     assert.deepEqual(a.wire(), [offered === caps ? versioned : legacy]);
     assert.deepEqual(b.wire(), [legacy]);
+    assert.deepEqual(idsOnly.wire(), [legacy]);
   }
   assert.deepEqual(browserOutput(versioned), [legacy]);
 });

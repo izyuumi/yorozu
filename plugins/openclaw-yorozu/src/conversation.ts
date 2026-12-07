@@ -16,7 +16,7 @@ import { stageOutbound, uploadedFiles, type MediaAccess } from "./attachments.js
 import { CARD_GUIDANCE, cardFor, cardKey, DROPPED, errorTag, mediaCards, replyChunks, turnCardKey, withCard } from "./cards.js";
 import { isId, type Attachment, type Event, type Message, type ReplyTo, type ToolStatus } from "./envelope.js";
 import { DEFAULT_CHUNK_LIMIT, itemText, liveReplyIds, liveSessionId } from "./history.js";
-import type { GenerationHost } from "./generation-host.js";
+import { generationHost, type GenerationHost } from "./generation-host.js";
 import { isSignIn } from "./ledger.js";
 import type { Presentation, PresentationSdk } from "./presentation.js";
 import { storeCard } from "./presentations.js";
@@ -113,8 +113,6 @@ export type ConversationContext = Pick<ChannelGatewayContext, "cfg" | "accountId
   generations?: GenerationHost;
 };
 
-// The message tool can call the outbound adapter after another turn has taken
-// over the same thread. Carry the creating turn through its async callbacks.
 export const outboundTurn = new AsyncLocalStorage<{ host: GenerationHost; message: Message }>();
 
 function deliveryOrigin(convId: string) {
@@ -536,12 +534,29 @@ export async function sendConversationText(params: Delivery & { threadId?: strin
   const convId = deliveryConv(params.threadId);
   const messageId = randomUUID();
   const reply: Event = { kind: "reply", data: { convId, messageId, text: params.text, ts: Date.now(), ...quoted(messageId, params.replyTo) } };
+  const card = { reply: replyChunks([reply]), mirrorText: params.text };
+  const warn = (error: unknown) => params.log?.warn(`yorozu: a text reply was not stored (${errorTag(error)}); history will not show it`);
+  const route = resolveOwnerRoute(params.cfg ?? {}, params.agent ?? "main", params.accountId);
+  const host = generationHost(route.agentId);
+  if (host && !deliveryOrigin(convId)) {
+    return host.serial(async () => {
+      const row = await host.refresh(convId);
+      const sessionId = host.journal.observed(convId)?.sessionId;
+      if (row?.state !== "live" || !sessionId) throw new Error("conversation is not live");
+      await storeCard(convId, mediaCards(sessionId) + messageId, card).catch(warn);
+      await host.refresh(convId);
+      const stamp = host.journal.stamp(convId, row.generation, [{ id: messageId }]);
+      if (!stamp) throw new Error("conversation generation changed");
+      broadcast([{ kind: "reply", data: { ...reply.data, generation: stamp.generation, transcriptRev: stamp.transcriptRev } }]);
+      return messageId;
+    });
+  }
   await sendDelivery(convId, [reply]);
   try {
     const key = await deliveryKey(params, convId, messageId, runningTurn(convId), true);
-    if (key) await saveDeliveryCard(convId, key, { reply: replyChunks([reply]), mirrorText: params.text });
+    if (key) await saveDeliveryCard(convId, key, card);
   } catch (error) {
-    params.log?.warn(`yorozu: a text reply was not stored (${errorTag(error)}); history will not show it`);
+    warn(error);
   }
   return messageId;
 }

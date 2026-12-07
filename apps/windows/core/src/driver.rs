@@ -97,6 +97,7 @@ pub enum Command {
     DismissSignIn(Vec<String>),
     RefreshCrons,
     AckErased(u64),
+    Erase(String),
     Rename {
         conv_id: String,
         title: String,
@@ -743,6 +744,7 @@ impl Driver {
                             self.notice_key(host::SAVE_FAILED);
                         }
                     }
+                    Command::Erase(conv_id) => self.erase(conv_id),
                     Command::AckErased(seq) => self.chat.acknowledge(seq),
                     Command::RefreshCrons => self.refresh_crons(),
                     Command::Rename { conv_id, title } => self.rename(conv_id, title),
@@ -1192,6 +1194,16 @@ impl Driver {
     fn refresh_crons(&mut self) {
         if self.conn.state == State::Open || self.direct.is_open() {
             self.send_envelope(&Envelope::CronList(Default::default()));
+        }
+    }
+    fn erase(&mut self, conv_id: String) {
+        if !valid_id(&conv_id) {
+            return;
+        }
+        if self.direct.is_open() {
+            self.notice_key(direct::RELAY_ONLY);
+        } else if self.conn.state == State::Open {
+            self.sync_event(sync::Event::Erase(conv_id));
         }
     }
     fn rename(&mut self, conv_id: String, title: String) {
