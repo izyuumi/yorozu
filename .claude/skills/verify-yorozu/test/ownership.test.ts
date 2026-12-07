@@ -794,9 +794,27 @@ test("ci clamps install to the remaining work budget and releases its device aft
   const { marker, start, stubTools } = checkout(t);
   const tools = stubTools();
   tools.block("hold", "install");
-  const ci = await start(["ci"], { VERIFY_YOROZU_CI_WORK_TIMEOUT_S: "10", VERIFY_YOROZU_SIMCTL_TIMEOUT_S: "15" }).done;
+  const ci = await start(["ci"], { VERIFY_YOROZU_CI_WORK_TIMEOUT_S: "10", VERIFY_YOROZU_CI_DRIVE_TIMEOUT_S: "30",
+    VERIFY_YOROZU_SIMCTL_TIMEOUT_S: "15" }).done;
   assert.equal(ci.status, 1, ci.stderr);
   assert.match(ci.stderr, /xcrun simctl install failed: timed out after [0-9](?:\.\d+)? s/);
+  assert.match(ci.stderr, /Released run /);
+  assert.deepEqual(tools.deletes(), [tools.udid]);
+  assert.ok(!existsSync(marker));
+});
+
+test("ci starts the drive cap after build and boot, then times out install and releases its device", async (t) => {
+  const { marker, start, stub, stubTools } = checkout(t);
+  const tools = stubTools();
+  writeFileSync(join(stub, "tuist"), "#!/bin/sh\nexec sleep 2\n");
+  tools.block("hold", "install");
+  const ci = await start(["ci"], { GITHUB_SHA: "a".repeat(40), VERIFY_YOROZU_CI_WORK_TIMEOUT_S: "60",
+    VERIFY_YOROZU_BOOT_TIMEOUT_S: "10", VERIFY_YOROZU_SIMCTL_TIMEOUT_S: "10", VERIFY_YOROZU_CI_DRIVE_TIMEOUT_S: "1" }).done;
+  assert.equal(ci.status, 1, ci.stderr);
+  const built = /finished tuist elapsed=(\d+)ms status=0/.exec(ci.stderr);
+  assert.ok(built && Number(built[1]) > 1000, ci.stderr);
+  assert.match(ci.stderr, /^xcrun simctl bootstatus \(10 s\)$/m);
+  assert.match(ci.stderr, /xcrun simctl install failed: timed out after (?:1|0\.\d+) s/);
   assert.match(ci.stderr, /Released run /);
   assert.deepEqual(tools.deletes(), [tools.udid]);
   assert.ok(!existsSync(marker));

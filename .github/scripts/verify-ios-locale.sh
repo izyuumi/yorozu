@@ -8,18 +8,22 @@ name="yorozu-ci-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}-locale"
 
 if [[ ${1:-} == cleanup ]]; then
   [[ -d "$devices" ]] || exit 0
-  udids=$("${sim[@]}" list devices -j | jq -r --arg name "$name" '.devices[][] | select(.name == $name) | .udid')
+  inventory=$(timeout -s KILL 10 "${sim[@]}" list devices -j)
+  udids=$(jq -er --arg name "$name" '[.devices[][] | select(.name == $name) | .udid] | join("\n")' <<< "$inventory")
+  status=0
   while IFS= read -r udid; do
-    [[ -z "$udid" ]] || "${sim[@]}" delete "$udid"
+    [[ -n "$udid" ]] || continue
+    timeout -s KILL 10 "${sim[@]}" shutdown "$udid" || true
+    timeout -s KILL 20 "${sim[@]}" delete "$udid" || status=1
   done <<< "$udids"
-  exit 0
+  exit "$status"
 fi
 
 mkdir -m 700 "$devices"
 type=com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max
 runtime=$("${sim[@]}" list runtimes available -j | jq -er --arg type "$type" '
   [.runtimes[] | select(.platform == "iOS" and any(.supportedDeviceTypes[]?; .identifier == $type))]
-  | sort_by(.version | split(".") | map(tonumber)) | last.identifier // empty')
+  | sort_by(.version | split(".") | map(tonumber? // 0)) | last.identifier // empty')
 udid=$("${sim[@]}" create "$name" "$type" "$runtime")
 [[ "$udid" =~ ^[0-9a-fA-F-]{36}$ ]]
 prefs="$devices/$udid/data/Library/Preferences/.GlobalPreferences.plist"
