@@ -73,6 +73,9 @@ final class AppModel {
         }
     }
     @ObservationIgnored private var inFlightTimer: Task<Void, Never>?
+    @ObservationIgnored private var healing: [String: Int] = [:]
+    @ObservationIgnored private var healed: Set<String> = []
+    @ObservationIgnored private var forgotten: Set<String> = []
     @ObservationIgnored private var unplacedReads: [String: ReadCursor] = [:]
     @ObservationIgnored private var badge: Int?
     private(set) var hostInfo: PeerInfo?
@@ -813,6 +816,7 @@ final class AppModel {
             if !isDemo { transfers.resumeDownloads() }
             if active { transmit(.foreground(Foreground(convId: foreground, active: true))) }
             startSync()
+            for convId in onScreen { if let conversation = conversations[convId] { heal(conversation) } }
             for conversation in conversations.values where conversation.readPending == true {
                 if let cursor = conversation.read { transmit(.readCursor(cursor)) }
             }
@@ -1077,7 +1081,12 @@ final class AppModel {
             }
         case .history(let page):
             if queue.finish(answering: event) { settle() }
-            history(page)
+            if page.after == nil, let before = page.before, healing[page.convId] == before,
+                conversations[page.convId]?.oldestSeq != before {
+                heal(with: page)
+            } else {
+                history(page)
+            }
         case .cronList(let list):
             guard list.jobs != nil || list.error != nil else { return }
             if let jobs = list.jobs, list.error == nil { crons = jobs }
@@ -1107,6 +1116,7 @@ final class AppModel {
     func open(_ convId: String) {
         guard WireEvent.isId(convId), let conversation = conversations[convId] else { return }
         enqueue(catchUp(conversation), first: true)
+        heal(conversation)
     }
 
     func loadOlder(_ convId: String) {
@@ -1118,6 +1128,22 @@ final class AppModel {
 
     private func catchUp(_ conversation: Conversation) -> WireEvent {
         .historyRequest(HistoryRequest(convId: conversation.id, after: conversation.newestSeq))
+    }
+
+    private func heal(_ conversation: Conversation) {
+        let convId = conversation.id
+        guard !healed.contains(convId), !forgotten.contains(convId),
+            let before = healing[convId] ?? conversation.newestSeq.flatMap({ $0 < .max ? $0 + 1 : nil }) else { return }
+        healing[convId] = before
+        enqueue(.historyRequest(HistoryRequest(convId: convId, before: before)))
+    }
+
+    private func heal(with page: History) {
+        guard !forgotten.contains(page.convId), let before = page.before, var conversation = conversations[page.convId] else { return }
+        let oldest = conversation.oldestSeq ?? .min, held = conversation.items.count
+        conversation.insertMissing(page.items.filter { $0.seq >= oldest && $0.seq < before }.map(ChatItem.init))
+        if conversation.items.count > held { store(conversation) }
+        healed.insert(page.convId)
     }
 
     private func startSync() {
@@ -1446,6 +1472,7 @@ final class AppModel {
         drafts.remove(convId)
         guard let gone = conversations.removeValue(forKey: convId) else { return }
         deleted = convId
+        forgotten.insert(convId)
         chatReadingAnchors[convId] = nil
         if !isDemo { cache.remove(convId) }
         let waiting = Set(ShareInbox.pending().map { $0.folder.lastPathComponent.lowercased() })
