@@ -23,11 +23,12 @@ final class ModelHarness {
     let cache: ConversationCache
     let defaults: UserDefaults
     var clock = Date(timeIntervalSince1970: 1_800_000_000)
-    let convId = WireEvent.newId()
+    let convId: String
 
     var scripted: ScriptedTransport? { transports.scripted }
 
-    init() throws {
+    init(convId: String = WireEvent.newId()) throws {
+        self.convId = convId
         let bundleID = try #require(Bundle.main.bundleIdentifier)
         try #require(!bundleID.hasPrefix("to.yumi.yorozu"))
         try #require(!clientSupportDirectory.path.contains("to.yumi.yorozu"))
@@ -54,13 +55,13 @@ final class ModelHarness {
         for conversation in conversations { cache.save(conversation) }
     }
 
-    func makeModel(demo: Bool = false) -> AppModel {
+    func makeModel(demo: Bool = false, dateNow: (@MainActor () -> Date)? = nil) -> AppModel {
         AppModel(demo: demo, storage: storage, migration: migration, cache: cache,
             transport: { [transports] _, local in
                 transports.local = local
                 return try transports.make()
             }, shares: { [] }, notifications: {},
-            defaults: defaults, dateNow: { [weak self] in self?.clock ?? Date() })
+            defaults: defaults, dateNow: dateNow ?? { [weak self] in self?.clock ?? Date() })
     }
 
     func settled(_ condition: () -> Bool) async -> Bool {
