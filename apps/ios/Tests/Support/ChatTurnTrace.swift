@@ -17,11 +17,30 @@ struct ChatTurnTrace: Codable {
     struct State: Codable {
         let typing: Bool?
         let stalled: Bool?
-        let transcript: [[String: String]]?
+        let transcript: [Row]?
+        var conversations: [Summary]? = nil
+    }
+
+    struct Summary: Codable, Equatable {
+        let id: String
+        let title: String
+        let archived: Bool
+        let deleted: Bool
+    }
+
+    struct Row: Codable, Equatable {
+        let kind: String
+        var id: String?
+        var text: String?
+        var messageId: String?
+        var errorCode: String?
+        var offersResend: Bool?
+        var reactions: Reactions?
+        var attachments: [YorozuWire.Attachment]?
     }
 
     enum Operation: String, Codable {
-        case send, wire, disconnect, connect, background, foreground, relaunch, advance, expect
+        case send, wire, disconnect, connect, background, foreground, relaunch, advance, expect, rename, archive, delete, react
     }
 
     let version: Int

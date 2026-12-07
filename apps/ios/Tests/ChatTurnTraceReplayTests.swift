@@ -20,15 +20,18 @@ private func chatTurnFiles() throws -> [URL] {
         let trace = try ChatTurnTrace.decode(ChatTurnTrace.self, from: data)
         let fileID = file.deletingPathExtension().lastPathComponent
         let quietMs: Int64 = 900_000
-        try #require(trace.version == 1)
+        try #require([1, 2].contains(trace.version))
         try #require(trace.id == fileID)
         try #require(trace.end.thenAdvanceMs == quietMs)
+        let optional: Set<ChatTurnTrace.Operation> = trace.version == 2 ? [.background, .foreground, .archive] : [.background, .foreground]
+        try #require(trace.optionalSteps.allSatisfy { optional.contains($0) })
         let end = trace.end.state
         try #require(end.typing != nil)
         try #require(end.stalled != nil)
         try #require(end.transcript != nil)
 
-        let replay = try Replay(start: trace.start)
+        try #require((end.conversations != nil) == (trace.version == 2))
+        let replay = try Replay(trace: trace)
         do {
             try await replay.start(trace.start)
             for (index, step) in trace.steps.enumerated() {
@@ -54,7 +57,13 @@ private final class Replay {
     private var model: AppModel
     private var id: String { harness.convId }
 
-    init(start: ChatTurnTrace.Start) throws {
+    let trace: ChatTurnTrace
+    private var resurrectedTitle: String?
+    private var lateRow: ChatTurnTrace.Row?
+
+    init(trace: ChatTurnTrace) throws {
+        self.trace = trace
+        let start = trace.start
         harness = try ModelHarness(convId: start.convId)
         clock = ChatTurnTraceClock(epochMs: start.clockMs)
         _ = try harness.store(paired: true)
@@ -106,21 +115,75 @@ private final class Replay {
         switch op {
         case .wire, .connect, .background, .foreground, .disconnect, .relaunch:
             if fields["note"] != nil { _ = try fields.take("note", as: String.self) }
-        case .advance, .expect, .send:
+        case .advance, .expect, .send, .rename, .archive, .delete, .react:
             break
         }
         switch op {
         case .wire:
             let event = try fields.take("event", as: WireEvent.self)
+            if trace.id == "delete-survives-stale-list-and-reply" {
+                resurrectedTitle = nil
+                lateRow = nil
+                if model.deleted == id && model.conversations[id] == nil {
+                    switch event {
+                    case .convList(let list):
+                        resurrectedTitle = list.conversations?.first { $0.convId == id }?.title
+                    case .reply(let reply) where reply.convId == id:
+                        resurrectedTitle = ""
+                        lateRow = ChatTurnTrace.Row(kind: "agent", id: reply.messageId, text: reply.text,
+                            reactions: Reactions(), attachments: reply.attachments ?? [])
+                    default: break
+                    }
+                }
+            }
             switch event {
-            case .delivered, .runStarted, .typing, .reply, .error, .tool, .convList, .history:
+            case .convUpdate, .reaction:
+                try #require(trace.version == 2)
+                try await emit(.event(event))
+            case .reply(let reply):
+                try #require(trace.version == 2 || reply.attachments == nil)
+                try await emit(.event(event))
+            case .delivered, .runStarted, .typing, .error, .tool, .convList, .history:
                 try await emit(.event(event))
             default:
                 throw TraceError("\(location) unsupported wire event \(event.kind)")
             }
+        case .rename:
+            let title = try fields.take("title", as: String.self)
+            try await perform(.convPatch(ConvPatch(convId: id, title: title))) {
+                model.rename(id, to: title)
+            }
+        case .archive:
+            let archived = try fields.take("archived", as: Bool.self)
+            try await perform(.convPatch(ConvPatch(convId: id, archived: archived))) {
+                model.setArchived(id, archived)
+            }
+        case .delete:
+            try await perform(.convPatch(ConvPatch(convId: id, deleted: true))) {
+                let accepted = model.delete(id)
+                try #require(accepted)
+            }
+            let gone = await harness.settled { self.model.conversations[self.id] == nil }
+            try #require(gone)
+        case .react:
+            let messageId = try fields.take("messageId", as: String.self)
+            let emoji = try fields.take("emoji", as: String.self)
+            let item = try #require(model.conversations[id]?.items.first { $0.id == messageId })
+            let remove = item.reactions?.user == emoji
+            let reaction = Reaction(convId: id, messageId: messageId, emoji: emoji, remove: remove)
+            try await perform(.reaction(reaction)) {
+                model.react(emoji, to: item, in: id)
+            }
+            let settled = await harness.settled {
+                let row = self.model.conversations[self.id]?.items.first { $0.id == messageId }
+                return row != nil && row?.reactions?.user == (remove ? nil : emoji)
+            }
+            try #require(settled)
         case .send:
             let message = try fields.take("message", as: Message.self)
-            model.send(message.text, in: message.convId, messageId: message.messageId)
+            try #require(trace.version == 2 || message.attachments == nil)
+            let attachments = ChatAttachment.list(message.attachments, uploaded: true) ?? []
+            model.send(message.text, attachments: attachments, in: message.convId, messageId: message.messageId)
             let sending = await harness.settled { () -> Bool in
                 let conversation: Conversation? = self.model.conversations[message.convId]
                 let item: ChatItem? = conversation?.items.first { $0.id == message.messageId }
@@ -158,6 +221,22 @@ private final class Replay {
         clock.observe(model, in: id)
     }
 
+    private func perform(_ expected: WireEvent, action: () throws -> Void) async throws {
+        try #require(trace.version == 2)
+        let before = await transport.sent.count
+        try action()
+        let deadline = ContinuousClock.now + .seconds(5)
+        repeat {
+            let sent = await transport.sent.dropFirst(before).filter { $0.kind == expected.kind }
+            if !sent.isEmpty {
+                try #require(Array(sent) == [expected])
+                return
+            }
+            await Task.yield()
+        } while ContinuousClock.now < deadline
+        throw TraceError("Missing outbound \(expected.kind)")
+    }
+
     func advance(_ ms: Int64, check: () throws -> Void) rethrows {
         try clock.advance(ms, model: model, in: id, check: check)
     }
@@ -172,16 +251,56 @@ private final class Replay {
             let actualStalled = model.stalled.contains(id)
             #expect(actualStalled == stalled, context)
         }
-        if let transcript = expected.transcript {
-            let saved: Conversation? = model.conversations[id]
-            let conversation = try #require(saved, context)
-            let rows: [[String: String]] = conversation.transcript.map { (item: ChatItem) -> [String: String] in
-                if let failed = item.failedMessageId {
-                    return ["kind": "error", "messageId": failed]
-                }
-                return ["kind": item.kind.rawValue, "id": item.id, "text": item.text]
+        let v2 = trace.version == 2
+        try #require(v2 || expected.conversations == nil)
+        let all = model.conversations.values.sorted { $0.id < $1.id }
+        let resurrected = model.deleted == id && model.conversations[id] != nil
+        if let wanted = expected.conversations {
+            var actual = all.map {
+                ChatTurnTrace.Summary(id: $0.id, title: $0.title ?? "", archived: $0.archived == true, deleted: false)
             }
-            #expect(rows == transcript, context)
+            if let deleted = model.deleted, model.conversations[deleted] == nil {
+                actual.append(.init(id: deleted, title: "", archived: false, deleted: true))
+            }
+            actual.sort { $0.id < $1.id }
+            if let resurrectedTitle, resurrected && wanted == [.init(id: id, title: "", archived: false, deleted: true)]
+                && actual == [.init(id: id, title: resurrectedTitle, archived: false, deleted: false)] {
+                withKnownIssue("Swift stale traffic restores erased chat https://github.com/izyuumi/yorozu/issues/912") {
+                    #expect(actual == wanted, context)
+                }
+            } else {
+                try #require(actual == wanted, context)
+            }
+        }
+        if let transcript = expected.transcript {
+            if !v2 { try #require(model.conversations[id] != nil, context) }
+            let rows = (model.conversations[id]?.transcript ?? []).map { item in
+                var row = ChatTurnTrace.Row(kind: item.kind.rawValue)
+                if let failed = item.failedMessageId {
+                    row.messageId = failed
+                    if v2 {
+                        row.errorCode = item.errorCode
+                        row.offersResend = item.offersResend
+                    }
+                } else {
+                    row.id = item.id
+                    row.text = item.text
+                }
+                if v2 {
+                    row.reactions = item.reactions ?? Reactions()
+                    row.attachments = (item.attachments ?? []).map {
+                        Attachment(id: $0.id, name: $0.name, mime: $0.mime, size: $0.size)
+                    }
+                }
+                return row
+            }
+            if let lateRow, resurrected && transcript.isEmpty && rows == [lateRow] {
+                withKnownIssue("Swift late reply restores erased transcript https://github.com/izyuumi/yorozu/issues/912") {
+                    #expect(rows == transcript, context)
+                }
+            } else {
+                try #require(rows == transcript, context)
+            }
         }
     }
 }

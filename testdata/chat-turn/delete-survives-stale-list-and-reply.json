@@ -1,0 +1,232 @@
+{
+  "version": 2,
+  "id": "delete-survives-stale-list-and-reply",
+  "title": "Erase on this device",
+  "proves": "After a local erase is confirmed, neither a stale list nor a late reply restores the chat.",
+  "optionalSteps": [],
+  "start": {
+    "clockMs": 1800000000000,
+    "convId": "00000000-0000-4000-8000-00000000c001",
+    "peerInfo": {
+      "kind": "peer_info",
+      "data": {
+        "protocolMin": 3,
+        "protocolMax": 3,
+        "app": "0.1.0",
+        "name": "test-host",
+        "capabilities": [
+          "attachments",
+          "devices",
+          "invite",
+          "replies",
+          "reactions",
+          "resume",
+          "unversioned-wire",
+          "presentation",
+          "failure-reasons",
+          "session-report",
+          "pq-kex-1",
+          "pq-push-1"
+        ]
+      }
+    }
+  },
+  "steps": [
+    {
+      "op": "wire",
+      "event": {
+        "kind": "conv_update",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "title": "Reports"
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "conversations": [
+          {
+            "id": "00000000-0000-4000-8000-00000000c001",
+            "title": "Reports",
+            "archived": false,
+            "deleted": false
+          }
+        ]
+      },
+      "why": "The target exists before deletion."
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "conv_update",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "title": "Reports",
+          "archived": true
+        }
+      }
+    },
+    {
+      "op": "delete"
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "conv_update",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "deleted": true
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "conversations": [
+          {
+            "id": "00000000-0000-4000-8000-00000000c001",
+            "title": "",
+            "archived": false,
+            "deleted": true
+          }
+        ],
+        "transcript": []
+      },
+      "why": "Erase removes the chat before stale traffic."
+    },
+    {
+      "op": "disconnect"
+    },
+    {
+      "op": "connect",
+      "peerInfo": {
+        "kind": "peer_info",
+        "data": {
+          "protocolMin": 3,
+          "protocolMax": 3,
+          "app": "0.1.0",
+          "name": "test-host",
+          "capabilities": [
+            "attachments",
+            "devices",
+            "invite",
+            "replies",
+            "reactions",
+            "resume",
+            "unversioned-wire",
+            "presentation",
+            "failure-reasons",
+            "session-report",
+            "pq-kex-1",
+            "pq-push-1"
+          ]
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "conversations": [
+          {
+            "id": "00000000-0000-4000-8000-00000000c001",
+            "title": "",
+            "archived": false,
+            "deleted": true
+          }
+        ],
+        "transcript": []
+      },
+      "why": "Reconnecting alone keeps the chat erased."
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "conv_list",
+        "data": {
+          "conversations": [
+            {
+              "convId": "00000000-0000-4000-8000-00000000c001",
+              "title": "Reports",
+              "updatedAt": 1800000000000,
+              "rev": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "conversations": [
+          {
+            "id": "00000000-0000-4000-8000-00000000c001",
+            "title": "",
+            "archived": false,
+            "deleted": true
+          }
+        ]
+      },
+      "why": "A stale active list cannot restore the chat."
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "conv_update",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "deleted": true
+        }
+      },
+      "note": "Repeated erase confirmation before the independent late-reply check."
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "conversations": [
+          {
+            "id": "00000000-0000-4000-8000-00000000c001",
+            "title": "",
+            "archived": false,
+            "deleted": true
+          }
+        ],
+        "transcript": []
+      },
+      "why": "The late reply starts from a confirmed empty list and transcript."
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "reply",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "messageId": "00000000-0000-4000-8000-0000000000b1",
+          "text": "Late result.",
+          "ts": 1800000000001
+        }
+      }
+    }
+  ],
+  "end": {
+    "state": {
+      "typing": false,
+      "stalled": false,
+      "conversations": [
+        {
+          "id": "00000000-0000-4000-8000-00000000c001",
+          "title": "",
+          "archived": false,
+          "deleted": true
+        }
+      ],
+      "transcript": []
+    },
+    "thenAdvanceMs": 900000
+  }
+}
