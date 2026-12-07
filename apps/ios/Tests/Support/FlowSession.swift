@@ -27,7 +27,6 @@ final class FlowSession {
         model.conversations[self.id]?.transcript.first { $0.id == id }
     }
 
-    // Consume events in send order so a retry must produce a new frame.
     func next<T>(_ description: String, _ match: (WireEvent) -> T?) async throws -> T {
         for _ in 0..<100 {
             let events = await transport.all

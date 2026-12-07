@@ -4,8 +4,6 @@ import YorozuWire
 
 @MainActor
 @Suite struct ShortcutPerformTests {
-    // A direct perform() call bypasses the Shortcuts runner. Set its dependency
-    // on this instance via the public wrapper setter, keeping parallel tests isolated.
     private func bind<I: AppIntent>(_ intent: I, to model: AppModel) throws -> I {
         let dependencies = Mirror(reflecting: intent).children.compactMap { $0.value as? AppDependency<AppModel> }
         let dependency = try #require(dependencies.first)

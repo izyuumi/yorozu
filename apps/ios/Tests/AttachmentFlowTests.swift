@@ -2,8 +2,6 @@ import Foundation
 import XCTest
 import YorozuWire
 
-// XCTest runs these file-backed cases separately from the Swift Testing suites
-// that exercise unpair(), which wipes the entire attachment store.
 @MainActor
 final class AttachmentFlowTests: XCTestCase {
     private let capabilities = [Attachment.capability, Attachment.resumeCapability]
