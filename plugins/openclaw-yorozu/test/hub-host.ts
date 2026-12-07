@@ -25,7 +25,7 @@ export const messageId = "22222222-2222-4222-8222-222222222222";
 export const answer: Event = { kind: "conv_list", data: { conversations: [] } };
 export const newDevice = () => ({ signing: ed25519Keypair(), static: x25519Keypair() });
 
-export function host(options: Partial<Pick<HubOptions, "log" | "onPeer" | "checkPluginUpdate" | "dispatch" | "directHints" | "claim" | "report" | "reported">> = {}) {
+export function host(options: Partial<Pick<HubOptions, "log" | "peerInfo" | "onPeer" | "checkPluginUpdate" | "dispatch" | "directHints" | "claim" | "report" | "reported">> = {}) {
   const keys = { static: x25519Keypair(), room: roomId(ed25519Keypair().publicKey) };
   const device = newDevice();
   const deviceKey = b64u(device.signing.publicKey);
@@ -57,14 +57,17 @@ export function host(options: Partial<Pick<HubOptions, "log" | "onPeer" | "check
     ik.readMessage(response.message);
     const session = ik.split(message.subarray(0, 8));
 
-    function wire(): unknown[] {
+    function plaintext(): string[] {
       return sent.splice(0).map((payload) => {
         const frame = decodeFrame(payload);
         assert.ok(frame?.type === "box");
         const plain = session.open(frame);
         assert.ok(plain, "the intended session can decrypt its reply");
-        return JSON.parse(plain.toString("utf8"));
+        return plain.toString("utf8");
       });
+    }
+    function wire(): unknown[] {
+      return plaintext().map((plain) => JSON.parse(plain));
     }
     function drain() {
       return wire().map((value) => {
@@ -73,7 +76,7 @@ export function host(options: Partial<Pick<HubOptions, "log" | "onPeer" | "check
         return event;
       });
     }
-    assert.deepEqual(drain(), [hello]);
+    assert.deepEqual(drain(), [{ kind: "peer_info", data: options.peerInfo?.() ?? peer }]);
     function seal(event: Event) {
       const frame = decodeFrame(session.seal(encodeEvent(event)));
       assert.ok(frame?.type === "box");
@@ -85,7 +88,7 @@ export function host(options: Partial<Pick<HubOptions, "log" | "onPeer" | "check
       assert.ok(opened, "the original link opens its session's frame before replacement/end");
       return opened;
     }
-    return { deviceKey, link, sent, closed, wire, drain, seal, open, send: (event: Event) => hub.handle(open(event)) };
+    return { deviceKey, link, sent, closed, plaintext, wire, drain, seal, open, send: (event: Event) => hub.handle(open(event)) };
   }
   return { hub, deviceKey, messages, connect };
 }

@@ -22,7 +22,7 @@ fn conv(id: &str) -> Conversation {
 fn online(rows: Vec<Conversation>) -> (Machine, outbox::Machine) {
     let mut m = Machine::default();
     let o = outbox::Machine::default();
-    m.step(Event::SessionOpened, &o, 0);
+    m.step(Event::SessionOpened(false), &o, 0);
     m.step(
         Event::Live(Envelope::ConvList(ConvList {
             raw: rows.len(),
@@ -165,6 +165,7 @@ const B1: &str = "00000000-0000-4000-8000-0000000000b1";
 
 fn page(id: &str, items: Vec<Item>) -> Event {
     Event::Live(Envelope::History(History {
+        request_id: None,
         conv_id: id.into(),
         before: None,
         items: Some(items),
@@ -228,7 +229,7 @@ fn stranded() -> (Machine, outbox::Machine) {
 #[test]
 fn only_a_chat_the_host_has_can_be_renamed_so_a_new_draft_survives() {
     let (mut m, o) = stranded();
-    m.step(Event::SessionOpened, &o, 8);
+    m.step(Event::SessionOpened(false), &o, 8);
     m.step(
         Event::Live(Envelope::ConvList(ConvList {
             raw: 2,
@@ -285,7 +286,7 @@ fn a_reconnect_forgets_chats_the_new_host_does_not_list() {
     assert!(o.pending(A, None));
 
     m.step(Event::SessionLost, &o, 3);
-    m.step(Event::SessionOpened, &o, 4);
+    m.step(Event::SessionOpened(false), &o, 4);
     m.step(
         Event::Live(Envelope::ConvList(ConvList {
             raw: 1,
@@ -319,6 +320,7 @@ fn a_late_rename_error_spares_the_history_page_in_flight() {
     let mut item = Item::live("agent", A, "kept", 1);
     item.seq = Some(1);
     let page = Envelope::History(History {
+        request_id: None,
         conv_id: A.into(),
         before: None,
         items: Some(vec![item]),
@@ -352,7 +354,7 @@ fn a_rename_lost_with_the_session_is_reported() {
     let (mut m, o) = online(vec![conv(A)]);
     m.step(rename(A, "Trip"), &o, 1);
     assert!(noticed(&m.step(Event::SessionLost, &o, 2)));
-    assert!(!noticed(&m.step(Event::SessionOpened, &o, 3)));
+    assert!(!noticed(&m.step(Event::SessionOpened(false), &o, 3)));
 }
 
 #[test]
@@ -369,6 +371,7 @@ fn a_failed_rename_keeps_the_history_that_follows_it() {
     let mut item = Item::live("agent", A, "kept", 1);
     item.seq = Some(1);
     let page = Envelope::History(History {
+        request_id: None,
         conv_id: A.into(),
         before: None,
         items: Some(vec![item]),
@@ -395,4 +398,29 @@ fn a_history_error_for_the_open_conversation_still_releases_the_queue() {
         sent(&m.step(Event::Tick, &o, 1_002)),
         vec![json!({"kind":"history","data":{"convId":A}})]
     );
+}
+
+#[test]
+fn erase_waits_for_the_host_and_can_be_retried_after_refusal() {
+    let (mut m, o) = online(vec![conv(A)]);
+    let erase = || Event::Erase(A.into());
+    assert!(sent(&m.step(Event::Erase(B.into()), &o, 1)).is_empty());
+    let expected = vec![patch(json!({"convId":A,"deleted":true}))];
+    assert_eq!(sent(&m.step(erase(), &o, 2)), expected);
+    assert!(sent(&m.step(erase(), &o, 3)).is_empty());
+    assert!(m
+        .step(failed(A), &o, 4)
+        .iter()
+        .any(|effect| matches!(effect, Effect::Notice(_))));
+    assert!(m.hosted(A));
+    assert_eq!(sent(&m.step(erase(), &o, 5)), expected);
+    let deleted = Conversation {
+        deleted: true,
+        ..conv(A)
+    };
+    let effects = m.step(Event::Live(Envelope::ConvUpdate(deleted)), &o, 6);
+    assert!(effects
+        .iter()
+        .any(|effect| matches!(effect, Effect::Erased(id) if id == A)));
+    assert!(!m.hosted(A));
 }

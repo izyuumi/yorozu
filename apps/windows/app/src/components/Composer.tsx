@@ -17,6 +17,7 @@ import { AttachButton, StagedAttachments } from "./Attachments";
 import {
   MAX_ATTACHMENTS,
   activeUploadTransfers,
+  applyAttachmentBatch,
   attachmentLabels,
   bytesToBase64,
   composerAttachmentState,
@@ -24,7 +25,6 @@ import {
   formatTooLarge,
   formatTooMany,
   formatUnreadable,
-  mergeStagedAttachments,
   pastedImageLabel,
   pastedImageName,
   removeStagedAttachment,
@@ -72,23 +72,7 @@ export function Composer({
   );
   const uploads = activeUploadTransfers(transfers, dismissedUploads);
 
-  const applyBatch = (result: StageBatchResult) => {
-    const merged = mergeStagedAttachments(
-      memory.attachments ?? [],
-      result.staged,
-      result.errors,
-      mediaMaxBytes,
-      MAX_ATTACHMENTS,
-      t,
-    );
-    for (const id of merged.droppedIds) {
-      void discardStagedAttachment(id).catch(() => {});
-    }
-    updateComposerDraft(memory, {
-      attachments: merged.attachments,
-      attachmentError: merged.error,
-    });
-  };
+  const applyBatch = (result: StageBatchResult) => applyAttachmentBatch(memory, result, mediaMaxBytes, t, discardStagedAttachment);
 
   const onPick = () => {
     if (picking || sending || !attachmentsAvailable) return;

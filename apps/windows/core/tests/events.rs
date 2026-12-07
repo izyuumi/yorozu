@@ -70,3 +70,29 @@ fn history_filters_future_items_and_tool_statuses_keeps_attachments_and_shared_i
     assert_eq!(items[1].tools.len(), 1);
     assert_eq!(items[1].tools[0].call_id, "ok");
 }
+
+#[test]
+fn history_page_and_error_require_a_22_character_base64url_request_id_when_present() {
+    let conv = "00000000-0000-4000-8000-000000000001";
+    for mut frame in [
+        json!({"kind":"history","data":{"convId":conv,"items":[]}}),
+        json!({"kind":"error","data":{"code":"internal","message":"history failed"}}),
+    ] {
+        for bad in [
+            json!(null),
+            json!(1),
+            json!("a".repeat(21)),
+            json!("a".repeat(23)),
+            json!("+".repeat(22)),
+        ] {
+            frame["data"]["requestId"] = bad;
+            assert!(Envelope::from_value(&frame).is_none());
+        }
+        frame["data"]["requestId"] = json!("0123456789abcdefghij_-");
+        let answer = Envelope::from_value(&frame).unwrap();
+        assert_eq!(
+            serde_json::to_value(answer).unwrap()["data"]["requestId"],
+            frame["data"]["requestId"]
+        );
+    }
+}

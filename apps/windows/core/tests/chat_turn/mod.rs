@@ -552,7 +552,7 @@ fn typing() -> Value {
 }
 
 fn listed(driver: &mut Driver) {
-    driver.sync_event(sync::Event::SessionOpened);
+    driver.sync_event(sync::Event::SessionOpened(false));
     wire(
         driver,
         json!({"kind":"conv_list","data":{"conversations":[]}}),
@@ -654,7 +654,7 @@ async fn a_chat_erased_by_a_list_and_brought_back_shows_no_failure_of_the_erased
     );
     assert_eq!(kinds(&handle), ["error"]);
     driver.on_session_lost();
-    driver.sync_event(sync::Event::SessionOpened);
+    driver.sync_event(sync::Event::SessionOpened(false));
     wire(
         &mut driver,
         json!({"kind":"conv_list","data":{"conversations":[{"convId":CHAT,"updatedAt":1,"deleted":true}]}}),

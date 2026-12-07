@@ -79,9 +79,11 @@ async fn main() {
                     value
                 }
                 Notification::Chat(value) => value,
-                Notification::Changed(_)
-                | Notification::Reply { .. }
-                | Notification::Read { .. } => return,
+                Notification::Read {
+                    conv_id,
+                    read_up_to,
+                } => json!({"ev":"read","convId":conv_id,"readUpTo":read_up_to}),
+                Notification::Changed(_) | Notification::Reply { .. } => return,
             };
             println!("{value}");
         },
@@ -239,6 +241,10 @@ async fn main() {
                         .map(str::to_owned)
                         .collect(),
                 ),
+                Some("erase") => match value.get("convId").and_then(Value::as_str) {
+                    Some(id) => Command::Erase(id.into()),
+                    None => continue,
+                },
                 Some("rename") => match (
                     value.get("convId").and_then(Value::as_str),
                     value.get("title").and_then(Value::as_str),
@@ -272,6 +278,7 @@ async fn main() {
                     let mut value = json!({
                         "ev": "snapshot",
                         "list": snapshot.list,
+                        "unread": snapshot.unread,
                         "open": snapshot.open,
                         "canPatch": snapshot.can_patch,
                         "replaced": snapshot.replaced,
@@ -290,6 +297,10 @@ async fn main() {
                 Some("forget") => Command::Forget,
                 Some("drop") => Command::Drop,
                 Some("quit") => Command::Quit,
+                Some(cmd) => {
+                    println!("{}", json!({"ev":"unsupported","cmd":cmd}));
+                    continue;
+                }
                 _ => continue,
             };
             if reader.command(command).is_err() {

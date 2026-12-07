@@ -28,7 +28,8 @@ run_tlc() (
     hash_jar "$jar" || return 1
   fi
 
-  cd model || return 1
+  cd "model/$(dirname "$module")" || return 1
+  module=${module##*/}
   local configs=(*.cfg)
   if [[ ${#configs[@]} -ne $# ]]; then
     printf '%s\n' "$module: model configs differ from the verdict table" >&2

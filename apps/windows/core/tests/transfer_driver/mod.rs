@@ -109,7 +109,7 @@ fn open_session_seen(
     (rx, host, seen)
 }
 
-fn send_from_host(driver: &mut Driver, host: &mut Session, envelope: &Envelope) {
+fn send_from_host(driver: &mut Driver, host: &mut Session, envelope: &impl serde::Serialize) {
     let bytes = serde_json::to_vec(envelope).unwrap();
     let frame = host.seal(&bytes).unwrap();
     driver.relay(
@@ -954,6 +954,7 @@ fn answer_history(
         driver,
         host,
         &Envelope::History(crate::events::History {
+            request_id: None,
             conv_id: CONVERSATION.into(),
             before: None,
             items: Some(items),
@@ -1156,6 +1157,7 @@ fn interrupt_and_resend(
         driver,
         host,
         &Envelope::History(crate::events::History {
+            request_id: None,
             conv_id: FILES_CONV.into(),
             before: None,
             items: Some(vec![item]),
@@ -1407,6 +1409,28 @@ fn notice(handle: &Handle) -> (u64, String) {
         .snapshot()
         .notice
         .map_or((0, String::new()), |n| (n.seq, n.text))
+}
+
+#[tokio::test]
+async fn input_mode_responses_leave_the_active_conversation_alone() {
+    let dir = TempDir::new("input-modes");
+    let (handle, mut driver) = paired_driver(&dir.0);
+    let (_rx, mut host) = open_session(&mut driver, peer_with(&["input-modes-1"], None));
+    driver.sync_event(sync::Event::Open(Some(CONV.into())));
+    let typing = |active: bool| json!({"kind":"typing","data":{"convId":CONV,"active":active}});
+    send_from_host(&mut driver, &mut host, &typing(true));
+    for response in [
+        json!({"kind":"input_state","data":{"convId":CONV,"messageId":OTHER,"mode":"queue","state":"queued"}}),
+        json!({"kind":"input_stop","data":{"convId":CONV,"ok":true}}),
+    ] {
+        send_from_host(&mut driver, &mut host, &response);
+        driver.publish();
+        let open = handle.snapshot().open.unwrap();
+        assert!(open.typing && open.items.is_empty(), "{response}");
+    }
+    send_from_host(&mut driver, &mut host, &typing(false));
+    driver.publish();
+    assert!(!handle.snapshot().open.unwrap().typing);
 }
 
 #[tokio::test]
@@ -1725,4 +1749,174 @@ async fn direct_open_says_sign_in_warnings_are_unseen_and_hides_the_all_clear() 
     let view = snapshot.host.unwrap();
     assert!(view.connected);
     assert_eq!(view.sign_in, None);
+}
+
+#[tokio::test]
+async fn history_request_ids_follow_the_peer_on_relay_and_direct() {
+    use crate::events::{ConvList, HISTORY_REQUEST_ID};
+    let list = Envelope::ConvList(ConvList {
+        conversations: Some(vec![]),
+        raw: 0,
+    });
+    for relay_ids in [true, false] {
+        let dir = TempDir::new("history-ids");
+        let (handle, mut driver) = paired_driver(&dir.0);
+        driver.sync_event(sync::Event::Open(Some(CONV.into())));
+        let capable = peer_with(&[HISTORY_REQUEST_ID], None);
+        let (mut rx, mut host) = open_session(
+            &mut driver,
+            if relay_ids {
+                capable.clone()
+            } else {
+                plain_host_peer()
+            },
+        );
+        send_from_host(&mut driver, &mut host, &list);
+        let relay_page = loop {
+            match pop_envelope(&mut rx, &mut host).expect("relay request") {
+                Envelope::History(h) => break h,
+                _ => continue,
+            }
+        };
+        assert_eq!(relay_page.request_id.is_some(), relay_ids);
+        if let Some(id) = &relay_page.request_id {
+            let error = ErrorInfo {
+                conv_id: Some(CONV.into()),
+                code: "internal".into(),
+                message: "history failed".into(),
+            };
+            send_from_host(&mut driver, &mut host, &Envelope::Error(error.clone()));
+            send_from_host(
+                &mut driver,
+                &mut host,
+                &Envelope::HistoryError {
+                    request_id: b64([0; 16]),
+                    error: error.clone(),
+                },
+            );
+            driver.publish();
+            assert!(!handle.snapshot().open.unwrap().retry);
+            send_from_host(
+                &mut driver,
+                &mut host,
+                &Envelope::HistoryError {
+                    request_id: id.clone(),
+                    error,
+                },
+            );
+            driver.publish();
+            assert!(handle.snapshot().open.unwrap().retry);
+        }
+        let mut direct = open_direct(
+            &mut driver,
+            if relay_ids {
+                plain_host_peer()
+            } else {
+                capable
+            },
+        );
+        let generation = driver.direct.generation();
+        let incoming = |d: &mut Driver, envelope| {
+            d.handle_direct_event(DirectEvent::Envelope {
+                generation,
+                envelope,
+            })
+        };
+        incoming(&mut driver, list.clone());
+        let mut current = direct_history(&mut direct);
+        assert_eq!(current.request_id.is_some(), !relay_ids);
+        incoming(
+            &mut driver,
+            Envelope::from_value(&json!({"kind":"typing","data":{"convId":CONV,"active":true}}))
+                .unwrap(),
+        );
+        let row = crate::model::Item::live("agent", OTHER, "answer", 5);
+        let mut stale = relay_page;
+        stale.items = Some(vec![row.clone()]);
+        incoming(&mut driver, Envelope::History(stale));
+        driver.publish();
+        let open = handle.snapshot().open.unwrap();
+        assert!(open.typing && open.items.is_empty() && open.fresh);
+        current.items = Some(vec![row]);
+        incoming(&mut driver, Envelope::History(current));
+        driver.publish();
+        let open = handle.snapshot().open.unwrap();
+        assert!(!open.typing && !open.fresh);
+        assert_eq!(open.items[0].id, OTHER);
+    }
+}
+
+fn direct_history(
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<DirectOutgoing>,
+) -> crate::events::History {
+    loop {
+        if let DirectOutgoing::Envelope(Envelope::History(h)) =
+            rx.try_recv().expect("history request")
+        {
+            return h;
+        }
+    }
+}
+
+#[tokio::test]
+async fn load_older_retries_failed_catch_up_on_shown_rows_then_pages_from_the_reply() {
+    use crate::events::{ConvList, MessageRef, HISTORY_REQUEST_ID};
+    let dir = TempDir::new("manual-history-retry");
+    let (handle, mut driver) = paired_driver(&dir.0);
+    let mut direct = open_direct(&mut driver, peer_with(&[HISTORY_REQUEST_ID], None));
+    let generation = driver.direct.generation();
+    let task = tokio::spawn(driver.run_loop());
+    let send = |envelope| {
+        handle
+            .tx
+            .send(Input::Direct(DirectEvent::Envelope {
+                generation,
+                envelope,
+            }))
+            .unwrap()
+    };
+    send(Envelope::ConvList(ConvList {
+        conversations: Some(vec![]),
+        raw: 0,
+    }));
+    handle
+        .command(Command::OpenConversation(Some(CONV.into())))
+        .unwrap();
+    assert_eq!(handle.unsent().await, Some(0));
+    let mut seed = direct_history(&mut direct);
+    let mut item = crate::model::Item::live("agent", OTHER, "page", 7);
+    item.seq = Some(7);
+    seed.items = Some(vec![item.clone()]);
+    send(Envelope::History(seed));
+    send(Envelope::RunStarted(MessageRef {
+        conv_id: CONV.into(),
+        message_id: CONV.into(),
+    }));
+    assert_eq!(handle.unsent().await, Some(0));
+    let a = direct_history(&mut direct);
+    send(Envelope::HistoryError {
+        request_id: a.request_id.clone().unwrap(),
+        error: ErrorInfo {
+            code: "internal".into(),
+            message: "history failed".into(),
+            conv_id: Some(CONV.into()),
+        },
+    });
+    assert_eq!(handle.unsent().await, Some(0));
+    let open = handle.snapshot().open.unwrap();
+    assert!(!open.fresh && open.retry && open.items.len() == 1);
+    handle.command(Command::LoadOlder(CONV.into())).unwrap();
+    assert_eq!(handle.unsent().await, Some(0));
+    let mut retry = direct_history(&mut direct);
+    assert_eq!(retry.conv_id, CONV);
+    assert_ne!(retry.request_id, a.request_id);
+    assert!(retry.before.is_none());
+    retry.items = Some(vec![item]);
+    retry.more = true;
+    send(Envelope::History(retry));
+    handle.command(Command::LoadOlder(CONV.into())).unwrap();
+    assert_eq!(handle.unsent().await, Some(0));
+    assert_eq!(direct_history(&mut direct).before, Some(7));
+    handle.command(Command::Quit).unwrap();
+    task.await.unwrap();
 }

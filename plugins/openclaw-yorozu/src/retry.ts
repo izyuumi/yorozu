@@ -30,7 +30,8 @@ export async function requeue(message: Message): Promise<void> {
   await store().register(message.messageId, { message, attempt: 1, due: Date.now() });
 }
 
-export function runParked(signal: AbortSignal, run: (message: Message, attempt: number) => void): void {
+export function runParked(signal: AbortSignal, run: (message: Message, attempt: number) => void,
+  prepare?: (message: Message) => Promise<boolean>): void {
   let busy = false;
   const tick = async () => {
     if (busy || signal.aborted) return;
@@ -40,7 +41,9 @@ export function runParked(signal: AbortSignal, run: (message: Message, attempt: 
       for (const { value } of await store().entries()) {
         if (signal.aborted) break;
         if (value.due > now) continue;
+        const current = !prepare || await prepare(value.message);
         if ((await store().delete(value.message.messageId)) === false) continue;
+        if (!current) continue;
         if (isSignIn(value.message.text)) continue;
         if (signal.aborted) {
           await store().register(value.message.messageId, value);

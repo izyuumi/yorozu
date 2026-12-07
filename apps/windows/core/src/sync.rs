@@ -20,6 +20,7 @@ pub struct Machine {
     hosted: HashSet<String>,
     renames: Vec<(String, String)>,
     online: bool,
+    history_ids: bool,
     queue: VecDeque<Request>,
     flight: Option<Flight>,
     arrival: u64,
@@ -49,6 +50,7 @@ impl Open {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Request {
+    Erase(String),
     List,
     History {
         conv_id: String,
@@ -59,11 +61,14 @@ enum Request {
         title: String,
     },
 }
+const ERASE_UNCONFIRMED: &str = "The host didn’t confirm the conversation was deleted.";
 const RENAME_WINDOW: u64 = 5_000;
 const RETRY_DELAYS: [u64; 3] = [1_000, 5_000, 15_000];
 const REQUEST_WINDOW: u64 = 30_000;
 struct Flight {
     request: Request,
+    request_id: Option<String>,
+    arrival: u64,
     deadline: u64,
     obsolete: bool,
 }
@@ -74,7 +79,8 @@ struct Owed {
     alone: bool,
 }
 pub enum Event {
-    SessionOpened,
+    Erase(String),
+    SessionOpened(bool),
     SessionLost,
     Open(Option<String>),
     New(String),
@@ -144,9 +150,11 @@ impl Machine {
                 )
         );
         match event {
-            Event::SessionOpened => {
+            Event::SessionOpened(history_ids) => {
                 self.online = true;
-                self.drop_renames(&mut effects);
+                self.history_ids = history_ids;
+                self.owed.retain(|d| now < d.until);
+                self.drop_patches(&mut effects);
                 self.queue.clear();
                 self.flight = None;
                 self.owed.iter_mut().for_each(|d| d.alone = false);
@@ -162,7 +170,8 @@ impl Machine {
             }
             Event::SessionLost => {
                 self.online = false;
-                self.drop_renames(&mut effects);
+                self.history_ids = false;
+                self.drop_patches(&mut effects);
                 self.queue.clear();
                 self.flight = None;
                 self.rest();
@@ -176,6 +185,7 @@ impl Machine {
                 }
                 self.rest();
                 self.owed.iter_mut().for_each(|d| d.alone = false);
+                self.flight.take_if(|f| f.request_id.is_some());
                 if let Some(o) = self.open.take().filter(|o| !o.items.is_empty()) {
                     if let Some(floor) = o.floor {
                         self.floors.insert(o.conv_id.clone(), floor);
@@ -224,8 +234,12 @@ impl Machine {
                         o.items.push(item);
                     }
                 }
-                self.queue
-                    .retain(|r| matches!(r, Request::List | Request::Rename { .. }));
+                self.queue.retain(|r| {
+                    matches!(
+                        r,
+                        Request::List | Request::Rename { .. } | Request::Erase(_)
+                    )
+                });
                 if let Some(o) = &self.open {
                     if self.online {
                         self.queue.push_back(Request::History {
@@ -249,7 +263,12 @@ impl Machine {
                 let Some(o) = self.open.as_ref().filter(|o| o.conv_id == id) else {
                     return effects;
                 };
-                let before = o.floor.or(o.items.iter().filter_map(|i| i.seq).min());
+                let before = if self.history_ids {
+                    o.floor
+                } else {
+                    o.floor
+                        .or_else(|| o.items.iter().filter_map(|i| i.seq).min())
+                };
                 if self.newest_due(now) {
                     if self.enqueue(Request::History {
                         conv_id: id,
@@ -299,6 +318,11 @@ impl Machine {
                     items.retain(|i| i.kind != "user" || i.id != message_id);
                 }
             }
+            Event::Erase(id) => {
+                if self.hosted(&id) {
+                    self.enqueue(Request::Erase(id));
+                }
+            }
             Event::Rename { conv_id, title } => {
                 let title = clip_title(&title);
                 let renaming = |r: &Request| matches!(r, Request::Rename { conv_id: id, .. } if *id == conv_id);
@@ -316,6 +340,12 @@ impl Machine {
             }
             Event::Tick => {
                 if self.flight.as_ref().is_some_and(|f| now >= f.deadline) {
+                    if matches!(
+                        self.flight.as_ref().map(|f| &f.request),
+                        Some(Request::Erase(_))
+                    ) {
+                        effects.push(Effect::Notice(ERASE_UNCONFIRMED));
+                    }
                     self.fail(now);
                 }
                 if self.retry_at.is_some_and(|at| now >= at) {
@@ -355,11 +385,13 @@ impl Machine {
                     self.flight = None;
                     effects.push(Effect::Listed);
                 }
+                Envelope::History(ref page) if !self.accepts_page(page) => return effects,
                 Envelope::History(History {
                     conv_id,
                     items: Some(items),
                     more,
                     before,
+                    ..
                 }) => {
                     let newest = before.is_none();
                     let asked = Request::History {
@@ -370,18 +402,22 @@ impl Machine {
                     let stale = flight.as_ref().is_some_and(|f| f.obsolete);
                     let selected = self.open.as_ref().is_some_and(|o| o.conv_id == conv_id);
                     let live = newest && self.online && !stale && selected;
-                    let debt = if newest && self.online && !stale {
+                    let debt = if !self.history_ids && newest && self.online && !stale {
                         self.settle(&conv_id, now)
                     } else {
                         None
                     };
-                    let sure = debt.as_ref().is_some_and(|d| d.alone);
+                    let sure = self.history_ids || debt.as_ref().is_some_and(|d| d.alone);
                     let merge = match newest {
                         true => live && (sure || !items.is_empty()),
                         false => selected && flight.is_some() && !stale,
                     };
                     let unsure = live && !merge && (debt.is_some() || flight.is_some());
-                    let mark = debt.map_or(0, |d| d.arrival);
+                    let mark = if self.history_ids {
+                        flight.as_ref().map_or(0, |f| f.arrival)
+                    } else {
+                        debt.map_or(0, |d| d.arrival)
+                    };
                     if let Some(o) = self.open.as_ref().filter(|_| unsure) {
                         effects.push(Effect::Page {
                             conv_id: conv_id.clone(),
@@ -425,6 +461,10 @@ impl Machine {
                         });
                         let high = items.iter().filter_map(|i| i.seq).max();
                         match (low.zip(high), cursor) {
+                            _ if self.history_ids => {
+                                o.floor = low.or(before);
+                                o.older_more = more;
+                            }
                             _ if !newest => {
                                 o.floor = match low {
                                     Some(l) if more && !joined => Some(l),
@@ -470,7 +510,7 @@ impl Machine {
                     }
                     let owed = self.owed.iter().filter(|d| d.conv_id == conv_id);
                     match owed.map(|d| d.until).max() {
-                        _ if !live || !(merge || unsure) => {}
+                        _ if self.history_ids || !live || !(merge || unsure) => {}
                         Some(until) => {
                             self.retry_at.get_or_insert(until);
                         }
@@ -486,6 +526,16 @@ impl Machine {
                         self.hosted.insert(conv_id);
                     }
                 }
+                Envelope::HistoryError { request_id, error } => {
+                    let matches = self.flight.as_ref().is_some_and(|f| {
+                        !f.obsolete && f.request_id.as_ref() == Some(&request_id)
+                            && matches!(&f.request, Request::History { conv_id, .. } if error.conv_id.as_ref().is_none_or(|id| id == conv_id))
+                    });
+                    if !matches {
+                        return effects;
+                    }
+                    self.fail(now);
+                }
                 Envelope::Error(e) => {
                     let scoped = |id: &String| e.conv_id.as_ref().is_none_or(|c| c == id);
                     let flying = match self.flight.as_ref().map(|f| &f.request) {
@@ -499,6 +549,10 @@ impl Machine {
                             .and_then(|id| self.renames.iter().rposition(|r| r.0 == *id)),
                     };
                     match self.flight.as_ref().map(|f| &f.request) {
+                        Some(Request::Erase(id)) if scoped(id) && renamed.is_none() => {
+                            effects.push(Effect::Notice(ERASE_UNCONFIRMED));
+                            self.flight = None;
+                        }
                         _ if renamed.is_some() => {
                             let (id, _) = self.renames.remove(renamed.unwrap_or_default());
                             effects.push(Effect::Notice(RENAME_FAILED));
@@ -510,6 +564,7 @@ impl Machine {
                             effects.push(Effect::Notice(RENAME_FAILED));
                             self.flight = None;
                         }
+                        Some(Request::History { .. }) if self.history_ids => {}
                         Some(Request::History { conv_id, before }) if scoped(conv_id) => {
                             if let Some(id) = before.is_none().then(|| conv_id.clone()) {
                                 self.settle(&id, now);
@@ -668,23 +723,28 @@ impl Machine {
         self.list.sort_by_key(|c| std::cmp::Reverse(c.updated_at));
         if self.online && self.flight.is_none() {
             if let Some(request) = self.queue.pop_front() {
+                let request_id = (self.history_ids && matches!(request, Request::History { .. }))
+                    .then(|| crate::frame::b64(uuid::Uuid::new_v4().as_bytes()));
                 let envelope = match &request {
                     Request::List => Envelope::ConvList(ConvList {
                         conversations: None,
                         raw: 0,
                     }),
                     Request::History { conv_id, before } => Envelope::History(History {
+                        request_id: request_id.clone(),
                         conv_id: conv_id.clone(),
                         before: *before,
                         items: None,
                         more: false,
                     }),
+                    Request::Erase(id) => Envelope::ConvPatch(ConvPatch {
+                        conv_id: id.clone(),
+                        deleted: Some(true),
+                        title: None,
+                    }),
                     Request::Rename { conv_id, title } => {
                         self.renames.push((conv_id.clone(), title.clone()));
-                        Envelope::ConvPatch(ConvPatch {
-                            conv_id: conv_id.clone(),
-                            title: Some(title.clone()),
-                        })
+                        Envelope::ConvPatch(ConvPatch::rename(conv_id, title))
                     }
                 };
                 let wait = match request {
@@ -696,20 +756,24 @@ impl Machine {
                     before: None,
                 } = &request
                 {
-                    self.owed.retain(|d| now < d.until);
-                    let mut alone = true;
-                    for d in self.owed.iter_mut().filter(|d| d.conv_id == *conv_id) {
-                        d.alone = false;
-                        alone = false;
+                    if !self.history_ids {
+                        self.owed.retain(|d| now < d.until);
+                        let mut alone = true;
+                        for d in self.owed.iter_mut().filter(|d| d.conv_id == *conv_id) {
+                            d.alone = false;
+                            alone = false;
+                        }
+                        self.owed.push(Owed {
+                            conv_id: conv_id.clone(),
+                            arrival: self.arrival,
+                            until: now + 2 * REQUEST_WINDOW,
+                            alone,
+                        });
                     }
-                    self.owed.push(Owed {
-                        conv_id: conv_id.clone(),
-                        arrival: self.arrival,
-                        until: now + 2 * REQUEST_WINDOW,
-                        alone,
-                    });
                 }
                 self.flight = Some(Flight {
+                    request_id,
+                    arrival: self.arrival,
                     request,
                     deadline: now + wait,
                     obsolete: false,
@@ -741,11 +805,21 @@ impl Machine {
             .as_ref()
             .is_some_and(|o| o.fresh && o.conv_id == conv_id)
     }
+    pub(crate) fn accepts_page(&self, page: &History) -> bool {
+        if !self.history_ids {
+            return page.request_id.is_none();
+        }
+        self.flight.as_ref().is_some_and(|f| {
+            !f.obsolete && f.request_id.is_some() && f.request_id == page.request_id
+                && matches!(&f.request, Request::History { conv_id, before } if *conv_id == page.conv_id && *before == page.before)
+                && self.open.as_ref().is_some_and(|o| o.conv_id == page.conv_id)
+        })
+    }
     fn fail(&mut self, now: u64) {
         let Some(flight) = self.flight.take() else {
             return;
         };
-        let newest = matches!(&flight.request, Request::History { conv_id, before: None } if self.awaits_newest(conv_id));
+        let newest = matches!(&flight.request, Request::History { conv_id, before: None } if self.open.as_ref().is_some_and(|o| o.conv_id == *conv_id && (self.history_ids || o.fresh)));
         if newest && !flight.obsolete && self.retry_at.is_none() {
             if let Some(delay) = RETRY_DELAYS.get(self.retries) {
                 self.retries += 1;
@@ -769,8 +843,16 @@ impl Machine {
         }
     }
     fn erase(&mut self, conv_id: &str, effects: &mut Vec<Effect>) {
+        let requested = self
+            .flight
+            .take_if(|f| matches!(&f.request, Request::Erase(id) if id == conv_id))
+            .is_some();
         self.list.retain(|c| c.conv_id != conv_id);
-        self.close(conv_id, effects);
+        if requested {
+            self.open.take_if(|o| o.conv_id == conv_id);
+        } else {
+            self.close(conv_id, effects);
+        }
         self.stash.remove(conv_id);
         self.seen.remove(conv_id);
         self.floors.remove(conv_id);
@@ -779,7 +861,7 @@ impl Machine {
         self.cards.retain(|(id, _)| id != conv_id);
         self.owed.retain(|d| d.conv_id != conv_id);
         self.queue.retain(|r| {
-            !matches!(r, Request::History { conv_id: id, .. } | Request::Rename { conv_id: id, .. } if id == conv_id)
+            !matches!(r, Request::History { conv_id: id, .. } | Request::Rename { conv_id: id, .. } | Request::Erase(id) if id == conv_id)
         });
         if let Some(f) = self
             .flight
@@ -795,7 +877,15 @@ impl Machine {
     pub fn hosted(&self, conv_id: &str) -> bool {
         self.hosted.contains(conv_id)
     }
-    fn drop_renames(&mut self, effects: &mut Vec<Effect>) {
+    fn drop_patches(&mut self, effects: &mut Vec<Effect>) {
+        if self.queue.iter().any(|r| matches!(r, Request::Erase(_)))
+            || matches!(
+                self.flight.as_ref().map(|f| &f.request),
+                Some(Request::Erase(_))
+            )
+        {
+            effects.push(Effect::Notice(ERASE_UNCONFIRMED));
+        }
         self.renames.clear();
         let rename = |r: &Request| matches!(r, Request::Rename { .. });
         if self.queue.iter().any(rename) || self.flight.as_ref().is_some_and(|f| rename(&f.request))
@@ -805,6 +895,9 @@ impl Machine {
     }
     fn newest_due(&self, now: u64) -> bool {
         self.open.as_ref().is_some_and(|o| {
+            if self.history_ids {
+                return o.fresh || (self.retries > 0 && !o.older_more);
+            }
             let owed = self.retry_at.is_some()
                 || self
                     .owed

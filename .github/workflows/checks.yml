@@ -2,9 +2,16 @@ name: Checks
 on:
   pull_request:
   workflow_dispatch:
+    inputs:
+      drive_timeout_minutes:
+        description: Simulator drive timeout in minutes
+        type: choice
+        required: true
+        default: '16'
+        options: ['12', '14', '16']
 
 concurrency:
-  group: checks-${{ github.ref }}
+  group: checks-${{ github.event_name == 'workflow_dispatch' && format('dispatch-{0}', github.run_id) || github.ref }}
   cancel-in-progress: true
 permissions:
   contents: read
@@ -123,6 +130,17 @@ jobs:
       - run: scripts/release_notes_test.sh
       - run: node --test scripts/comments.test.mjs
       - run: node scripts/comments.mjs check --base "$(git rev-parse HEAD^1)"
+      - name: Check wire kind coverage
+        run: |
+          base=$(git rev-parse HEAD^1)
+          gaps=.github/coverage/contract-kind-gaps.txt
+          previous=$(git ls-tree --name-only "$base" -- "$gaps")
+          if [[ -n "$previous" ]]; then
+            git show "$base:$gaps" > "$RUNNER_TEMP/base-gaps.txt"
+            node .github/coverage/contract-kinds.mjs "$RUNNER_TEMP/base-gaps.txt"
+          else
+            node .github/coverage/contract-kinds.mjs
+          fi
       - run: bash .github/release-mac-windows-attach-guard-test.sh
       - run: bash .github/desktop-mac-signed-hygiene-guard-test.sh
       - name: Windows commit types
@@ -254,7 +272,7 @@ jobs:
   verify-ios:
     if: github.event_name == 'workflow_dispatch'
     runs-on: xcode-27
-    timeout-minutes: 40
+    timeout-minutes: 34
     env:
       SIMULATOR_PREFIX: yorozu-ci-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
@@ -266,6 +284,12 @@ jobs:
         with:
           node-version: 26
           cache: pnpm
+      - name: Create private attempt directory
+        run: |
+          root="$RUNNER_TEMP/verify-ios-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir -m 700 "$root"
+          echo "Simulator drive pending" > "$root/drive.log"
+          echo "VERIFY_DRIVE_ROOT=$root" >> "$GITHUB_ENV"
       - name: Install Tuist (mise.toml)
         run: |
           command -v mise >/dev/null || brew install mise
@@ -274,50 +298,75 @@ jobs:
           mise bin-paths "tuist@$tuist" >> "$GITHUB_PATH"
       - run: pnpm install --frozen-lockfile --filter @yorozu/relay
       - name: Warm up the simulator service with a first boot
-        timeout-minutes: 15
+        timeout-minutes: 8
         run: |
-          bounded() { perl -e 'alarm shift; exec @ARGV or die "exec failed\n"' "$@"; }
+          bounded() {
+            local seconds=$1
+            shift
+            echo "$* ($seconds s)" >&2
+            perl -e 'alarm shift; exec @ARGV or die "exec failed\n"' "$seconds" "$@"
+          }
           stop() { echo "::error::$1"; exit 1; }
           type=$(sed -n 's/^const simulatorType = "\(.*\)";$/\1/p' .claude/skills/verify-yorozu/bin/verify.ts)
           [[ -n "$type" ]] || stop "verify.ts no longer names its simulator device type"
           answered=
           for attempt in 1 2 3; do
-            if bounded 60 xcrun simctl list devices -j > /dev/null; then answered=$attempt; break; fi
-            echo "xcrun simctl list did not answer within 60 s (attempt $attempt of 3)"
+            if bounded 15 xcrun simctl list devices -j > /dev/null; then answered=$attempt; break; fi
+            echo "xcrun simctl list did not answer within 15 s (attempt $attempt of 3)"
           done
           [[ -n "$answered" ]] || stop "xcrun simctl list never answered"
           echo "simctl answered after $SECONDS s"
-          runtimes=$(bounded 60 xcrun simctl list runtimes available -j)
+          runtimes=$(bounded 30 xcrun simctl list runtimes available -j)
           runtime=$(jq -r --arg type "$type" '[.runtimes[] | select(.platform == "iOS" and any(.supportedDeviceTypes[]?; .identifier == $type))]
             | sort_by(.version | split(".") | map(tonumber? // 0)) | last | .identifier // empty' <<< "$runtimes")
           [[ -n "$runtime" ]] || stop "no installed iOS simulator runtime supports $type"
-          udid=$(bounded 60 xcrun simctl create "$SIMULATOR_PREFIX-warm" "$type" "$runtime")
+          udid=$(bounded 30 xcrun simctl create "$SIMULATOR_PREFIX-warm" "$type" "$runtime")
           echo "WARMUP_UDID=$udid" >> "$GITHUB_ENV"
-          bounded 60 xcrun simctl boot "$udid"
-          bounded 300 xcrun simctl bootstatus "$udid" -b || stop "the first simulator boot on $runtime did not finish within 300 s"
+          bounded 30 xcrun simctl boot "$udid"
+          bounded 270 xcrun simctl bootstatus "$udid" -b || stop "the first simulator boot on $runtime did not finish within 270 s"
           echo "first boot finished after $SECONDS s"
           started=$SECONDS
           rc=0
-          bounded 180 xcrun simctl shutdown "$udid" || rc=$?
+          bounded 60 xcrun simctl shutdown "$udid" || rc=$?
           if (( rc )); then
             reason="failed (exit $rc)"
             if [[ $rc == 142 ]]; then reason="timed out"; fi
             echo "::warning::simctl shutdown $udid $reason after $((SECONDS - started)) s"
           fi
       - name: Drive the app on a simulator against the fake host
-        timeout-minutes: 11
+        id: drive
+        timeout-minutes: ${{ fromJSON(inputs.drive_timeout_minutes) }}
+        env:
+          DRIVE_MINUTES: ${{ inputs.drive_timeout_minutes }}
+        shell: bash
         run: |
-          root="$RUNNER_TEMP/verify-ios-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          mkdir -m 700 "$root"
-          TMPDIR="$root" .claude/skills/verify-yorozu/bin/ci --simulator-prefix "$SIMULATOR_PREFIX"
+          export VERIFY_YOROZU_CI_WORK_TIMEOUT_S=$((60 * DRIVE_MINUTES - 120))
+          TMPDIR="$VERIFY_DRIVE_ROOT" VERIFY_YOROZU_OUTPUT="$GITHUB_OUTPUT" \
+            .claude/skills/verify-yorozu/bin/ci --simulator-prefix "$SIMULATOR_PREFIX" 2>&1 | tee -i -a "$VERIFY_DRIVE_ROOT/drive.log"
       - name: Stop this job's fake host and delete its simulators
         if: always()
-        timeout-minutes: 6
+        timeout-minutes: 4
+        env:
+          DRIVE_ID: ${{ steps.drive.outputs.run_id }}
         run: |
+          bounded() {
+            local seconds=$1
+            shift
+            echo "$* ($seconds s)" >&2
+            perl -e 'alarm shift; exec @ARGV or die "exec failed\n"' "$seconds" "$@"
+          }
           status=0
           shopt -s nullglob
           root="$RUNNER_TEMP/verify-ios-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          for record in "$root"/yorozu-verify/run-??????/*.process.json; do
+          records=()
+          if [[ "${VERIFY_DRIVE_ROOT:-}" == "$root" && "$DRIVE_ID" =~ ^run-[A-Za-z0-9]{6}$ ]]; then
+            run="$root/yorozu-verify/$DRIVE_ID"
+            if [[ -d "$run" && ! -L "$root" && ! -L "$root/yorozu-verify" && ! -L "$run" ]]; then
+              records=("$run/host.process.json")
+            fi
+          fi
+          for record in "${records[@]}"; do
+            [[ -f "$record" && ! -L "$record" ]] || continue
             pid=$(jq -r '.pid | select(type == "number")' "$record") || pid=
             started=$(jq -r '.started | select(type == "string")' "$record") || started=
             if [[ ! "$pid" =~ ^[0-9]+$ || "$pid" -le 1 || -z "$started" ]]; then
@@ -340,7 +389,7 @@ jobs:
           if [[ -n "${WARMUP_UDID:-}" ]]; then
             started=$SECONDS
             rc=0
-            perl -e 'alarm 180; exec @ARGV or die "exec failed\n"' xcrun simctl delete "$WARMUP_UDID" || rc=$?
+            bounded 90 xcrun simctl delete "$WARMUP_UDID" || rc=$?
             if [[ $rc == 142 ]]; then
               echo "::warning::simctl delete $WARMUP_UDID timed out after $((SECONDS - started)) s"
             elif (( rc )); then
@@ -348,42 +397,33 @@ jobs:
               status=1
             fi
           fi
-          if inventory=$(xcrun simctl list devices -j) && udids=$(jq -r --arg prefix "$SIMULATOR_PREFIX" --arg warm "${WARMUP_UDID:-}" '.devices[][]
+          if inventory=$(bounded 30 xcrun simctl list devices -j) && udids=$(jq -r --arg prefix "$SIMULATOR_PREFIX" --arg warm "${WARMUP_UDID:-}" '.devices[][]
             | select(.name as $name | ($warm == "" and $name == $prefix + "-warm") or ($name | startswith($prefix + "-run-")
               and (ltrimstr($prefix + "-run-") | test("^[A-Za-z0-9]{6}$")))) | .udid' <<< "$inventory"); then
             for udid in $udids; do
-              xcrun simctl shutdown "$udid" 2>/dev/null || true
-              xcrun simctl delete "$udid" || status=1
+              bounded 30 xcrun simctl shutdown "$udid" || true
+              bounded 60 xcrun simctl delete "$udid" || status=1
             done
           else
             echo "::error::could not list simulators, so this job's simulators were not checked or deleted"
             status=1
           fi
           exit "$status"
-      - name: Find the evidence folder
+      - name: Collect evidence from this attempt
         id: evidence
-        if: failure()
+        if: always() && env.VERIFY_DRIVE_ROOT != ''
         timeout-minutes: 1
-        run: |
-          shopt -s nullglob
-          root="$RUNNER_TEMP/verify-ios-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          if [[ ! -d "$root" || -L "$root" ]]; then echo "no run folder"; exit 0; fi
-          root=$(cd "$root" && pwd -P)
-          found=("$root"/yorozu-verify/run-??????/evidence)
-          if [[ ${#found[@]} -eq 0 ]]; then echo "no evidence folder"; exit 0; fi
-          refuse() { echo "::error::$1; nothing uploaded"; exit 1; }
-          [[ ${#found[@]} -eq 1 ]] || refuse "more than one run under $root"
-          evidence=${found[0]}
-          [[ -d "$evidence" && "$(cd "$evidence" && pwd -P)" == "$evidence" ]] || refuse "$evidence does not resolve to a folder inside $root"
-          [[ -z "$(find "$evidence" -type l -print -quit)" ]] || refuse "$evidence contains a symbolic link"
-          echo "path=$evidence" >> "$GITHUB_OUTPUT"
+        env:
+          DRIVE_ID: ${{ steps.drive.outputs.run_id }}
+        run: node .claude/skills/verify-yorozu/bin/ci-evidence.ts
       - name: Upload evidence
-        if: failure() && steps.evidence.outputs.path != ''
+        if: always() && steps.evidence.outcome == 'success' && steps.evidence.outputs.path != ''
         timeout-minutes: 2
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: verify-ios-evidence
           path: ${{ steps.evidence.outputs.path }}
+          if-no-files-found: error
           retention-days: 14
 
   all-checks:

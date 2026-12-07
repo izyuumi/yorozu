@@ -15,6 +15,7 @@ export type PeerInfo = {
   mediaMaxBytes?: number;
   agent?: string;
   hostVersion?: string;
+  inputModes?: Record<string, InputMode[]>;
   min_plugin_version?: string;
 };
 export const ATTACHMENTS = "attachments";
@@ -34,24 +35,41 @@ export const FAILURE_REASONS = "failure-reasons";
 export const SESSION_REPORT = "session-report";
 export const PQ_KEX = "pq-kex-1";
 export const PQ_PUSH = "pq-push-1";
+export const CONVERSATION_GENERATION = "conversation-generation";
+export const INPUT_MODES = "input-modes-1";
+export const HISTORY_REQUEST_ID = "history-request-id";
 
 export const PEER_INFO: PeerInfo = {
   protocolMin: PROTOCOL_VERSION,
   protocolMax: PROTOCOL_VERSION,
   app: "0.1.0",
-  capabilities: [ATTACHMENTS, DEVICES, INVITE, REPLIES, REACTIONS, RESUME, UNVERSIONED_WIRE, PRESENTATION, FAILURE_REASONS, SESSION_REPORT, PQ_KEX, PQ_PUSH],
+  capabilities: [ATTACHMENTS, DEVICES, INVITE, REPLIES, REACTIONS, RESUME, UNVERSIONED_WIRE, PRESENTATION, FAILURE_REASONS, SESSION_REPORT, PQ_KEX, PQ_PUSH, INPUT_MODES, HISTORY_REQUEST_ID, CONVERSATION_GENERATION],
 };
 
 export const CHUNK_BYTES = 160 * 1024;
 export type Attachment = { id: string; name: string; mime: string; size: number };
 export type ReplyTo = { messageId: string; text?: string };
-export type Message = { convId: string; messageId: string; text: string; attachments?: Attachment[]; replyTo?: ReplyTo };
+export type TurnStamp = { generation?: number; turnId?: string };
+export type InputMode = "steer" | "queue";
+export const isInputMode = (value: unknown): value is InputMode => value === "steer" || value === "queue";
+export const inputModes = (openclaw: InputMode[], hermes: boolean): Record<string, InputMode[]> =>
+  ({ openclaw, ...(hermes && { hermes: ["steer"] }) });
+export type Message = TurnStamp & { convId: string; messageId: string; text: string; attachments?: Attachment[]; replyTo?: ReplyTo; mode?: InputMode };
+export type InputState = {
+  convId: string;
+  messageId: string;
+  mode: InputMode;
+  state: "steered" | "queued" | "accepted" | "started" | "dropped" | "handled";
+  reason?: "queue-full" | "queue-evicted";
+  backend?: "hermes";
+};
+export type InputStop = { convId: string; ok?: boolean };
 export type Reaction = { convId: string; messageId: string; emoji: string; remove?: boolean; by?: "user" | "agent" };
 export type Reactions = { user?: string; agent?: string };
-export type MessageRef = { convId: string; messageId: string };
-export type Typing = { convId: string; active: boolean };
-export type Reply = { convId: string; messageId: string; text: string; ts: number; attachments?: Attachment[]; replyTo?: ReplyTo; presentation?: Presentation; signIn?: SignIn };
-export type ErrorInfo = { code: string; message: string; convId?: string; messageId?: string; attachmentId?: string; reason?: string; provider?: string };
+export type MessageRef = TurnStamp & { convId: string; messageId: string };
+export type Typing = TurnStamp & { convId: string; active: boolean };
+export type Reply = TurnStamp & { transcriptRev?: number; finalAnswer?: true; convId: string; messageId: string; text: string; ts: number; attachments?: Attachment[]; replyTo?: ReplyTo; presentation?: Presentation; signIn?: SignIn };
+export type ErrorInfo = TurnStamp & { code: string; message: string; convId?: string; messageId?: string; attachmentId?: string; reason?: string; provider?: string; requestId?: string };
 export type Upload = {
   attachmentId: string;
   name: string;
@@ -67,19 +85,21 @@ export type UploadState = { attachmentId: string; done: boolean; have: [number, 
 export type UploadAck = { attachmentId: string; index: number; done: boolean };
 export type Download = { attachmentId: string; index: number };
 export type Chunk = { attachmentId: string; index: number; count: number; data: string };
-export type Tool = { convId: string; messageId: string; callId: string; name: string; status: ToolStatus };
+export type Tool = TurnStamp & { convId: string; messageId: string; callId: string; name: string; status: ToolStatus };
 export type ToolStatus = "running" | "done" | "failed";
-export type ConvList = { conversations: ConvSummary[] };
+export type ConversationVersion = { generation: number; state: "live" | "erased"; metadataRev: number; transcriptRev: number };
+export type JournalRow = ConversationVersion & { seq: number; convId: string } & Partial<Omit<ConvSummary, "convId">>;
+export type ConvList = { conversations: (ConvSummary & Partial<ConversationVersion>)[]; journalAfter?: number; journalThrough?: number; journalNext?: number; journal?: JournalRow[] };
 export type ConvSummary = { convId: string; updatedAt: number; rev: number; title?: string; archived?: true; pinnedAt?: number };
 export type ConvPatch = { convId: string; title?: string; archived?: boolean; pinned?: boolean; deleted?: boolean };
-export type ConvUpdate = { convId: string; title?: string; archived?: true; pinnedAt?: number; deleted?: true };
-export type HistoryRequest = { convId: string; before?: number; after?: number };
-export type History = HistoryRequest & { items: HistoryItem[]; more: boolean; rev: number; browserOldest?: number };
+export type ConvUpdate = Partial<ConversationVersion> & { convId: string; title?: string; archived?: true; pinnedAt?: number; deleted?: true };
+export type HistoryRequest = { generation?: number; convId: string; before?: number; after?: number; requestId?: string };
+export type History = HistoryRequest & Partial<ConversationVersion> & { items: HistoryItem[]; more: boolean; rev: number; lowestScannedSeq?: number; browserOldest?: number };
 export type HistoryTool = { callId: string; name: string; status: ToolStatus };
-export type HistoryItem =
+export type HistoryItem = { turnId?: string; finalAnswer?: true } & (
   | { kind: "user" | "agent"; id: string; seq: number; ts: number; text: string; attachments?: Attachment[]; replyTo?: ReplyTo; reactions?: Reactions; presentation?: Presentation }
   | { kind: "tools"; id: string; seq: number; ts: number; tools: HistoryTool[] }
-  | { kind: "reset"; id: string; seq: number; ts: number };
+  | { kind: "reset"; id: string; seq: number; ts: number });
 export type ReadCursor = { convId: string; messageId: string; ts: number; unread: boolean };
 export type Foreground = { convId?: string | null; active?: boolean };
 export type DeviceInfo = { id: string; name?: string; pairedAt: number; push: boolean; current: boolean; kex?: "pq1" | "classical" };
@@ -111,6 +131,8 @@ export type Event =
   | { kind: "message"; data: Message }
   | { kind: "delivered"; data: MessageRef }
   | { kind: "run_started"; data: MessageRef }
+  | { kind: "input_state"; data: InputState }
+  | { kind: "input_stop"; data: InputStop }
   | { kind: "typing"; data: Typing }
   | { kind: "reply"; data: Reply }
   | { kind: "reaction"; data: Reaction }
@@ -136,11 +158,15 @@ export type Event =
   | { kind: "push_token"; data: PushToken }
   | { kind: "push_preview_key"; data: PushPreviewKey };
 
-export type Invalid = { kind: "invalid"; name: string; convId?: string; messageId?: string; attachmentId?: string };
+export type Invalid = { kind: "invalid"; name: string; convId?: string; messageId?: string; attachmentId?: string; requestId?: string };
 export type Received = Event | Invalid | { kind: "unknown"; name: string };
 
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export const isId = (value: unknown): value is string => typeof value === "string" && ID.test(value);
+const REQUEST_ID = /^[A-Za-z0-9_-]{22}$/;
+export const isRequestId = (value: unknown): value is string => typeof value === "string" && REQUEST_ID.test(value);
+export const answering = (event: Event): { requestId?: string } =>
+  event.kind === "history" && event.data.requestId !== undefined ? { requestId: event.data.requestId } : {};
 
 export function negotiate(mine: PeerInfo, theirs: PeerInfo): number | null {
   const version = Math.min(mine.protocolMax, theirs.protocolMax);
@@ -185,6 +211,8 @@ const valid: Record<Event["kind"], (d: Fields) => boolean> = {
   message: (d) => ref(d) && str(d.text) && attachments(d.attachments) && replyTo(d.replyTo),
   delivered: ref,
   run_started: ref,
+  input_state: (d) => ref(d) && isInputMode(d.mode) && str(d.state) && optStr(d.reason) && optStr(d.backend),
+  input_stop: (d) => isId(d.convId) && optBool(d.ok),
   typing: (d) => isId(d.convId) && typeof d.active === "boolean",
   reply: (d) => ref(d) && str(d.text) && int(d.ts) && attachments(d.attachments) && replyTo(d.replyTo),
   reaction: (d) =>
@@ -193,14 +221,14 @@ const valid: Record<Event["kind"], (d: Fields) => boolean> = {
   tool: (d) =>
     ref(d) && str(d.callId) && str(d.name) && str(d.status),
   conv_list: (d) => d.conversations === undefined || Array.isArray(d.conversations),
-  history: (d) => isId(d.convId) && optInt(d.before) && optInt(d.after) && (d.items === undefined || Array.isArray(d.items)),
+  history: (d) => isId(d.convId) && optInt(d.before) && optInt(d.after) && (d.requestId === undefined || isRequestId(d.requestId)) && (d.items === undefined || Array.isArray(d.items)),
   read_cursor: (d) => ref(d) && int(d.ts) && typeof d.unread === "boolean",
   foreground: (d) =>
     (d.convId === undefined || d.convId === null || isId(d.convId)) && (d.active === undefined || typeof d.active === "boolean"),
   cron_list: (d) => (d.jobs === undefined || Array.isArray(d.jobs)) && optStr(d.error),
   device_list: (d) => (d.devices === undefined || Array.isArray(d.devices)) && optStr(d.error),
   pair_invite: (d) => (d.target === undefined || d.target === "browser") &&
-    (d.requestId === undefined || (d.target === "browser" && typeof d.requestId === "string" && /^[A-Za-z0-9_-]{22}$/.test(d.requestId))) && optStr(d.link) && optStr(d.webLink) && optStr(d.fingerprint) && optInt(d.expiresAt) && optStr(d.error),
+    (d.requestId === undefined || (d.target === "browser" && isRequestId(d.requestId))) && optStr(d.link) && optStr(d.webLink) && optStr(d.fingerprint) && optInt(d.expiresAt) && optStr(d.error),
   device_patch: (d) =>
     label(d.id, 64) && optBool(d.push) && optBool(d.removed),
   upload: (d) =>
@@ -253,10 +281,11 @@ export function parseEvent(bytes: Uint8Array): Received | null {
     if (kind === "peer_info" && !isPluginVersion(fields.min_plugin_version)) delete fields.min_plugin_version;
     return { kind, data } as Event;
   }
-  const { convId, messageId, attachmentId } = fields ?? {};
+  const { convId, messageId, attachmentId, requestId } = fields ?? {};
   const invalid: Invalid = { kind: "invalid", name: kind };
   if (isId(convId)) invalid.convId = convId;
   if (isId(messageId)) invalid.messageId = messageId;
   if (isId(attachmentId)) invalid.attachmentId = attachmentId;
+  if (kind === "history" && isRequestId(requestId)) invalid.requestId = requestId;
   return invalid;
 }

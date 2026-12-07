@@ -27,7 +27,7 @@ const port = 19422;
 const bundle = "to.yumi.yorozu.ios";
 const simulatorType = "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max";
 const udidShape = /^[\da-f-]{36}$/i;
-export const limits = { boot: 180_000, simctl: 60_000, openurl: 30_000 };
+export const limits = { boot: 180_000, simctl: 60_000, spawn: 300_000, openurl: 30_000 };
 const features = new Set([
   "pair-a-device", "send-and-reply", "resend-after-reconnect", "offline-banner", "conversations", "sign-in",
   "approval-cards", "follow-up-and-steer",
@@ -59,6 +59,10 @@ let current: Run;
 let acquired: Owned | undefined;
 let released: Promise<void> | undefined;
 let releasing = false;
+let workDeadline = Infinity;
+let operationDeadline = Infinity;
+let commandTimeout: number | undefined;
+let ci = false;
 let interrupt: NodeJS.Signals | undefined;
 const halts = new Set<() => void>();
 let fake = false;
@@ -69,14 +73,29 @@ function requireThat(ok: unknown, message: string): asserts ok {
   if (!ok) throw new Error(message);
 }
 
+function diagnostic(error: unknown) {
+  return ci && error instanceof SyntaxError ? "Invalid JSON in verification data" : String(error);
+}
+
+function boundedWait(ms: number) {
+  const now = Date.now();
+  const left = workDeadline + (releasing ? 90_000 : 0) - now;
+  requireThat(left > 0, "CI time budget exhausted");
+  requireThat(operationDeadline > now, "Operation timed out");
+  return Math.min(ms, left, operationDeadline - now);
+}
+
+function seconds(name: string, most: number) {
+  const text = process.env[name];
+  if (text === undefined) return;
+  requireThat(/^[1-9]\d{0,5}$/.test(text) && Number(text) <= most,
+    name + " must be a whole number of seconds from 1 to " + most + ", not " + JSON.stringify(text) + ". Nothing was started");
+  return Number(text) * 1000;
+}
+
 export function readLimits() {
-  const seconds = (name: string, most: number) => {
-    const text = process.env[name];
-    if (text === undefined) return;
-    requireThat(/^[1-9]\d{0,5}$/.test(text) && Number(text) <= most,
-      name + " must be a whole number of seconds from 1 to " + most + ", not " + JSON.stringify(text) + ". Nothing was started");
-    return Number(text) * 1000;
-  };
+  commandTimeout = seconds("VERIFY_YOROZU_COMMAND_TIMEOUT_S", 1800);
+  limits.spawn = seconds("VERIFY_YOROZU_SPAWN_TIMEOUT_S", 1800) ?? limits.spawn;
   limits.boot = seconds("VERIFY_YOROZU_BOOT_TIMEOUT_S", 1800) ?? limits.boot;
   const simctl = seconds("VERIFY_YOROZU_SIMCTL_TIMEOUT_S", 600);
   if (!simctl) return;
@@ -131,21 +150,67 @@ function readLog(name: string) {
   return existsSync(path) ? readFileSync(path) : Buffer.alloc(0);
 }
 
-function command(executable: string, args: string[], options: Partial<SpawnSyncOptionsWithStringEncoding> = {}) {
-  return spawnSync(executable, args, {
-    cwd: root, timeout: 10_000, encoding: "utf8", maxBuffer: 16 * 1024 * 1024, ...options,
+function commandLabel(executable: string, args: string[]) {
+  if (executable === "xcrun" && args[0] === "simctl") {
+    if (args[1] === "list" && ["devices", "runtimes"].includes(args[2])) return "xcrun simctl list " + args[2];
+    if (args[1] === "spawn" && ["AppleLanguages", "AppleLocale"].includes(args[6])) return "xcrun simctl spawn defaults write " + args[6];
+  }
+  if (executable === "xcrun") return "xcrun " + args.slice(0, 2).join(" ");
+  if (executable === "xcodebuild") {
+    const index = args.indexOf("-destination");
+    return [executable, args[0], index >= 0 && args[index + 1]].filter(Boolean).join(" ");
+  }
+  if (executable === "git") return "git rev-parse HEAD";
+  return basename(executable);
+}
+
+function timing(label: string, timeout: number) {
+  const started = performance.now();
+  console.error(label + " (" + timeout / 1000 + " s)");
+  return (outcome: string) => console.error("finished " + label + " elapsed=" + Math.round(performance.now() - started) + "ms " + outcome);
+}
+
+async function timedOperation<T>(label: string, ms: number, operation: () => Promise<T>) {
+  const previous = operationDeadline;
+  const timeout = boundedWait(ms);
+  operationDeadline = Date.now() + timeout;
+  const finish = timing(label, timeout);
+  try {
+    const value = await operation();
+    finish("status=0");
+    return value;
+  } catch (error) {
+    finish("status=error");
+    throw error;
+  } finally {
+    operationDeadline = previous;
+  }
+}
+
+function outcome(result: Finished) {
+  return "status=" + (result.error ? ((result.error as NodeJS.ErrnoException).code ?? "error") : result.signal ?? result.status);
+}
+
+function command(executable: string, args: string[], options: Pick<SpawnSyncOptionsWithStringEncoding, "env"> = {}) {
+  const timeout = boundedWait(commandTimeout ?? 60_000);
+  const finish = timing(commandLabel(executable, args), timeout);
+  const result = spawnSync(executable, args, {
+    cwd: root, encoding: "utf8", maxBuffer: 16 * 1024 * 1024, ...options, timeout, killSignal: "SIGKILL",
   });
+  finish(outcome(result));
+  return result;
 }
 
 function checked(result: Finished, label: string) {
   if (result.status !== 0) {
-    const reason = result.error?.message || result.stderr?.trim() || result.signal || ("exit " + String(result.status));
+    const reason = result.error?.message || result.signal || ("exit " + String(result.status));
     throw Object.assign(new Error(label + " failed: " + reason), { status: result.status });
   }
   return result.stdout?.trim() ?? "";
 }
 
 function uninterrupted() {
+  boundedWait(Infinity);
   requireThat(releasing || !interrupt, "Interrupted by " + interrupt);
 }
 
@@ -159,9 +224,11 @@ async function checkpoint() {
 }
 
 function running(executable: string, args: string[], options: { cwd?: string; env?: NodeJS.ProcessEnv; timeout?: number; stdio?: StdioOptions } = {}) {
-  const { timeout = 60_000, ...rest } = options;
+  const { timeout: requested = commandTimeout ?? 60_000, ...rest } = options;
+  const timeout = boundedWait(requested);
   return new Promise<Finished>((resolve, reject) => {
     uninterrupted();
+    const finish = timing(commandLabel(executable, args), timeout);
     const shielded = releasing;
     const child = spawn(executable, args, { cwd: root, stdio: ["ignore", "pipe", "pipe"], ...rest, detached: true });
     let error: Error | undefined;
@@ -183,7 +250,7 @@ function running(executable: string, args: string[], options: { cwd?: string; en
       escalation = setTimeout(group, 10_000, "SIGKILL");
     };
     const timer = setTimeout(() => {
-      error = new Error("timed out after " + timeout / 1000 + " s");
+      error = Object.assign(new Error("timed out after " + timeout / 1000 + " s"), { code: "ETIMEDOUT" });
       halt();
     }, timeout);
     if (!shielded) halts.add(halt);
@@ -197,6 +264,7 @@ function running(executable: string, args: string[], options: { cwd?: string; en
         clearTimeout(escalation);
         if (group(0)) error = new Error("its process group outlived SIGKILL");
       }
+      finish(outcome({ status, signal, error }));
       halts.delete(halt);
       if (interrupt && !shielded) reject(new Error("Interrupted by " + interrupt));
       else resolve({ status: error ? null : status, signal, error, stdout, stderr });
@@ -237,7 +305,7 @@ function clayEnv() {
 
 async function openclaw(...args: string[]) {
   return checked(await running("openclaw", ["--profile", profile, ...args], {
-    env: clayEnv(), cwd: run, timeout: 25_000,
+    env: clayEnv(), cwd: run,
   }), "openclaw " + args.slice(0, 2).join(" "));
 }
 
@@ -251,9 +319,10 @@ function processStart(pid: number) {
   const result = command("/bin/ps", ["-p", String(pid), "-o", "lstart=", "-o", "stat="], {
     env: { TZ: "UTC", LC_ALL: "C" },
   });
-  const line = checked(result.status === 1 && !result.stderr?.trim() ? { ...result, status: 0 } : result, "ps");
-  const match = line.match(/^(.*\S)\s+(\S+)$/);
-  return match && !match[2].startsWith("Z") ? match[1] : "";
+  if (result.status === 1 && !result.error && !result.stderr?.trim()) return "";
+  const match = checked(result, "ps").match(/^(.*\S)\s+(\S+)$/);
+  requireThat(match, "ps returned no process identity");
+  return match[2].startsWith("Z") ? "" : match[1];
 }
 
 function processListing(pid: number) {
@@ -288,7 +357,7 @@ function start(name: Service, executable: string, args: string[], env: NodeJS.Pr
       requireThat(started, "Could not identify " + name + " process");
       save(file(name + ".process.json"), { pid: child.pid, started });
     } catch (error) {
-      child.kill("SIGTERM");
+      child.kill("SIGKILL");
       throw error;
     }
     child.unref();
@@ -300,21 +369,39 @@ function start(name: Service, executable: string, args: string[], env: NodeJS.Pr
 
 async function stop(name: Service) {
   const record = serviceRecord(name);
-  if (!record || !alive(record)) return;
-  const waitForExit = async (signal: NodeJS.Signals, ms: number) => {
-    if (alive(record)) {
+  if (!record) return;
+  try {
+    await timedOperation(name + " stop", commandTimeout ?? 60_000, async () => {
+      requireThat(Number.isSafeInteger(record.pid) && record.pid > 1 && record.started, "Incomplete process identity");
+      const signalOwned = (signal: NodeJS.Signals) => {
+        if (!alive(record)) return false;
+        try {
+          process.kill(record.pid, signal);
+          return true;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+          throw error;
+        }
+      };
+      const waitForExit = async () => {
+        while (true) {
+          await delay(boundedWait(100));
+          if (!alive(record)) return;
+        }
+      };
+      if (!signalOwned("SIGTERM")) return;
+      const grace = Math.min(10_000, Math.floor(boundedWait(Infinity) / 2));
       try {
-        process.kill(record.pid, signal);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+        await timedOperation(name + " TERM grace", grace, waitForExit);
+        return;
+      } catch {
       }
-    }
-    const deadline = Date.now() + ms;
-    while (alive(record) && Date.now() < deadline) await delay(100);
-  };
-  await waitForExit("SIGTERM", 10_000);
-  if (alive(record)) await waitForExit("SIGKILL", 3_000);
-  requireThat(!alive(record), "Could not stop recorded " + name + " pid " + record.pid);
+      if (signalOwned("SIGKILL")) await timedOperation(name + " KILL wait", 3_000, waitForExit);
+    });
+  } catch (error) {
+    throw new Error("Could not confirm stop of recorded " + name + " pid " + record.pid
+      + (ci ? "; leaving record for workflow fallback" : "; leaving record for bin/down") + ": " + diagnostic(error));
+  }
 }
 
 async function until(check: () => boolean | Promise<boolean>, message: string, seconds = 30) {
@@ -345,21 +432,23 @@ function relayURL() {
 }
 
 async function startEndpoint(name: "relay" | "reply" | "host", preferred = 0) {
-  const receipt = file(name + ".json");
-  const ready = file(name + ".ready.json");
-  rmSync(ready, { force: true });
-  const recorded = start(name, process.execPath, [join(import.meta.dirname, "services.ts"), name, ready, String(preferred)], {
-    PATH: process.env.PATH, HOME: file("home"), TMPDIR: file("tmp"),
+  return timedOperation(name + " start", commandTimeout ?? 60_000, async () => {
+    const receipt = file(name + ".json");
+    const ready = file(name + ".ready.json");
+    rmSync(ready, { force: true });
+    const recorded = start(name, process.execPath, [join(import.meta.dirname, "services.ts"), name, ready, String(preferred)], {
+      PATH: process.env.PATH, HOME: file("home"), TMPDIR: file("tmp"),
+    });
+    await until(() => {
+      requireThat(alive(serviceRecord(name)!), name + " exited. See " + file(name + ".log"));
+      return existsSync(ready);
+    }, name + " never bound its port. See " + file(name + ".log"), Infinity);
+    const endpoint = json<Endpoint>(ready);
+    requireThat(endpoint.pid === recorded.pid && (!preferred || endpoint.port === preferred)
+      && ownsPort(serviceRecord(name), endpoint.port), name + " receipt does not match its listener");
+    renameSync(ready, receipt);
+    return endpoint;
   });
-  await until(() => {
-    requireThat(alive(serviceRecord(name)!), name + " exited. See " + file(name + ".log"));
-    return existsSync(ready);
-  }, name + " never bound its port. See " + file(name + ".log"));
-  const endpoint = json<Endpoint>(ready);
-  requireThat(endpoint.pid === recorded.pid && (!preferred || endpoint.port === preferred)
-    && ownsPort(serviceRecord(name), endpoint.port), name + " receipt does not match its listener");
-  renameSync(ready, receipt);
-  return endpoint;
 }
 
 function hostEndpoint() {
@@ -372,10 +461,10 @@ function hostEndpoint() {
 
 async function hostCall<T>(path: string, body: object = {}): Promise<T> {
   const response = await fetch("http://" + loopback + ":" + hostEndpoint().control + path, {
-    method: "POST", body: JSON.stringify(body), signal: AbortSignal.timeout(10_000),
+    method: "POST", body: JSON.stringify(body), signal: AbortSignal.timeout(boundedWait(10_000)),
   });
   const answer = await response.text();
-  requireThat(response.ok, "Fake host refused " + path + ": " + answer);
+  requireThat(response.ok, "Fake host refused " + path + (ci ? " (HTTP " + response.status + ")" : ": " + answer));
   return JSON.parse(answer) as T;
 }
 
@@ -414,7 +503,7 @@ async function waitForGateway() {
   await until(() => {
     requireThat(alive(serviceRecord("gateway")!), "Gateway exited. See " + file("gateway.log"));
     return ownsPort(serviceRecord("gateway"), port) && registration();
-  }, "Gateway did not register at the local relay. See " + file("gateway.log"), 90);
+  }, "Gateway did not register at the local relay. See " + file("gateway.log"), (commandTimeout ?? 90_000) / 1000);
   assertGateway();
   const status = JSON.parse(await openclaw("channels", "status", "--json", "--timeout", "10000"));
   requireThat(status.channelAccounts?.yorozu?.some((account: { running: boolean }) => account.running),
@@ -422,15 +511,17 @@ async function waitForGateway() {
 }
 
 async function startGateway() {
-  requireThat(listeners(port).length === 0, "Port 19422 is already in use");
-  isolatedGatewayConfig();
-  const relayOffset = readLog("relay.log").length;
-  const result = start("gateway", "openclaw", ["--profile", profile, "gateway", "run", "--port", String(port)], clayEnv());
-  save(file("registration.json"), {
-    gatewayOffset: result.offset,
-    relayOffset,
+  return timedOperation("gateway start", commandTimeout ?? 90_000, async () => {
+    requireThat(listeners(port).length === 0, "Port 19422 is already in use");
+    isolatedGatewayConfig();
+    const relayOffset = readLog("relay.log").length;
+    const result = start("gateway", "openclaw", ["--profile", profile, "gateway", "run", "--port", String(port)], clayEnv());
+    save(file("registration.json"), {
+      gatewayOffset: result.offset,
+      relayOffset,
+    });
+    await waitForGateway();
   });
-  await waitForGateway();
 }
 
 function initialConfig(reply: Endpoint) {
@@ -534,11 +625,12 @@ if (!store) process.exitCode = 1;
   await saveAndReload(config, /^agents\.defaults\.model\.fallbacks(?:\.|$)/);
 }
 
-function simctl(args: string[], timeout = limits.simctl) {
+function simctl(args: string[], timeout = args[0] === "spawn" ? limits.spawn : limits.simctl) {
   return running("xcrun", ["simctl", ...args], { timeout });
 }
 
 async function sim(...args: string[]) {
+  if (args[0] === "install" || args[0] === "launch") await bootStatus(args[1]);
   return checked(await simctl(args), "xcrun simctl " + args[0]);
 }
 
@@ -603,6 +695,10 @@ async function bootedDevice() {
   return target;
 }
 
+async function bootStatus(udid: string) {
+  checked(await simctl(["bootstatus", udid, "-b"], limits.boot), "simulator bootstatus");
+}
+
 async function bootSimulator() {
   type Runtime = { platform: string; version: string; identifier: string; supportedDeviceTypes: { identifier: string }[] };
   const { runtimes } = JSON.parse(await sim("list", "runtimes", "available", "-j")) as { runtimes: Runtime[] };
@@ -616,12 +712,15 @@ async function bootSimulator() {
   const udid = await createSimulator(name, runtime.identifier);
   save(file("simulator.json"), { name, udid });
   await sim("boot", udid);
-  checked(await simctl(["bootstatus", udid, "-b"], limits.boot), "simulator bootstatus");
+  await bootStatus(udid);
   await sim("spawn", udid, "defaults", "write", "-g", "AppleLanguages", "-array", "en-US");
   await sim("spawn", udid, "defaults", "write", "-g", "AppleLocale", "-string", "en_US");
-  await sim("shutdown", udid);
-  await sim("boot", udid);
-  checked(await simctl(["bootstatus", udid, "-b"], limits.boot), "simulator bootstatus");
+  console.error("Restarting fresh simulator to apply device-wide en-US language and en_US locale for system prompts");
+  await timedOperation("simulator locale restart", 2 * limits.simctl + limits.boot, async () => {
+    await sim("shutdown", udid);
+    await sim("boot", udid);
+    await bootStatus(udid);
+  });
   return udid;
 }
 
@@ -638,8 +737,20 @@ function appBuild(path: string) {
   };
 }
 
-function head() {
-  return exec("git", "rev-parse", "HEAD");
+function commitSHA(value: string, source: string) {
+  requireThat(/^[0-9a-f]{40}$/i.test(value), source + " must be a full 40-digit hexadecimal commit SHA");
+  return value.toLowerCase();
+}
+
+function workflowSHA({ VERIFY_SHA, GITHUB_SHA }: NodeJS.ProcessEnv) {
+  const explicit = VERIFY_SHA === undefined ? undefined : commitSHA(VERIFY_SHA, "VERIFY_SHA");
+  const github = GITHUB_SHA === undefined ? undefined : commitSHA(GITHUB_SHA, "GITHUB_SHA");
+  requireThat(!explicit || !github || explicit === github, "VERIFY_SHA and GITHUB_SHA disagree");
+  return explicit ?? github;
+}
+
+export function head(env: NodeJS.ProcessEnv = ci ? process.env : {}) {
+  return workflowSHA(env) ?? commitSHA(exec("git", "rev-parse", "HEAD"), "git HEAD");
 }
 
 function appPath() {
@@ -657,7 +768,7 @@ async function deleteSimulators() {
   for (const device of (await devices()).filter(({ udid }) => udids.includes(udid))) {
     if (device.state !== "Shutdown") await simctl(["shutdown", device.udid]);
     const removal = await simctl(["delete", device.udid]);
-    if (removal.status !== 0) refusals.push(removal.error?.message || removal.stderr?.trim() || "exit " + String(removal.status));
+    if (removal.status !== 0) refusals.push(removal.error?.message || removal.signal || "exit " + String(removal.status));
   }
   const after = await devices();
   const left = after.filter(({ udid }) => udids.includes(udid)).map(({ udid }) => udid);
@@ -891,7 +1002,7 @@ async function doctor() {
         return;
       }
     } catch (error) {
-      console.log("FAIL " + label + " (" + String(error).replace(/\s+/g, " ") + ")");
+      console.log("FAIL " + label + " (" + diagnostic(error).replace(/\s+/g, " ") + ")");
       process.exitCode = 1;
       return;
     }
@@ -905,7 +1016,7 @@ async function openURLOnceTestingStarts(udid: string, link: string, over: () => 
   const ready = file("ui-ready");
   rmSync(ready, { force: true });
   for (const deadline = Date.now() + 120_000; !existsSync(ready); await delay(200)) {
-    if (over() || interrupt || Date.now() > deadline) return note("openurl skipped");
+    if (over() || interrupt || Date.now() >= Math.min(deadline, workDeadline)) return note("openurl skipped");
   }
   await delay(500);
   try {
@@ -1234,7 +1345,7 @@ async function drive([action, ...args]: string[]) {
       }
       const result = { ok: true, evidence, ...details };
       save(actionFile, result);
-      console.log(JSON.stringify(result));
+      console.log(JSON.stringify(ci ? { ok: true, action } : result));
       return;
     }
     if (action === "pair") {
@@ -1258,7 +1369,7 @@ async function drive([action, ...args]: string[]) {
     save(actionFile, result);
     console.log(JSON.stringify({ ...result, ...handout }));
   } catch (error) {
-    save(actionFile, { ok: false, ...details, error: String(error) });
+    save(actionFile, { ok: false, ...details, error: diagnostic(error) });
     throw error;
   } finally {
     const excerpt = gatewayExcerpt();
@@ -1291,7 +1402,7 @@ async function down(want?: Owned) {
     failures.push(error);
   }
   console.log("Evidence: " + file("evidence"));
-  if (failures.length) throw new Error(failures.map(String).join("\n"));
+  if (failures.length) throw new Error(failures.map(diagnostic).join("\n"));
   await locked(() => {
     if (ownerOf(held.fake)?.id !== held.id) {
       console.log("Run " + held.id + " was already released. Nothing removed.");
@@ -1309,7 +1420,7 @@ function release() {
       await down(acquired);
       console.error("Released run " + acquired.id + ". Logs: " + run);
     } catch (error) {
-      console.error("Cleanup of run " + acquired.id + " failed: " + String(error));
+      console.error("Cleanup of run " + acquired.id + " failed: " + diagnostic(error));
       process.exitCode = 1;
     }
   })();
@@ -1326,6 +1437,11 @@ if (import.meta.main) {
   }
   try {
     readLimits();
+    ci = action === "ci";
+    if (ci) {
+      workDeadline = Date.now() + (seconds("VERIFY_YOROZU_CI_WORK_TIMEOUT_S", 3600) ?? Infinity);
+      workflowSHA(process.env);
+    }
     switch (action) {
       case "up":
       case "ci":
@@ -1368,7 +1484,7 @@ if (import.meta.main) {
     await checkpoint();
   } catch (error) {
     if (action === "drive" && args[0] !== "clipboard-matches") console.log(JSON.stringify({ ok: false, error: String(error) }));
-    else console.error(String(error));
+    else console.error(diagnostic(error));
     process.exitCode = (action === "ci" && (error as { status?: number }).status) || 1;
   }
   if (action === "ci" || (action === "up" && process.exitCode)) await release();

@@ -21,6 +21,10 @@ pub fn rename_conversation(
     send(core, Command::Rename { conv_id, title })
 }
 #[tauri::command]
+pub fn erase_conversation(core: State<'_, Core>, conv_id: String) -> Result<(), String> {
+    send(core, Command::Erase(conv_id))
+}
+#[tauri::command]
 pub fn search_conversations(core: State<'_, Core>, query: String) -> Result<(), String> {
     if query.chars().count() > MAX_QUERY {
         return Err(i18n::t_fmt(

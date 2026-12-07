@@ -97,6 +97,7 @@ pub enum Command {
     DismissSignIn(Vec<String>),
     RefreshCrons,
     AckErased(u64),
+    Erase(String),
     Rename {
         conv_id: String,
         title: String,
@@ -204,20 +205,6 @@ impl Handle {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
-    }
-    pub fn send_file_bytes(
-        &self,
-        conv_id: String,
-        text: String,
-        name: String,
-        mime: String,
-        bytes: Vec<u8>,
-    ) -> Result<(), String> {
-        self.command(Command::SendAttachments {
-            conv_id,
-            text,
-            files: vec![transfer::OutgoingFile { name, mime, bytes }],
-        })
     }
     pub fn fetch_attachment(&self, attachment: Attachment) -> Result<(), String> {
         self.command(Command::FetchAttachment(attachment))
@@ -743,6 +730,7 @@ impl Driver {
                             self.notice_key(host::SAVE_FAILED);
                         }
                     }
+                    Command::Erase(conv_id) => self.erase(conv_id),
                     Command::AckErased(seq) => self.chat.acknowledge(seq),
                     Command::RefreshCrons => self.refresh_crons(),
                     Command::Rename { conv_id, title } => self.rename(conv_id, title),
@@ -1194,6 +1182,16 @@ impl Driver {
             self.send_envelope(&Envelope::CronList(Default::default()));
         }
     }
+    fn erase(&mut self, conv_id: String) {
+        if !valid_id(&conv_id) {
+            return;
+        }
+        if self.direct.is_open() {
+            self.notice_key(direct::RELAY_ONLY);
+        } else if self.conn.state == State::Open {
+            self.sync_event(sync::Event::Erase(conv_id));
+        }
+    }
     fn rename(&mut self, conv_id: String, title: String) {
         if !valid_id(&conv_id) {
             return;
@@ -1588,7 +1586,6 @@ impl Driver {
                     .on_session_opened(self.host_capabilities.clone());
                 self.outbox_event(outbox::Event::SessionOpened);
                 self.read_event(reads::Event::SessionOpened);
-                self.sync_event(sync::Event::SessionOpened);
                 self.session_opened_followups();
             }
             Effect::Terminal(terminal) => {
@@ -1611,6 +1608,12 @@ impl Driver {
         }
     }
     fn session_opened_followups(&mut self) {
+        let history_ids = self.host_peer.as_ref().is_some_and(|peer| {
+            peer.capabilities
+                .iter()
+                .any(|c| c == crate::events::HISTORY_REQUEST_ID)
+        });
+        self.sync_event(sync::Event::SessionOpened(history_ids));
         let (attachments, resumable, media_max_bytes) =
             self.host_peer
                 .as_ref()
@@ -1733,6 +1736,7 @@ impl Driver {
                     self.persist_liveness();
                 }
             }
+            Envelope::History(h) if !self.chat.accepts_page(h) => return,
             Envelope::History(h) => {
                 if let Some(items) = &h.items {
                     let newest = h.before.is_none();
@@ -1945,7 +1949,6 @@ impl Driver {
                 self.pair_event(PairEvent::SessionOpened(self.platform.now_ms()));
                 self.outbox_event(outbox::Event::SessionOpened);
                 self.read_event(reads::Event::SessionOpened);
-                self.sync_event(sync::Event::SessionOpened);
                 self.session_opened_followups();
                 if unseen {
                     self.notice_key(host::DIRECT_UNSEEN);
@@ -3160,7 +3163,7 @@ mod desktop_tests {
         driver.focus(true);
         driver.sync_event(sync::Event::Open(Some(B.into())));
         driver.read_event(reads::Event::SessionOpened);
-        driver.sync_event(sync::Event::SessionOpened);
+        driver.sync_event(sync::Event::SessionOpened(false));
         driver.execute(Effect::Chat(Envelope::ConvList(crate::events::ConvList {
             conversations: Some(vec![]),
             raw: 0,
@@ -3168,6 +3171,7 @@ mod desktop_tests {
         driver.focus(false);
         reply(&mut driver, B, "b1", 10);
         driver.execute(Effect::Chat(Envelope::History(crate::events::History {
+            request_id: None,
             conv_id: B.into(),
             items: Some(vec![crate::model::Item::live("agent", "b1", "hi", 10)]),
             more: false,

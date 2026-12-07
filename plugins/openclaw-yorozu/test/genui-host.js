@@ -1,3 +1,11 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+let stateDir;
+export const resolveStateDir = () => stateDir ??= mkdtempSync(path.join(os.tmpdir(), "yorozu-host-"));
+process.once("exit", () => { if (stateDir) rmSync(stateDir, { recursive: true, force: true }); });
+export const acquireFileLock = async () => ({ release: async () => {} });
+
 export const host = {
   sessions: new Map(),
   transcripts: new Map(),
@@ -30,6 +38,7 @@ export const host = {
   runStart: undefined,
   skillCalls: [],
   skillPrepare: undefined,
+  files: undefined,
 };
 
 const openKeyedStore = ({ namespace, maxEntries, retention }) => {
@@ -94,12 +103,21 @@ export const patchSessionEntry = async ({ sessionKey, update }) => {
 export const getSessionEntryAsync = async (params) => getSessionEntry(params);
 export const listSessionEntriesAsync = async (params) => listSessionEntries(params);
 export const loadTranscriptEvents = async (params) => loadTranscriptEventsSync(params);
-export const readTranscriptStatsAsync = async ({ sessionId }) => ({ maxSeq: (host.transcripts.get(sessionId) ?? []).length });
+export const readTranscriptStatsAsync = async ({ sessionId }) => ({ maxSeq: (host.transcripts.get(sessionId) ?? []).length, sizeBytes: Buffer.byteLength(JSON.stringify(host.transcripts.get(sessionId) ?? [])) });
 export const prepareSessionEntryPatch = ({ prepare, ...params }) => patchSessionEntry({ ...params, update: prepare });
 export const deleteSessionEntry = async ({ sessionKey }) => void host.sessions.delete(sessionKey);
 export const generateConversationLabel = async () => null;
 export const buildChannelInboundEventContext = (context) => context;
-export const toInboundMediaFactsWithMetadata = async () => [];
+const authorizeCommands = async ({ ctx, cfg }) => {
+  const lists = cfg.commands?.allowFrom;
+  const list = lists?.[ctx.Provider] ?? lists?.["*"];
+  return { isAuthorizedSender: !Array.isArray(list) || list.includes("*") || list.includes(ctx.SenderId) };
+};
+export let resolveCommandAuthorizationAsync = authorizeCommands;
+export const offerCommandAuthorization = (offered) => {
+  resolveCommandAuthorizationAsync = offered ? authorizeCommands : undefined;
+};
+export const toInboundMediaFactsWithMetadata = async (files) => (host.files ? files : []);
 export const getAgentScopedMediaLocalRoots = () => [];
 export const createTypingCallbacks = ({ start, stop }) => ({ onReplyStart: start, onIdle: stop, onCleanup: stop });
 export const runChannelInboundEvent = async ({ adapter }) => {
@@ -139,10 +157,15 @@ export const checkPluginUpdate = async () => {};
 export const setPluginUpdateRoot = () => {};
 export const announceGatewayState = async () => {};
 export const runRelayHost = async (options) => {
-  host.relay = options;
+  host.relay = { ...options, onMessage: async (message, reply) => {
+    if (!options.bind || await options.bind(message)) options.onMessage(message, reply);
+  } };
+  if (host.holdRelay) await new Promise(resolve => options.signal.addEventListener("abort", resolve, { once: true }));
 };
-export const runParked = (_signal, run) => {
-  host.rerun = run;
+export const runParked = (_signal, run, prepare) => {
+  host.rerun = async (message, attempt) => {
+    if (!prepare || await prepare(message)) run(message, attempt);
+  };
 };
 let batchId = 0;
 export const sendDurableMessageBatch = async (params) => {
@@ -177,7 +200,7 @@ export const offerPrepareSkillCommands = (offered) => {
 export const listChatCommands = ({ skillCommands = [] } = {}) => {
   claimCheck();
   return [
-    ...(host.chatCommands ?? []),
+    ...(host.chatCommands ?? [{ key: "steer", textAliases: ["/steer", "/tell"] }, { key: "followup", textAliases: ["/followup"] }]),
     ...skillCommands.map((spec) => ({ key: `skill:${spec.skillName}`, nativeName: spec.name, textAliases: [`/${spec.name}`] })),
   ];
 };
@@ -204,7 +227,7 @@ export const requeue = (message) => openKeyedStore({ namespace: "retry" }).regis
 export const messageTime = async (_convId, _rev, read, fallback) => (await read()) ?? fallback;
 export const revOf = async (_agent, _sessionKey, sessionId) => (host.transcripts.get(sessionId) ?? []).length;
 export const stageOutbound = async (urls) => host.stage?.(urls) ?? { attachments: [], failures: [] };
-export const uploadedFiles = async () => [];
+export const uploadedFiles = async () => host.files ?? [];
 export const attachmentAt = () => undefined;
 export const attachmentsOf = () => [];
 export const reactionsOf = (messageId) => host.reactions.get(messageId);

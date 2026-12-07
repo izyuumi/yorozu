@@ -36,7 +36,8 @@ type TransferHooks = {
   onUpload?: (upload: Upload, reply: (events: Event[]) => void, next: (send?: (events: Event[]) => void) => Promise<void>) => Promise<void> | void;
   onDownload?: (download: Download, reply: (events: Event[]) => void, next: (send?: (events: Event[]) => void) => Promise<void>) => Promise<void> | void;
 };
-type HostOptions = { peer?: Partial<PeerInfo>; authHealth?: () => AuthHealth | undefined; transfers?: TransferHooks };
+type HistoryQuery = { convId: string; before?: number; requestId?: string };
+type HostOptions = { peer?: Partial<PeerInfo>; authHealth?: () => AuthHealth | undefined; transfers?: TransferHooks; onHistory?: (query: HistoryQuery) => void };
 export async function fakeHost(arg: string[] | HostOptions = {}) {
   const capabilities = Array.isArray(arg) ? arg : [];
   const opts: HostOptions = Array.isArray(arg) ? {} : arg;
@@ -138,14 +139,18 @@ export async function fakeHost(arg: string[] | HostOptions = {}) {
       }
       if (event.kind === "conv_list") { reply([{ kind: "conv_list", data: { conversations: [...store].map(([convId,row])=>({convId,updatedAt:row.updatedAt,rev:row.items.length,...(row.title ? {title:row.title}:{})})).sort((a,b)=>b.updatedAt-a.updatedAt).slice(0,2000) } }]); return true; }
       if (event.kind === "history") {
-        const {convId,before}=event.data;
+        const {convId, before, requestId}: HistoryQuery = event.data;
+        if (opts.onHistory) { opts.onHistory(event.data); return true; }
+        const entry = hub.served.get(deviceKey);
+        const tagged = hostPeerInfo().capabilities.includes("history-request-id")
+          && entry?.phase === "live" && entry.peer.capabilities.includes("history-request-id");
         const all=(store.get(convId)?.items ?? []).filter(i=>before===undefined || i.seq<before);
         const items=all.slice(-60);
-        reply([{kind:"history",data:{convId,...(before===undefined ? {}:{before}),items,more:all.length>items.length,rev:store.get(convId)?.items.length ?? 0}}]);return true;
+        reply([{kind:"history",data:{convId,...(tagged && requestId ? {requestId} : {}),...(before===undefined ? {}:{before}),items,more:all.length>items.length,rev:store.get(convId)?.items.length ?? 0}}]);return true;
       }
       if (event.kind === "read_cursor") {
         const old=cursors.get(event.data.convId);const data={...event.data,ts:Math.max(old?.ts ?? 0,event.data.ts)};
-        cursors.set(data.convId,data);reply([{kind:"read_cursor",data}]);return true;
+        cursors.set(data.convId,data);hub.broadcast([{kind:"read_cursor",data}]);return true;
       }
       if (event.kind === "reaction") reactions.push(event.data);
       if (event.kind === "reaction" && capabilities.includes("reactions")) {
@@ -157,6 +162,12 @@ export async function fakeHost(arg: string[] | HostOptions = {}) {
       }
       if (event.kind === "conv_patch") {
         const patch=event.data;patches.push(patch);const row=store.get(patch.convId);
+        if (patch.deleted) {
+          store.delete(patch.convId);
+          cursors.delete(patch.convId);
+          hub.broadcast([{kind:"conv_update",data:{convId:patch.convId,deleted:true}}]);
+          return true;
+        }
         if (!row) {hub.broadcast([{kind:"conv_update",data:{convId:patch.convId,deleted:true}}]);return true;}
         if (patch.title!==undefined) row.title=[...patch.title.trim()].slice(0,60).join("").trim() || undefined;
         hub.broadcast([{kind:"conv_update",data:{convId:patch.convId,...(row.title ? {title:row.title}:{})}}]);return true;
