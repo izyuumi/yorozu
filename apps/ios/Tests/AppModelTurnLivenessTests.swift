@@ -4,9 +4,14 @@ import YorozuWire
 
 @MainActor
 @Suite struct AppModelTurnLivenessTests {
+    private final class Ticks {
+        var now = ContinuousClock.now
+    }
+
     private let harness: ModelHarness
     private let messageId = WireEvent.newId()
     private let start = Int64(Date().timeIntervalSince1970 * 1000)
+    private let ticks = Ticks()
 
     init() throws {
         harness = try ModelHarness()
@@ -20,10 +25,9 @@ import YorozuWire
         conversation.items = [ChatItem(id: messageId, kind: .user, text: "Hello", ts: start - age, status: status)]
         harness.seed([conversation])
         let model = try await harness.openFirstSession()
-        model.typingTimeout = .seconds(3600)
-        model.stallTimeout = .seconds(3600)
         let start = self.start
         model.now = { start }
+        model.clock = { [ticks] in ticks.now }
         return (model, try #require(harness.scripted))
     }
 
@@ -32,8 +36,14 @@ import YorozuWire
         try #require(await harness.settled { model.typing.contains(convId) })
     }
 
-    private func startedThenLost() async throws -> (AppModel, ScriptedTransport) {
-        let (model, transport) = try await opened()
+    private func hostTypes(_ transport: ScriptedTransport, _ model: AppModel) async throws {
+        let armed = model.typingTimers[convId]
+        await transport.emit(.event(.typing(Typing(convId: convId, active: true))))
+        try #require(await harness.settled { model.typing.contains(convId) && model.typingTimers[convId] != armed })
+    }
+
+    private func startedThenLost(age: Int64 = 11 * 60 * 1000) async throws -> (AppModel, ScriptedTransport) {
+        let (model, transport) = try await opened(age: age)
         try await started(model, transport)
         await transport.emit(.state(.offline))
         try #require(await harness.settled { model.state != .ready })
@@ -47,6 +57,8 @@ import YorozuWire
         try #require(await harness.settled { model.sessionsOpened > before })
     }
 
+    private func pass(_ seconds: Int) { ticks.now += .seconds(seconds) }
+
     private func expectNoTurns(_ model: AppModel) {
         #expect(model.typing.isEmpty)
         #expect(model.stalled.isEmpty)
@@ -58,46 +70,41 @@ import YorozuWire
         #expect(model.stalled.isEmpty)
     }
 
-    @Test func typingSurvivesAGapWhileNotReady() async throws {
-        let (model, _) = try await startedThenLost()
-        model.typingTimerFired(convId)
-        #expect(model.state != .ready)
-        #expect(model.awaitingReply.contains(convId))
-        #expect(model.typing.contains(convId))
-        #expect(model.typingTimers[convId] != nil)
-    }
-
-    @Test func typingLapsesAfterAReadySessionStaysSilent() async throws {
-        let (model, transport) = try await startedThenLost()
-        model.typingTimerFired(convId)
-        try await reopen(transport, model)
-        model.typingTimerFired(convId)
-        #expect(!model.typing.contains(convId))
-        #expect(!model.awaitingReply.contains(convId))
-    }
-
-    @Test func aKeepaliveAfterReconnectKeepsTheSameRow() async throws {
-        let (model, transport) = try await startedThenLost()
-        model.typingTimerFired(convId)
-        try await reopen(transport, model)
-        let armed = try #require(model.typingTimers[convId])
-        await transport.emit(.event(.typing(Typing(convId: convId, active: true))))
-        #expect(await harness.settled { model.typingTimers[convId] != armed })
-        #expect(model.typing.contains(convId))
-        #expect(model.awaitingReply.contains(convId))
-    }
-
-    @Test func heldTypingEndsAfterTheAwaitingWindow() async throws {
+    @Test func runStartedRaisesTypingAndItLapsesThirtySecondsLater() async throws {
         let (model, transport) = try await opened()
         try await started(model, transport)
-        let gap = ContinuousClock.now, window = Duration.milliseconds(model.awaitingWindow)
-        model.clock = { gap }
-        await transport.emit(.state(.offline))
-        try #require(await harness.settled { model.state != .ready })
-        model.clock = { gap + window / 2 }
+        #expect(model.typingTimers[convId] != nil)
+        pass(29)
         model.typingTimerFired(convId)
         #expect(model.typing.contains(convId))
-        model.clock = { gap + window + .milliseconds(1) }
+        #expect(model.typingTimers[convId] != nil)
+        pass(1)
+        model.typingTimerFired(convId)
+        #expect(!model.typing.contains(convId))
+        #expect(model.typingTimers[convId] == nil)
+        #expect(model.stallTimers[convId] == nil)
+    }
+
+    @Test func aKeepaliveMovesTheDeadlineToThirtySecondsAfterIt() async throws {
+        let (model, transport) = try await opened()
+        try await started(model, transport)
+        pass(20)
+        try await hostTypes(transport, model)
+        pass(29)
+        model.typingTimerFired(convId)
+        #expect(model.typing.contains(convId))
+        pass(1)
+        model.typingTimerFired(convId)
+        #expect(!model.typing.contains(convId))
+    }
+
+    @Test func typingLapsesThirtySecondsAfterTheLastHostFrameWhileNotReady() async throws {
+        let (model, _) = try await startedThenLost()
+        pass(29)
+        model.typingTimerFired(convId)
+        #expect(model.typing.contains(convId))
+        #expect(model.awaitingReply.contains(convId))
+        pass(1)
         model.typingTimerFired(convId)
         #expect(model.state != .ready)
         #expect(!model.typing.contains(convId))
@@ -105,19 +112,40 @@ import YorozuWire
         #expect(model.typingTimers[convId] == nil)
     }
 
-    @Test func aLongTurnSurvivesAShortGap() async throws {
-        let (model, transport) = try await opened()
-        try await started(model, transport)
-        let start = self.start
-        model.now = { start + 15 * 60 * 1000 }
-        await transport.emit(.state(.offline))
-        try #require(await harness.settled { model.state != .ready })
+    @Test func aGapDoesNotExtendTypingAndASentMessageStillAwaitsItsReply() async throws {
+        let (model, transport) = try await startedThenLost(age: 0)
+        pass(30)
+        model.typingTimerFired(convId)
+        #expect(!model.typing.contains(convId))
+        #expect(model.awaitingReply.contains(convId))
+        try await reopen(transport, model)
+        #expect(!model.typing.contains(convId))
+        #expect(model.typingTimers[convId] == nil)
+    }
+
+    @Test func typingLapsesAfterAReadySessionStaysSilent() async throws {
+        let (model, transport) = try await startedThenLost()
+        pass(10)
+        try await reopen(transport, model)
+        #expect(model.typing.contains(convId))
+        pass(20)
+        model.typingTimerFired(convId)
+        #expect(!model.typing.contains(convId))
+        #expect(!model.awaitingReply.contains(convId))
+    }
+
+    @Test func aKeepaliveAfterReconnectKeepsTheSameRow() async throws {
+        let (model, transport) = try await startedThenLost()
+        pass(10)
+        try await reopen(transport, model)
+        try await hostTypes(transport, model)
+        pass(29)
         model.typingTimerFired(convId)
         #expect(model.typing.contains(convId))
         #expect(model.awaitingReply.contains(convId))
     }
 
-    @Test func replyChunksKeepOneTurn() async throws {
+    @Test func eachReplyChunkClearsTypingAndAKeepaliveRaisesItAgain() async throws {
         let (model, transport) = try await opened()
         try await started(model, transport)
         model.setActive(true)
@@ -126,12 +154,13 @@ import YorozuWire
         await transport.emit(.event(.reply(Reply(convId: convId, messageId: first, text: "Hi", ts: start))))
         await transport.emit(.event(.reply(Reply(convId: convId, messageId: second, text: "There", ts: start + 1))))
         #expect(await harness.settled { model.conversations[convId]?.items.last?.id == second })
-        let armed = try #require(model.typingTimers[convId])
-        await transport.emit(.event(.typing(Typing(convId: convId, active: true))))
-        #expect(await harness.settled { model.typingTimers[convId] != armed })
-        #expect(model.typing.contains(convId))
+        #expect(!model.typing.contains(convId))
+        #expect(model.typingTimers[convId] == nil)
+        #expect(model.stallTimers[convId] == nil)
         #expect(model.awaitingReply.contains(convId))
-        #expect(model.typingTimers[convId] != nil)
+        try await hostTypes(transport, model)
+        #expect(model.awaitingReply.contains(convId))
+        #expect(model.stallTimers[convId] != nil)
     }
 
     @Test func aTurnThatNeverStartedStillLeavesAfterTheWindow() async throws {
@@ -142,13 +171,19 @@ import YorozuWire
         #expect(!model.awaitingReply.contains(convId))
     }
 
-    @Test func aStallBannerStillShowsWhileTypingIsHeld() async throws {
-        let (model, _) = try await startedThenLost()
-        model.typingTimerFired(convId)
+    @Test func aStallBannerShowsWhileKeepalivesContinueAndLeavesWithTyping() async throws {
+        let (model, transport) = try await opened()
+        try await started(model, transport)
         #expect(model.stallTimers[convId] != nil)
         model.stallTimerFired(convId)
         #expect(model.stalled.contains(convId))
-        #expect(model.state != .ready)
+        try await hostTypes(transport, model)
+        #expect(model.stalled.contains(convId))
+        pass(30)
+        model.typingTimerFired(convId)
+        #expect(!model.typing.contains(convId))
+        #expect(model.stalled.isEmpty)
+        #expect(model.stallTimers[convId] == nil)
     }
 
     @Test func unpairClearsTyping() async throws {

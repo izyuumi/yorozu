@@ -9,6 +9,7 @@ pub enum Terminal {
     Revoked,
     PairingFailed,
     UpdateRequired,
+    Replaced,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum State {
@@ -85,6 +86,7 @@ pub enum EventKind {
         code: u16,
         reason: String,
     },
+    DeliveryTimeout,
     PqFailed(PqError),
     Error,
     Timer(Timer),
@@ -133,6 +135,7 @@ pub struct Machine {
     pub inits: u32,
     pub opened_at: Option<u64>,
     pub retried_as_known: bool,
+    pub direct_paired: bool,
     pub socket_generation: u64,
     pub timer_generations: [u64; 5],
     pub flow: Flow,
@@ -149,6 +152,7 @@ impl Machine {
             inits: 0,
             opened_at: None,
             retried_as_known: false,
+            direct_paired: false,
             socket_generation: 0,
             timer_generations: [0; 5],
             flow: Flow::default(),
@@ -173,6 +177,13 @@ impl Machine {
         ] {
             self.cancel(t, effects);
         }
+    }
+    fn terminate(&mut self, terminal: Terminal, effects: &mut Vec<Effect>) {
+        self.state = State::Idle(Some(terminal));
+        self.socket_generation += 1;
+        effects.push(Effect::Close);
+        self.cancel_all(effects);
+        effects.push(Effect::Terminal(terminal));
     }
     fn end_session(&mut self, now: u64) {
         if self.state == State::Open
@@ -199,6 +210,9 @@ impl Machine {
     }
 }
 pub fn close_outcome(code: u16, reason: &str, standing: Standing) -> Option<Terminal> {
+    if code == 4102 {
+        return Some(Terminal::Replaced);
+    }
     if code != 4001 {
         return None;
     }
@@ -265,6 +279,7 @@ pub fn step(mut m: Machine, event: Event) -> (Machine, Vec<Effect>) {
                 enabled: *flow_control,
                 ..Flow::default()
             };
+            m.direct_paired = false;
             if m.standing == Standing::CodeOnly {
                 m.standing = Standing::Known;
                 effects.push(F::PersistKnown);
@@ -274,6 +289,7 @@ pub fn step(mut m: Machine, event: Event) -> (Machine, Vec<Effect>) {
                 m.init(&mut effects);
             }
         }
+        (S::Open, E::DeliveryTimeout) => m.terminate(Terminal::Replaced, &mut effects),
         (S::Joined, E::Owner(true)) => m.init(&mut effects),
         (
             S::Handshaking { keys: false },
@@ -359,17 +375,20 @@ pub fn step(mut m: Machine, event: Event) -> (Machine, Vec<Effect>) {
             m.dial(&mut effects);
         }
         (state, E::Close { code, reason })
-            if state.socket() && close_outcome(*code, reason, m.standing).is_some() =>
+            if state.socket()
+                && !(m.direct_paired
+                    && *code == 4001
+                    && matches!(
+                        reason.as_str(),
+                        "unknown token" | "expired token" | "unknown device"
+                    ))
+                && close_outcome(*code, reason, m.standing).is_some() =>
         {
             let Some(terminal) = close_outcome(*code, reason, m.standing) else {
                 return (m, effects);
             };
             m.last_close = Some((*code, reason.clone()));
-            m.state = S::Idle(Some(terminal));
-            m.socket_generation += 1;
-            effects.push(F::Close);
-            m.cancel_all(&mut effects);
-            effects.push(F::Terminal(terminal));
+            m.terminate(terminal, &mut effects);
         }
         (
             state,
