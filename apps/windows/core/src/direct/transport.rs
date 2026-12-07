@@ -299,10 +299,6 @@ impl DirectChannel {
         self.pq
     }
 
-    pub fn host_signing_key(&self) -> &[u8; 32] {
-        &self.host_signing
-    }
-
     pub fn prepare_envelope(
         &mut self,
         envelope: &Envelope,

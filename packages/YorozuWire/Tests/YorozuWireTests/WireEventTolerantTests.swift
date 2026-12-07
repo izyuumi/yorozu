@@ -69,6 +69,19 @@ struct WireEventTolerantTests {
         #expect(try decode(#"{"kind":"someday"}"#) == .unknown(kind: "someday", data: nil))
     }
 
+    @Test func inputModeResponsesDecodeAsUnknown() throws {
+        let state = try decode("""
+            {"kind":"input_state","data":{"convId":"\(conv)","messageId":"\(msg)","mode":"queue","state":"queued"}}
+            """)
+        #expect(state == .unknown(kind: "input_state", data: .object([
+            "convId": .string(conv), "messageId": .string(msg), "mode": .string("queue"), "state": .string("queued")
+        ])))
+        let stop = try decode("""
+            {"kind":"input_stop","data":{"convId":"\(conv)","ok":true}}
+            """)
+        #expect(stop == .unknown(kind: "input_stop", data: .object(["convId": .string(conv), "ok": .bool(true)])))
+    }
+
     @Test func unknownReactionAuthorReadsAsAbsent() throws {
         let event = try decode("""
             {"kind":"reaction","data":{"convId":"\(conv)","messageId":"\(msg)","emoji":"👍","by":"someone"}}

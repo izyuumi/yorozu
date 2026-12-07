@@ -28,7 +28,7 @@ Paths starting with `src/` are in `plugins/openclaw-yorozu/`.
 
 The model bounds one message to three sends and two or three boots. It abstracts the retry store, transcript lookup timeouts, retention, device eligibility, report delivery, parked retries, and the external backend path. For sign-in it abstracts conversation-level coalescing, early `delivered` from a duplicate claim, and legacy sign-in records in the claim and sweep paths. See [coverage and residuals](COVERAGE.md).
 
-Last confirmed in sync at `e740e692`.
+Last confirmed in sync at `b7ee2098`.
 
 ## Run
 

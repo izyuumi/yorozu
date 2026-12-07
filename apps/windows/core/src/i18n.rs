@@ -289,10 +289,6 @@ pub fn t_fmt(key: &str, args: &[Arg<'_>]) -> String {
     format(Locale::system(), key, args)
 }
 
-pub fn t_named(key: &str, args: &[(&str, Arg<'_>)]) -> String {
-    format_named(Locale::system(), key, args)
-}
-
 fn is_conversion_specifier(byte: u8) -> bool {
     matches!(
         byte,

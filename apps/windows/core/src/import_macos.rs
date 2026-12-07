@@ -85,10 +85,6 @@ pub fn load_marker(dir: &Path) -> Option<MarkerState> {
     load_marker_record(dir).map(|marker| marker.state)
 }
 
-pub fn save_marker(dir: &Path, state: MarkerState) -> io::Result<()> {
-    save_marker_record(dir, &ImportMarker { state, fp: None })
-}
-
 pub fn save_marker_record(dir: &Path, marker: &ImportMarker) -> io::Result<()> {
     let bytes = serde_json::to_vec(marker)?;
     fs::create_dir_all(dir)?;

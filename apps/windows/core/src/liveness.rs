@@ -3,13 +3,13 @@ use crate::{
     i18n::{self, Arg, Locale},
     model::{self, Attachment},
     outbox,
+    store::write_synced,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
-    fs,
-    io::{self, Write},
+    fs, io,
     path::Path,
 };
 
@@ -24,7 +24,6 @@ pub const STALL_TIMEOUT_MS: u64 = 5 * 60 * 1000;
 pub const SAVE_FAILED: &str = "Couldn't save the agent's failed-turn state on this PC.";
 pub const LOAD_FAILED: &str = "Couldn't read the agent's failed-turn state saved on this PC.";
 pub const FORGET_FAILED: &str = "Couldn't remove the agent's failed-turn state from this PC.";
-pub const STALLED_BANNER: &str = "The agent hasn’t responded in 5 minutes.";
 
 const LIVENESS_FILE: &str = "liveness.json";
 const LIVENESS_TMP: &str = "liveness.json.tmp";
@@ -218,10 +217,6 @@ pub fn failure_note(reason: Option<&str>, provider: Option<&str>) -> Option<Fail
 }
 
 impl FailedRow {
-    pub fn from_error(conv_id: &str, message_id: &str, error: &ChatError, ts: i64) -> Self {
-        Self::from_error_for(Locale::system(), conv_id, message_id, error, ts)
-    }
-
     pub fn from_error_for(
         locale: Locale,
         conv_id: &str,
@@ -1293,19 +1288,6 @@ fn with_refused(attachments: &[Attachment], cached: Option<&UserPayload>) -> Vec
         .flat_map(|p| &p.attachments)
         .filter(|a| a.failure.is_some() && attachments.iter().all(|b| b.id != a.id));
     attachments.iter().chain(refused).cloned().collect()
-}
-
-fn write_synced(path: &Path, data: &[u8]) -> io::Result<()> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path)?;
-    file.write_all(data)?;
-    file.sync_all()
 }
 
 fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
