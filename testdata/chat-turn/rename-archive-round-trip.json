@@ -1,0 +1,137 @@
+{
+  "version": 2,
+  "id": "rename-archive-round-trip",
+  "title": "Rename, archive and restore",
+  "proves": "A local rename reaches the host. Its updates hide the archived chat and restore it with the confirmed title.",
+  "optionalSteps": [
+    "archive"
+  ],
+  "start": {
+    "clockMs": 1800000000000,
+    "convId": "00000000-0000-4000-8000-00000000c001",
+    "peerInfo": {
+      "kind": "peer_info",
+      "data": {
+        "protocolMin": 3,
+        "protocolMax": 3,
+        "app": "0.1.0",
+        "name": "test-host",
+        "capabilities": [
+          "attachments",
+          "devices",
+          "invite",
+          "replies",
+          "reactions",
+          "resume",
+          "unversioned-wire",
+          "presentation",
+          "failure-reasons",
+          "session-report",
+          "pq-kex-1",
+          "pq-push-1"
+        ]
+      }
+    }
+  },
+  "steps": [
+    {
+      "op": "wire",
+      "event": {
+        "kind": "conv_update",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "title": "Reports"
+        }
+      }
+    },
+    {
+      "op": "rename",
+      "title": "Reports for May"
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "conv_update",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "title": "Reports for May"
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "conversations": [
+          {
+            "id": "00000000-0000-4000-8000-00000000c001",
+            "title": "Reports for May",
+            "archived": false,
+            "deleted": false
+          }
+        ]
+      },
+      "why": "The confirmed title appears in the list."
+    },
+    {
+      "op": "archive",
+      "archived": true
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "conv_update",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "title": "Reports for May",
+          "archived": true
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "conversations": [
+          {
+            "id": "00000000-0000-4000-8000-00000000c001",
+            "title": "Reports for May",
+            "archived": true,
+            "deleted": false
+          }
+        ]
+      },
+      "why": "The archived conversation leaves the active list."
+    },
+    {
+      "op": "archive",
+      "archived": false
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "conv_update",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "title": "Reports for May"
+        }
+      }
+    }
+  ],
+  "end": {
+    "state": {
+      "typing": false,
+      "stalled": false,
+      "conversations": [
+        {
+          "id": "00000000-0000-4000-8000-00000000c001",
+          "title": "Reports for May",
+          "archived": false,
+          "deleted": false
+        }
+      ],
+      "transcript": []
+    },
+    "thenAdvanceMs": 900000
+  }
+}
