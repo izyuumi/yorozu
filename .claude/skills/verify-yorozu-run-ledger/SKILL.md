@@ -11,6 +11,8 @@ description: Model-check the Yorozu plugin's run ledger with TLA+ across duplica
 - **OfficialF2.** After the start-up sweep, a delivered ordinary message can run or be recovered as an owed Interrupted report. The owner needs a way to recover if the host restarts before replying.
 - **SignInNeverAccepted.** A `/login` goes directly to `settled` and stays out of the requeue path. Each message ID can dispatch at most once. If the settle write fails, the hub sends `run_failed` and skips dispatch.
 
+- **Generation-bound turns.** A message ID keeps its conversation, generation and optional turn ID across claims, ledger writes and recovery. Bound callbacks and drained retries must still match their target generation. An Interrupted report for a stamped turn carries the original identity and passes the live-generation check before handoff.
+
 ## Coverage record
 
 Paths starting with `src/` are in `plugins/openclaw-yorozu/`.
@@ -26,7 +28,9 @@ Paths starting with `src/` are in `plugins/openclaw-yorozu/`.
 | Owed Interrupted | `src/ledger.ts` `report` checks whether the turn is still open. `src/hub.ts` offers the report to the originating device on capable sessions and calls `reported` after handing it off. TLC models the debt as recovery. |
 | `ClientSends`, `SessionDrops` | `AppModel.pumpOutbox(resend:)` retries messages awaiting delivery on a new session. The relay contract allows copies of the same message ID. [Relay contract](../../../docs/ios-relay-contract.md) |
 
-The model bounds one message to three sends and two or three boots. It abstracts the retry store, transcript lookup timeouts, retention, device eligibility, report delivery, parked retries, and the external backend path. For sign-in it abstracts conversation-level coalescing, early `delivered` from a duplicate claim, and legacy sign-in records in the claim and sweep paths. See [coverage and residuals](COVERAGE.md).
+The companion `GenerationLedger` checks one message ID across two conversations, two possible turn IDs or an absent turn ID, one restart, and a live → erased → recreated conversation. `Claim` maps to `GenerationHost.bind` and the journal binding before the hub calls the ledger. `Start` and `OfferInterrupted` map to bodyless ledger writes retaining the stamp and the report filter in `channel.ts`. `DrainRetry` checks the bound message recovered from parking or sweep. `EmitCallback` checks the generation when a serialized effect executes. Originless `sendText` binds at delivery. [Bounds and counterexamples](COVERAGE.md#generation-and-erase)
+
+The original run model bounds one message to three sends and two or three boots. It abstracts the retry store, transcript lookup timeouts, retention, device eligibility, report delivery, parked retries, and the external backend path. For sign-in it abstracts conversation-level coalescing, early `delivered` from a duplicate claim, and legacy sign-in records in the claim and sweep paths. See [coverage and residuals](COVERAGE.md).
 
 Last confirmed in sync at `b7ee2098`.
 
@@ -48,6 +52,8 @@ The check downloads tla2tools 1.7.4 into `.cache/`, checks its SHA-256, runs TLC
 | `not-lost-after-delivered.cfg` | Original-strength `NotLostAfterDelivered` | Violation of `NotLostAfterDelivered` |
 | `signin-f1.cfg` | `TypeOK`, `RunsAtMostOnce`, `SignInNeverAccepted` with slow or failed writes allowed | Pass |
 | `signin-not-f2.cfg` | `TypeOK`, `OfficialF2` for sign-in with durable writes | Violation of `OfficialF2` |
+| `generation/generation.cfg` | `ClaimIdentity`, `LedgerIdentity`, `InterruptedIdentity`, `BoundEffectsCurrent` | Pass |
+| `generation/originless.cfg` | Scheduled generation retained by originless delivery (#942) | Violation of `OriginlessKeepsScheduleGeneration` |
 | `replay/double-run-after-restart.test.ts` | Slow store, restart, resend, transcript always missing | Assertion fails with two runs where one was expected |
 
 ## Findings
