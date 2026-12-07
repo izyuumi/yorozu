@@ -64,6 +64,8 @@ expect_failure() {
   if check_workflow "$1"; then fail "accepted $2"; else ok "rejected $2"; fi
 }
 
+bash "$here/scripts/release-mac-route-test.sh"
+
 expect_pass "$real" "Mac release publishes and attests before handing off to windows-beta"
 
 tmp=$(mktemp -d)
