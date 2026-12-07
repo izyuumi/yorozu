@@ -1,16 +1,19 @@
+import path from "node:path";
 import type { ChannelGatewayContext } from "openclaw/plugin-sdk/channel-contract";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/channel-core";
 import { sendDurableMessageBatch } from "openclaw/plugin-sdk/channel-outbound";
 import { resolveThreadSessionKeys } from "openclaw/plugin-sdk/routing";
+import { resolveConfigPath, resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import { resolveOwnerRoute } from "./conversation.js";
 import { PEER } from "./target.js";
 import { listConversations } from "./history.js";
 import { yorozuRuntime } from "./runtime.js";
+import { createPluginUpdater, hostUpdateIO, type UpdateAttempt } from "./self-update.js";
 
 const CHANNEL_ID = "yorozu";
 
-const store = () =>
-  yorozuRuntime.getRuntime().state.openKeyedStore<string>({ namespace: "gateway", retention: "retained" });
+const store = <T = string>() =>
+  yorozuRuntime.getRuntime().state.openKeyedStore<T>({ namespace: "gateway", retention: "retained" });
 
 function autoUpdateBlockers(cfg: OpenClawConfig): string[] {
   const env = process.env;
@@ -69,4 +72,24 @@ export async function announceGatewayState(
   const text = `OpenClaw can't keep this Gateway up to date by itself:\n\n${blockers.map((b) => `- ${b}`).join("\n")}\n\nWith these fixed, OpenClaw updates the Gateway when it is idle and restarts it.`;
   if (blockers.length && !(await post(cfg, agent, accountId, text))) return;
   await store().register("auto-update", condition);
+}
+
+let registeredRoot: string | undefined;
+
+export function setPluginUpdateRoot(root: string | undefined) {
+  registeredRoot = root;
+}
+
+const installHome = () => process.env.OPENCLAW_STATE_DIR?.trim() ? resolveStateDir() : path.dirname(resolveConfigPath());
+const updatePlugin = createPluginUpdater(hostUpdateIO(installHome, () => registeredRoot));
+
+export function checkPluginUpdate(
+  { cfg, accountId, log }: Pick<ChannelGatewayContext, "cfg" | "accountId" | "log">, agent: string, minimum: string,
+): Promise<void> {
+  return updatePlugin(minimum, {
+    log,
+    lookup: (version) => store<UpdateAttempt>().lookup(`plugin-attempt:${version}`),
+    record: (version, marker) => store<UpdateAttempt>().register(`plugin-attempt:${version}`, marker),
+    post: (text) => post(cfg, agent, accountId, text),
+  });
 }
