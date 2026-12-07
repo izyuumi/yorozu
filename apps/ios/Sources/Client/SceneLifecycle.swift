@@ -30,7 +30,6 @@ struct SceneLifecycle: Equatable {
     }
 
     mutating func suspend(visit: Visit) -> Bool {
-        guard phase == .background(visit) else { return false }
         phase = .suspended(visit)
         return true
     }
