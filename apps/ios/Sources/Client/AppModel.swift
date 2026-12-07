@@ -58,7 +58,7 @@ final class AppModel {
     @ObservationIgnored private var listener: Task<Void, Never>?
     @ObservationIgnored private(set) var typingTimers: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private(set) var stallTimers: [String: Task<Void, Never>] = [:]
-    @ObservationIgnored private var heldSince: [String: ContinuousClock.Instant] = [:]
+    private var typingDeadlines: [String: ContinuousClock.Instant] = [:]
     @ObservationIgnored private let cache: ConversationCache
     @ObservationIgnored private let storage: any PairingStorage
     @ObservationIgnored private let migration: PairingMigration.State
@@ -491,7 +491,7 @@ final class AppModel {
         for timer in typingTimers.values { timer.cancel() }
         typingTimers = [:]
         typing = []
-        heldSince = [:]
+        typingDeadlines = [:]
         for timer in stallTimers.values { timer.cancel() }
         stallTimers = [:]
         stalled = []
@@ -620,6 +620,7 @@ final class AppModel {
 
     func prewarm() {
         lifecycle.becomeInactive()
+        expireTyping()
         guard !isDemo else { return }
         guard let connection else { return connect() }
         outageMemory.appRuns()
@@ -670,6 +671,7 @@ final class AppModel {
         updateForeground()
         publishWidgets()
         guard active else { return }
+        expireTyping(answered: true)
         refreshSignIn()
         if signInWaiting, let id = hostSignInId { open(id) }
     }
@@ -767,7 +769,6 @@ final class AppModel {
             if new != .ready {
                 transfers.sessionLost()
                 signIn.sessionLost()
-                for convId in typing { holdTyping(convId) }
             }
             refreshSignIn()
             outageMemory.apply(new)
@@ -798,7 +799,7 @@ final class AppModel {
             signIn.sessionLost()
             refreshSignIn()
             sessionsOpened += 1
-            for convId in typing { setTyping(convId, true) }
+            expireTyping()
             transfers.resumable = host.capabilities.contains(Attachment.resumeCapability)
             if !paired { updatePairing { $0.paired = true; $0.pairedAt = Date(); $0.pairing.secret = nil } }
             requestNotifications()
@@ -1010,7 +1011,7 @@ final class AppModel {
                     ChatItem.SignInCode(url: $0.url, code: $0.code, expiresAt: receivedAt + Int64($0.expiresIn) * 1000)
                 }), to: reply.convId)
             if hostSignIn, reply.signIn != nil { scheduleSignInExpiry() }
-            progressed(reply.convId)
+            hideTyping(reply.convId)
             if hostSignIn, signInTitlePending {
                 signInTitlePending = false
                 if conversations[reply.convId]?.title?.isEmpty != false { rename(reply.convId, to: SignInHealth.conversationTitle) }
@@ -1020,8 +1021,12 @@ final class AppModel {
         case .uploadAck, .uploadState, .chunk:
             transfers.receive(event)
         case .tool(let tool):
+            let items = conversations[tool.convId]?.items ?? []
+            let stored = items.first { $0.id == "tools:\(tool.messageId)" }?.tools?.first { $0.id == tool.callId }?.status
+            let started = items.lastIndex { $0.kind == .user && $0.status == .read }
+            let earlier = items.firstIndex { $0.id == tool.messageId }.flatMap { turn in started.map { turn < $0 } } == true
             self.tool(tool)
-            progressed(tool.convId)
+            if stored ?? .running == .running, stored != tool.status, !earlier { progressed(tool.convId) }
         case .readCursor(let cursor):
             receive(cursor)
         case .error(let error) where error.attachmentId != nil:
@@ -1205,7 +1210,10 @@ final class AppModel {
         let now = self.now()
         var conversation = conversations[page.convId] ?? Conversation(id: page.convId, createdAt: now, updatedAt: 0,
             read: unplacedReads.removeValue(forKey: page.convId))
+        let answers = { (items: [ChatItem]) in items.filter { $0.kind == .agent }.count }
+        let answered = answers(conversation.items)
         conversation.merge(page.items.map(ChatItem.init))
+        if page.before == nil, answers(conversation.items) > answered, conversation.answered { hideTyping(page.convId) }
         let seqs = page.items.map(\.seq)
         if let low = seqs.min(), page.after == nil { conversation.oldestSeq = min(conversation.oldestSeq ?? low, low) }
         if let high = seqs.max(), page.before == nil { conversation.newestSeq = max(conversation.newestSeq ?? high, high) }
@@ -1291,7 +1299,7 @@ final class AppModel {
         guard var conversation, let index = conversation.items.firstIndex(where: { $0.id == id }) else { return }
         var calls = conversation.items[index].tools ?? []
         if let call = calls.firstIndex(where: { $0.id == tool.callId }) {
-            calls[call].status = tool.status
+            if calls[call].status == .running { calls[call].status = tool.status }
             calls[call].name = tool.name
         } else {
             calls.append(ToolCall(id: tool.callId, name: tool.name, status: tool.status))
@@ -1349,7 +1357,7 @@ final class AppModel {
     var awaitingReply: [String] {
         let since = now() - awaitingWindow
         return conversations.values.filter { conversation in
-            if typing.contains(conversation.id) { return true }
+            if hostWorking(conversation.id) { return true }
             guard let last = conversation.items.last(where: { $0.kind != .tools }), last.kind == .user, last.rejected == nil else { return false }
             return (last.status ?? .queued) >= .sending && last.ts >= since
         }.map(\.id)
@@ -1517,27 +1525,32 @@ final class AppModel {
         #endif
     }
 
+    private func typingLeft(_ convId: String) -> Duration? { typingDeadlines[convId].map { $0 - clock() } }
+
+    func hostWorking(_ convId: String) -> Bool { typingLeft(convId).map { $0 > .zero } ?? false }
+
     private func setTyping(_ convId: String, _ active: Bool) {
-        typingTimers[convId]?.cancel()
-        typingTimers[convId] = nil
         guard active else {
-            typing.remove(convId)
-            heldSince[convId] = nil
-            stallTimers.removeValue(forKey: convId)?.cancel()
-            stalled.remove(convId)
-            return
+            typingDeadlines[convId] = nil
+            return hideTyping(convId)
         }
         typing.insert(convId)
-        heldSince[convId] = nil
+        typingDeadlines[convId] = clock() + typingTimeout
         if stallTimers[convId] == nil { progressed(convId) }
         armTypingTimer(convId)
     }
 
+    private func hideTyping(_ convId: String) {
+        typingTimers.removeValue(forKey: convId)?.cancel()
+        typing.remove(convId)
+        stallTimers.removeValue(forKey: convId)?.cancel()
+        stalled.remove(convId)
+    }
+
     private func armTypingTimer(_ convId: String) {
         typingTimers[convId]?.cancel()
-        let timeout = typingTimeout
         typingTimers[convId] = Task { [weak self] in
-            try? await Task.sleep(for: timeout)
+            if let left = self?.typingLeft(convId) { try? await Task.sleep(for: left) }
             guard !Task.isCancelled else { return }
             self?.typingTimerFired(convId)
         }
@@ -1545,19 +1558,14 @@ final class AppModel {
 
     func typingTimerFired(_ convId: String) {
         guard typing.contains(convId) else { return }
-        if state != .ready, clock() - holdTyping(convId) < .milliseconds(awaitingWindow) {
-            armTypingTimer(convId)
-        } else {
-            setTyping(convId, false)
-        }
+        if hostWorking(convId) { armTypingTimer(convId) } else { setTyping(convId, false) }
     }
 
-    @discardableResult
-    private func holdTyping(_ convId: String) -> ContinuousClock.Instant {
-        if let since = heldSince[convId] { return since }
-        let since = clock()
-        heldSince[convId] = since
-        return since
+    private func expireTyping(answered: Bool = false) {
+        let now = clock()
+        for (convId, deadline) in typingDeadlines {
+            if deadline <= now { setTyping(convId, false) } else if answered, conversations[convId]?.answered == true { hideTyping(convId) }
+        }
     }
 
     private func progressed(_ convId: String) {
