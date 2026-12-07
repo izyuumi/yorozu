@@ -8,13 +8,18 @@ name="yorozu-ci-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}-locale"
 
 if [[ ${1:-} == cleanup ]]; then
   [[ -d "$devices" ]] || exit 0
-  inventory=$(timeout -s KILL 10 "${sim[@]}" list devices -j)
+  bounded_simctl() {
+    local seconds=$1
+    shift
+    /usr/bin/perl -e 'alarm shift; exec @ARGV or die "exec failed\n"' "$seconds" "${sim[@]}" "$@"
+  }
+  inventory=$(bounded_simctl 10 list devices -j)
   udids=$(jq -er --arg name "$name" '[.devices[][] | select(.name == $name) | .udid] | join("\n")' <<< "$inventory")
   status=0
   while IFS= read -r udid; do
     [[ -n "$udid" ]] || continue
-    timeout -s KILL 10 "${sim[@]}" shutdown "$udid" || true
-    timeout -s KILL 20 "${sim[@]}" delete "$udid" || status=1
+    bounded_simctl 10 shutdown "$udid" || true
+    bounded_simctl 20 delete "$udid" || status=1
   done <<< "$udids"
   exit "$status"
 fi
