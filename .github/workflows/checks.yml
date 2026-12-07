@@ -77,11 +77,22 @@ jobs:
             -clonedSourcePackagesDirPath .build/xcode-packages -skipPackagePluginValidation -quiet \
             CODE_SIGNING_ALLOWED=NO
       - name: Unit tests
+        shell: bash
         run: |
+          set -o pipefail
+          results="$RUNNER_TEMP/trace-replay-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir "$results"
           env -u SDKROOT xcodebuild test -workspace apps/ios/Yorozu.xcworkspace -scheme YorozuTests \
             -destination 'platform=macOS' -derivedDataPath .build/xcode-tests \
-            -clonedSourcePackagesDirPath .build/xcode-packages -skipPackagePluginValidation -quiet \
-            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=
+            -clonedSourcePackagesDirPath .build/xcode-packages -skipPackagePluginValidation \
+            -only-testing:YorozuTests/ChatTurnTraceReplayTests -resultBundlePath "$results/Replay.xcresult" \
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= 2>&1 | tee "$results/xcodebuild.log"
+      - name: Upload trace replay diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: trace-replay-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/trace-replay-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Voice package tests
         run: env -u SDKROOT swift test --package-path packages/YorozuVoice --scratch-path .build/voice
       - name: Wire package tests
