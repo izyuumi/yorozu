@@ -55,6 +55,7 @@ fn permissions_are_exact() {
         "allow-refresh-crons",
         "allow-ack-erased",
         "allow-rename-conversation",
+        "allow-erase-conversation",
         "allow-search-conversations",
         "allow-open-settings",
         "allow-set-local-network",
