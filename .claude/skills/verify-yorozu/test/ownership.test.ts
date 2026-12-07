@@ -553,6 +553,14 @@ test("ci against the stubs runs up, doctor, pair and turn, exits 0 and releases 
   const ci = await start(["ci"]).done;
   assert.equal(ci.status, 0, ci.stdout + ci.stderr);
   const [id] = readdirSync(runs);
+  const calls = ci.stderr.split("\n").filter((line) => line.startsWith("xcrun simctl ")).map((line) => line.split(" ")[2]);
+  for (const action of ["spawn", "install", "launch"]) {
+    const index = calls.indexOf(action);
+    assert.equal(calls[index - 1], "bootstatus", calls.join(" "));
+  }
+  assert.match(ci.stderr, /xcodebuild build generic\/platform=iOS Simulator \(1200 s\)/);
+  assert.match(ci.stderr, /xcodebuild build-for-testing platform=iOS Simulator,id=.* \(600 s\)/);
+  assert.match(ci.stderr, /xcodebuild test-without-building platform=iOS Simulator,id=.* \(300 s\)/);
   assert.equal(ci.stdout.match(/^OK /gm)?.length, 3, ci.stdout);
   assert.match(ci.stdout, /"action":"pair"/);
   assert.match(ci.stdout, /"action":"turn"/);
@@ -613,9 +621,9 @@ test("ci exits with the failing command's own status and releases its run", (t) 
   assert.ok(!existsSync(tools.device) && !existsSync(marker) && existsSync(join(runs, id, "evidence")));
 });
 
-const limitNames = ["VERIFY_YOROZU_BOOT_TIMEOUT_S", "VERIFY_YOROZU_SIMCTL_TIMEOUT_S"] as const;
+const limitNames = ["VERIFY_YOROZU_BOOT_TIMEOUT_S", "VERIFY_YOROZU_SIMCTL_TIMEOUT_S", "VERIFY_YOROZU_SPAWN_TIMEOUT_S"] as const;
 
-test("without the limit variables the boot wait is 180 s, a simctl call 60 s and the pairing link 30 s", (t) => {
+test("limit variables validate and preserve independent defaults for boot, spawn, simctl and openurl", (t) => {
   const saved = { ...limits };
   const env = limitNames.map((name) => process.env[name]);
   const restore = () => {
@@ -625,18 +633,18 @@ test("without the limit variables the boot wait is 180 s, a simctl call 60 s and
   t.after(restore);
   for (const name of limitNames) delete process.env[name];
   readLimits();
-  assert.deepEqual(limits, { boot: 180_000, simctl: 60_000, openurl: 30_000 });
+  assert.deepEqual(limits, { spawn: 300_000, boot: 180_000, simctl: 60_000, openurl: 30_000 });
   process.env.VERIFY_YOROZU_BOOT_TIMEOUT_S = "600";
   readLimits();
-  assert.deepEqual(limits, { boot: 600_000, simctl: 60_000, openurl: 30_000 });
+  assert.deepEqual(limits, { spawn: 300_000, boot: 600_000, simctl: 60_000, openurl: 30_000 });
   process.env.VERIFY_YOROZU_SIMCTL_TIMEOUT_S = "180";
   readLimits();
-  assert.deepEqual(limits, { boot: 600_000, simctl: 180_000, openurl: 180_000 });
+  assert.deepEqual(limits, { spawn: 300_000, boot: 600_000, simctl: 180_000, openurl: 180_000 });
   Object.assign(limits, saved);
   process.env.VERIFY_YOROZU_SIMCTL_TIMEOUT_S = "20";
   readLimits();
-  assert.deepEqual(limits, { boot: 600_000, simctl: 20_000, openurl: 30_000 });
-  for (const [name, most] of [[limitNames[0], 1800], [limitNames[1], 600]] as const) {
+  assert.deepEqual(limits, { spawn: 300_000, boot: 600_000, simctl: 20_000, openurl: 30_000 });
+  for (const [name, most] of [[limitNames[0], 1800], [limitNames[1], 600], [limitNames[2], 1800]] as const) {
     restore();
     process.env[name] = String(most);
     readLimits();
@@ -649,6 +657,7 @@ test("without the limit variables the boot wait is 180 s, a simctl call 60 s and
 
 for (const [name, stage, message] of [
   [limitNames[0], "bootstatus", /simulator bootstatus failed: timed out after 2 s/],
+  [limitNames[2], "spawn", /xcrun simctl spawn failed: timed out after 2 s/],
   [limitNames[1], "boot", /xcrun simctl boot failed: timed out after 2 s/],
 ] as const) {
   test(name + " bounds a stalled simctl " + stage + " and the run is released", async (t) => {
@@ -666,6 +675,18 @@ for (const [name, stage, message] of [
     assert.ok(!existsSync(tools.device) && !existsSync(marker));
   });
 }
+
+test("ci clamps spawn to the remaining work budget and releases its device afterwards", async (t) => {
+  const { marker, start, stubTools } = checkout(t);
+  const tools = stubTools();
+  tools.block("hold", "spawn");
+  const ci = await start(["ci"], { VERIFY_YOROZU_CI_WORK_TIMEOUT_S: "10", VERIFY_YOROZU_SPAWN_TIMEOUT_S: "15" }).done;
+  assert.equal(ci.status, 1, ci.stderr);
+  assert.match(ci.stderr, /xcrun simctl spawn failed: timed out after [0-9](?:\.\d+)? s/);
+  assert.match(ci.stderr, /Released run /);
+  assert.deepEqual(tools.deletes(), [tools.udid]);
+  assert.ok(!existsSync(marker));
+});
 
 test("a bad limit value is refused before a run, a host or a simulator exists", async (t) => {
   const { marker, runs, start, stubTools } = checkout(t);
