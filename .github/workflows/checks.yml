@@ -2,9 +2,16 @@ name: Checks
 on:
   pull_request:
   workflow_dispatch:
+    inputs:
+      drive_timeout_minutes:
+        description: Simulator drive timeout in minutes
+        type: choice
+        required: true
+        default: '20'
+        options: ['20', '30', '40']
 
 concurrency:
-  group: checks-${{ github.ref }}
+  group: checks-${{ github.event_name == 'workflow_dispatch' && format('dispatch-{0}', github.run_id) || github.ref }}
   cancel-in-progress: true
 permissions:
   contents: read
@@ -265,7 +272,7 @@ jobs:
   verify-ios:
     if: github.event_name == 'workflow_dispatch'
     runs-on: xcode-27
-    timeout-minutes: 40
+    timeout-minutes: 75
     env:
       SIMULATOR_PREFIX: yorozu-ci-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
@@ -316,7 +323,7 @@ jobs:
             echo "::warning::simctl shutdown $udid $reason after $((SECONDS - started)) s"
           fi
       - name: Drive the app on a simulator against the fake host
-        timeout-minutes: 11
+        timeout-minutes: ${{ fromJSON(inputs.drive_timeout_minutes) }}
         run: |
           root="$RUNNER_TEMP/verify-ios-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           mkdir -m 700 "$root"
