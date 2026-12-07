@@ -27,7 +27,7 @@ const port = 19422;
 const bundle = "to.yumi.yorozu.ios";
 const simulatorType = "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max";
 const udidShape = /^[\da-f-]{36}$/i;
-export const limits = { boot: 180_000, simctl: 60_000, openurl: 30_000 };
+export const limits = { boot: 180_000, simctl: 60_000, spawn: 300_000, openurl: 30_000 };
 const features = new Set([
   "pair-a-device", "send-and-reply", "resend-after-reconnect", "offline-banner", "conversations", "sign-in",
   "approval-cards", "follow-up-and-steer",
@@ -59,6 +59,7 @@ let current: Run;
 let acquired: Owned | undefined;
 let released: Promise<void> | undefined;
 let releasing = false;
+let workDeadline = Infinity;
 let interrupt: NodeJS.Signals | undefined;
 const halts = new Set<() => void>();
 let fake = false;
@@ -69,14 +70,22 @@ function requireThat(ok: unknown, message: string): asserts ok {
   if (!ok) throw new Error(message);
 }
 
+function boundedWait(ms: number) {
+  const left = workDeadline + (releasing ? 90_000 : 0) - Date.now();
+  requireThat(left > 0, "CI time budget exhausted");
+  return Math.min(ms, left);
+}
+
+function seconds(name: string, most: number) {
+  const text = process.env[name];
+  if (text === undefined) return;
+  requireThat(/^[1-9]\d{0,5}$/.test(text) && Number(text) <= most,
+    name + " must be a whole number of seconds from 1 to " + most + ", not " + JSON.stringify(text) + ". Nothing was started");
+  return Number(text) * 1000;
+}
+
 export function readLimits() {
-  const seconds = (name: string, most: number) => {
-    const text = process.env[name];
-    if (text === undefined) return;
-    requireThat(/^[1-9]\d{0,5}$/.test(text) && Number(text) <= most,
-      name + " must be a whole number of seconds from 1 to " + most + ", not " + JSON.stringify(text) + ". Nothing was started");
-    return Number(text) * 1000;
-  };
+  limits.spawn = seconds("VERIFY_YOROZU_SPAWN_TIMEOUT_S", 1800) ?? limits.spawn;
   limits.boot = seconds("VERIFY_YOROZU_BOOT_TIMEOUT_S", 1800) ?? limits.boot;
   const simctl = seconds("VERIFY_YOROZU_SIMCTL_TIMEOUT_S", 600);
   if (!simctl) return;
@@ -133,7 +142,7 @@ function readLog(name: string) {
 
 function command(executable: string, args: string[], options: Partial<SpawnSyncOptionsWithStringEncoding> = {}) {
   return spawnSync(executable, args, {
-    cwd: root, timeout: 10_000, encoding: "utf8", maxBuffer: 16 * 1024 * 1024, ...options,
+    cwd: root, encoding: "utf8", maxBuffer: 16 * 1024 * 1024, ...options, timeout: boundedWait(options.timeout ?? 10_000),
   });
 }
 
@@ -146,6 +155,7 @@ function checked(result: Finished, label: string) {
 }
 
 function uninterrupted() {
+  boundedWait(Infinity);
   requireThat(releasing || !interrupt, "Interrupted by " + interrupt);
 }
 
@@ -159,9 +169,15 @@ async function checkpoint() {
 }
 
 function running(executable: string, args: string[], options: { cwd?: string; env?: NodeJS.ProcessEnv; timeout?: number; stdio?: StdioOptions } = {}) {
-  const { timeout = 60_000, ...rest } = options;
+  const { timeout: requested = 60_000, ...rest } = options;
+  const timeout = boundedWait(requested);
   return new Promise<Finished>((resolve, reject) => {
     uninterrupted();
+    if (executable === "xcodebuild") {
+      console.error(executable, args[0], args[args.indexOf("-destination") + 1], "(" + timeout / 1000 + " s)");
+    } else if (executable === "xcrun" && args[0] === "simctl") {
+      console.error(executable, ...args.slice(0, 3), "(" + timeout / 1000 + " s)");
+    }
     const shielded = releasing;
     const child = spawn(executable, args, { cwd: root, stdio: ["ignore", "pipe", "pipe"], ...rest, detached: true });
     let error: Error | undefined;
@@ -372,7 +388,7 @@ function hostEndpoint() {
 
 async function hostCall<T>(path: string, body: object = {}): Promise<T> {
   const response = await fetch("http://" + loopback + ":" + hostEndpoint().control + path, {
-    method: "POST", body: JSON.stringify(body), signal: AbortSignal.timeout(10_000),
+    method: "POST", body: JSON.stringify(body), signal: AbortSignal.timeout(boundedWait(10_000)),
   });
   const answer = await response.text();
   requireThat(response.ok, "Fake host refused " + path + ": " + answer);
@@ -534,11 +550,12 @@ if (!store) process.exitCode = 1;
   await saveAndReload(config, /^agents\.defaults\.model\.fallbacks(?:\.|$)/);
 }
 
-function simctl(args: string[], timeout = limits.simctl) {
+function simctl(args: string[], timeout = args[0] === "spawn" ? limits.spawn : limits.simctl) {
   return running("xcrun", ["simctl", ...args], { timeout });
 }
 
 async function sim(...args: string[]) {
+  if (args[0] === "install" || args[0] === "launch") await bootStatus(args[1]);
   return checked(await simctl(args), "xcrun simctl " + args[0]);
 }
 
@@ -603,6 +620,10 @@ async function bootedDevice() {
   return target;
 }
 
+async function bootStatus(udid: string) {
+  checked(await simctl(["bootstatus", udid, "-b"], limits.boot), "simulator bootstatus");
+}
+
 async function bootSimulator() {
   type Runtime = { platform: string; version: string; identifier: string; supportedDeviceTypes: { identifier: string }[] };
   const { runtimes } = JSON.parse(await sim("list", "runtimes", "available", "-j")) as { runtimes: Runtime[] };
@@ -616,12 +637,12 @@ async function bootSimulator() {
   const udid = await createSimulator(name, runtime.identifier);
   save(file("simulator.json"), { name, udid });
   await sim("boot", udid);
-  checked(await simctl(["bootstatus", udid, "-b"], limits.boot), "simulator bootstatus");
+  await bootStatus(udid);
   await sim("spawn", udid, "defaults", "write", "-g", "AppleLanguages", "-array", "en-US");
   await sim("spawn", udid, "defaults", "write", "-g", "AppleLocale", "-string", "en_US");
   await sim("shutdown", udid);
   await sim("boot", udid);
-  checked(await simctl(["bootstatus", udid, "-b"], limits.boot), "simulator bootstatus");
+  await bootStatus(udid);
   return udid;
 }
 
@@ -905,7 +926,7 @@ async function openURLOnceTestingStarts(udid: string, link: string, over: () => 
   const ready = file("ui-ready");
   rmSync(ready, { force: true });
   for (const deadline = Date.now() + 120_000; !existsSync(ready); await delay(200)) {
-    if (over() || interrupt || Date.now() > deadline) return note("openurl skipped");
+    if (over() || interrupt || Date.now() >= Math.min(deadline, workDeadline)) return note("openurl skipped");
   }
   await delay(500);
   try {
@@ -1326,6 +1347,7 @@ if (import.meta.main) {
   }
   try {
     readLimits();
+    if (action === "ci") workDeadline = Date.now() + (seconds("VERIFY_YOROZU_CI_WORK_TIMEOUT_S", 3600) ?? Infinity);
     switch (action) {
       case "up":
       case "ci":
