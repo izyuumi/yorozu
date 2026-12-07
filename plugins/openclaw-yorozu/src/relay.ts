@@ -56,6 +56,7 @@ export type RelayHostOptions = {
   claim?: HubOptions["claim"];
   report?: HubOptions["report"];
   reported?: HubOptions["reported"];
+  checkPluginUpdate?: HubOptions["checkPluginUpdate"];
   onMessage: HubOptions["onMessage"];
   liveTurn?: (convId: string) => Readonly<{ steps: number; startedAt: number }> | undefined;
   onReaction: (reaction: Reaction) => void;
@@ -364,6 +365,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
       const cursors = await listCursors();
       if (cursors.length) reply(cursors.map((data) => ({ kind: "read_cursor", data })));
     },
+    checkPluginUpdate: opts.checkPluginUpdate,
     claim: opts.claim,
     report: opts.report,
     reported: opts.reported,

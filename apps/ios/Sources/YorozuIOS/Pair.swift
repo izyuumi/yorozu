@@ -21,6 +21,31 @@ extension View {
     }
 }
 
+struct SidebarToggle: View {
+    let shown: Bool
+    @Binding var columns: NavigationSplitViewVisibility
+
+    var body: some View {
+        Button(shown ? String(localized: "Hide Sidebar") : String(localized: "Show Sidebar"), systemImage: "sidebar.left") {
+            withAnimation { columns = shown ? .detailOnly : .all }
+        }
+    }
+}
+
+struct SidebarToggleBar: ViewModifier {
+    @Binding var columns: NavigationSplitViewVisibility
+    let windowWidth: CGFloat
+    @State private var width: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) { SidebarToggle(shown: width < windowWidth - 1, columns: $columns) }
+            }
+    }
+}
+
 struct ChatPairView: View {
     let model: AppModel
     @Binding var selection: String?
@@ -145,12 +170,7 @@ struct ChatPairView: View {
         .accessibilityLabel(side == .left ? Text("Left pane") : Text("Right pane"))
     }
 
-    private var sidebarToggle: some View {
-        let shown = width < windowWidth - 1
-        return Button(shown ? String(localized: "Hide Sidebar") : String(localized: "Show Sidebar"), systemImage: "sidebar.left") {
-            withAnimation { columns = shown ? .detailOnly : .all }
-        }
-    }
+    private var sidebarToggle: some View { SidebarToggle(shown: width < windowWidth - 1, columns: $columns) }
 
     @ToolbarContentBuilder private func paneToolbar(side: PaneSide, convId: String?) -> some ToolbarContent {
         let isChat = convId != nil

@@ -96,6 +96,7 @@ public enum WireEvent: Equatable, Sendable {
 
 public struct PeerInfo: Codable, Equatable, Sendable {
     public static let protocolVersion = 3
+    public static let requiredPluginVersion = "0.18.0"
 
     public var protocolMin: Int
     public var protocolMax: Int
@@ -105,16 +106,23 @@ public struct PeerInfo: Codable, Equatable, Sendable {
     public var mediaMaxBytes: Int?
     public var agent: String?
     public var hostVersion: String?
+    public var minPluginVersion: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case protocolMin, protocolMax, app, name, capabilities, mediaMaxBytes, agent, hostVersion
+        case minPluginVersion = "min_plugin_version"
+    }
 
     public init(app: String, name: String? = nil, capabilities: [String] = [],
         protocolMin: Int = PeerInfo.protocolVersion, protocolMax: Int = PeerInfo.protocolVersion,
-        mediaMaxBytes: Int? = nil) {
+        mediaMaxBytes: Int? = nil, minPluginVersion: String? = nil) {
         self.protocolMin = protocolMin
         self.protocolMax = protocolMax
         self.app = app
         self.name = name
         self.capabilities = capabilities
         self.mediaMaxBytes = mediaMaxBytes
+        self.minPluginVersion = minPluginVersion
     }
 
     public func negotiate(with peer: PeerInfo) -> Int? {

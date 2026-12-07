@@ -1,3 +1,4 @@
+import { isPluginVersion } from "./plugin-version.js";
 import { validReport, type ActivityReport } from "./liveactivity.js";
 import type { AuthHealth } from "./authhealth.js";
 import type { Presentation } from "./presentation.js";
@@ -14,6 +15,7 @@ export type PeerInfo = {
   mediaMaxBytes?: number;
   agent?: string;
   hostVersion?: string;
+  min_plugin_version?: string;
 };
 export const ATTACHMENTS = "attachments";
 export const DEVICES = "devices";
@@ -247,7 +249,10 @@ export function parseEvent(bytes: Uint8Array): Received | null {
   const check = Object.hasOwn(valid, kind) ? valid[kind as Event["kind"]] : undefined;
   const fields = typeof data === "object" && data !== null && !Array.isArray(data) ? (data as Fields) : undefined;
   if (kind === "direct_hints" || kind === "auth_health" || !check) return { kind: "unknown", name: kind };
-  if (fields && check(fields)) return { kind, data } as Event;
+  if (fields && check(fields)) {
+    if (kind === "peer_info" && !isPluginVersion(fields.min_plugin_version)) delete fields.min_plugin_version;
+    return { kind, data } as Event;
+  }
   const { convId, messageId, attachmentId } = fields ?? {};
   const invalid: Invalid = { kind: "invalid", name: kind };
   if (isId(convId)) invalid.convId = convId;

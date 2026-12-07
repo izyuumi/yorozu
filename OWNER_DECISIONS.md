@@ -101,6 +101,7 @@ On 2026-10-15 the owner replaced the secretary system with Yorozu as an OpenClaw
 
 ## Platform and release
 
+- The paired app requests an automatic host plugin update on reconnect when it needs a newer plugin: “the update happens automatically without the user having to do anything... automatically as soon as they update their app or the app updates itself.” (2026-12-06)
 - The Mac app is a Tuist-generated Xcode project. Its macOS destination ships as `to.yumi.yorozu`, Developer ID signed and notarized, team `AN5KM8QGEF`. (2026-10-07, id 2026-10-17)
 - The Mac updates through Sparkle (macOS only), with its EdDSA key, from GitHub Releases. Two feeds: `yorozu.yumi.to/appcast.xml`, the latest stable release, and `/beta/appcast.xml`, the newest release with prereleases. Settings › Updates › Beta Updates on the Mac picks the beta feed (`YorozuBetaUpdates`). (2026-10-17, channels 2026-10-27)
 - Work lands on `main` through worktree + PR; `projectx` is retired. Every merge ships a beta (2026-10-27, after Home Assistant's Companion app):
