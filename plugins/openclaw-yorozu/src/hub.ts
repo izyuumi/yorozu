@@ -268,10 +268,12 @@ export class Hub {
       if (challenge.accepted.kex === "pq1") await this.pin(deviceKey);
     }
     if (this.served.get(deviceKey) !== entry) return;
+    const taggedHistory = event?.kind === "history" && event.data.requestId !== undefined;
     const refuse = (data: ErrorInfo) => {
       log?.warn(`yorozu: refused a device event: ${data.code}: ${data.message}`);
       const now = this.served.get(deviceKey);
-      if (now) now.link.send([seal(now.session, { kind: "error", data: now.session === entry.session ? data : untagged(data) })]);
+      if (!now || (now.session !== entry.session && taggedHistory)) return;
+      now.link.send([seal(now.session, { kind: "error", data })]);
     };
     if (entry.phase === "live" && (event === null || event.kind === "invalid" || event.kind === "unknown")) {
       return refuse(rejection(event));
@@ -282,9 +284,11 @@ export class Hub {
     const reply = (events: Event[]): boolean => {
       const now = this.served.get(deviceKey);
       if (now?.phase !== "live") return false;
-      const answers = now.session === entry.session ? events : events.map((answer): Event =>
-        answer.kind === "history" ? { kind: "history", data: untagged(answer.data) } :
-        answer.kind === "error" ? { kind: "error", data: untagged(answer.data) } : answer);
+      const answers = now.session === entry.session ? events : events.flatMap((answer): Event[] => {
+        if (answer.kind === "error" && taggedHistory) return [];
+        if (answer.kind === "history") return [{ kind: "history", data: untagged(answer.data) }];
+        return [answer];
+      });
       const allowed = now.browser ? answers.flatMap(browserOutput) : answers.map((answer) => downgrade(answer, now.peer));
       if (allowed.length) now.link.send(allowed.map((answer) => seal(now.session, answer)));
       for (const answer of allowed) {

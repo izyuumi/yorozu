@@ -104,7 +104,16 @@ for (const capabilities of [[], [HISTORY_REQUEST_ID]]) {
       test(`a ${id ? "tagged" : "untagged"} history request answered after its session was replaced: ${outcome}, replacement lists ${JSON.stringify(capabilities)}`, async () => {
         const entered = Promise.withResolvers<void>();
         const resume = Promise.withResolvers<void>();
+        const listPending = Promise.withResolvers<void>();
+        const finishList = Promise.withResolvers<void>();
+        const list: Event = { kind: "conv_list", data: { conversations: [{ convId, updatedAt: TS, rev: 4 }] } };
         const h = host({ dispatch: async ({ event, reply }) => {
+          if (event.kind === "conv_list") {
+            listPending.resolve();
+            await finishList.promise;
+            reply([list]);
+            return true;
+          }
           entered.resolve();
           await resume.promise;
           if (outcome === "unsupported") return false;
@@ -118,10 +127,15 @@ for (const capabilities of [[], [HISTORY_REQUEST_ID]]) {
         await entered.promise;
         const b = await h.connect();
         await b.send({ kind: "peer_info", data: { ...peer, capabilities } });
+        const listing = b.send({ kind: "conv_list", data: {} });
+        await listPending.promise;
         resume.resolve();
         await handling;
+        finishList.resolve();
+        await listing;
         assert.deepEqual(a.sent, [], "the replaced session receives nothing");
-        assert.deepEqual(b.plaintext(), [legacy], "the replacement receives the frame without the earlier session's id");
+        const expected = id && outcome !== "page" ? [] : [legacy];
+        assert.deepEqual(b.plaintext(), [...expected, JSON.stringify(list)]);
       });
     }
   }
