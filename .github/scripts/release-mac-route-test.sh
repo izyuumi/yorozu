@@ -22,11 +22,10 @@ check_route() {
   fi
 }
 
-# Full history in release-guards supplies the exact public squash messages.
-squash=ae1634803f2a32537eda5876e8770e8dd49dcf47 # #866, inherited marker between bullets
-host=e464b91db4c32c34463e5aa6d54a3a356bcb6913   # #925, final trailer and plugin-only diff
+squash=ae1634803f2a32537eda5876e8770e8dd49dcf47
+host=e464b91db4c32c34463e5aa6d54a3a356bcb6913
 check_route "$squash" "$squash^" publish=true
-check_route "$squash^" "$squash^^" publish=true  # #941, no marker
+check_route "$squash^" "$squash^^" publish=true
 check_route "$host" "$host^" publish=false
 check_route "$host" "$host^^" 'A host-only release marker requires a single reviewed host/browser commit.' 1
 echo "Mac release route cases passed"
