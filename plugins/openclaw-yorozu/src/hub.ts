@@ -6,6 +6,8 @@ import {
   type DirectHints,
   encodeEvent,
   FAILURE_REASONS,
+  INPUT_MODES,
+  isInputMode,
   negotiate,
   parseEvent,
   PRESENTATION,
@@ -376,6 +378,7 @@ export class Hub {
         return refuse({ code: "unsupported", message: "browser messages accept only text", convId: event.data.convId, messageId: event.data.messageId });
       }
       const { convId, messageId } = event.data;
+      if (!(entry.phase === "live" && entry.peer.capabilities.includes(INPUT_MODES) && isInputMode(event.data.mode))) delete event.data.mode;
       if (this.opts.bind) {
         try {
           if (!await this.opts.bind(event.data)) return refuse({
@@ -415,6 +418,9 @@ export class Hub {
       return;
     }
     if (event.kind === "peer_info") return log?.info("yorozu: peer_info repeated; the first one stands");
+    if (event.kind === "input_stop" && !(entry.phase === "live" && entry.peer.capabilities.includes(INPUT_MODES) && Object.keys(event.data).length === 1)) {
+      return refuse({ code: "unsupported", message: "input_stop takes only convId, from a device listing input-modes-1", convId: event.data.convId });
+    }
     if (event.kind === "push_preview_key" && entry.session.kex !== "pq1") {
       return refuse({ code: "unsupported", message: "a preview key needs a pq1 session" });
     }
@@ -427,6 +433,7 @@ export class Hub {
       generationOnly && (browser || !supportsGeneration(peer)) ? false :
       event.kind === "direct_hints" ? !browser && !!this.opts.directHints?.() && peer.capabilities.includes(DIRECT) :
         event.kind === "auth_health" ? !browser && peer.capabilities.includes(AUTH_HEALTH) :
+        event.kind === "input_state" ? peer.capabilities.includes(INPUT_MODES) :
         event.kind !== "reaction" || peer.capabilities.includes(REACTIONS);
     const out = new Map<Link, string[]>();
     for (const event of events) {

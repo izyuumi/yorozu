@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const SDK = "openclaw/plugin-sdk/";
 
 export const OPTIONAL = {
+  "command-auth-native": ["resolveCommandAuthorizationAsync"],
   "cron-store-runtime": ["resolveCronStorePathAsync"],
   "session-store-runtime": ["getSessionEntryAsync", "listSessionEntriesAsync", "loadTranscriptEvents", "prepareSessionEntryPatch", "readTranscriptStatsAsync"],
   "skill-commands-runtime": ["prepareSkillCommandsForAgents"],

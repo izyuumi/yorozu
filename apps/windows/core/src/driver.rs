@@ -206,20 +206,6 @@ impl Handle {
             .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
-    pub fn send_file_bytes(
-        &self,
-        conv_id: String,
-        text: String,
-        name: String,
-        mime: String,
-        bytes: Vec<u8>,
-    ) -> Result<(), String> {
-        self.command(Command::SendAttachments {
-            conv_id,
-            text,
-            files: vec![transfer::OutgoingFile { name, mime, bytes }],
-        })
-    }
     pub fn fetch_attachment(&self, attachment: Attachment) -> Result<(), String> {
         self.command(Command::FetchAttachment(attachment))
     }

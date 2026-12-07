@@ -10,7 +10,7 @@ import {
   type TransferView,
 } from "../api";
 import { AttachmentDropOverlay } from "../components/Attachments";
-import { MAX_ATTACHMENTS, formatTooMany, mergeStagedAttachments, updateComposerDraft } from "../components/attachmentsModel";
+import { MAX_ATTACHMENTS, applyAttachmentBatch, formatTooMany, updateComposerDraft } from "../components/attachmentsModel";
 import { Composer } from "../components/Composer";
 import { Message } from "../components/Message";
 import { ChatHeader } from "../components/shared/ClientUI";
@@ -62,21 +62,7 @@ export function Conversation({ conversation: c, canReact, transfers, attachments
           return;
         }
         void stageDroppedAttachments(event.dropId, remaining).then(result => {
-          const merged = mergeStagedAttachments(
-            memory.attachments ?? [],
-            result.staged,
-            result.errors,
-            mediaMaxBytes,
-            MAX_ATTACHMENTS,
-            t,
-          );
-          for (const id of merged.droppedIds) {
-            void discardStagedAttachment(id).catch(() => {});
-          }
-          updateComposerDraft(memory, {
-            attachments: merged.attachments,
-            attachmentError: merged.error,
-          });
+          applyAttachmentBatch(memory, result, mediaMaxBytes, t, discardStagedAttachment);
         }, error => {
           updateComposerDraft(memory, { attachmentError: String(error) });
         });

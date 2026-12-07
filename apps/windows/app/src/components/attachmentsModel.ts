@@ -1,9 +1,9 @@
-import type { Attachment, CronJob, StagedAttachment, TransferView } from "../api";
+import type { Attachment, CronJob, StageBatchResult, StagedAttachment, TransferView } from "../api";
 import type { Translator } from "../i18n/core";
+import { automationMessage, MESSAGE_LIMIT } from "../screens/automation.ts";
 
 export const MAX_ATTACHMENTS = 32;
 export const DEFAULT_MAX_BYTES = 128 * 1024 * 1024;
-export const MESSAGE_CHAR_LIMIT = 60_000;
 
 export type AttachmentLabels = {
   tooLong: string;
@@ -141,15 +141,32 @@ export function mergeStagedAttachments(
   };
 }
 
-export function removeStagedAttachment(current: StagedAttachment[], id: string): StagedAttachment[] {
-  return current.filter(item => item.id !== id);
+export function applyAttachmentBatch(
+  memory: ComposerDraftMemory,
+  result: StageBatchResult,
+  mediaMaxBytes: number,
+  t: Translator,
+  discard: (id: string) => Promise<void>,
+) {
+  const merged = mergeStagedAttachments(
+    memory.attachments ?? [],
+    result.staged,
+    result.errors,
+    mediaMaxBytes,
+    MAX_ATTACHMENTS,
+    t,
+  );
+  for (const id of merged.droppedIds) {
+    void discard(id).catch(() => {});
+  }
+  updateComposerDraft(memory, {
+    attachments: merged.attachments,
+    attachmentError: merged.error,
+  });
 }
 
-export function composeMessageText(text: string, job?: CronJob): string {
-  if (!job) return text;
-  const reference = `Cron job "${job.name}" (id ${job.id})`;
-  const typed = text.trim();
-  return typed ? `${reference}: ${typed}` : reference;
+export function removeStagedAttachment(current: StagedAttachment[], id: string): StagedAttachment[] {
+  return current.filter(item => item.id !== id);
 }
 
 export type ComposerAttachmentState = {
@@ -172,8 +189,8 @@ export function composerAttachmentState(
   labels: AttachmentLabels = defaultLabels,
   maxCount = MAX_ATTACHMENTS,
 ): ComposerAttachmentState {
-  const message = composeMessageText(text, automation);
-  const tooLong = message.length > MESSAGE_CHAR_LIMIT;
+  const message = automationMessage(text, automation);
+  const tooLong = message.length > MESSAGE_LIMIT;
   const unsupported = attachments.length > 0 && !attachmentsAvailable;
   const tooMany = attachments.length > maxCount;
   const oversized = attachments.filter(item => item.size > maxBytes);

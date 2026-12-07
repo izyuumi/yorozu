@@ -21,7 +21,9 @@ import { channelCard, MESSAGE_TOOL_HINTS, PRESENTATION_CAPABILITIES, renderedPay
 import {
   DEFAULT_CHUNK_LIMIT,
   handleMessage,
+  hostModes,
   liveTurn,
+  loadInputStates,
   mediaUrls,
   outboundTurn,
   replyTarget,
@@ -32,7 +34,7 @@ import {
   signInIsRunning,
 } from "./conversation.js";
 import type { PresentationSdk } from "./presentation.js";
-import { isId } from "./envelope.js";
+import { inputModes, isId } from "./envelope.js";
 import { answerRequest } from "./history.js";
 import { GenerationHost } from "./generation-host.js";
 import { listCronJobs } from "./cron.js";
@@ -50,6 +52,7 @@ import { yorozuRuntime } from "./runtime.js";
 import { applyPatch, setThreadBase, watchSessions } from "./sessions.js";
 import { hostSignInConversationId, isSignInStop } from "./signin.js";
 import { currentConversation, looksLikeOwner, PEER } from "./target.js";
+import { stopTurn } from "./turns.js";
 import { announceGatewayState, checkPluginUpdate } from "./updates.js";
 import { b64u } from "./wire.js";
 
@@ -128,6 +131,7 @@ async function serveAccount(ctx: ChannelGatewayContext<YorozuAccount>, route: Re
   await loadAttachmentIndex().catch((error: unknown) => ctx.log?.warn?.(`yorozu: attachment index failed: ${String(error)}`));
   await loadMessageTimes().catch((error: unknown) => ctx.log?.warn?.(`yorozu: message times failed: ${String(error)}`));
   await loadReplies().catch((error: unknown) => ctx.log?.warn?.(`yorozu: replies failed: ${String(error)}`));
+  await loadInputStates().catch((error: unknown) => ctx.log?.warn?.(`yorozu: input states failed: ${String(error)}`));
   await loadReactions().catch((error: unknown) => ctx.log?.warn?.(`yorozu: reactions failed: ${String(error)}`));
   const { claim, report, reported } = await openLedger({ cfg: ctx.cfg, agent, log: ctx.log });
   const maxBytes = mediaMaxBytes(ctx.cfg, account.accountId);
@@ -158,6 +162,7 @@ async function serveAccount(ctx: ChannelGatewayContext<YorozuAccount>, route: Re
     source: (sdk) => officialAuthSource(sdk, () => (runtime.config?.current?.() as OpenClawConfig | undefined) ?? ctx.cfg, agent),
   });
   if (!authHealth) ctx.log?.info?.("yorozu: sign-in health unavailable on this OpenClaw");
+  const modes = await hostModes(ctx.cfg, account.accountId);
   try {
     await runRelayHost({
       relayUrl: account.relayUrl,
@@ -202,6 +207,8 @@ async function serveAccount(ctx: ChannelGatewayContext<YorozuAccount>, route: Re
         void signInIsRunning(turn, message.convId).then((running) => running ? native() : routeMessage(deps, message));
       }),
       liveTurn,
+      ...(modes.length > 0 && { inputModes: inputModes(modes, !!deps) }),
+      onStop: stopTurn,
       onReaction: (reaction) => {
         const { sessionKey } = resolveThreadSessionKeys({ baseSessionKey: route.sessionKey, threadId: reaction.convId });
         userReaction(reaction, { agentId: route.agentId, sessionKey });

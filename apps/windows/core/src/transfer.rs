@@ -794,10 +794,6 @@ impl UploadSender {
         self.bytes_sent
     }
 
-    pub fn in_flight_count(&self) -> usize {
-        self.in_flight.len()
-    }
-
     pub fn resume(&mut self, have: ChunkRanges) {
         self.acked = have.clamp(self.count);
         self.in_flight.clear();

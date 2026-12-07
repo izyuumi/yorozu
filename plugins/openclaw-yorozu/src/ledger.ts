@@ -37,7 +37,7 @@ export type Ledger = {
   handing(messageId: string, convId: string): Promise<void>;
   runStarted(messageId: string, attempt: number, afterReturn: boolean): void;
   dispatchReturned(messageId: string, deferred: unknown, started: boolean): void;
-  turnEnded(messageId: string, convId: string, outcome: { parked: boolean; queued: boolean }): void;
+  turnEnded(messageId: string, convId: string, outcome: { parked: boolean; queued: boolean }): Promise<boolean>;
   idle(): Promise<void>;
 };
 
@@ -329,7 +329,9 @@ export function createLedger({ runs, now, bootId, log, inTranscript, turnStatus,
       log.info(`yorozu: dispatch returned ${messageId} deferred ${value} started ${started}`);
     },
     turnEnded(messageId, convId, { parked, queued }) {
-      if (parked || !queued) void write(messageId, convId, parked ? "parked" : "settled");
+      if (!parked && queued) return Promise.resolve(true);
+      let durable = true;
+      return write(messageId, convId, parked ? "parked" : "settled", undefined, {}, () => { durable = false; }).then(() => durable);
     },
     async idle() {
       while (pending.size || checks.size) await Promise.allSettled([...pending.values(), ...checks.values()]);

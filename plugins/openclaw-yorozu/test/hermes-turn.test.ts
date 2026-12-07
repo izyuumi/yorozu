@@ -72,6 +72,7 @@ const { createHermesState, hermesKeys } = await import("../src/backends.ts");
 const { externalTurn } = await import("../src/conversation.ts");
 const { createHermesClient } = await import("../src/hermes-client.ts");
 const { hermesClients, INSTRUCTIONS, requestBody, routedRerun, routeMessage } = await import("../src/hermes-turn.ts");
+const { stopTurn } = await import("../src/turns.ts");
 const { createLedger } = await import("../src/ledger.ts");
 const { park, runParked } = await import(src("retry.ts")) as typeof import("../src/retry.ts");
 const { activity, pushes } = await import(relay) as { activity: { convId: string; kind: string }[]; pushes: unknown[] };
@@ -1930,6 +1931,122 @@ test("33. after the 30-minute cap, late terminal handlers lose and the outcome s
     assert.deepEqual(errors(), ["The Hermes run took over 30 minutes."]);
     assert.deepEqual(endLines(h.lines), [endLine(m, runId, "capped")]);
   });
+});
+
+test("input modes: a host with the Hermes backend on lists no Queue for it, and a Stop Hermes refuses is reported as failed", async (t) => {
+  const { convId } = conversation();
+  const calls: string[] = [];
+  const cancelled = Promise.withResolvers<IteratorResult<RunEvent>>();
+  let refuse = true;
+  const fake = scripted("run-live", [], calls, {
+    events: () => ({ [Symbol.asyncIterator]: () => ({ next: () => cancelled.promise, return: async () => ({ done: true as const, value: undefined }) }) }),
+    stop: async () => {
+      calls.push("stop");
+      if (refuse) throw new Error("stop refused");
+    },
+  });
+  t.mock.method(hermesClients, "create", () => fake);
+  const lines: Line[] = [];
+  newLedger(lines);
+  const wiring = await startAccount(hermesConfig(true), lines);
+  assert.deepEqual(host.relay.inputModes, { openclaw: ["steer", "queue"], hermes: ["steer"] });
+  assert.equal(await host.relay.onStop(conversation().convId), false, "an OpenClaw conversation with no run");
+  assert.deepEqual(calls, []);
+
+  wiring.onMessage(message(convId, "/backend hermes"));
+  await until(() => host.batches.length === 1, "the opt-in notice");
+  wiring.onMessage(message(convId));
+  await until(() => kinds(convId).includes("run_started"), "the Hermes run");
+  assert.equal(await host.relay.onStop(convId), false, "Hermes refused: the Stop failed");
+  assert.equal(kinds(convId).includes("error"), false, "a failed Stop ends nothing");
+  refuse = false;
+  assert.equal(await host.relay.onStop(convId), true);
+  assert.deepEqual(calls.filter((call) => call === "stop"), ["stop", "stop"]);
+  cancelled.resolve({ done: false, value: { event: "run.cancelled", seq: 0, data: {} } });
+  await until(() => endLines(lines).length === 1, "the stopped turn ends");
+  assert.deepEqual(errors(), ["Hermes cancelled this run."]);
+
+  await startAccount({ channels: { yorozu: {} } }, lines);
+  assert.deepEqual(host.relay.inputModes, { openclaw: ["steer", "queue"] });
+  await startAccount({ channels: { yorozu: {} }, commands: { allowFrom: { yorozu: [] } } }, lines);
+  assert.equal(host.relay.inputModes, undefined, "a host that denies this channel's commands offers no modes");
+});
+
+test("input modes: Stop asks Hermes for the live run only, past a stale stored id, and a refusal is reported as failed", async (t) => {
+  const { convId } = conversation();
+  const stopped: string[] = [];
+  const cancelled = Promise.withResolvers<IteratorResult<RunEvent>>();
+  let refuse = true;
+  const fake = scripted("run-live", [], [], {
+    events: () => ({ [Symbol.asyncIterator]: () => ({ next: () => cancelled.promise, return: async () => ({ done: true as const, value: undefined }) }) }),
+    stop: async (id) => {
+      stopped.push(id);
+      if (id !== "run-live" || refuse) throw new Error("stop refused");
+    },
+  });
+  const h = await setup(t, [], { client: () => fake });
+  assert.equal(await stopTurn(convId), false, "nothing runs there");
+  await h.optIn(convId);
+  const turn = h.route(message(convId));
+  await until(() => kinds(convId).includes("run_started"), "the Hermes run");
+  await h.state.addUnsettled(convId, "run-stale", randomUUID());
+  assert.equal(await stopTurn(convId), false, "Hermes refused: the Stop failed");
+  assert.ok(h.lines.some((line) => line.startsWith("warn: yorozu: hermes stop failed run-live: ")));
+  assert.equal(kinds(convId).includes("error"), false, "a failed Stop ends nothing");
+  refuse = false;
+  assert.equal(await stopTurn(convId), true);
+  assert.deepEqual(stopped, ["run-live", "run-live"], "the stale id is never asked");
+  cancelled.resolve({ done: false, value: { event: "run.cancelled", seq: 0, data: {} } });
+  await turn;
+  assert.equal(await stopTurn(convId), false, "the run is over");
+});
+
+test("input modes: Stop reaches a native run that is still going after the conversation switched to Hermes", async (t) => {
+  const { convId } = conversation();
+  const calls: string[] = [];
+  t.mock.method(hermesClients, "create", () => scripted("unused", [], calls));
+  const lines: Line[] = [];
+  newLedger(lines);
+  const wiring = await startAccount(hermesConfig(true), lines);
+  const entered = Promise.withResolvers<AbortSignal>();
+  host.run = async (_deliver: unknown, _start: unknown, _ctx: unknown, turn: { replyOptions: { abortSignal: AbortSignal } }) => {
+    const signal = turn.replyOptions.abortSignal;
+    entered.resolve(signal);
+    await new Promise<void>((_resolve, reject) => signal.addEventListener("abort", () => reject(new Error("This operation was aborted"))));
+  };
+  t.after(() => { host.run = undefined; });
+  wiring.onMessage(message(convId));
+  const signal = await entered.promise;
+  const before = host.batches.length;
+  wiring.onMessage(message(convId, "/backend hermes"));
+  await until(() => host.batches.length === before + 1, "the opt-in notice");
+  assert.equal(await host.relay.onStop(convId), true, "the run owner is stopped whatever the conversation now routes to");
+  assert.equal(signal.aborted, true);
+  assert.deepEqual(calls, [], "Hermes has no run to stop");
+});
+
+test("input modes: a Hermes turn ignores the mode and reports its own run with backend hermes", async (t) => {
+  const { convId } = conversation();
+  const m = message(convId, "What is the weather?", { mode: "queue" });
+  const h = await setup(t, completedTurn(`${m.messageId}:0`, "run-mode"));
+  await h.optIn(convId);
+  await h.route(m);
+  assert.deepEqual((host.sent as Sent[]).filter((event) => event.kind === "input_state").map((event) => event.data), [
+    { convId, messageId: m.messageId, mode: "queue", state: "started", backend: "hermes" },
+  ]);
+  assert.equal(JSON.parse((await h.server.request(1)).body.toString()).input, "What is the weather?");
+});
+
+test("input modes: a /backend hermes that carried a mode is answered by the plugin and reported handled", async (t) => {
+  const { convId } = conversation();
+  const optIn = message(convId, "/backend hermes", { mode: "steer" });
+  const h = await setup(t, []);
+  await h.route(optIn);
+  assert.equal(h.state.routedToHermes(convId), true);
+  assert.deepEqual((host.sent as Sent[]).filter((event) => event.kind === "input_state").map((event) => event.data), [
+    { convId, messageId: optIn.messageId, mode: "steer", state: "handled" },
+  ]);
+  assert.equal(await h.entry(optIn), "settled");
 });
 
 test("22. no log line or device event from these tests contains the API key", () => {
