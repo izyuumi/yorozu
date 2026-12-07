@@ -1,6 +1,7 @@
 import {
   answering,
   ATTACHMENTS,
+  CONVERSATION_GENERATION,
   DIRECT,
   type DirectHints,
   encodeEvent,
@@ -19,6 +20,7 @@ import {
   type Message,
   type PeerInfo,
 } from "./envelope.js";
+import { legacyConversation, supportsGeneration } from "./generation-wire.js";
 import { AUTH_HEALTH, AUTH_LOGIN, authHealthForPeer, type AuthHealth } from "./authhealth.js";
 import type { Claim } from "./ledger.js";
 import { acceptHandshake, b64u, HANDSHAKE_MAX_AGE_MS, type AcceptedHandshake, type Frame, type Keypair, type Session } from "./wire.js";
@@ -34,10 +36,11 @@ export type Log = { info: (message: string) => void; warn: (message: string) => 
 export type Path = "relay" | "direct";
 export type Link = { path: Path; send: (payloads: string[]) => void; close?: (code: number, reason: string) => void };
 export type DeviceSession = { browser?: true } & (
-  | { phase: "awaitingPeer"; session: Session; link: Link }
+  | { phase: "awaitingPeer"; offeredGeneration?: boolean; session: Session; link: Link }
   | { phase: "live"; session: Session; link: Link; peer: PeerInfo; foreground?: string; active?: boolean; authHealthKey?: string });
 export type Opened = { deviceKey: string; entry: DeviceSession; plain: Buffer };
 export type Request = {
+  generation: boolean;
   deviceKey: string;
   event: Event;
   reply: (events: Event[]) => void;
@@ -63,6 +66,7 @@ export type HubOptions = {
   checkPluginUpdate?: (minimum: string) => Promise<void>;
   onPeer?: (request: Request) => Promise<void>;
   claim?: (message: Message, deviceKey: string) => Claim | Promise<Claim>;
+  bind?: (message: Message) => Promise<boolean>;
   report?: (deviceKey: string) => Promise<Event[]>;
   reported?: (messageIds: string[]) => void;
   onMessage: (message: Message, reply: Request["reply"]) => void;
@@ -77,6 +81,7 @@ const withoutReason = (event: Event): Event => {
 };
 
 export function downgrade(event: Event, peer: PeerInfo): Event {
+  if (!supportsGeneration(peer)) event = legacyConversation(event);
   const authLogin = peer.capabilities.includes(AUTH_LOGIN);
   if (event.kind === "auth_health") return { kind: "auth_health", data: authHealthForPeer(event.data, authLogin) };
   if (!authLogin && event.kind === "reply" && event.data.signIn) {
@@ -121,6 +126,7 @@ type BrowserChallenge = { deviceKey: string; entry: DeviceSession; accepted: Acc
 const seal = (session: Session, event: Event): string => session.seal(encodeEvent(event));
 
 export function browserOutput(event: Event): Event[] {
+  event = legacyConversation(event);
   if (event.kind === "error") return [withoutReason(event)];
   if (event.kind === "reply") {
     const {convId, messageId, text, ts} = event.data;
@@ -210,9 +216,10 @@ export class Hub {
     this.answered.set(accepted.sid, accepted.payload.ts + HANDSHAKE_MAX_AGE_MS);
     const old = this.served.get(deviceKey);
     this.end(deviceKey, old && old.link !== link ? { code: CLOSE.replaced, reason: "replaced" } : undefined);
-    this.served.set(deviceKey, { phase: "awaitingPeer", session: accepted.session, link });
+    const offered = this.opts.peerInfo();
+    this.served.set(deviceKey, { phase: "awaitingPeer", offeredGeneration: supportsGeneration(offered), session: accepted.session, link });
     this.bySid.set(accepted.sid, deviceKey);
-    link.send([accepted.response, seal(accepted.session, { kind: "peer_info", data: this.opts.peerInfo() })]);
+    link.send([accepted.response, seal(accepted.session, { kind: "peer_info", data: offered })]);
     this.opts.log?.info(`yorozu: session open over ${link.path} (${this.served.size} device${this.served.size === 1 ? "" : "s"})`);
     if (!classical && (!pinned || !known)) await this.pin(deviceKey);
     return deviceKey;
@@ -244,7 +251,7 @@ export class Hub {
 
   async handle({ deviceKey, entry, plain }: Opened): Promise<void> {
     const { log } = this.opts;
-    const event = parseEvent(plain);
+    let event = parseEvent(plain);
     const sid = entry.browser ? b64u(entry.session.sid) : undefined;
     const challenge = sid ? this.browserChallenges.get(sid) : undefined;
     if (sid && challenge?.entry === entry) {
@@ -269,12 +276,14 @@ export class Hub {
       if (challenge.accepted.kex === "pq1") await this.pin(deviceKey);
     }
     if (this.served.get(deviceKey) !== entry) return;
+    const generation = entry.phase === "live" && !entry.browser && supportsGeneration(entry.peer);
     const taggedHistory = event?.kind === "history" && event.data.requestId !== undefined;
     const refuse = (data: ErrorInfo) => {
       log?.warn(`yorozu: refused a device event: ${data.code}: ${data.message}`);
       const now = this.served.get(deviceKey);
-      if (!now || (now.session !== entry.session && taggedHistory)) return;
-      now.link.send([seal(now.session, { kind: "error", data })]);
+      if (!now || (now.session !== entry.session && (taggedHistory || generation || (now.phase === "live" && supportsGeneration(now.peer))))) return;
+      const error: Event = { kind: "error", data };
+      now.link.send([seal(now.session, generation ? error : legacyConversation(error))]);
     };
     if (entry.phase === "live" && (event === null || event.kind === "invalid" || event.kind === "unknown")) {
       return refuse(rejection(event));
@@ -282,9 +291,17 @@ export class Hub {
     if (event === null || event.kind === "invalid" || event.kind === "unknown") {
       return refuse({ code: "bad_request", message: "the session must start with peer_info" });
     }
+    if (generation) {
+      const number = (value: unknown) => value === undefined || (Number.isSafeInteger(value) && (value as number) >= 0);
+      const invalid = event.kind === "conv_list" ? !number(event.data.journalAfter) || !number(event.data.journalThrough)
+        : event.kind === "history" ? !number(event.data.generation)
+        : event.kind === "message" && (!number(event.data.generation) || typeof event.data.turnId !== "string" || !event.data.turnId);
+      if (invalid) return refuse({ code: "bad_request", message: "invalid conversation generation request", ...answering(event),
+        ...("convId" in event.data && { convId: event.data.convId ?? undefined }) });
+    }
     const reply = (events: Event[]): boolean => {
       const now = this.served.get(deviceKey);
-      if (now?.phase !== "live") return false;
+      if (now?.phase !== "live" || (now.session !== entry.session && (generation || supportsGeneration(now.peer)))) return false;
       const answers = now.session === entry.session ? events : events.flatMap((answer): Event[] => {
         if (answer.kind === "error" && taggedHistory) return [];
         if (answer.kind === "history") return [{ kind: "history", data: untagged(answer.data) }];
@@ -297,7 +314,18 @@ export class Hub {
       }
       return true;
     };
-    const request: Request = { deviceKey, event, reply, refuse };
+    if (!generation) {
+      if (event.kind === "message" && !entry.browser) event = legacyConversation(event);
+      if (event.kind === "history") {
+        const { generation: _, ...data } = event.data;
+        event = { kind: "history", data };
+      }
+      if (event.kind === "conv_list") {
+        const { journalAfter: _, journalThrough: __, ...data } = event.data;
+        event = { kind: "conv_list", data };
+      }
+    }
+    const request: Request = { deviceKey, event, reply, refuse, generation };
     if (entry.phase === "awaitingPeer") {
       if (event.kind !== "peer_info") return refuse({ code: "bad_request", message: "the session must start with peer_info" });
       if (!entry.browser && event.data.min_plugin_version) {
@@ -315,9 +343,10 @@ export class Hub {
         return log?.info("yorozu: session closed (update required)");
       }
       if (this.served.get(deviceKey) !== entry) return;
-      const peer = hostPeer.capabilities.includes(AUTH_LOGIN) ? event.data : {
-        ...event.data, capabilities: event.data.capabilities.filter((capability) => capability !== AUTH_LOGIN),
-      };
+      const peer = { ...event.data, capabilities: event.data.capabilities.filter(capability =>
+        (capability !== AUTH_LOGIN || hostPeer.capabilities.includes(AUTH_LOGIN)) &&
+        (capability !== CONVERSATION_GENERATION || (!entry.browser && entry.offeredGeneration))
+      ) };
       this.served.set(deviceKey, { phase: "live", session: entry.session, link: entry.link, peer, ...(entry.browser && { browser: true }) });
       const hints = entry.browser ? undefined : this.opts.directHints?.();
       if (hints && event.data.capabilities.includes(DIRECT)) reply([{ kind: "direct_hints", data: hints }]);
@@ -347,11 +376,26 @@ export class Hub {
         return refuse({ code: "unsupported", message: "browser messages accept only text", convId: event.data.convId, messageId: event.data.messageId });
       }
       const { convId, messageId } = event.data;
+      if (this.opts.bind) {
+        try {
+          if (!await this.opts.bind(event.data)) return refuse({
+            code: "bad_request", message: "conversation generation changed", convId, messageId,
+            generation: event.data.generation, turnId: event.data.turnId,
+          });
+        } catch {
+          return refuse({ code: "internal", message: "conversation could not be recorded", convId, messageId,
+            generation: event.data.generation, turnId: event.data.turnId });
+        }
+      }
       const claimed = this.opts.claim?.(event.data, deviceKey);
       const claim = claimed instanceof Promise ? await claimed : claimed;
-      this.broadcast([{ kind: "delivered", data: { convId, messageId } }]);
+      this.broadcast([{ kind: "delivered", data: { convId, messageId,
+        ...(event.data.generation !== undefined && { generation: event.data.generation }),
+        ...(event.data.turnId && { turnId: event.data.turnId }),
+      } }]);
       if (claim) {
-        if (claim === "unavailable") return refuse({ code: "run_failed", message: "Sign-in could not be recorded. Try again.", convId, messageId });
+        if (claim === "unavailable") return refuse({ code: "run_failed", message: "Sign-in could not be recorded. Try again.", convId, messageId,
+          generation: event.data.generation, turnId: event.data.turnId });
         if (claim === "fresh") this.opts.onMessage(event.data, reply);
         return;
       }
@@ -377,9 +421,10 @@ export class Hub {
     if (!(await this.opts.dispatch(request))) refuse({ code: "unsupported", message: `a device cannot send "${event.kind}"`, ...answering(event) });
   }
 
-  broadcast(events: Event[]): number {
+  broadcast(events: Event[], generationOnly = false): number {
     const live = [...this.served.values()].filter((entry) => entry.phase === "live");
     const takes = (event: Event, peer: PeerInfo, browser?: true) =>
+      generationOnly && (browser || !supportsGeneration(peer)) ? false :
       event.kind === "direct_hints" ? !browser && !!this.opts.directHints?.() && peer.capabilities.includes(DIRECT) :
         event.kind === "auth_health" ? !browser && peer.capabilities.includes(AUTH_HEALTH) :
         event.kind !== "reaction" || peer.capabilities.includes(REACTIONS);

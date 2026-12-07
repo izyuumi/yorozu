@@ -3,19 +3,28 @@ import type { Ledger } from "./ledger.js";
 
 type LiveTurn = { steps: number; startedAt: number };
 type Route = { messageId: string; agentId: string; sessionKey: string };
-type Turn = LiveTurn & { route?: Route; steered?: (() => void)[] };
+type Turn = LiveTurn & { generation?: number; route?: Route; steered?: (() => void)[] };
 const turns = new Map<string, Map<string, Turn>>();
 
 export function registerTurn(message: Message, route?: Route): Turn {
   let runs = turns.get(message.convId);
   if (!runs) turns.set(message.convId, runs = new Map());
-  const run = runs.get(message.messageId) ?? { steps: 0, startedAt: Date.now() };
+  const run = runs.get(message.messageId) ?? { steps: 0, startedAt: Date.now(), generation: message.generation };
   if (route) {
     runs.delete(message.messageId);
     run.route = route;
   }
   runs.set(message.messageId, run);
   return run;
+}
+
+export function invalidateTurns(convId: string, liveGeneration?: number) {
+  const runs = turns.get(convId);
+  if (!runs) return;
+  for (const [id, turn] of runs) {
+    if (liveGeneration === undefined || turn.generation !== liveGeneration) runs.delete(id);
+  }
+  if (!runs.size) turns.delete(convId);
 }
 
 export function removeTurn(message: Message, owner: Turn): void {
