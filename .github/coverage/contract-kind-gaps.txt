@@ -1,0 +1,16 @@
+Swift delivered
+Swift read_cursor
+Swift foreground
+Swift cron_list
+Swift device_list
+Swift device_patch
+Swift download
+plugin read_cursor
+plugin conv_update
+plugin cron_list
+plugin download
+plugin chunk
+Windows-core foreground
+Windows-core live_activity
+Windows-core push_token
+Windows-core push_preview_key
