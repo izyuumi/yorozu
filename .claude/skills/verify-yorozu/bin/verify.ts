@@ -1537,9 +1537,14 @@ if (import.meta.main) {
         }
         requireThat(!args.length && /^[a-z][a-z0-9-]*$/.test(simulatorPrefix),
           "Usage: bin/up [--fake-host] [--simulator-prefix <lowercase letters, digits, hyphens>], or bin/ci [--all-traces] [--simulator-prefix <prefix>]");
+        const traces = allTraces ? traceIds() : undefined;
+        if (traces) {
+          console.log(`Skipped ${traces.skipped.length} v2 traces (https://github.com/izyuumi/yorozu/issues/955): ${traces.skipped.join(", ")}`);
+          console.log("Skipping fast-flips: XCUITest transition latency over 1s");
+        }
         if (process.env.VERIFY_YOROZU_DROP_REPLY !== undefined) {
           const trace = process.env.VERIFY_YOROZU_DROP_REPLY;
-          requireThat(allTraces && traceIds().includes(trace) && readTrace(trace).steps.some(step => step.event?.kind === "reply"),
+          requireThat(traces?.runnable.includes(trace) && readTrace(trace).steps.some(step => step.event?.kind === "reply"),
             "VERIFY_YOROZU_DROP_REPLY requires ci --all-traces and a trace with a wire reply");
         }
         createRoot();
@@ -1549,9 +1554,9 @@ if (import.meta.main) {
           await doctor();
           requireThat(!process.exitCode, "bin/doctor failed");
           await checkpoint();
-          if (allTraces) {
+          if (traces) {
             await drive(["pair-paste-code"]);
-            for (const trace of traceIds()) {
+            for (const trace of traces.runnable) {
               console.log("drive turn " + trace);
               await drive(["turn", trace]);
             }

@@ -24,7 +24,7 @@ Preconditions:
 
 - Paired (`bin/drive pair`).
 
-- **Fake host.** `bin/drive turn follow-up-while-turn-runs` sends both messages through one open composer and checks the fixture checkpoints between replies. Simulator proof pending.
+- **Fake host.** `bin/drive turn follow-up-while-turn-runs` sends both messages through one open composer and checks the fixture checkpoints between replies. Passed in the 20-trace v1 simulator run `run-K1dTbN`.
 - **Blocked on the isolated gateway.** The fixed reply backend answers in about 4 seconds and the order of two fixed replies cannot be told apart. It needs a reply backend that holds the first run open and answers each message with its own text. Whether OpenClaw queues or steers a mid-run message is its own setting; record which one the profile uses with the evidence.
 
 ## Gotchas

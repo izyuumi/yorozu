@@ -2,7 +2,7 @@
 
 When the session drops before a message is marked delivered, the app resends it in the next session, and the host runs it once. This is the promise in `docs/ios-relay-contract.md`: a repeated `messageId` gets `delivered` again and does not run twice. The run ledger's formal check (`verify-yorozu-run-ledger`) covers the orders this drive cannot reach.
 
-Proof status: simulator run pending. See [expanded fake-host run](README.md#expanded-fake-host-run).
+The isolated fake-host recipe passed in `run-LDQxVQ`. See [expanded fake-host run](README.md#expanded-fake-host-run).
 
 ## Sub-features
 

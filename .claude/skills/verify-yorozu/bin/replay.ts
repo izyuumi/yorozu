@@ -9,10 +9,29 @@ import type { Event, Message, PeerInfo } from "../../../../plugins/openclaw-yoro
 
 const directory = join(import.meta.dirname, "../../../../testdata/chat-turn");
 
-export function traceIds() {
-  const ids = readdirSync(directory).filter(name => name.endsWith(".json")).map(name => name.slice(0, -5)).sort();
-  assert(ids.length > 0, "No shared chat-turn traces");
-  return ids;
+const v2Skips = [
+  "attachment-missing", "delete-survives-stale-list-and-reply", "reaction-both-ways",
+  "rename-archive-round-trip", "reply-with-attachment",
+];
+
+export function traceIds(dir = directory) {
+  const runnable: string[] = [];
+  const skipped: string[] = [];
+  for (const name of readdirSync(dir).filter(name => name.endsWith(".json")).sort()) {
+    const id = name.slice(0, -5);
+    const trace = JSON.parse(readFileSync(join(dir, name), "utf8"));
+    assert.equal(trace.id, id, "Invalid trace " + id);
+    assert(trace.version === 1 || trace.version === 2, "Unknown trace version " + trace.version + " for " + id);
+    if (trace.version === 2) {
+      assert(v2Skips.includes(id), "Unlisted v2 trace " + id);
+      skipped.push(id);
+    } else {
+      runnable.push(id);
+    }
+  }
+  for (const id of v2Skips) assert(skipped.includes(id), "Stale v2 skip " + id);
+  assert(runnable.length > 0, "No runnable v1 chat-turn traces");
+  return { runnable, skipped };
 }
 
 type Row = { kind: "user" | "agent"; text?: string } | { kind: "error"; messageId: string };

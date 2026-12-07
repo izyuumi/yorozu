@@ -193,7 +193,7 @@ final class DriveTests: XCTestCase {
             app.activate()
             let banners = matching([banner, "OpenClaw Gateway is offline. Messages will send when it’s back."], in: app)
             try expect(!banners.firstMatch.waitForExistence(timeout: 2), "False offline banner on foreground")
-            try await perform(Step(action: "fast-flips"), in: app)
+            shot()
         case "resend-after-reconnect":
             try list(app)
             try tap("conversations.new", in: app)
@@ -222,11 +222,17 @@ final class DriveTests: XCTestCase {
             try list(app)
             try row(text, in: app).press(forDuration: 1)
             try tap("Rename…", in: app)
-            let field = try control("conversations.rename.field", in: app)
+            let alert = app.alerts["Rename Conversation"]
+            try expect(alert.waitForExistence(timeout: 10), "Rename Conversation alert missing")
+            let identified = alert.textFields["conversations.rename.field"]
+            let field = identified.exists ? identified : alert.textFields.matching(NSPredicate(format: "placeholderValue == %@", "Title")).element
+            try expect(field.isHittable, "Rename title field unavailable")
             field.tap()
+            field.typeKey("a", modifierFlags: .command)
             let title = "Archived verification " + String(try XCTUnwrap(step.index))
             field.typeText(title)
-            try tap("Rename", in: app)
+            try expect(field.value as? String == title, "Rename field did not contain the exact title")
+            alert.buttons["Rename"].tap()
             let renamed = try row(title, in: app)
             shot()
             renamed.press(forDuration: 1)

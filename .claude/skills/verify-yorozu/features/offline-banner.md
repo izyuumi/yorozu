@@ -2,7 +2,7 @@
 
 When the relay or host becomes unreachable while the app is in use, the app shows the offline banner; it clears when the session is back. Sending the app to the background and back must not show the banner by itself (#741).
 
-Proof status: simulator run pending. See [expanded fake-host run](README.md#expanded-fake-host-run).
+Ordinary outage and background/foreground UI checks passed in `run-Av9Q2r`. The revised recipe still needs a complete run. See [expanded fake-host run](README.md#expanded-fake-host-run).
 
 ## Sub-features
 
@@ -25,7 +25,7 @@ Preconditions:
 - **Outage.** `bin/drive relay down`, then `bin/drive wait "Can’t reach the relay. Retrying…" 30`. The screenshot and `ui.json` show the banner.
 - **Recovery.** `bin/drive relay up`, then `bin/drive absent "Can’t reach the relay. Retrying…" 30`. The banner disappears once the app reconnects.
 - **No false banner.** With the relay up: `bin/drive background`, wait 2 s (past the 500 ms suspend delay), `bin/drive foreground`. No banner at any screenshot.
-- **Quick flips.** Run `bin/drive fast-flips` to repeat background/foreground twice within one second. The runner checks the timing and that no banner appears. The formal model (`verify-yorozu-outage-memory`) found an order where two quick stops make one later stop count as an outage; report a banner here as that finding.
+- **Quick flips (standalone advisory).** Run `bin/drive fast-flips` to repeat background/foreground twice within one second. The runner checks the timing and that no banner appears. The formal model (`verify-yorozu-outage-memory`) found an order where two quick stops make one later stop count as an outage; report a banner here as that finding.
 
 ## Gotchas
 

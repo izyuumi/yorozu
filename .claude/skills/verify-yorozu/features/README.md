@@ -28,15 +28,21 @@ Proof status: `pair-link`, `pair-fingerprint`, `send-new-chat`, `send-delivered`
 
 ## Expanded fake-host run
 
-PR9 on base `ad4c8b7e` (2026-12-07) has **no new simulator proof yet**. Both invocations below stopped before acquisition at `spawnSync /bin/ps EPERM`. The sandbox also refused CoreSimulatorService and binding a loopback listener. No new screenshots or live teardown measurements were produced.
+PR9 simulator evidence from 2026-12-07 predates the updated runner on base `473a9796`. The combined suite still needs a green run.
 
-| Drive | Simulator and host checks awaiting a run |
+| Drive | Retained fake-host simulator evidence |
 |---|---|
-| `pair-paste-code` | Paste the host invitation through the system Paste button, compare fingerprint and relay, confirm, see Chats and one session. |
-| `turn <id>` | Discover every shared JSON trace (20 on this base, zero named skips). Send through the composer, deliver frames through the Hub, check ordered message text, delivery, typing, failed rows and stall state. Reconnect and relaunch cases answer actual sync requests. The 15-minute virtual-clock tail belongs to the unit replays. |
-| `offline-banner` | Stop and restore the owned relay on its original port. Check the banner during outage, after recovery, after background/foreground and after quick flips. |
-| `resend-after-reconnect` | Lose the first acknowledgement, drop the host session, observe the pending row, reconnect and observe delivery and one reply. Across a second reconnect require two receipts for one ID and one host execution. Host process restart remains gateway-only. |
-| `conversations` | Create and send, rename, archive, relaunch, expand Archived, search message text and open the result. Require the host to serve the renamed archived row. |
+| `pair-paste-code` | Passed in `run-K1dTbN`, including fingerprint, relay and one paired session. |
+| `turn <id>` | All 20 v1 traces passed in `run-K1dTbN`. Dropping the reply in `final-reply-typing-stop-dropped` made `run-HcLQKS` exit 1 at the missing “The report looks complete.” assertion. Both runs released their simulators and loopback listeners. The 15-minute virtual-clock tail belongs to the unit replays. |
+| `offline-banner` | In `run-Av9Q2r`, outage, recovery and ordinary background/foreground UI checks passed before the embedded fast-flips check failed. The revised standalone offline recipe still needs an end-to-end run, including its final host-session assertion. |
+| `resend-after-reconnect` | Isolated `run-LDQxVQ` passed and released its run. Two receipts for one ID, one host execution and one visible reply after reconnect. Host process restart remains gateway-only. |
+| `conversations` | `run-M4Fr13` created and sent the message, then stopped in the native Rename Conversation alert. Rerun the updated field selector through rename, archive, relaunch, archived search and the host's archived-list assertion. |
+
+`--all-traces` reports five v2 skips by name. An unlisted v2 fixture, a missing or reversioned skip, or an unknown version fails discovery before pairing. [v2 simulator replay issue #955](https://github.com/izyuumi/yorozu/issues/955)
+
+`bin/drive offline-banner` proves ordinary live background/foreground recovery. `bin/drive fast-flips` is standalone and advisory because of “XCUITest transition latency over 1s”. Deterministic timing coverage comes from `AppModelOutageTests.aQuickReturnNeverStopsTheTransport` (600 ms), `SceneLifecycleTests.aDrainThatOutlivesAQuickReturnDoesNotSuspend` and `SceneLifecycleTests.aReturnAndLeaveAgainInvalidatesTheOldDrain`. Reverting the protection in #957 turned all three red. [#957 app job](https://github.com/izyuumi/yorozu/actions/runs/47795775603/job/146549111956)
+
+For a targeted proof on a fresh paired fake host, run `bin/drive conversations`, `bin/drive offline-banner` or `bin/drive resend-after-reconnect` after `bin/up --fake-host`, `bin/doctor` and `bin/drive pair-paste-code`. Release each run with `bin/down <run id>`.
 
 Run from this worktree on the simulator-capable mini:
 

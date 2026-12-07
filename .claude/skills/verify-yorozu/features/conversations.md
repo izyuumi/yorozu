@@ -24,7 +24,7 @@ Preconditions:
 - Paired; `send-and-reply` done once so a conversation with known text exists.
 
 - **New.** Tap `conversations.new`. The composer opens. Send the known message as in `send-and-reply` so the new chat appears in the list.
-- **Rename.** Open the row's context menu with `bin/drive press '<row label from ui.json>'`, choose Rename, type into `conversations.rename.field`, confirm. The row shows the new title.
+- **Rename.** Open the row's context menu with `bin/drive press '<row label from ui.json>'` and choose Rename. In the Rename Conversation alert, select the field by `conversations.rename.field` or its Title placeholder. Replace the whole value, confirm Rename and check the new row title.
 - **Archive.** Context menu, Archive. The row leaves the list and appears under `conversations.archived`.
 - **Search.** Type `verify ping` into search. A `search.result.<id>` row appears for that message.
 - **Host side.** Run `bin/drive background` then `bin/drive relaunch`. Check that the renamed title and archived state come back from the host.

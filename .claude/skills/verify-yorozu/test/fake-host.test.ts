@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { readdirSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { test } from "node:test";
 import { defaultTrace, turnPlan } from "../bin/services.ts";
@@ -60,8 +61,33 @@ test("one run can drop its reply while a concurrent replay delivers its own", as
   assert.deepEqual(dropped, []);
 });
 
-test("all shared checkpoints can be driven and an unknown screen expectation fails closed", () => {
-  for (const id of traceIds()) replaySteps(readTrace(id), id, "http://127.0.0.1");
+test("all v1 checkpoints can be driven and only the five tracked v2 fixtures are skipped", () => {
+  const { runnable, skipped } = traceIds();
+  assert.deepEqual(skipped, [
+    "attachment-missing", "delete-survives-stale-list-and-reply", "reaction-both-ways",
+    "rename-archive-round-trip", "reply-with-attachment",
+  ]);
+  assert.deepEqual(runnable, traces.filter(id => !skipped.includes(id)).sort());
+  for (const id of runnable) replaySteps(readTrace(id), id, "http://127.0.0.1");
+});
+
+test("trace discovery rejects unknown versions, unlisted v2 and stale skips", t => {
+  const dir = mkdtempSync(resolve(tmpdir(), "trace-list-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const write = (id: string, version: number) => writeFileSync(resolve(dir, id + ".json"), JSON.stringify({ id, version }));
+  for (const id of traceIds().skipped) write(id, 2);
+  write("new-trace", 3);
+  assert.throws(() => traceIds(dir), /Unknown trace version 3 for new-trace/);
+  write("new-trace", 2);
+  assert.throws(() => traceIds(dir), /Unlisted v2 trace new-trace/);
+  write("new-trace", 1);
+  write("attachment-missing", 1);
+  assert.throws(() => traceIds(dir), /Stale v2 skip attachment-missing/);
+  rmSync(resolve(dir, "attachment-missing.json"));
+  assert.throws(() => traceIds(dir), /Stale v2 skip attachment-missing/);
+});
+
+test("an unknown screen expectation fails closed", () => {
   const fixture = readTrace(defaultTrace);
   Object.assign(fixture.steps.find(step => step.op === "expect")!.state!, { newInvariant: true });
   assert.throws(() => replaySteps(fixture, defaultTrace, "http://127.0.0.1"), /Unsupported screen expectation/);
