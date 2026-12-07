@@ -109,7 +109,7 @@ final class YorozuActivities {
             }
             await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
                 let once = ResumeOnce(done)
-                withObservationTracking { _ = model.awaitingReply; _ = model.sessionsOpened } onChange: { once.resume() }
+                withObservationTracking { _ = model.conversations; _ = model.typing; _ = model.sessionsOpened } onChange: { once.resume() }
                 Task { try? await Task.sleep(for: .seconds(30)); once.resume() }
             }
         }

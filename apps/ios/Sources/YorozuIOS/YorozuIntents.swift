@@ -140,7 +140,7 @@ extension AppModel {
         while ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(500))
             let new = answers(conversations[convId]).filter { !before.contains($0.id) }
-            guard !new.isEmpty, !hostWorking(convId) else { continue }
+            guard !new.isEmpty, !typing.contains(convId) else { continue }
             if let error = new.first(where: { $0.kind == .error }) { throw IntentFailure.agent(error.text) }
             return .reply(new.map(\.text).joined(separator: "\n\n"))
         }
