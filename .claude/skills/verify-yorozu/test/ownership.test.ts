@@ -665,17 +665,15 @@ test("ci against the stubs runs up, doctor, pair and turn, exits 0 and releases 
   assert.deepEqual(readdirSync(join(root, "artifact")).sort(), ["build.log", "drive.log", "evidence", "runner.log"]);
   assert.equal(JSON.parse(readFileSync(join(runs, id, "app.json"), "utf8")).head, sha);
   assert.doesNotMatch(ci.stdout + ci.stderr, /git rev-parse|yorozu:\/\/pair\?|"text":/);
-  assert.match(ci.stderr, /Restarting fresh simulator to apply device-wide en-US language and en_US locale/);
-  assert.match(ci.stderr, /finished simulator locale restart elapsed=\d+ms status=0/);
-  const calls = ci.stderr.split("\n").filter((line) => line.startsWith("xcrun simctl ")).map((line) => line.split(" ")[2]);
-  for (const action of ["spawn", "install", "launch"]) {
-    const index = calls.indexOf(action);
-    assert.equal(calls[index - 1], "bootstatus", calls.join(" "));
-  }
-  assert.match(ci.stderr, /tuist \(300 s\)/);
-  assert.match(ci.stderr, /xcodebuild build generic\/platform=iOS Simulator \(1200 s\)/);
-  assert.match(ci.stderr, /xcodebuild build-for-testing platform=iOS Simulator,id=.* \(600 s\)/);
-  assert.match(ci.stderr, /xcodebuild test-without-building platform=iOS Simulator,id=.* \(300 s\)/);
+  assert.doesNotMatch(ci.stderr, /simulator locale restart|simctl spawn defaults write/);
+  const phases = ci.stderr.split("\n").filter(line => /^(?:xcrun simctl (?:create|boot|bootstatus|install|launch) |xcodebuild build(?:-for-testing)? )/.test(line));
+  assert.deepEqual(phases.map(line => line.split(" (")[0]), [
+    "xcrun simctl create", "xcodebuild build generic/platform=iOS Simulator",
+    "xcodebuild build-for-testing generic/platform=iOS Simulator", "xcrun simctl boot",
+    "xcrun simctl bootstatus", "xcrun simctl install", "xcrun simctl launch",
+  ]);
+  assert.match(ci.stderr, /tuist \(480 s\)/);
+  assert.match(ci.stderr, new RegExp("xcodebuild test-without-building platform=iOS Simulator,id=" + tools.udid));
   assert.equal(ci.stdout.match(/^OK /gm)?.length, 3, ci.stdout);
   assert.match(ci.stdout, /"action":"pair"/);
   assert.match(ci.stdout, /"action":"turn"/);
@@ -731,6 +729,7 @@ test("ci exits with the failing command's own status and releases its run", (t) 
   const ci = invoke("ci");
   assert.equal(ci.status, 65, ci.stdout + ci.stderr);
   const [id] = readdirSync(runs);
+  assert.doesNotMatch(ci.stderr, /^xcrun simctl (boot|install) /m);
   assert.match(ci.stderr, /xcodebuild \(see .*build\.log\) failed: exit 65/);
   assert.match(ci.stderr, new RegExp("Released run " + id));
   assert.ok(!existsSync(tools.device) && !existsSync(marker) && existsSync(join(runs, id, "evidence")));
@@ -791,13 +790,31 @@ for (const [name, stage, message] of [
   });
 }
 
-test("ci clamps spawn to the remaining work budget and releases its device afterwards", async (t) => {
+test("ci clamps install to the remaining work budget and releases its device afterwards", async (t) => {
   const { marker, start, stubTools } = checkout(t);
   const tools = stubTools();
-  tools.block("hold", "spawn");
-  const ci = await start(["ci"], { VERIFY_YOROZU_CI_WORK_TIMEOUT_S: "10", VERIFY_YOROZU_SPAWN_TIMEOUT_S: "15" }).done;
+  tools.block("hold", "install");
+  const ci = await start(["ci"], { VERIFY_YOROZU_CI_WORK_TIMEOUT_S: "10", VERIFY_YOROZU_CI_DRIVE_TIMEOUT_S: "30",
+    VERIFY_YOROZU_SIMCTL_TIMEOUT_S: "15" }).done;
   assert.equal(ci.status, 1, ci.stderr);
-  assert.match(ci.stderr, /xcrun simctl spawn failed: timed out after [0-9](?:\.\d+)? s/);
+  assert.match(ci.stderr, /xcrun simctl install failed: timed out after [0-9](?:\.\d+)? s/);
+  assert.match(ci.stderr, /Released run /);
+  assert.deepEqual(tools.deletes(), [tools.udid]);
+  assert.ok(!existsSync(marker));
+});
+
+test("ci starts the drive cap after build and boot, then times out install and releases its device", async (t) => {
+  const { marker, start, stub, stubTools } = checkout(t);
+  const tools = stubTools();
+  writeFileSync(join(stub, "tuist"), "#!/bin/sh\nexec sleep 2\n");
+  tools.block("hold", "install");
+  const ci = await start(["ci"], { GITHUB_SHA: "a".repeat(40), VERIFY_YOROZU_CI_WORK_TIMEOUT_S: "60",
+    VERIFY_YOROZU_BOOT_TIMEOUT_S: "10", VERIFY_YOROZU_SIMCTL_TIMEOUT_S: "10", VERIFY_YOROZU_CI_DRIVE_TIMEOUT_S: "1" }).done;
+  assert.equal(ci.status, 1, ci.stderr);
+  const built = /finished tuist elapsed=(\d+)ms status=0/.exec(ci.stderr);
+  assert.ok(built && Number(built[1]) > 1000, ci.stderr);
+  assert.match(ci.stderr, /^xcrun simctl bootstatus \(10 s\)$/m);
+  assert.match(ci.stderr, /xcrun simctl install failed: timed out after (?:1|0\.\d+) s/);
   assert.match(ci.stderr, /Released run /);
   assert.deepEqual(tools.deletes(), [tools.udid]);
   assert.ok(!existsSync(marker));
@@ -807,7 +824,7 @@ test("a bad limit value is refused before a run, a host or a simulator exists", 
   const { marker, runs, start, stubTools } = checkout(t);
   const tools = stubTools();
   for (const [action, name, value] of [
-    ["ci", limitNames[0], "0"], ["up", limitNames[1], "ten"], ["ci", limitNames[1], "601"], ["down", limitNames[0], "1801"],
+    ["ci", "VERIFY_YOROZU_CI_DRIVE_TIMEOUT_S", "0"], ["ci", limitNames[0], "0"], ["up", limitNames[1], "ten"], ["ci", limitNames[1], "601"], ["down", limitNames[0], "1801"],
   ]) {
     const result = await start([action], { [name]: value }).done;
     assert.equal(result.status, 1, result.stdout + result.stderr);
