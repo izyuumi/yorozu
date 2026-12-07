@@ -37,7 +37,7 @@ export function Conversation({ conversation: c, canReact, transfers, attachments
   const anchor = useRef<{ id: string; top: number } | undefined>(undefined);
   const [page] = useState(() => pageFlight(() => setLoading(false)));
   const view = transcript(c.items, c.typing);
-  const history = historyControls({ visible: view.rows.length, olderMore: c.olderMore, fresh: !!c.fresh, typing: c.typing });
+  const history = historyControls({ visible: view.rows.length, olderMore: c.olderMore, fresh: !!c.fresh, typing: c.typing, retry: c.retry });
   useEffect(() => page.finish, []);
   useEffect(() => {
     if (!attachmentsAvailable) {

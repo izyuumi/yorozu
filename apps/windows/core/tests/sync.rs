@@ -1340,16 +1340,20 @@ fn load_older_on_shown_rows_while_an_answer_may_be_owed_asks_for_the_newest_page
     let (mut m, o, sent) = cold_open("c");
     assert_eq!(sent, [None]);
     assert_eq!(replace_session(&mut m, &o, "c", 100), [None]);
+    assert!(!m.retry(150));
     live(&mut m, rows("c", &["X"], false), &o, 200);
+    assert!(m.retry(250));
     assert_eq!(
         history_sends(&m.step(Event::Older("c".into()), &o, 250)),
         [None]
     );
+    assert!(!m.retry(251));
     assert!(history_sends(&m.step(Event::Older("c".into()), &o, 251)).is_empty());
     live(&mut m, rows("c", &["X", "Y"], false), &o, 260);
     assert_eq!(ids(&m), ["X", "Y"]);
     assert_eq!(run(&mut m, &o, 1_000, 100_000), [(61_000, None)]);
     live(&mut m, rows("c", &["X", "Y"], false), &o, 100_100);
     assert!(run(&mut m, &o, 101_000, 1_000_000).is_empty());
+    assert!(!m.retry(1_000_001));
     assert!(history_sends(&m.step(Event::Older("c".into()), &o, 1_000_001)).is_empty());
 }

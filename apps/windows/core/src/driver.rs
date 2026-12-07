@@ -2366,6 +2366,9 @@ impl Driver {
                     self.unread.remove(&conv_id);
                     self.outgoing.cancel(&conv_id);
                     self.direct.cancel(&conv_id);
+                    if self.liveness.forget_conversation(&conv_id) {
+                        self.persist_liveness();
+                    }
                 }
                 sync::Effect::Listed => (self.notify)(Notification::Chat(
                     json!({"ev":"list","convIds":self.chat.list.iter().map(|c|&c.conv_id).collect::<Vec<_>>()}),
@@ -2764,6 +2767,7 @@ impl Driver {
                 awaiting: self.liveness.is_awaiting(&o.conv_id, now),
                 stalled: self.liveness.is_stalled(&o.conv_id, now),
                 fresh: o.fresh,
+                retry: self.chat.retry(now),
             }
         });
         snapshot.transfers = self.transfers.views();
