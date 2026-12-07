@@ -124,13 +124,12 @@ jobs:
       - run: node --test scripts/comments.test.mjs
       - run: node scripts/comments.mjs check --base "$(git rev-parse HEAD^1)"
       - name: Check wire kind coverage
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
         run: |
+          base=$(git rev-parse HEAD^1)
           gaps=.github/coverage/contract-kind-gaps.txt
-          previous=$(git ls-tree --name-only "$BASE" -- "$gaps")
+          previous=$(git ls-tree --name-only "$base" -- "$gaps")
           if [[ -n "$previous" ]]; then
-            git show "$BASE:$gaps" > "$RUNNER_TEMP/base-gaps.txt"
+            git show "$base:$gaps" > "$RUNNER_TEMP/base-gaps.txt"
             node .github/coverage/contract-kinds.mjs "$RUNNER_TEMP/base-gaps.txt"
           else
             node .github/coverage/contract-kinds.mjs
