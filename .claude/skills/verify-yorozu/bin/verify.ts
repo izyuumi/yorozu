@@ -62,6 +62,7 @@ let releasing = false;
 let workDeadline = Infinity;
 let operationDeadline = Infinity;
 let commandTimeout: number | undefined;
+let ciInstallTimeout: number | undefined;
 let ci = false;
 let interrupt: NodeJS.Signals | undefined;
 const halts = new Set<() => void>();
@@ -631,7 +632,7 @@ function simctl(args: string[], timeout = args[0] === "spawn" ? limits.spawn : l
 
 async function sim(...args: string[]) {
   if (!ci && (args[0] === "install" || args[0] === "launch")) await bootStatus(args[1]);
-  return checked(await simctl(args), "xcrun simctl " + args[0]);
+  return checked(await simctl(args, args[0] === "install" ? ciInstallTimeout : undefined), "xcrun simctl " + args[0]);
 }
 
 async function devices(): Promise<Device[]> {
@@ -1459,6 +1460,7 @@ if (import.meta.main) {
     readLimits();
     ci = action === "ci";
     if (ci) {
+      ciInstallTimeout = seconds("VERIFY_YOROZU_CI_INSTALL_TIMEOUT_S", 600);
       workDeadline = Date.now() + (seconds("VERIFY_YOROZU_CI_WORK_TIMEOUT_S", 3600) ?? Infinity);
       workflowSHA(process.env);
     }

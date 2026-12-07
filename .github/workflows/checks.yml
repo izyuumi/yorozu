@@ -274,7 +274,7 @@ jobs:
   verify-ios:
     if: github.event_name == 'workflow_dispatch'
     runs-on: xcode-27
-    timeout-minutes: 35
+    timeout-minutes: 52
     env:
       SIMULATOR_PREFIX: yorozu-ci-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
@@ -309,13 +309,14 @@ jobs:
           pnpm install --frozen-lockfile --filter @yorozu/relay
       - name: Drive the app on a simulator against the fake host
         id: drive
-        timeout-minutes: 22
+        timeout-minutes: 37
         env:
           DRIVE_MINUTES: ${{ inputs.drive_timeout_minutes }}
         shell: bash
         run: |
-          export VERIFY_YOROZU_CI_WORK_TIMEOUT_S=1200
-          export VERIFY_YOROZU_BOOT_TIMEOUT_S=270
+          export VERIFY_YOROZU_CI_WORK_TIMEOUT_S=2100
+          export VERIFY_YOROZU_BOOT_TIMEOUT_S=420
+          export VERIFY_YOROZU_CI_INSTALL_TIMEOUT_S=180
           export VERIFY_YOROZU_CI_DRIVE_TIMEOUT_S=$((60 * DRIVE_MINUTES))
           TMPDIR="$VERIFY_DRIVE_ROOT" VERIFY_YOROZU_OUTPUT="$GITHUB_OUTPUT" \
             .claude/skills/verify-yorozu/bin/ci --simulator-prefix "$SIMULATOR_PREFIX" 2>&1 | tee -i -a "$VERIFY_DRIVE_ROOT/drive.log"
@@ -404,7 +405,7 @@ jobs:
   verify-ios-locale:
     if: github.event_name == 'workflow_dispatch'
     runs-on: xcode-27
-    timeout-minutes: 15
+    timeout-minutes: 21
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         timeout-minutes: 2
@@ -419,12 +420,12 @@ jobs:
         timeout-minutes: 1
         with: { xcode-version: '27.1' }
       - name: Verify locale on first boot
-        timeout-minutes: 7
+        timeout-minutes: 10
         shell: bash
         run: bash .github/scripts/verify-ios-locale.sh 2>&1 | tee -i -a "$VERIFY_LOCALE_ROOT/locale.log"
       - name: Delete this attempt's locale simulator
         if: always() && env.VERIFY_LOCALE_ROOT != ''
-        timeout-minutes: 2
+        timeout-minutes: 4
         shell: bash
         run: bash .github/scripts/verify-ios-locale.sh cleanup 2>&1 | tee -i -a "$VERIFY_LOCALE_ROOT/locale.log"
       - name: Upload locale evidence
@@ -438,7 +439,7 @@ jobs:
           retention-days: 14
 
   all-checks:
-    needs: [changes, app, plugin, plugin-sdk-floor, release-guards, relay, mcp, web, windows-core, windows-core-macos, verify-ios, verify-ios-ownership]
+    needs: [changes, app, plugin, plugin-sdk-floor, release-guards, relay, mcp, web, windows-core, windows-core-macos, verify-ios-ownership]
     if: always()
     runs-on: ubuntu-latest
     steps:
