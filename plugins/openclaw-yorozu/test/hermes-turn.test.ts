@@ -220,19 +220,21 @@ function settledCount(client: HermesClient) {
 }
 
 type Wiring = { onMessage(message: Message): void; rerun(message: Message, attempt: number): void };
+let stopAccount: (() => Promise<void>) | undefined;
+after(async () => { await stopAccount?.(); });
 
 async function startAccount(cfg: object, lines: Line[]): Promise<Wiring> {
+  await stopAccount?.();
   const { yorozuPlugin } = await import("../src/channel.ts");
   const plugin = yorozuPlugin as unknown as { base: { gateway: { startAccount(ctx: unknown): Promise<void> } } };
   const account = { accountId: "default", agent: "main", relayUrl: "wss://relay.invalid", directPort: null, directBonjour: false };
   const controller = new AbortController();
   host.relay = undefined;
   host.rerun = undefined;
-  try {
-    await plugin.base.gateway.startAccount({ account, abortSignal: controller.signal, cfg, log: logger(lines), setStatus() {} });
-  } finally {
-    controller.abort();
-  }
+  host.holdRelay = true;
+  const serving = plugin.base.gateway.startAccount({ account, abortSignal: controller.signal, cfg, log: logger(lines), setStatus() {} });
+  stopAccount = async () => { controller.abort(); await serving; };
+  await Promise.race([serving, until(() => !!host.relay, "channel startup")]);
   assert.ok(host.relay, "startAccount reached runRelayHost");
   assert.ok(host.rerun, "startAccount started runParked");
   return { onMessage: host.relay.onMessage, rerun: host.rerun };

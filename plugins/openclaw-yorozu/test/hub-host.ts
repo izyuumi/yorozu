@@ -25,7 +25,7 @@ export const messageId = "22222222-2222-4222-8222-222222222222";
 export const answer: Event = { kind: "conv_list", data: { conversations: [] } };
 export const newDevice = () => ({ signing: ed25519Keypair(), static: x25519Keypair() });
 
-export function host(options: Partial<Pick<HubOptions, "log" | "onPeer" | "checkPluginUpdate" | "dispatch" | "directHints" | "claim" | "report" | "reported">> = {}) {
+export function host(options: Partial<Pick<HubOptions, "log" | "peerInfo" | "onPeer" | "checkPluginUpdate" | "dispatch" | "directHints" | "claim" | "report" | "reported">> = {}) {
   const keys = { static: x25519Keypair(), room: roomId(ed25519Keypair().publicKey) };
   const device = newDevice();
   const deviceKey = b64u(device.signing.publicKey);
@@ -76,7 +76,7 @@ export function host(options: Partial<Pick<HubOptions, "log" | "onPeer" | "check
         return event;
       });
     }
-    assert.deepEqual(drain(), [hello]);
+    assert.deepEqual(drain(), [{ kind: "peer_info", data: options.peerInfo?.() ?? peer }]);
     function seal(event: Event) {
       const frame = decodeFrame(session.seal(encodeEvent(event)));
       assert.ok(frame?.type === "box");

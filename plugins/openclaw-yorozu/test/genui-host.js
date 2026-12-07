@@ -1,3 +1,11 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+let stateDir;
+export const resolveStateDir = () => stateDir ??= mkdtempSync(path.join(os.tmpdir(), "yorozu-host-"));
+process.once("exit", () => { if (stateDir) rmSync(stateDir, { recursive: true, force: true }); });
+export const acquireFileLock = async () => ({ release: async () => {} });
+
 export const host = {
   sessions: new Map(),
   transcripts: new Map(),
@@ -95,7 +103,7 @@ export const patchSessionEntry = async ({ sessionKey, update }) => {
 export const getSessionEntryAsync = async (params) => getSessionEntry(params);
 export const listSessionEntriesAsync = async (params) => listSessionEntries(params);
 export const loadTranscriptEvents = async (params) => loadTranscriptEventsSync(params);
-export const readTranscriptStatsAsync = async ({ sessionId }) => ({ maxSeq: (host.transcripts.get(sessionId) ?? []).length });
+export const readTranscriptStatsAsync = async ({ sessionId }) => ({ maxSeq: (host.transcripts.get(sessionId) ?? []).length, sizeBytes: Buffer.byteLength(JSON.stringify(host.transcripts.get(sessionId) ?? [])) });
 export const prepareSessionEntryPatch = ({ prepare, ...params }) => patchSessionEntry({ ...params, update: prepare });
 export const deleteSessionEntry = async ({ sessionKey }) => void host.sessions.delete(sessionKey);
 export const generateConversationLabel = async () => null;
@@ -149,10 +157,15 @@ export const checkPluginUpdate = async () => {};
 export const setPluginUpdateRoot = () => {};
 export const announceGatewayState = async () => {};
 export const runRelayHost = async (options) => {
-  host.relay = options;
+  host.relay = { ...options, onMessage: async (message, reply) => {
+    if (!options.bind || await options.bind(message)) options.onMessage(message, reply);
+  } };
+  if (host.holdRelay) await new Promise(resolve => options.signal.addEventListener("abort", resolve, { once: true }));
 };
-export const runParked = (_signal, run) => {
-  host.rerun = run;
+export const runParked = (_signal, run, prepare) => {
+  host.rerun = async (message, attempt) => {
+    if (!prepare || await prepare(message)) run(message, attempt);
+  };
 };
 let batchId = 0;
 export const sendDurableMessageBatch = async (params) => {

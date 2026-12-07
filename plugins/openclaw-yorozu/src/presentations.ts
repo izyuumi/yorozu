@@ -10,4 +10,4 @@ const store = cardStore(
 export const storeCard = (convId: string, key: string, card: StoredCard): Promise<void> => store.put(convId, key, card);
 export const cardKeys = (convId: string): Promise<string[]> => store.keys(convId);
 export const storedCard = (key: string): Promise<StoredCard | undefined> => store.get(key);
-export const forgetCards = (convId: string): Promise<void> => store.forget(convId);
+export const forgetCards = (convId: string, sessionId?: string): Promise<void> => store.forget(convId, sessionId);

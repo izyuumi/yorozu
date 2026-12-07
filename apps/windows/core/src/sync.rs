@@ -50,6 +50,7 @@ impl Open {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Request {
+    Erase(String),
     List,
     History {
         conv_id: String,
@@ -60,6 +61,7 @@ enum Request {
         title: String,
     },
 }
+const ERASE_UNCONFIRMED: &str = "The host didn’t confirm the conversation was deleted.";
 const RENAME_WINDOW: u64 = 5_000;
 const RETRY_DELAYS: [u64; 3] = [1_000, 5_000, 15_000];
 const REQUEST_WINDOW: u64 = 30_000;
@@ -77,6 +79,7 @@ struct Owed {
     alone: bool,
 }
 pub enum Event {
+    Erase(String),
     SessionOpened(bool),
     SessionLost,
     Open(Option<String>),
@@ -151,7 +154,7 @@ impl Machine {
                 self.online = true;
                 self.history_ids = history_ids;
                 self.owed.retain(|d| now < d.until);
-                self.drop_renames(&mut effects);
+                self.drop_patches(&mut effects);
                 self.queue.clear();
                 self.flight = None;
                 self.owed.iter_mut().for_each(|d| d.alone = false);
@@ -168,7 +171,7 @@ impl Machine {
             Event::SessionLost => {
                 self.online = false;
                 self.history_ids = false;
-                self.drop_renames(&mut effects);
+                self.drop_patches(&mut effects);
                 self.queue.clear();
                 self.flight = None;
                 self.rest();
@@ -231,8 +234,12 @@ impl Machine {
                         o.items.push(item);
                     }
                 }
-                self.queue
-                    .retain(|r| matches!(r, Request::List | Request::Rename { .. }));
+                self.queue.retain(|r| {
+                    matches!(
+                        r,
+                        Request::List | Request::Rename { .. } | Request::Erase(_)
+                    )
+                });
                 if let Some(o) = &self.open {
                     if self.online {
                         self.queue.push_back(Request::History {
@@ -311,6 +318,11 @@ impl Machine {
                     items.retain(|i| i.kind != "user" || i.id != message_id);
                 }
             }
+            Event::Erase(id) => {
+                if self.hosted(&id) {
+                    self.enqueue(Request::Erase(id));
+                }
+            }
             Event::Rename { conv_id, title } => {
                 let title = clip_title(&title);
                 let renaming = |r: &Request| matches!(r, Request::Rename { conv_id: id, .. } if *id == conv_id);
@@ -328,6 +340,12 @@ impl Machine {
             }
             Event::Tick => {
                 if self.flight.as_ref().is_some_and(|f| now >= f.deadline) {
+                    if matches!(
+                        self.flight.as_ref().map(|f| &f.request),
+                        Some(Request::Erase(_))
+                    ) {
+                        effects.push(Effect::Notice(ERASE_UNCONFIRMED));
+                    }
                     self.fail(now);
                 }
                 if self.retry_at.is_some_and(|at| now >= at) {
@@ -531,6 +549,10 @@ impl Machine {
                             .and_then(|id| self.renames.iter().rposition(|r| r.0 == *id)),
                     };
                     match self.flight.as_ref().map(|f| &f.request) {
+                        Some(Request::Erase(id)) if scoped(id) && renamed.is_none() => {
+                            effects.push(Effect::Notice(ERASE_UNCONFIRMED));
+                            self.flight = None;
+                        }
                         _ if renamed.is_some() => {
                             let (id, _) = self.renames.remove(renamed.unwrap_or_default());
                             effects.push(Effect::Notice(RENAME_FAILED));
@@ -715,12 +737,14 @@ impl Machine {
                         items: None,
                         more: false,
                     }),
+                    Request::Erase(id) => Envelope::ConvPatch(ConvPatch {
+                        conv_id: id.clone(),
+                        deleted: Some(true),
+                        title: None,
+                    }),
                     Request::Rename { conv_id, title } => {
                         self.renames.push((conv_id.clone(), title.clone()));
-                        Envelope::ConvPatch(ConvPatch {
-                            conv_id: conv_id.clone(),
-                            title: Some(title.clone()),
-                        })
+                        Envelope::ConvPatch(ConvPatch::rename(conv_id, title))
                     }
                 };
                 let wait = match request {
@@ -819,8 +843,16 @@ impl Machine {
         }
     }
     fn erase(&mut self, conv_id: &str, effects: &mut Vec<Effect>) {
+        let requested = self
+            .flight
+            .take_if(|f| matches!(&f.request, Request::Erase(id) if id == conv_id))
+            .is_some();
         self.list.retain(|c| c.conv_id != conv_id);
-        self.close(conv_id, effects);
+        if requested {
+            self.open.take_if(|o| o.conv_id == conv_id);
+        } else {
+            self.close(conv_id, effects);
+        }
         self.stash.remove(conv_id);
         self.seen.remove(conv_id);
         self.floors.remove(conv_id);
@@ -829,7 +861,7 @@ impl Machine {
         self.cards.retain(|(id, _)| id != conv_id);
         self.owed.retain(|d| d.conv_id != conv_id);
         self.queue.retain(|r| {
-            !matches!(r, Request::History { conv_id: id, .. } | Request::Rename { conv_id: id, .. } if id == conv_id)
+            !matches!(r, Request::History { conv_id: id, .. } | Request::Rename { conv_id: id, .. } | Request::Erase(id) if id == conv_id)
         });
         if let Some(f) = self
             .flight
@@ -845,7 +877,15 @@ impl Machine {
     pub fn hosted(&self, conv_id: &str) -> bool {
         self.hosted.contains(conv_id)
     }
-    fn drop_renames(&mut self, effects: &mut Vec<Effect>) {
+    fn drop_patches(&mut self, effects: &mut Vec<Effect>) {
+        if self.queue.iter().any(|r| matches!(r, Request::Erase(_)))
+            || matches!(
+                self.flight.as_ref().map(|f| &f.request),
+                Some(Request::Erase(_))
+            )
+        {
+            effects.push(Effect::Notice(ERASE_UNCONFIRMED));
+        }
         self.renames.clear();
         let rename = |r: &Request| matches!(r, Request::Rename { .. });
         if self.queue.iter().any(rename) || self.flight.as_ref().is_some_and(|f| rename(&f.request))

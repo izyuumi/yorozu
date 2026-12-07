@@ -32,6 +32,7 @@ fn main() {
         "refresh_crons",
         "ack_erased",
         "rename_conversation",
+        "erase_conversation",
         "search_conversations",
         "open_settings",
         "set_local_network",

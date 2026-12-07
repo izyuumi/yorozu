@@ -143,14 +143,18 @@ export function cardStore(cards: () => Keyed<StoredCard>, index: () => Keyed<str
       }),
     keys: (convId: string): Promise<string[]> => bounded(async () => (await index().lookup(convId)) ?? []),
     get: (key: string): Promise<StoredCard | undefined> => bounded(async () => cards().lookup(key)),
-    forget: (convId: string): Promise<void> =>
+    forget: (convId: string, sessionId?: string): Promise<void> =>
       serial(async (live) => {
+        const kept: string[] = [];
         for (const key of (await index().lookup(convId)) ?? []) {
+          if (sessionId && !key.startsWith(sessionId + ":")) { kept.push(key); continue; }
           live();
           await cards().delete(key);
         }
         live();
-        await index().delete(convId);
+        if (kept.length) await index().register(convId, kept);
+        else await index().delete(convId);
+        if (sessionId) return;
         live();
         forgotten.delete(convId);
         forgotten.add(convId);
