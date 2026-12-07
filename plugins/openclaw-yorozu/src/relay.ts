@@ -62,6 +62,8 @@ export type RelayHostOptions = {
   liveTurn?: (convId: string) => Readonly<{ steps: number; startedAt: number }> | undefined;
   onReaction: (reaction: Reaction) => void;
   onRequest?: (event: Event) => Promise<Event | undefined>;
+  onStop?: (convId: string) => boolean | Promise<boolean>;
+  inputModes?: PeerInfo["inputModes"];
   mediaMaxBytes: number;
   agent?: string;
   hostVersion?: string;
@@ -155,6 +157,15 @@ export async function unpairDevice(deviceKey: string): Promise<boolean> {
   });
 }
 
+async function stopRun(onStop: RelayHostOptions["onStop"], convId: string, log?: RelayHostOptions["log"]): Promise<boolean> {
+  try {
+    return (await onStop?.(convId)) === true;
+  } catch (error) {
+    log?.warn(`yorozu: stop failed ${convId}: ${String(error)}`);
+    return false;
+  }
+}
+
 export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
   const { keys, signal, log } = opts;
   const peerInfo: PeerInfo = {
@@ -163,6 +174,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
     mediaMaxBytes: opts.mediaMaxBytes,
     ...(opts.agent && { agent: opts.agent }),
     ...(opts.hostVersion && { hostVersion: opts.hostVersion }),
+    ...(opts.inputModes && { inputModes: opts.inputModes }),
   };
   const alerted = new Map<string, Set<string>>();
 
@@ -267,6 +279,9 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
         return true;
       case "error":
         log?.info(`yorozu: device error ${event.data.code}`);
+        return true;
+      case "input_stop":
+        reply([{ kind: "input_stop", data: { convId: event.data.convId, ok: await stopRun(opts.onStop, event.data.convId, log) } }]);
         return true;
       case "device_list":
         reply([await deviceList(deviceKey)]);

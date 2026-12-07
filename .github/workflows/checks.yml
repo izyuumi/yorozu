@@ -2,9 +2,16 @@ name: Checks
 on:
   pull_request:
   workflow_dispatch:
+    inputs:
+      drive_timeout_minutes:
+        description: Simulator drive timeout in minutes
+        type: choice
+        required: true
+        default: '16'
+        options: ['12', '14', '16']
 
 concurrency:
-  group: checks-${{ github.ref }}
+  group: checks-${{ github.event_name == 'workflow_dispatch' && format('dispatch-{0}', github.run_id) || github.ref }}
   cancel-in-progress: true
 permissions:
   contents: read
@@ -265,7 +272,7 @@ jobs:
   verify-ios:
     if: github.event_name == 'workflow_dispatch'
     runs-on: xcode-27
-    timeout-minutes: 40
+    timeout-minutes: 34
     env:
       SIMULATOR_PREFIX: yorozu-ci-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
@@ -285,46 +292,62 @@ jobs:
           mise bin-paths "tuist@$tuist" >> "$GITHUB_PATH"
       - run: pnpm install --frozen-lockfile --filter @yorozu/relay
       - name: Warm up the simulator service with a first boot
-        timeout-minutes: 15
+        timeout-minutes: 8
         run: |
-          bounded() { perl -e 'alarm shift; exec @ARGV or die "exec failed\n"' "$@"; }
+          bounded() {
+            local seconds=$1
+            shift
+            echo "$* ($seconds s)" >&2
+            perl -e 'alarm shift; exec @ARGV or die "exec failed\n"' "$seconds" "$@"
+          }
           stop() { echo "::error::$1"; exit 1; }
           type=$(sed -n 's/^const simulatorType = "\(.*\)";$/\1/p' .claude/skills/verify-yorozu/bin/verify.ts)
           [[ -n "$type" ]] || stop "verify.ts no longer names its simulator device type"
           answered=
           for attempt in 1 2 3; do
-            if bounded 60 xcrun simctl list devices -j > /dev/null; then answered=$attempt; break; fi
-            echo "xcrun simctl list did not answer within 60 s (attempt $attempt of 3)"
+            if bounded 15 xcrun simctl list devices -j > /dev/null; then answered=$attempt; break; fi
+            echo "xcrun simctl list did not answer within 15 s (attempt $attempt of 3)"
           done
           [[ -n "$answered" ]] || stop "xcrun simctl list never answered"
           echo "simctl answered after $SECONDS s"
-          runtimes=$(bounded 60 xcrun simctl list runtimes available -j)
+          runtimes=$(bounded 30 xcrun simctl list runtimes available -j)
           runtime=$(jq -r --arg type "$type" '[.runtimes[] | select(.platform == "iOS" and any(.supportedDeviceTypes[]?; .identifier == $type))]
             | sort_by(.version | split(".") | map(tonumber? // 0)) | last | .identifier // empty' <<< "$runtimes")
           [[ -n "$runtime" ]] || stop "no installed iOS simulator runtime supports $type"
-          udid=$(bounded 60 xcrun simctl create "$SIMULATOR_PREFIX-warm" "$type" "$runtime")
+          udid=$(bounded 30 xcrun simctl create "$SIMULATOR_PREFIX-warm" "$type" "$runtime")
           echo "WARMUP_UDID=$udid" >> "$GITHUB_ENV"
-          bounded 60 xcrun simctl boot "$udid"
-          bounded 300 xcrun simctl bootstatus "$udid" -b || stop "the first simulator boot on $runtime did not finish within 300 s"
+          bounded 30 xcrun simctl boot "$udid"
+          bounded 270 xcrun simctl bootstatus "$udid" -b || stop "the first simulator boot on $runtime did not finish within 270 s"
           echo "first boot finished after $SECONDS s"
           started=$SECONDS
           rc=0
-          bounded 180 xcrun simctl shutdown "$udid" || rc=$?
+          bounded 60 xcrun simctl shutdown "$udid" || rc=$?
           if (( rc )); then
             reason="failed (exit $rc)"
             if [[ $rc == 142 ]]; then reason="timed out"; fi
             echo "::warning::simctl shutdown $udid $reason after $((SECONDS - started)) s"
           fi
       - name: Drive the app on a simulator against the fake host
-        timeout-minutes: 11
+        timeout-minutes: ${{ fromJSON(inputs.drive_timeout_minutes) }}
+        env:
+          DRIVE_MINUTES: ${{ inputs.drive_timeout_minutes }}
+        shell: bash
         run: |
           root="$RUNNER_TEMP/verify-ios-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           mkdir -m 700 "$root"
-          TMPDIR="$root" .claude/skills/verify-yorozu/bin/ci --simulator-prefix "$SIMULATOR_PREFIX"
+          echo "VERIFY_DRIVE_ROOT=$root" >> "$GITHUB_ENV"
+          export VERIFY_YOROZU_CI_WORK_TIMEOUT_S=$((60 * DRIVE_MINUTES - 120))
+          TMPDIR="$root" .claude/skills/verify-yorozu/bin/ci --simulator-prefix "$SIMULATOR_PREFIX" 2>&1 | tee "$root/drive.log"
       - name: Stop this job's fake host and delete its simulators
         if: always()
-        timeout-minutes: 6
+        timeout-minutes: 4
         run: |
+          bounded() {
+            local seconds=$1
+            shift
+            echo "$* ($seconds s)" >&2
+            perl -e 'alarm shift; exec @ARGV or die "exec failed\n"' "$seconds" "$@"
+          }
           status=0
           shopt -s nullglob
           root="$RUNNER_TEMP/verify-ios-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
@@ -351,7 +374,7 @@ jobs:
           if [[ -n "${WARMUP_UDID:-}" ]]; then
             started=$SECONDS
             rc=0
-            perl -e 'alarm 180; exec @ARGV or die "exec failed\n"' xcrun simctl delete "$WARMUP_UDID" || rc=$?
+            bounded 90 xcrun simctl delete "$WARMUP_UDID" || rc=$?
             if [[ $rc == 142 ]]; then
               echo "::warning::simctl delete $WARMUP_UDID timed out after $((SECONDS - started)) s"
             elif (( rc )); then
@@ -359,12 +382,12 @@ jobs:
               status=1
             fi
           fi
-          if inventory=$(xcrun simctl list devices -j) && udids=$(jq -r --arg prefix "$SIMULATOR_PREFIX" --arg warm "${WARMUP_UDID:-}" '.devices[][]
+          if inventory=$(bounded 30 xcrun simctl list devices -j) && udids=$(jq -r --arg prefix "$SIMULATOR_PREFIX" --arg warm "${WARMUP_UDID:-}" '.devices[][]
             | select(.name as $name | ($warm == "" and $name == $prefix + "-warm") or ($name | startswith($prefix + "-run-")
               and (ltrimstr($prefix + "-run-") | test("^[A-Za-z0-9]{6}$")))) | .udid' <<< "$inventory"); then
             for udid in $udids; do
-              xcrun simctl shutdown "$udid" 2>/dev/null || true
-              xcrun simctl delete "$udid" || status=1
+              bounded 30 xcrun simctl shutdown "$udid" || true
+              bounded 60 xcrun simctl delete "$udid" || status=1
             done
           else
             echo "::error::could not list simulators, so this job's simulators were not checked or deleted"
@@ -378,16 +401,22 @@ jobs:
         run: |
           shopt -s nullglob
           root="$RUNNER_TEMP/verify-ios-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          if [[ ! -d "$root" || -L "$root" ]]; then echo "no run folder"; exit 0; fi
+          if [[ "${VERIFY_DRIVE_ROOT:-}" != "$root" || ! -d "$root" || -L "$root" ]]; then echo "no run folder"; exit 0; fi
           root=$(cd "$root" && pwd -P)
           found=("$root"/yorozu-verify/run-??????/evidence)
-          if [[ ${#found[@]} -eq 0 ]]; then echo "no evidence folder"; exit 0; fi
           refuse() { echo "::error::$1; nothing uploaded"; exit 1; }
-          [[ ${#found[@]} -eq 1 ]] || refuse "more than one run under $root"
-          evidence=${found[0]}
-          [[ -d "$evidence" && "$(cd "$evidence" && pwd -P)" == "$evidence" ]] || refuse "$evidence does not resolve to a folder inside $root"
-          [[ -z "$(find "$evidence" -type l -print -quit)" ]] || refuse "$evidence contains a symbolic link"
-          echo "path=$evidence" >> "$GITHUB_OUTPUT"
+          [[ ${#found[@]} -le 1 ]] || refuse "more than one run under $root"
+          paths=()
+          if [[ -f "$root/drive.log" && ! -L "$root/drive.log" ]]; then paths+=("$root/drive.log"); fi
+          if (( ${#found[@]} )); then
+            evidence=${found[0]}
+            [[ -d "$evidence" && "$(cd "$evidence" && pwd -P)" == "$evidence" ]] || refuse "$evidence does not resolve to a folder inside $root"
+            [[ -z "$(find "$evidence" -type l -print -quit)" ]] || refuse "$evidence contains a symbolic link"
+            paths+=("$evidence")
+          fi
+          if (( ${#paths[@]} )); then
+            { echo 'path<<EOF'; printf '%s\n' "${paths[@]}"; echo EOF; } >> "$GITHUB_OUTPUT"
+          fi
       - name: Upload evidence
         if: failure() && steps.evidence.outputs.path != ''
         timeout-minutes: 2

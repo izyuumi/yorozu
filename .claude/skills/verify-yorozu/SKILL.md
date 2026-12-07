@@ -184,18 +184,20 @@ pnpm install --frozen-lockfile --filter @yorozu/relay
 
 Afterwards, also when the job failed, upload `$RUN/evidence/`. A `bin/ci` run's evidence holds no pairing link (see Evidence). Cache `.build/verify-yorozu/`.
 
-Environment variables for a job. `up` and `ci` read all four; `doctor`, `drive` and `down` read only the two limits. Without them everything behaves as described above.
+The simulator limits apply to every command. Only `ci` reads the work budget. Only `up` and `ci` create a root or publish outputs.
 
 | Variable | Default | Allowed | Effect |
 |---|---|---|---|
-| `VERIFY_YOROZU_BOOT_TIMEOUT_S` | 180 | whole seconds, 1 to 1800 | How long each of the two `simctl bootstatus` waits may take (first boot, and the boot after the language is set). |
-| `VERIFY_YOROZU_SIMCTL_TIMEOUT_S` | 60 | whole seconds, 1 to 600 | How long any other single `simctl` call may take (list, create, boot, spawn, shutdown, install, launch, terminate, delete, screenshot, clipboard), in the release too. The `openurl` for the pairing link keeps its 30 seconds unless this value is larger. |
+| `VERIFY_YOROZU_BOOT_TIMEOUT_S` | 180 | whole seconds, 1 to 1800 | Maximum for each `simctl bootstatus <udid> -b` after boot and before install or launch. |
+| `VERIFY_YOROZU_SIMCTL_TIMEOUT_S` | 60 | whole seconds, 1 to 600 | How long any other single `simctl` call may take (list, create, boot, shutdown, install, launch, terminate, delete, screenshot, clipboard), in the release too. The `openurl` for the pairing link keeps its 30 seconds unless this value is larger. |
+| `VERIFY_YOROZU_SPAWN_TIMEOUT_S` | 300 | whole seconds, 1 to 1800 | Maximum for one `simctl spawn` on the booted device. |
+| `VERIFY_YOROZU_CI_WORK_TIMEOUT_S` | unset | whole seconds, 1 to 3600 | Shared work budget for `ci`. Each call gets at most the remaining time. Release can continue until 90 seconds past the work deadline. |
 | `VERIFY_YOROZU_ROOT` | unset: `$TMPDIR` | an absolute path that does not exist; its parent does | The folder that holds `yorozu-verify/<run id>`. The command creates it itself, mode 700, as its first action. If the path exists (a folder, a file, a symbolic link, also a dangling one) or cannot be created, the command fails with status 1 before it takes the worktree, starts a host or creates a simulator, and it reports nothing. |
 | `VERIFY_YOROZU_OUTPUT` | unset: nothing written | an absolute file path | Once the run folder and its `evidence/` exist, the command appends three lines to this file: `run_id=<run id>`, `run=<$RUN>`, `evidence=<$RUN/evidence>`. In GitHub Actions pass `"$GITHUB_OUTPUT"`. |
 
 A value outside the allowed range (also an empty one) is an error with status 1, printed before anything is created.
 
-Suggested limits for a GitHub-hosted macOS runner: `VERIFY_YOROZU_BOOT_TIMEOUT_S=600` and `VERIFY_YOROZU_SIMCTL_TIMEOUT_S=180`. They come from two failed jobs there (2026-12-06), not from a green one: the first boot of a new simulator was not finished after 180 seconds in one job and took about 180 seconds in the other, a `simctl list` right after the stopped boot wait did not answer in 60 seconds, and a `simctl shutdown` after the first boot did not finish in 60 seconds. With these values the two boot waits alone may take 20 minutes, so set the step's own time limit from what the first green job measures. No run on a hosted runner has used these variables yet.
+The manual Checks job allows 12, 14 or 16 minutes for the drive step. Work gets the selected limit minus two minutes. The remaining time covers release and process-group termination. On failure, the workflow uploads the drive log from the private directory it created for this attempt, plus the run’s evidence folder when available.
 
 Evidence and cleanup in a job, without searching any folder:
 
@@ -206,7 +208,7 @@ VERIFY_YOROZU_OUTPUT="$GITHUB_OUTPUT" \
 ```
 
 - The step's outputs `run_id`, `run` and `evidence` exist only when this invocation created its root and its run folder, and they name that run and no other. Upload `evidence` when the output is set; when it is empty there is nothing of this job to upload, and the job must not look into `VERIFY_YOROZU_ROOT` or `$TMPDIR` instead, because a folder found there may be older than the job.
-- `bin/ci` releases its run itself. A step that always runs covers the cases where it could not (the runner killed it, or the inventory did not answer): `.claude/skills/verify-yorozu/bin/down "$run_id"`, only when the `run_id` output is set, with the same two limits. It stops the recorded host, deletes the recorded simulators as described under Cleanup, exits non-zero when it could not confirm that, and prints `Nothing stopped` and exits 0 when `ci` had already released the run. The job needs no simulator sweep of its own, and must not delete simulators by name.
+- `bin/ci` releases its run itself. A step that always runs covers the cases where it could not (the runner killed it, or the inventory did not answer): `.claude/skills/verify-yorozu/bin/down "$run_id"`, only when the `run_id` output is set, with the same simulator limits. It stops the recorded host, deletes the recorded simulators as described under Cleanup, exits non-zero when it could not confirm that, and prints `Nothing stopped` and exits 0 when `ci` had already released the run. The job needs no simulator sweep of its own, and must not delete simulators by name.
 
 A job that needs its own steps between `up` and the cleanup keeps the id from `up`'s `run id=<id>` line (or the `run_id` output) and ends with `bin/down "$id"` in a step that always runs. If `up` failed, the id is empty (a usage error, nothing stopped) or names a run `up` already released (`Nothing stopped`), so that step cannot stop another run.
 
