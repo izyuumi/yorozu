@@ -54,7 +54,7 @@ An `up` that fails or is interrupted after it took the worktree releases what it
 
 Interrupts: SIGINT, SIGTERM and SIGHUP are handled at any point of `up` and `ci`, also in the middle of the simulator build. Every command that can take long is a child in its own process group that the driver waits for without blocking: the builds, `tuist generate`, every `simctl` call (boot, boot wait, shutdown, install, launch, delete, `openurl` for the pairing link), the XCUITest run, the attachment export, and every `openclaw` call. On a signal the driver first stops each child that is running: SIGTERM to its group, and SIGKILL to the group 10 seconds after that SIGTERM, also when the group's leader has already exited. It waits until the whole group is gone. Then it releases the run this process took and no other (host processes, then the simulator, then the run record), keeps `$RUN`, and exits with 128 plus the signal number: 130, 143 or 129. A signal while `up` waits for the worktree's lock ends it before it takes a run or starts a host. A signal during the release does not stop the release, and the process still exits with the signal's status, also when every step before it passed. The first signal decides the status. Only local probes block the driver (`ps`, `lsof`, `nc`, `pgrep`, `plutil`, `git rev-parse`, `which`), each for at most 10 seconds; a signal that arrives during one is acted on at the next step and before any normal exit. An interrupted standalone `drive` stops its child the same way and exits with the same status; it took no run, so it releases none and the run stays for `down <run id>`. An interrupted `down` finishes its teardown first.
 
-`$RUN` is `${TMPDIR:-/tmp}/yorozu-verify/<run id>`. Keep the same worktree and temporary directory for all commands. The profile (gateway) or `.build/verify-yorozu/run.json` (fake host) records the active run for `doctor`, `drive` and `down`, which pick the host from that record. Evidence goes to `$RUN/evidence/` (see Evidence).
+`$RUN` is `${TMPDIR:-/tmp}/yorozu-verify/<run id>`, or `$VERIFY_YOROZU_ROOT/yorozu-verify/<run id>` when `up` or `ci` got that variable (see CI). The run record keeps `$RUN`'s full path, so `doctor`, `drive` and `down` find it from the same worktree whatever their own `TMPDIR` is; a record written before the path was kept still needs the same temporary directory. The profile (gateway) or `.build/verify-yorozu/run.json` (fake host) records the active run for `doctor`, `drive` and `down`, which pick the host from that record. Evidence goes to `$RUN/evidence/` (see Evidence).
 
 Ready, fake host: `$RUN/host.json` exists and its pid owns both ports; `xcrun simctl bootstatus <udid>` returns; the app launches to the pairing screen (`pairing.scan` or `pairing.code` is on screen).
 
@@ -80,7 +80,7 @@ Gateway:
 - port 19422 is owned by the gateway pid this run started, and that gateway's profile is `yorozu-verify`;
 - the gateway started Yorozu and its profile's plugin load path links to this worktree;
 - the gateway log's newest `registered at relay` corresponds to a registration in the local relay log and a live socket from the recorded gateway to that relay. The plugin logs the room in the registration line, so doctor checks the URL in the profile and the socket. Any `relay.yumi.to` line fails the check;
-- the simulator `yorozu-verify-<run id>` is booted and the installed app's build matches this worktree's `HEAD`.
+- the simulator with the UDID in `$RUN/simulator.json` is booted and the installed app's build matches this worktree's `HEAD`.
 
 Run it before the first drive, after any failed drive, and whenever something looks off.
 
@@ -139,7 +139,15 @@ Proof standards:
 .claude/skills/verify-yorozu/bin/down <run id>
 ```
 
-Stops what that run started by the pids it recorded (never by name): the fake host, or the gateway, relay and reply backend. Deletes the run's simulator. Removes `~/.openclaw-yorozu-verify` (gateway) or `.build/verify-yorozu/run.json` (fake host; the build output beside it stays for the next run). It keeps `$RUN/evidence/` and prints its path; check that it still exists after `down`.
+Stops what that run started by the pids it recorded (never by name): the fake host, or the gateway, relay and reply backend. Deletes the run's simulators (below). Removes `~/.openclaw-yorozu-verify` (gateway) or `.build/verify-yorozu/run.json` (fake host; the build output beside it stays for the next run). It keeps `$RUN/evidence/` and prints its path; check that it still exists after `down`.
+
+Simulators are deleted by recorded UDID and by nothing else:
+
+- Every `simctl create` of a run writes its answer, the new UDID, straight into a file of its own, `$RUN/simulators/<n>`, which exists before the command starts. The UDID is on disk the moment `simctl` prints it, also when the driver is killed before it reads the answer. `$RUN/simulator.json` names the run's current simulator for `doctor` and `drive`.
+- `down`, the release at the end of `ci` and of a failed `up`, and `drive fresh-device` read those files, ask `xcrun simctl list devices -j` once, shut down and delete each recorded UDID that the inventory lists, then ask the inventory again and fail if a recorded UDID is still there. They need nothing from the process that created the simulator, so `down <run id>` cleans up after a driver that was killed.
+- A device this run has no UDID for is never deleted, whatever its name: there is no prefix, substring or pattern matching, and a foreign simulator that carries the run's exact name is left alone and does not get in the way of `doctor` or `down`.
+- The inventory has to be a JSON object with a `devices` map. A `simctl list` that fails, times out, prints nothing or prints anything else fails the cleanup: nothing counts as deleted, the exit status is non-zero and the run record stays, so `down <run id>` can be run again.
+- If a create ended without a UDID in its file (it was killed or timed out mid-way) and a simulator with this run's name exists afterwards, `down` names that UDID, does not delete it, exits non-zero and keeps the run record. Check that the device is this run's, delete it with `xcrun simctl delete <udid>`, and run `down <run id>` again.
 
 Who cleans up what:
 
@@ -174,9 +182,33 @@ pnpm install --frozen-lockfile --filter @yorozu/relay
 
 `bin/ci` is one process that runs `up --fake-host`, `doctor`, `drive pair` and `drive turn`, stops at the first failure, and in every case (success, a failed step, SIGINT, SIGTERM or SIGHUP at any point, the build included) releases the run it started before it exits: host stopped, simulator deleted, run record removed. It exits 0 only when every step passed. When a command it ran failed, it exits with that command's own status (65 for a failed `xcodebuild` build or XCUITest); any other failure exits 1; after a signal it exits 130, 143 or 129 (see Launch, Interrupts). The failing step's error is printed first. It never touches a run it did not start: when the worktree already has a run it fails at once and leaves that run alone. Do not add a `down` step after it. Give the job's cancellation enough grace for the release, because it shuts down and deletes a simulator, and a child that ignores SIGTERM adds up to 10 seconds. Measured from the signal to the exit on an earlier revision of this driver: 27 seconds while the simulator was still booting, and 4 seconds during the build step when that step was a sleeping process put in place of `xcodebuild` for the measurement. A cancellation during a real compile has not been measured.
 
-Afterwards, also when the job failed, upload `$RUN/evidence/` (the path printed as `Evidence:`; `${TMPDIR}/yorozu-verify/*/evidence` matches it on a fresh runner). A `bin/ci` run's evidence holds no pairing link (see Evidence). Cache `.build/verify-yorozu/`.
+Afterwards, also when the job failed, upload `$RUN/evidence/`. A `bin/ci` run's evidence holds no pairing link (see Evidence). Cache `.build/verify-yorozu/`.
 
-A job that needs its own steps between `up` and the cleanup keeps the id from `up`'s `run id=<id>` line and ends with `bin/down "$id"` in a step that always runs. If `up` failed, the id is empty (a usage error, nothing stopped) or names a run `up` already released (`Nothing stopped`), so that step cannot stop another run.
+Environment variables for a job. `up` and `ci` read all four; `doctor`, `drive` and `down` read only the two limits. Without them everything behaves as described above.
+
+| Variable | Default | Allowed | Effect |
+|---|---|---|---|
+| `VERIFY_YOROZU_BOOT_TIMEOUT_S` | 180 | whole seconds, 1 to 1800 | How long each of the two `simctl bootstatus` waits may take (first boot, and the boot after the language is set). |
+| `VERIFY_YOROZU_SIMCTL_TIMEOUT_S` | 60 | whole seconds, 1 to 600 | How long any other single `simctl` call may take (list, create, boot, spawn, shutdown, install, launch, terminate, delete, screenshot, clipboard), in the release too. The `openurl` for the pairing link keeps its 30 seconds unless this value is larger. |
+| `VERIFY_YOROZU_ROOT` | unset: `$TMPDIR` | an absolute path that does not exist; its parent does | The folder that holds `yorozu-verify/<run id>`. The command creates it itself, mode 700, as its first action. If the path exists (a folder, a file, a symbolic link, also a dangling one) or cannot be created, the command fails with status 1 before it takes the worktree, starts a host or creates a simulator, and it reports nothing. |
+| `VERIFY_YOROZU_OUTPUT` | unset: nothing written | an absolute file path | Once the run folder and its `evidence/` exist, the command appends three lines to this file: `run_id=<run id>`, `run=<$RUN>`, `evidence=<$RUN/evidence>`. In GitHub Actions pass `"$GITHUB_OUTPUT"`. |
+
+A value outside the allowed range (also an empty one) is an error with status 1, printed before anything is created.
+
+Suggested limits for a GitHub-hosted macOS runner: `VERIFY_YOROZU_BOOT_TIMEOUT_S=600` and `VERIFY_YOROZU_SIMCTL_TIMEOUT_S=180`. They come from two failed jobs there (2026-12-06), not from a green one: the first boot of a new simulator was not finished after 180 seconds in one job and took about 180 seconds in the other, a `simctl list` right after the stopped boot wait did not answer in 60 seconds, and a `simctl shutdown` after the first boot did not finish in 60 seconds. With these values the two boot waits alone may take 20 minutes, so set the step's own time limit from what the first green job measures. No run on a hosted runner has used these variables yet.
+
+Evidence and cleanup in a job, without searching any folder:
+
+```sh
+VERIFY_YOROZU_ROOT="$RUNNER_TEMP/verify-yorozu-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+VERIFY_YOROZU_OUTPUT="$GITHUB_OUTPUT" \
+  .claude/skills/verify-yorozu/bin/ci
+```
+
+- The step's outputs `run_id`, `run` and `evidence` exist only when this invocation created its root and its run folder, and they name that run and no other. Upload `evidence` when the output is set; when it is empty there is nothing of this job to upload, and the job must not look into `VERIFY_YOROZU_ROOT` or `$TMPDIR` instead, because a folder found there may be older than the job.
+- `bin/ci` releases its run itself. A step that always runs covers the cases where it could not (the runner killed it, or the inventory did not answer): `.claude/skills/verify-yorozu/bin/down "$run_id"`, only when the `run_id` output is set, with the same two limits. It stops the recorded host, deletes the recorded simulators as described under Cleanup, exits non-zero when it could not confirm that, and prints `Nothing stopped` and exits 0 when `ci` had already released the run. The job needs no simulator sweep of its own, and must not delete simulators by name.
+
+A job that needs its own steps between `up` and the cleanup keeps the id from `up`'s `run id=<id>` line (or the `run_id` output) and ends with `bin/down "$id"` in a step that always runs. If `up` failed, the id is empty (a usage error, nothing stopped) or names a run `up` already released (`Nothing stopped`), so that step cannot stop another run.
 
 ## Keeping it honest
 
