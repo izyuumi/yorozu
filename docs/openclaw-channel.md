@@ -28,7 +28,7 @@ A `--link` install is an untrusted plugin. The plugin is designed around that:
 | `secret-file`, `state-paths` | `createSecretFileAtomic` / `tryReadSecretFileSync` under `resolveOAuthDir()` (host keys) |
 | `routing` | `resolveAgentRoute` (with `dmScope: "per-channel-peer"`), `resolveThreadSessionKeys`, `normalizeAgentId` |
 | `channel-inbound` | `buildChannelInboundEventContext`, `runChannelInboundEvent`, `toInboundMediaFactsWithMetadata` |
-| `channel-outbound` | `createTypingCallbacks`, `sendDurableMessageBatch` (Gateway notices, with a transcript `mirror`) |
+| `channel-outbound` | `createTypingCallbacks`, `sendDurableMessageBatch` (Gateway notices and external replies through the shared sender). Keep the legacy `mirror` hint while supporting older hosts. Hosts that mirror outbound delivery themselves ignore that hint; do not append a second assistant message. |
 | `interactive-runtime` | `normalizeMessagePresentation`, `renderMessagePresentationTableFallbackText`, `renderMessagePresentationChartFallbackText` (the card sanitizer's SDK half, built in `channel.ts`) |
 | `reply-runtime` | `chunkMarkdownText`, `resolveTextChunkLimit`, `generateConversationLabel` |
 | `session-store-runtime` | `listSessionEntries`, `getSessionEntry`, `patchSessionEntry`, `deleteSessionEntry`, `loadTranscriptEventsSync`, `readTranscriptStatsSync` |

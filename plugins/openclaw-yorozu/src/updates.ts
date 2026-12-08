@@ -1,16 +1,11 @@
 import path from "node:path";
 import type { ChannelGatewayContext } from "openclaw/plugin-sdk/channel-contract";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/channel-core";
-import { sendDurableMessageBatch } from "openclaw/plugin-sdk/channel-outbound";
-import { resolveThreadSessionKeys } from "openclaw/plugin-sdk/routing";
 import { resolveConfigPath, resolveStateDir } from "openclaw/plugin-sdk/state-paths";
-import { resolveOwnerRoute } from "./conversation.js";
-import { PEER } from "./target.js";
+import { sendText } from "./external.js";
 import { listConversations } from "./history.js";
 import { yorozuRuntime } from "./runtime.js";
 import { createPluginUpdater, hostUpdateIO, type UpdateAttempt } from "./self-update.js";
-
-const CHANNEL_ID = "yorozu";
 
 const store = <T = string>() =>
   yorozuRuntime.getRuntime().state.openKeyedStore<T>({ namespace: "gateway", retention: "retained" });
@@ -36,19 +31,8 @@ function autoUpdateBlockers(cfg: OpenClawConfig): string[] {
 async function post(cfg: OpenClawConfig, agent: string, accountId: string, text: string): Promise<boolean> {
   const convId = (await listConversations(agent)).conversations.find((c) => !c.archived)?.convId;
   if (!convId) return false;
-  const route = resolveOwnerRoute(cfg, agent, accountId);
-  const { sessionKey } = resolveThreadSessionKeys({ baseSessionKey: route.sessionKey, threadId: convId });
-  const sent = await sendDurableMessageBatch({
-    cfg,
-    channel: CHANNEL_ID,
-    to: PEER,
-    accountId,
-    threadId: convId,
-    payloads: [{ text }],
-    durability: "best_effort",
-    mirror: { sessionKey, agentId: route.agentId, text },
-  });
-  if (sent.status !== "sent") throw new Error(`notice not sent: ${sent.status}`);
+  const status = await sendText({ cfg, agent, accountId }, convId, text, true);
+  if (status !== "sent") throw new Error(`notice not sent: ${status}`);
   return true;
 }
 

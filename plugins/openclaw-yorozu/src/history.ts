@@ -32,6 +32,7 @@ const PAGE_ITEMS = 60;
 const PAGE_BYTES = 192 * 1024;
 const ITEM_CHARS = 60_000;
 const LIST_MAX = 2000;
+const LIST_READS = 8;
 const CACHE_MAX = 8;
 const MEDIA_MIRROR_WINDOW_MS = 30_000;
 type TranscriptReply = { eventId: string; seq: number; ts: number; chunks: number; text: string; key: string; deliveryMirror: boolean };
@@ -97,22 +98,28 @@ export async function materializedConversations(agent: string) {
 
 export async function listConversations(agent: string): Promise<ConvList> {
   const start = prefix(agent);
-  const conversations: ConvSummary[] = [];
-  for (const { sessionKey, entry } of await sessionEntries(agent)) {
+  const entries = (await sessionEntries(agent)).flatMap(({ sessionKey, entry }) => {
     const convId = sessionKey.startsWith(start) ? sessionKey.slice(start.length) : "";
-    if (!isId(convId) || !entry.sessionId) continue;
-    const title = titleOf(entry);
-    const rev = await revOf(agent, sessionKey, entry.sessionId);
-    const sessionId = entry.sessionId;
-    conversations.push({
-      convId,
-      updatedAt: await messageTime(convId, rev, () => lastMessageTime(agent, sessionKey, sessionId), entry.updatedAt ?? 0),
-      rev,
-      ...(title ? { title } : {}),
-      ...(entry.archivedAt !== undefined ? { archived: true as const } : {}),
-      ...(entry.pinnedAt !== undefined ? { pinnedAt: entry.pinnedAt } : {}),
-    });
-  }
+    return isId(convId) && entry.sessionId ? [{ convId, sessionKey, entry, sessionId: entry.sessionId }] : [];
+  });
+  const conversations = new Array<ConvSummary>(entries.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(LIST_READS, entries.length) }, async () => {
+    while (next < entries.length) {
+      const i = next++;
+      const { convId, sessionKey, entry, sessionId } = entries[i]!;
+      const title = titleOf(entry);
+      const rev = await revOf(agent, sessionKey, sessionId);
+      conversations[i] = {
+        convId,
+        updatedAt: await messageTime(convId, rev, () => lastMessageTime(agent, sessionKey, sessionId), entry.updatedAt ?? 0),
+        rev,
+        ...(title ? { title } : {}),
+        ...(entry.archivedAt !== undefined ? { archived: true as const } : {}),
+        ...(entry.pinnedAt !== undefined && { pinnedAt: entry.pinnedAt }),
+      };
+    }
+  }));
   conversations.sort((a, b) => b.updatedAt - a.updatedAt);
   return { conversations: conversations.slice(0, LIST_MAX) };
 }
