@@ -66,7 +66,7 @@ export function dispatchTurn(message: Message, ledger: Ledger | undefined, attem
   let evicted = false;
   const settle = () => ledger?.turnEnded(messageId, convId, { parked: false, queued: false });
 
-  function finish(kind: TurnEnd): Promise<boolean> | undefined {
+  function finish(kind: TurnEnd, evictedMode?: Message["mode"]): Promise<boolean> | undefined {
     if (finished) return undefined;
     finished = true;
     const current = runOwner(convId);
@@ -80,7 +80,7 @@ export function dispatchTurn(message: Message, ledger: Ledger | undefined, attem
       delete live.steered;
     }
     if (ownsActivity) end(kind);
-    return ledger?.turnEnded(messageId, convId, { parked, queued: false }) ?? Promise.resolve(true);
+    return ledger?.turnEnded(messageId, convId, { parked, queued: false, ...(evictedMode && { evictedMode }) }) ?? Promise.resolve(true);
   }
 
   function finishFollowup() {
@@ -103,7 +103,7 @@ export function dispatchTurn(message: Message, ledger: Ledger | undefined, attem
     dropped(): Promise<boolean> | undefined {
       if (finished || live?.route) return undefined;
       evicted = true;
-      return returned ? finish("gone") : undefined;
+      return returned ? finish("gone", message.mode) : undefined;
     },
     terminal(result: Outcome) {
       if (followupEnd !== "failed") followupEnd = result === "completed" ? "done" : "failed";

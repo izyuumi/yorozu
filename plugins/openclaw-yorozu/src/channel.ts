@@ -186,10 +186,10 @@ async function serveAccount(ctx: ChannelGatewayContext<YorozuAccount>, route: Re
         return generations.serial(async () => {
           const current = [];
           for (const event of events) {
-            if (event.kind === "error" && event.data.generation !== undefined && event.data.convId) {
+            if ((event.kind === "error" || event.kind === "input_state") && event.data.generation !== undefined && event.data.convId) {
               const row = await generations.refresh(event.data.convId);
               if (row?.state !== "live" || row.generation !== event.data.generation) {
-                if (event.data.messageId) reported([event.data.messageId]);
+                if (event.kind === "error" && event.data.messageId) reported([event.data.messageId]);
                 continue;
               }
             }

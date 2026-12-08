@@ -32,6 +32,8 @@ export function legacyConversation(event: Event): Event {
     case "conv_update": return { kind: event.kind, data: strip(event.data, version) };
     case "message": return { kind: event.kind, data: strip(event.data, turn) };
     case "delivered": case "run_started": return { kind: event.kind, data: strip(event.data, turn) };
+    case "input_state": return { kind: event.kind, data: strip(event.data, turn) };
+
     case "error": return { kind: event.kind, data: strip(event.data, turn) };
     case "tool": return { kind: event.kind, data: strip(event.data, turn) };
     case "typing": return { kind: event.kind, data: strip(event.data, turn) };
