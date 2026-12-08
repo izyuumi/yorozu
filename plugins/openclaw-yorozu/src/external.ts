@@ -9,13 +9,15 @@ import { PEER } from "./target.js";
 const CHANNEL_ID = "yorozu";
 const MIRROR_MS = 10_000;
 
-export function threadSession(ctx: ConversationContext, convId: string) {
+type DeliveryContext = Pick<ConversationContext, "cfg" | "agent" | "accountId">;
+
+export function threadSession(ctx: DeliveryContext, convId: string) {
   const route = resolveOwnerRoute(ctx.cfg, ctx.agent, ctx.accountId);
   const { sessionKey } = resolveThreadSessionKeys({ baseSessionKey: route.sessionKey, threadId: convId });
   return { agentId: route.agentId, sessionKey };
 }
 
-export async function sendText(ctx: ConversationContext, convId: string, text: string, mirror: boolean): Promise<string> {
+export async function sendText(ctx: DeliveryContext, convId: string, text: string, mirror: boolean): Promise<string> {
   const { agentId, sessionKey } = threadSession(ctx, convId);
   try {
     const sent = await sendDurableMessageBatch({

@@ -100,7 +100,11 @@ export const patchSessionEntry = async ({ sessionKey, update }) => {
   const patch = entry && update(entry);
   if (patch) host.sessions.set(sessionKey, { ...entry, ...patch });
 };
-export const getSessionEntryAsync = async (params) => getSessionEntry(params);
+export const getSessionEntryAsync = async (params) => {
+  const entry = getSessionEntry(params);
+  await host.beforeSessionRead?.(params.sessionKey);
+  return entry;
+};
 export const listSessionEntriesAsync = async (params) => listSessionEntries(params);
 export const loadTranscriptEvents = async (params) => loadTranscriptEventsSync(params);
 export const readTranscriptStatsAsync = async ({ sessionId }) => ({ maxSeq: (host.transcripts.get(sessionId) ?? []).length, sizeBytes: Buffer.byteLength(JSON.stringify(host.transcripts.get(sessionId) ?? [])) });
@@ -214,7 +218,7 @@ export const loadMessageTimes = async () => {};
 export const loadReactions = async () => {};
 export const reactionActions = {};
 export const userReaction = () => {};
-export const yorozuRuntime = { getRuntime: () => ({ state: { openKeyedStore }, channel: { reply: {} } }) };
+export const yorozuRuntime = { getRuntime: () => ({ state: { openKeyedStore }, channel: { reply: {} }, gateway: { subscribeSessionChanges: (listener) => { host.sessionChange = listener; return () => { delete host.sessionChange; }; } } }) };
 export const broadcast = (events) => host.sent.push(...events);
 export const activityTurn = (convId, change) => host.calls?.push({ kind: "activity", convId, change });
 export const requestAuthHealthCheck = () => {};
@@ -225,7 +229,10 @@ export const isTemporary = () => false;
 export const park = async () => false;
 export const requeue = (message) => openKeyedStore({ namespace: "retry" }).register(message.messageId, { message, attempt: 1, due: Date.now() });
 export const messageTime = async (_convId, _rev, read, fallback) => (await read()) ?? fallback;
-export const revOf = async (_agent, _sessionKey, sessionId) => (host.transcripts.get(sessionId) ?? []).length;
+export const revOf = async (_agent, _sessionKey, sessionId) => {
+  await host.beforeRevision?.(sessionId);
+  return (host.transcripts.get(sessionId) ?? []).length;
+};
 export const stageOutbound = async (urls) => host.stage?.(urls) ?? { attachments: [], failures: [] };
 export const uploadedFiles = async () => host.files ?? [];
 export const attachmentAt = () => undefined;

@@ -85,13 +85,21 @@ export async function conversationTitle(convId: string): Promise<string | undefi
 export function watchSessions(agent: string, signal: AbortSignal, log?: ChannelGatewayContext["log"]): void {
   watchedAgent = agent;
   const start = prefix(agent);
+  const pending = new Map<string, Promise<void>>();
   let unsubscribe: (() => void) | undefined;
   try {
     unsubscribe = yorozuRuntime.getRuntime().gateway.subscribeSessionChanges(({ agentId, sessionKey }) => {
       if (agentId !== agent || !sessionKey.startsWith(start)) return;
       const convId = sessionKey.slice(start.length);
       if (!isId(convId)) return;
-      void announce(agent, convId).catch((error: unknown) => log?.warn(`yorozu: session change not sent: ${String(error)}`));
+      const previous = pending.get(convId) ?? Promise.resolve();
+      const job = previous.then(async () => {
+        if (!signal.aborted) await announce(agent, convId);
+      }).catch((error: unknown) => log?.warn(`yorozu: session change not sent: ${String(error)}`));
+      pending.set(convId, job);
+      void job.finally(() => {
+        if (pending.get(convId) === job) pending.delete(convId);
+      });
     });
   } catch (error) {
     log?.warn(`yorozu: session changes unavailable: ${String(error)}`);
