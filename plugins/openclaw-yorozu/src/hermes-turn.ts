@@ -102,7 +102,7 @@ function enqueue(state: HermesState, convId: string, fn: () => Promise<void>): P
   });
 }
 
-async function notice(deps: HermesDeps, message: Message, text: string, opts: { user: boolean; ledger: boolean }): Promise<void> {
+async function notice(deps: HermesDeps, message: Message, text: string, opts: { user: boolean; ledger: boolean; backend?: "hermes" }): Promise<void> {
   const { convId, messageId } = message;
   const { agentId, sessionKey } = threadSession(deps.turn, convId);
   const entry = (await liveSessionId(agentId, sessionKey)) !== undefined;
@@ -111,7 +111,7 @@ async function notice(deps: HermesDeps, message: Message, text: string, opts: { 
   }
   const status = await sendText(deps.turn, convId, text, entry);
   if (status !== "sent") deps.log?.warn(`yorozu: hermes notice not sent: ${status}`);
-  if (opts.user) await reportInput(message, "handled", {}, deps.log);
+  if (opts.user) await reportInput(message, "handled", { backend: opts.backend }, deps.log);
   if (opts.ledger) currentLedger()?.turnEnded(messageId, convId, { parked: false, queued: false });
 }
 
@@ -583,12 +583,12 @@ export async function hermesTurn(raw: HermesDeps, message: Message, retryAttempt
 async function optIn(deps: HermesDeps, message: Message): Promise<void> {
   const { convId, messageId } = message;
   const opts = { user: true, ledger: true };
-  if (deps.state.routedToHermes(convId)) return notice(deps, message, ALREADY, opts);
+  if (deps.state.routedToHermes(convId)) return notice(deps, message, ALREADY, { ...opts, backend: "hermes" });
   const { agentId, sessionKey } = threadSession(deps.turn, convId);
   if ((await liveSessionId(agentId, sessionKey)) === undefined) return notice(deps, message, SEND_FIRST, opts);
   await deps.state.setRoute(convId, messageId);
   deps.log?.info(`yorozu: hermes route set ${convId}`);
-  await notice(deps, message, OPTED_IN, opts);
+  await notice(deps, message, OPTED_IN, { ...opts, backend: "hermes" });
 }
 
 async function resetRoute(raw: HermesDeps, message: Message): Promise<void> {
