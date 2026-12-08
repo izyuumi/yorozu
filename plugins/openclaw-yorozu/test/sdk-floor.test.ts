@@ -337,10 +337,61 @@ test("a missing subpath, a missing name, a missing destructured name and an `exp
 });
 
 test("a name is optional only when the list has it for that subpath", (t) => {
-  const { uses } = scan("src/fixture.js", 'import { loadCronStore, resolveCronStorePathAsync } from "openclaw/plugin-sdk/cron-store-runtime";\nimport { resolveCronStorePathAsync as other } from "openclaw/plugin-sdk/routing";');
+  const { uses } = scan("src/fixture.js", 'import * as cron from "openclaw/plugin-sdk/cron-store-runtime"; cron.loadCronStore; cron.resolveCronStorePathAsync;\nimport { resolveCronStorePathAsync as other } from "openclaw/plugin-sdk/routing";');
   const root = host(t, { "cron-store-runtime": entry("cron-store-runtime"), routing: entry("routing") }, { "cron-store-runtime": "export{};", routing: "export{};" });
   assert.deepEqual((check(uses, root) as string[]).sort(), [
     "openclaw@1.2.3: ./plugin-sdk/cron-store-runtime does not export loadCronStore (imported by src/fixture.js)",
     "openclaw@1.2.3: ./plugin-sdk/routing does not export resolveCronStorePathAsync (imported by src/fixture.js)",
   ]);
+});
+
+test("optional SDK names must exist for static imports and re-exports", (t) => {
+  for (const [kind, sub, name] of [
+    ["import", "cron-store-runtime", "resolveCronStorePathAsync"],
+    ["export", "skill-commands-runtime", "prepareSkillCommandsForAgents"],
+  ]) {
+    const file = "src/static.js";
+    const { uses, problems } = scan(file, `${kind} { ${name} } from "openclaw/plugin-sdk/${sub}";`);
+    assert.deepEqual(problems, []);
+    assert.deepEqual(check(uses, host(t, { [sub]: entry(sub) }, { [sub]: "export {};" })), [
+      `openclaw@1.2.3: ./plugin-sdk/${sub} does not export ${name} (imported by ${file})`,
+    ]);
+    assert.deepEqual(check(uses, host(t, { [sub]: entry(sub) }, { [sub]: `export const ${name} = 1;` })), []);
+  }
+});
+
+test("optional SDK names may still be read dynamically on older hosts", (t) => {
+  const sub = "cron-store-runtime";
+  const source = [
+    'const ns = await import("openclaw/plugin-sdk/cron-store-runtime");',
+    'const { resolveCronStorePathAsync } = await import("openclaw/plugin-sdk/cron-store-runtime");',
+    "ns.resolveCronStorePathAsync;",
+  ].join("\n");
+  const { uses, problems } = scan("src/dynamic.js", source);
+  assert.deepEqual(problems, []);
+  assert.equal(names(uses, sub).filter((name) => name === "resolveCronStorePathAsync").length, 2);
+  assert.deepEqual(check(uses, host(t, { [sub]: entry(sub) }, { [sub]: "export {};" })), []);
+});
+
+test("a regex after a control condition cannot supply runtime exports", () => {
+  for (const condition of ["if (check(ok))", "while (ok)", "for (;;)"]) {
+    const code = `${condition} /export { hidden }/.test(text);\nexport { kept };`;
+    assert.ok(!blank("fixture.js", code).includes("hidden"));
+    assert.deepEqual(exported(code), ["kept"]);
+  }
+  for (const code of ["(a + b) / 2 / total;", "f(x) / y;", "obj.if(x) / y;"]) {
+    assert.deepEqual(exported(`${code}\nexport { kept };`), ["kept"]);
+  }
+});
+
+test("Promise.all with a spread cannot reliably pair SDK names", () => {
+  const sdk = 'import("openclaw/plugin-sdk/command-auth-native")';
+  for (const code of [
+    `const [{ listChatCommands }] = await Promise.all([...prefix, ${sdk}]);`,
+    `const [{ listChatCommands }] = await Promise.all([${sdk}, ...suffix]);`,
+    `const [...rest] = await Promise.all([${sdk}]);`,
+  ]) {
+    assert.match(scan("src/spread.js", code).problems.join("\n"), /src\/spread\.js:1: cannot pair .*spread/, code);
+  }
+  assert.deepEqual(scan("src/local.js", "const [local] = await Promise.all([...prefix]);").problems, []);
 });
