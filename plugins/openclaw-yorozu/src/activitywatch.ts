@@ -126,11 +126,15 @@ export class ActivityWatch<Timer> {
     this.relayDown();
     for (const watch of this.activities.values()) this.options.clearTimer(watch.timer);
     await this.restore;
-    await Promise.all(this.queues.values());
-    await this.writes;
+    await this.idle();
     this.unsentEnd.clear();
     await this.options.store.release();
     this.health = { kind: "unavailable", reason: "Live Activity watch stopped" };
+  }
+
+  async idle(): Promise<void> {
+    await Promise.all(this.queues.values());
+    await this.writes;
   }
 
   private canReserve(): boolean {
