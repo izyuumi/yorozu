@@ -20,7 +20,7 @@ import { DEFAULT_CHUNK_LIMIT, itemText, liveReplyIds, liveSessionId } from "./hi
 import { generationHost, type GenerationHost } from "./generation-host.js";
 import { isSignIn } from "./ledger.js";
 import type { Presentation, PresentationSdk } from "./presentation.js";
-import { storeCard } from "./presentations.js";
+import { storeCard, storeCardText } from "./presentations.js";
 import { noteReply } from "./replies.js";
 import { noteFirstMessage } from "./push.js";
 import { activityTurn, broadcast, notifyReply } from "./relay.js";
@@ -211,10 +211,20 @@ async function sendDelivery(convId: string, events: Event[]) {
   if (!await origin.host.emit(origin.message, events, false, broadcast)) throw new Error("conversation generation changed");
 }
 
-function saveDeliveryCard(convId: string, key: string, card: Parameters<typeof storeCard>[2]) {
+function saveDeliveryCard(convId: string, key: string, card: Parameters<typeof storeCard>[2], keepText = false, log?: ChannelGatewayContext["log"]) {
   const origin = deliveryOrigin(convId);
-  const put = () => storeCard(convId, key, card);
+  const put = () => saveCard(convId, key, card, keepText, log);
   return origin ? origin.host.effect(origin.message, put) : put();
+}
+
+async function saveCard(convId: string, key: string, card: Parameters<typeof storeCard>[2], keepText: boolean, log?: ChannelGatewayContext["log"]) {
+  if (!keepText || !card.reply?.some(chunk => chunk.text.trim())) return storeCard(convId, key, card);
+  const [rich] = await Promise.allSettled([
+    storeCard(convId, key, card),
+    storeCardText(convId, key, card.reply).catch((error: unknown) =>
+      log?.warn(`yorozu: card fallback text was not stored (${errorTag(error)})`)),
+  ]);
+  if (rich.status === "rejected") throw rich.reason;
 }
 
 function turnEmitter(ctx: ConversationContext, message: Message) {
@@ -459,9 +469,9 @@ export async function handleMessage(
                   const key = ids ? cardKey(ids.sessionId, ids.eventId) : sessionId && turnCardKey(sessionId, messageId, carrier.data.messageId);
                   if (!key) log?.warn(NOT_KEPT);
                   else {
-                    const store = () => storeCard(convId, key, ids ? { presentation } : {
+                    const store = () => saveCard(convId, key, ids ? { presentation } : {
                       presentation, reply: replyChunks(replies), ...(failures.length && { mirrorText: card.text }),
-                    });
+                    }, !replyText?.trim(), log);
                     const saved = ctx.generations ? ctx.generations.effect(message, store) : store();
                     void saved.catch(
                       (error: unknown) => log?.warn(`yorozu: a card was not stored (${errorTag(error)}); history will not show it`),
@@ -793,7 +803,7 @@ export async function sendConversationPayload(params: {
   if (turn && sessionId && carrier?.kind === "reply") {
     void saveDeliveryCard(convId, turnCardKey(sessionId, turn.messageId, carrier.data.messageId), {
       presentation: card.presentation, reply: replyChunks(replies), ...(failures.length && { mirrorText: card.text }),
-    }).catch((error: unknown) => params.log?.warn(`yorozu: a card was not stored (${errorTag(error)}); history will not show it`));
+    }, !params.text?.trim(), params.log).catch((error: unknown) => params.log?.warn(`yorozu: a card was not stored (${errorTag(error)}); history will not show it`));
   } else params.log?.warn(NOT_KEPT);
   const first = replies[0];
   return first?.kind === "reply" ? first.data.messageId : "";
