@@ -11,7 +11,7 @@ const { openLedger } = await import("../src/runs.ts");
 const { createLedger } = await import("../src/ledger.ts");
 const { commandsAllowed, handleMessage, hostModes, loadInputStates } = await import("../src/conversation.ts");
 const { stopTurn } = await import("../src/turns.ts");
-const { INPUT_MODES, inputModes, PEER_INFO } = await import("../src/envelope.ts");
+const { INPUT_MODES, inputModes, PEER_INFO, SESSION_REPORT } = await import("../src/envelope.ts");
 const hub = await import("./hub-host.ts");
 
 type Payload = { text?: string; isStatusNotice?: boolean; isError?: boolean; mediaUrls?: string[] };
@@ -55,9 +55,8 @@ async function send(m: Message, context = ctx) {
 const runRows = () => host.stores.get("runs") as Map<string, RunRecord>;
 const ticks = async () => { for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve)); };
 
-async function redispatchedAfterRestart(rows = runRows()) {
-  const requeued: string[] = [];
-  const next = createLedger({
+function restartedLedger(rows = runRows()) {
+  return createLedger({
     runs: () => ({
       entries: async () => [...rows].map(([key, value]) => ({ key, value })),
       register: async (key: string, value: RunRecord) => void rows.set(key, value),
@@ -66,6 +65,11 @@ async function redispatchedAfterRestart(rows = runRows()) {
     }) as never,
     now: () => Date.now(), bootId: `next-${randomUUID()}`, log: { info() {}, warn() {} }, inTranscript: () => "missing",
   });
+}
+
+async function redispatchedAfterRestart(rows = runRows()) {
+  const requeued: string[] = [];
+  const next = restartedLedger(rows);
   await next.load();
   await next.sweep(async (m) => { requeued.push(m.messageId); });
   await next.idle();
@@ -349,6 +353,51 @@ for (const timing of ["before", "after"] as const) {
   });
 }
 
+test("a queued eviction is recovered by its device after reconnect even before outcome delivery", async (t) => {
+  const writingOutcome = Promise.withResolvers<void>();
+  const releaseOutcome = Promise.withResolvers<void>();
+  t.after(() => releaseOutcome.resolve());
+  let seen!: Turn;
+  host.queued = true;
+  run((_deliver, _start, _ctx, turn) => {
+    seen = turn;
+    return { deferredToActiveRun: "followup" };
+  });
+  const m = message("disconnected", "queue");
+  const rows = new Map<string, RunRecord>();
+  const restarted = restartedLedger(rows);
+  const network = hub.host({ report: restarted.report });
+  const hello: Event = { kind: "peer_info", data: { ...hub.peer, capabilities: [SESSION_REPORT, INPUT_MODES] } };
+  const original = await network.connect();
+  await original.send(hello);
+  await ledger.claim(m, original.deviceKey);
+  await handleMessage(ctx, m);
+  network.hub.end(original.deviceKey);
+  host.register = async (namespace, _key, value) => {
+    if (namespace === "input-states" && (value as { state?: string }).state === "dropped") {
+      writingOutcome.resolve();
+      await releaseOutcome.promise;
+    }
+  };
+  seen.replyOptions.onFollowupQueueDisposition?.("queue-cap-old");
+  await writingOutcome.promise;
+  for (const [id, record] of runRows()) rows.set(id, structuredClone(record));
+  assert.equal(savedOutcomes().get(m.messageId)?.state, "queued");
+  await restarted.load();
+  await restarted.sweep(async () => assert.fail("an evicted input must not run again"));
+  const unrelated = await network.connect(hub.newDevice());
+  await unrelated.send(hello);
+  assert.deepEqual(unrelated.wire(), []);
+  const old = await network.connect();
+  await old.send({ ...hello, data: { ...hello.data, capabilities: [SESSION_REPORT] } });
+  assert.deepEqual(old.wire(), []);
+  const reconnected = await network.connect();
+  await reconnected.send(hello);
+  assert.deepEqual(reconnected.wire(), [{ kind: "input_state", data: state(m, "dropped", { reason: "queue-evicted" }) }]);
+  releaseOutcome.resolve();
+  await ticks();
+});
+
 test("a queue eviction after erase and recreation settles the old input without reporting it to the new conversation", async () => {
   const { GenerationHost } = await import("../src/generation-host.ts");
   const m = message("waiting", "queue");
@@ -453,6 +502,8 @@ test("a full queue whose settling write fails is not reported dropped, and a res
   await ledger.idle();
   await ticks();
   assert.deepEqual(states(), [state(waiting, "queued")], "an eviction that is not on record is not reported either");
+  assert.ok(!(await ledger.report("device")).some(event => event.kind === "input_state" && event.data.messageId === waiting.messageId),
+    "a failed settling write cannot be replayed on reconnect");
 });
 
 test("a repeated outcome is the first outcome, in this process and after a restart", async () => {
@@ -478,9 +529,9 @@ test("a repeated outcome is the first outcome, in this process and after a resta
   assert.deepEqual(states(), [state(earlier, "queued")], "a new process repeats what the last one sent");
 });
 
-const savedOutcomes = () => host.stores.get("input-states") as Map<string, object>;
+const savedOutcomes = () => host.stores.get("input-states") as Map<string, { state?: string }>;
 
-async function restartFrom(snapshot: Map<string, object>) {
+async function restartFrom(snapshot: Map<string, { state?: string }>) {
   const kept = savedOutcomes();
   kept.clear();
   for (const [key, value] of snapshot) kept.set(key, value);

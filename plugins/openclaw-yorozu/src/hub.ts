@@ -358,11 +358,12 @@ export class Hub {
       if (health && event.data.capabilities.includes(AUTH_HEALTH)) reply([{ kind: "auth_health", data: health }]);
       await this.opts.onPeer?.(request);
       if (!entry.browser && event.data.capabilities.includes(SESSION_REPORT)) {
-        const owed = await this.opts.report?.(deviceKey).catch((error: unknown) => {
+        const report = await this.opts.report?.(deviceKey).catch((error: unknown) => {
           log?.warn(`yorozu: session report failed: ${String(error)}`);
           return [];
         });
         try {
+          const owed = report?.filter(event => event.kind !== "input_state" || peer.capabilities.includes(INPUT_MODES));
           if (owed?.length && reply(owed)) {
             this.opts.reported?.(owed.flatMap((answer) => answer.kind === "error" && answer.data.messageId ? [answer.data.messageId] : []));
           }

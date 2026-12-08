@@ -56,7 +56,7 @@ export const isInputMode = (value: unknown): value is InputMode => value === "st
 export const inputModes = (openclaw: InputMode[], hermes: boolean): Record<string, InputMode[]> =>
   ({ openclaw, ...(hermes && { hermes: ["steer"] }) });
 export type Message = TurnStamp & { convId: string; messageId: string; text: string; attachments?: Attachment[]; replyTo?: ReplyTo; mode?: InputMode };
-export type InputState = {
+export type InputState = TurnStamp & {
   convId: string;
   messageId: string;
   mode: InputMode;
