@@ -132,7 +132,6 @@ export class ActivityWatch<Timer> {
     this.health = { kind: "unavailable", reason: "Live Activity watch stopped" };
   }
 
-  /** Drain work already queued by reports and turns, without waiting on hold timers. */
   async idle(): Promise<void> {
     await Promise.all(this.queues.values());
     await this.writes;

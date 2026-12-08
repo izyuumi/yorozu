@@ -293,10 +293,9 @@ test("runRelayHost over a real Noise device session", { skip, timeout: 60_000 },
     async function settle(c: Connection) {
       assert.ok(watch, "the running host must have an ActivityWatch");
       await watch.idle();
-      // The host's automatic pong is written after its queued data frames on this socket.
-      const received = once(c.socket, "pong", { signal: t.signal });
+      const pongAfterQueuedFrames = once(c.socket, "pong", { signal: t.signal });
       c.socket.ping();
-      await received;
+      await pongAfterQueuedFrames;
     }
     const setSlot = (device: string, token: string) => { activityTokens.set(device, token); };
     return { pairedRows, activityTokens, delivered, deliveries, dropped, setSlot, ownerRun: run, ownerDispatch: dispatch, connection, phone, pushes, sendReport, turn, stop, start, connect, registered, settle, receipts, failures, deviceKey };
