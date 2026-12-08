@@ -9,7 +9,7 @@ import { host, offerCommandAuthorization } from "./genui-host.js";
 
 const { openLedger } = await import("../src/runs.ts");
 const { createLedger } = await import("../src/ledger.ts");
-const { commandsAllowed, handleMessage, hostModes, loadInputStates } = await import("../src/conversation.ts");
+const { commandsAllowed, handleMessage, hostModes, loadInputStates, reportInput } = await import("../src/conversation.ts");
 const { stopTurn } = await import("../src/turns.ts");
 const { INPUT_MODES, inputModes, PEER_INFO, SESSION_REPORT } = await import("../src/envelope.ts");
 const hub = await import("./hub-host.ts");
@@ -537,6 +537,25 @@ async function restartFrom(snapshot: Map<string, { state?: string }>) {
   for (const [key, value] of snapshot) kept.set(key, value);
   await loadInputStates();
 }
+
+test("repeated input states keep the first backend across a route change and reload", async () => {
+  const hermes = message("from Hermes", "steer");
+  const native = message("from OpenClaw", "steer");
+  const marker = { backend: "hermes" } as const;
+  await reportInput(hermes, "started", marker);
+  await reportInput(native, "started");
+  const expected = [state(hermes, "started", marker), state(native, "started")];
+  assert.deepEqual(states(), expected);
+
+  const snapshot = new Map(structuredClone([...savedOutcomes()]));
+  for (const reload of [false, true]) {
+    if (reload) await restartFrom(snapshot);
+    host.sent.length = 0;
+    await reportInput(hermes, "accepted");
+    await reportInput(native, "accepted", marker);
+    assert.deepEqual(states(), expected);
+  }
+});
 
 test("a crash and replay never reports a message queued and then started", async (t) => {
   host.queued = true;

@@ -77,7 +77,7 @@ export async function hostModes(cfg: OpenClawConfig, accountId?: string | null):
 
 const survivesCommand = (text: string) => !!text && text === text.trim() && !/^[/!:]/.test(text) && !text.includes("\\n");
 
-type Outcome = Pick<InputState, "state" | "reason">;
+type Outcome = Pick<InputState, "state"> & ReportExtra;
 const outcomeStore = () => yorozuRuntime.getRuntime().state.openKeyedStore<Outcome>({
   namespace: "input-states", maxEntries: 10_000, overflowPolicy: "evict-oldest",
 });
@@ -111,7 +111,7 @@ async function report(message: Message, state: InputState["state"], extra: Repor
   const { convId, messageId, mode } = message;
   const earlier = outcomes.get(messageId);
   const open = earlier?.state === "queued" || earlier?.state === "accepted";
-  const outcome = earlier && !(open && state === "dropped") ? earlier : { state, ...(extra.reason && { reason: extra.reason }) };
+  const outcome = earlier && !(open && state === "dropped") ? earlier : { state, ...(extra.reason && { reason: extra.reason }), ...(extra.backend && { backend: extra.backend }) };
   if (outcome !== earlier) {
     try {
       await outcomeStore().register(messageId, outcome);
@@ -121,7 +121,7 @@ async function report(message: Message, state: InputState["state"], extra: Repor
     }
     outcomes.set(messageId, outcome);
   }
-  broadcast([{ kind: "input_state", data: { convId, messageId, mode: mode!, ...outcome, ...(extra.backend && { backend: extra.backend }) } }]);
+  broadcast([{ kind: "input_state", data: { convId, messageId, mode: mode!, ...outcome } }]);
 }
 
 export function resolveOwnerRoute(cfg: OpenClawConfig, agentId: string, accountId?: string | null) {
