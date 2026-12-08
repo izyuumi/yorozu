@@ -72,6 +72,9 @@ final class AppModel {
             if catchingUp != queue.catchingUp { catchingUp = queue.catchingUp }
         }
     }
+    @ObservationIgnored private var historyRepairEnabled = false
+    @ObservationIgnored private var historyRepairs: [String: HistoryRequest] = [:]
+    @ObservationIgnored private var historyRepaired: Set<String> = []
     @ObservationIgnored private var inFlightTimer: Task<Void, Never>?
     @ObservationIgnored private var unplacedReads: [String: ReadCursor] = [:]
     @ObservationIgnored private var badge: Int?
@@ -505,6 +508,7 @@ final class AppModel {
         inFlightTimer?.cancel()
         inFlightTimer = nil
         queue = RequestQueue()
+        clearHistoryRepair()
         unplacedReads = [:]
         transfers.sessionLost()
         finishCronWait()
@@ -535,7 +539,7 @@ final class AppModel {
         let local = PeerInfo(app: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0",
             name: DeviceModel.name, capabilities: [Attachment.capability, Devices.capability, ReplyTo.capability, Reaction.capability,
                 Attachment.resumeCapability, Direct.capability, UnversionedWire.capability, Presentation.capability,
-                AuthHealth.capability, AuthHealth.loginCapability, ErrorInfo.reasonCapability, ErrorInfo.sessionReportCapability],
+                AuthHealth.capability, AuthHealth.loginCapability, ErrorInfo.reasonCapability, ErrorInfo.sessionReportCapability, HistoryRequest.repairCapability],
             minPluginVersion: PeerInfo.requiredPluginVersion)
         let connection: any ClientTransport
         do {
@@ -597,6 +601,7 @@ final class AppModel {
 
     private func disconnect() {
         connectionGeneration += 1
+        clearHistoryRepair()
         listener?.cancel()
         listener = nil
         if let connection { Task { await connection.stop() } }
@@ -771,6 +776,7 @@ final class AppModel {
             Self.connectionLog.info("state \(String(describing: new), privacy: .public)")
             state = new
             if new != .ready {
+                clearHistoryRepair()
                 transfers.sessionLost()
                 signIn.sessionLost()
             }
@@ -813,6 +819,9 @@ final class AppModel {
             if !isDemo { transfers.resumeDownloads() }
             if active { transmit(.foreground(Foreground(convId: foreground, active: true))) }
             startSync()
+            clearHistoryRepair()
+            historyRepairEnabled = host.capabilities.contains(HistoryRequest.repairCapability)
+            for id in onScreen { if let conversation = conversations[id] { repairHistory(conversation) } }
             for conversation in conversations.values where conversation.readPending == true {
                 if let cursor = conversation.read { transmit(.readCursor(cursor)) }
             }
@@ -1036,6 +1045,11 @@ final class AppModel {
         case .error(let error) where error.attachmentId != nil:
             transfers.receive(event)
         case .error(let error):
+            if let requestId = error.requestId {
+                if let id = historyRepairs.first(where: { $0.value.requestId == requestId })?.key,
+                    error.convId == nil || error.convId == id { historyRepairs[id] = nil }
+                return
+            }
             if ["internal", "bad_request", "unsupported"].contains(error.code),
                 error.messageId.map({ queue.fail(messageId: $0) }) ?? queue.fail() { settle() }
             guard let convId = error.convId, WireEvent.isId(convId), let messageId = error.messageId else { return }
@@ -1076,6 +1090,10 @@ final class AppModel {
                 if conversation.rev != summary.rev { enqueue(catchUp(conversation)) }
             }
         case .history(let page):
+            if let requestId = page.requestId {
+                receiveHistoryRepair(page, requestId: requestId)
+                return
+            }
             if queue.finish(answering: event) { settle() }
             history(page)
         case .cronList(let list):
@@ -1107,6 +1125,7 @@ final class AppModel {
     func open(_ convId: String) {
         guard WireEvent.isId(convId), let conversation = conversations[convId] else { return }
         enqueue(catchUp(conversation), first: true)
+        repairHistory(conversation)
     }
 
     func loadOlder(_ convId: String) {
@@ -1118,6 +1137,42 @@ final class AppModel {
 
     private func catchUp(_ conversation: Conversation) -> WireEvent {
         .historyRequest(HistoryRequest(convId: conversation.id, after: conversation.newestSeq))
+    }
+
+    private func clearHistoryRepair() {
+        historyRepairEnabled = false
+        historyRepairs.removeAll()
+        historyRepaired.removeAll()
+    }
+
+    private func repairHistory(_ conversation: Conversation) {
+        let id = conversation.id
+        guard !isDemo, state == .ready, let connection, historyRepairEnabled,
+            !historyRepaired.contains(id), historyRepairs[id] == nil,
+            let newest = conversation.newestSeq, newest < Int.max else { return }
+        var uuid = UUID().uuid
+        let requestId = withUnsafeBytes(of: &uuid) { Data($0) }.base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        let request = HistoryRequest(convId: id, before: newest + 1, requestId: requestId)
+        historyRepairs[id] = request
+        Task { [weak self] in
+            guard self?.historyRepairs[id] == request else { return }
+            let sent = await connection.send(.historyRequest(request))
+            if sent { try? await Task.sleep(for: Self.requestTimeout) }
+            if let self, self.historyRepairs[id] == request { self.historyRepairs[id] = nil }
+        }
+    }
+
+    private func receiveHistoryRepair(_ page: History, requestId: String) {
+        let id = page.convId
+        guard let request = historyRepairs[id], request.requestId == requestId, page.after == nil,
+            let before = page.before, request.before == before,
+            var conversation = conversations[id], let oldest = conversation.oldestSeq else { return }
+        historyRepairs[id] = nil
+        historyRepaired.insert(id)
+        let held = conversation.items.count
+        conversation.insertMissing(page.items.filter { $0.seq >= oldest && $0.seq < before }.map(ChatItem.init))
+        if conversation.items.count > held { store(conversation) }
     }
 
     private func startSync() {
@@ -1444,6 +1499,8 @@ final class AppModel {
 
     private func forget(_ convId: String) {
         drafts.remove(convId)
+        historyRepairs[convId] = nil
+        historyRepaired.remove(convId)
         guard let gone = conversations.removeValue(forKey: convId) else { return }
         deleted = convId
         chatReadingAnchors[convId] = nil

@@ -6,6 +6,7 @@ import {
   type DirectHints,
   encodeEvent,
   FAILURE_REASONS,
+  HISTORY_REPAIR,
   INPUT_MODES,
   isInputMode,
   negotiate,
@@ -280,6 +281,7 @@ export class Hub {
     if (this.served.get(deviceKey) !== entry) return;
     const generation = entry.phase === "live" && !entry.browser && supportsGeneration(entry.peer);
     const taggedHistory = event?.kind === "history" && event.data.requestId !== undefined;
+    const repair = taggedHistory && entry.phase === "live" && entry.peer.capabilities.includes(HISTORY_REPAIR);
     const refuse = (data: ErrorInfo) => {
       log?.warn(`yorozu: refused a device event: ${data.code}: ${data.message}`);
       const now = this.served.get(deviceKey);
@@ -303,7 +305,7 @@ export class Hub {
     }
     const reply = (events: Event[]): boolean => {
       const now = this.served.get(deviceKey);
-      if (now?.phase !== "live" || (now.session !== entry.session && (generation || supportsGeneration(now.peer)))) return false;
+      if (now?.phase !== "live" || (now.session !== entry.session && (repair || generation || supportsGeneration(now.peer)))) return false;
       const answers = now.session === entry.session ? events : events.flatMap((answer): Event[] => {
         if (answer.kind === "error" && taggedHistory) return [];
         if (answer.kind === "history") return [{ kind: "history", data: untagged(answer.data) }];
