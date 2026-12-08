@@ -430,10 +430,6 @@ Items carry `kind`, `id`, `seq` (the transcript event's; shared by items of one 
 - `attachments` lists only files the plugin can still serve.
 - The client skips item kinds it does not know.
 
-#### Native cached history repair
-
-When both peers list `history-repair` in the current session, the Swift client can request one additional bounded page for a cached conversation on open or reconnect. This request has `before: newestSeq + 1` and a unique `requestId`; other Swift history requests retain their existing matching rules. The client adds previously unseen IDs only inside the held sequence range. A repair never changes paging cursors, completion, revision or typing state. Responses match the active ID and cursor; session replacement, deletion and a timeout retire the request. The host discards a tagged repair response rather than converting it to untagged history after the requesting session has been replaced. Legacy clients and hosts retain their existing behavior.
-
 #### History request id: `requestId`
 
 The plugin and Windows app implement request IDs. The iPhone, iPad and Mac client will advertise support when it implements matching ([design](https://github.com/izyuumi/yorozu/issues/912#issuecomment-7465543632)).
