@@ -19,7 +19,7 @@ import {
   type HistoryTool,
   type ToolStatus,
 } from "./envelope.js";
-import { cardKeys, storedCard } from "./presentations.js";
+import { cardKeys, cardTextKeys, storedCard, storedCardText } from "./presentations.js";
 import { reactionsOf } from "./reactions.js";
 import { replyOf } from "./replies.js";
 import { sessionEntries, sessionEntry, transcriptEvents, transcriptStats, type SessionEntry } from "./session-store.js";
@@ -147,8 +147,19 @@ export async function historyPage(
       return undefined;
     }
   };
-  const listed = built.cards.size || built.turns.size || built.messageCalls.length ? ((await read(() => cardKeys(convId))) ?? []) : [];
+  let textStoreDown = false;
+  const readText = async <T>(get: () => Promise<T>): Promise<T | undefined> => {
+    if (textStoreDown) return undefined;
+    try { return await get(); }
+    catch { textStoreDown = true; return undefined; }
+  };
+  const [listed = [], textKeys = []] = await Promise.all([
+    built.cards.size || built.turns.size || built.messageCalls.length ? read(() => cardKeys(convId)) : undefined,
+    built.turns.size ? readText(() => cardTextKeys(convId)) : undefined,
+  ]);
   const has = new Set(listed);
+  const hasText = new Set(textKeys);
+  const turnKeys = [...new Set([...listed, ...textKeys])];
   const replace = new Map<string, HistoryItem[]>();
   const anchorOf = (ts: number, turn?: string): number | undefined => {
     let found: MessageCall | undefined;
@@ -194,11 +205,13 @@ export async function historyPage(
     const replaceMirror = (mirrored: TranscriptReply, restored: HistoryItem[]) => {
       for (let k = 0; k < mirrored.chunks; k++) replace.set(chunkId(built.sessionId, mirrored.eventId, k), k === 0 ? restored : []);
     };
-    const records: ({ card: StoredCard; chunks: ReplyChunks; ts: number } | undefined)[] = [];
-    for (const key of listed.filter((key) => key.startsWith(prefix))) {
-      const card = await read(() => storedCard(key));
+    const records: ({ card: StoredCard; chunks: ReplyChunks; ts: number; textOnly: boolean } | undefined)[] = [];
+    for (const key of (turnEnd === undefined ? listed : turnKeys).filter((key) => key.startsWith(prefix))) {
+      const rich = has.has(key) ? await read(() => storedCard(key)) : undefined;
+      const textOnly = !rich && hasText.has(key);
+      const card = rich ?? (textOnly ? await readText(() => storedCardText(key)) : undefined);
       const chunks = chunksOf(card?.reply);
-      records.push(card && chunks ? { card, chunks, ts: chunks.at(-1)!.ts } : undefined);
+      records.push(card && chunks ? { card, chunks, ts: chunks.at(-1)!.ts, textOnly } : undefined);
     }
     const mirrorTexts = (reply: TranscriptReply) => new Set([textKey(reply.text), textKey(reply.text.replace(ATTACHMENT_FAILURE_LINE, ""))]);
     const mediaMirrors = new Map<string, TranscriptReply[]>();
@@ -279,7 +292,7 @@ export async function historyPage(
         continue;
       }
       const text = typeof card.mirrorText === "string" ? card.mirrorText : chunks.map((chunk) => chunk.text).join("");
-      const matching = card.presentation || typeof card.mirrorText !== "string"
+      const matching = !record.textOnly && (card.presentation || typeof card.mirrorText !== "string")
         ? findMirror(replies.filter((reply) => sameText(reply.text, text))) : undefined;
       const seq = matching?.seq ?? anchorOf(ts) ?? anchorOf(ts, prefix) ?? turnEnd;
       const restored = restoreItems(card, chunks, seq);
@@ -294,7 +307,7 @@ export async function historyPage(
     restored.push(...await restoreCards(mediaPrefix, built.deliveryMirrors));
   }
   for (const [turnEnd, turn] of built.turns) {
-    if (listed.some((key) => key.startsWith(turn))) restored.push(...await restoreCards(turn, built.replies.get(turn) ?? [], turnEnd));
+    if (turnKeys.some((key) => key.startsWith(turn))) restored.push(...await restoreCards(turn, built.replies.get(turn) ?? [], turnEnd));
   }
   const groups: HistoryItem[][] = [];
   for (const raw of built.items) {
@@ -306,7 +319,7 @@ export async function historyPage(
     if (last && last[0]!.seq === item.seq) last.push(item);
     else groups.push([item]);
   }
-  for (const { seq, items } of restored.sort((a, b) => a.seq - b.seq)) {
+  for (const { seq, items } of restored.sort((a, b) => a.seq - b.seq || (a.items[0]?.ts ?? 0) - (b.items[0]?.ts ?? 0))) {
     const at = groups.findIndex((group) => group[0]!.seq >= seq);
     if (at < 0) groups.push([...items]);
     else if (groups[at]![0]!.seq === seq) groups[at]!.push(...items);
