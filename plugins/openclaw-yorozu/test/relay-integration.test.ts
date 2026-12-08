@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { once, type EventEmitter } from "node:events";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp, rm, mkdir, writeFile } from "node:fs/promises";
 import { registerHooks } from "node:module";
@@ -33,7 +34,7 @@ const report = (seeded: boolean): ActivityReport => ({
 });
 type HostMessage = { type: string; payload?: string; frames?: { payload: string; sig: string }[]; seq?: number;
   device?: string; token?: string; timestamp?: number; [key: string]: unknown };
-type Socket = { send(raw: string): void; close(): void; terminate(): void; on(event: string, callback: (raw: unknown) => void): void };
+type Socket = EventEmitter & { send(raw: string): void; close(): void; terminate(): void; ping(): void };
 type Connection = { socket: Socket; messages: HostMessage[]; frames: string[] };
 
 async function until<T>(read: () => T | undefined, description: string, timeout = 5_000): Promise<T> {
@@ -92,6 +93,7 @@ test("runRelayHost over a real Noise device session", { skip, timeout: 60_000 },
   const { stores } = owner;
   t.after(() => owner.close());
   const { runRelayHost, activityTurn: emitActivityTurn } = await import(new URL("relay.ts", source).href);
+  const { ActivityWatch } = await import(new URL("activitywatch.ts", source).href);
   const { encodeEvent, parseEvent } = await import(new URL("envelope.ts", source).href);
   const { applyTurn, plan } = await import(new URL("liveactivity.ts", source).href);
   const { b64u, decodeFrame, ed25519Keypair, encodeFrame, NoiseIK, prologue, roomId, signFrame, x25519Keypair } =
@@ -111,6 +113,10 @@ test("runRelayHost over a real Noise device session", { skip, timeout: 60_000 },
     }
   }
   async function fixture(t: TestContext, flags: { liveActivity?: boolean; activityTimestamp?: boolean }, state?: "corrupt" | "locked", setupFailure = false, slotModel = false) {
+    let watch: InstanceType<typeof ActivityWatch> | undefined;
+    const originalStart = ActivityWatch.prototype.start;
+    ActivityWatch.prototype.start = function () { watch = this; return originalStart.call(this); };
+    t.after(() => { ActivityWatch.prototype.start = originalStart; });
     await rm(file, { force: true });
     await rm(`${file}.lock`, { force: true });
     if (state) {
@@ -284,8 +290,16 @@ test("runRelayHost over a real Noise device session", { skip, timeout: 60_000 },
       activityTurn(CONV, { kind: "step", steps: 2 });
       return until(() => pushes(c)[0], "bound turn activityPush");
     }
+    async function settle(c: Connection) {
+      assert.ok(watch, "the running host must have an ActivityWatch");
+      await watch.idle();
+      // The host's automatic pong is written after its queued data frames on this socket.
+      const received = once(c.socket, "pong", { signal: t.signal });
+      c.socket.ping();
+      await received;
+    }
     const setSlot = (device: string, token: string) => { activityTokens.set(device, token); };
-    return { pairedRows, activityTokens, delivered, deliveries, dropped, setSlot, ownerRun: run, ownerDispatch: dispatch, connection, phone, pushes, sendReport, turn, stop, start, connect, registered, receipts, failures, deviceKey };
+    return { pairedRows, activityTokens, delivered, deliveries, dropped, setSlot, ownerRun: run, ownerDispatch: dispatch, connection, phone, pushes, sendReport, turn, stop, start, connect, registered, settle, receipts, failures, deviceKey };
   }
 
   for (const order of ["A", "B"] as const) {
@@ -581,7 +595,8 @@ test("runRelayHost over a real Noise device session", { skip, timeout: 60_000 },
   async function endOnce(f: Awaited<ReturnType<typeof fixture>>, connection: Connection, timestamp: number) {
     const before = f.pushes(connection).length;
     activityTurn(CONV, { kind: "done" });
-    await delay(200);
+    await f.ownerRun.done;
+    await f.settle(connection);
     assert.equal(f.pushes(connection).length, before + 1, "exactly one post-restart activityPush");
     const push = f.pushes(connection)[before]!;
     assert.equal(push.timestamp, timestamp);
@@ -829,7 +844,7 @@ test("runRelayHost over a real Noise device session", { skip, timeout: 60_000 },
     const phone = await f.connect(restarted);
     await phone.event({ kind: "live_activity", data: a1 });
     await phone.event({ kind: "live_activity", data: a2 });
-    await delay(200);
+    await f.settle(restarted);
     const afterEnd = [...f.connection.messages.slice(f.connection.messages.indexOf(end) + 1), ...restarted.messages];
     assert.ok(afterEnd.every((m) => m.type !== "activityPush" || (typeof m.timestamp === "number" && m.timestamp > end.timestamp!)),
       "(x) no activityPush may reuse a timestamp at or below A2 end after restart");
