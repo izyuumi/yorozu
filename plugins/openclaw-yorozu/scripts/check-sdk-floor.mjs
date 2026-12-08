@@ -28,6 +28,7 @@ const EXPORT_LIST = /(?<![\w$.])export\s*\{([^{}]*)\}/g;
 const EXPORT_DECLARED = /(?<![\w$.])export\s+(?:(default)\b|(?:async\s+)?(?:const|let|var|class|function\s*\*?)\s*([\w$]+)?)/g;
 const EXPORT_STAR = /(?<![\w$.])export\s*\*/;
 const WORD = /[\w$\u0080-￿]/;
+const CONTROL_HEAD = new Set(["if", "while", "for", "with"]);
 const BEFORE_OPERAND = new Set("return typeof instanceof in of new delete void throw case do else yield await".split(" "));
 
 const ends = (last) => /^[\w$\u0080-￿)\]}]/.test(last) && !BEFORE_OPERAND.has(last);
@@ -43,6 +44,7 @@ export function blank(file, code, strings = false) {
     for (let i = from; i < to; i++) if (code[i] !== "\n") out[i] = " ";
   };
   const depths = [];
+  const parens = [];
   let last = "";
   const template = (from) => {
     for (let i = from; i < code.length; i++) {
@@ -91,7 +93,9 @@ export function blank(file, code, strings = false) {
       at = end;
     } else {
       if (depths.length && (char === "{" || char === "}")) depths[depths.length - 1] += char === "{" ? 1 : -1;
-      last = (char === "+" || char === "-") && code[at - 1] === char ? ")" : char;
+      if (char === "(") parens.push(CONTROL_HEAD.has(last));
+      if (char === ")" && parens.pop()) last = "";
+      else last = (char === "+" || char === "-") && code[at - 1] === char ? ")" : char;
       at++;
     }
   }
@@ -138,10 +142,10 @@ export function scan(file, source) {
   const read = new Set();
   const spaces = [];
   const where = (at) => `${file}:${code.slice(0, at).split("\n").length}`;
-  const take = (sub, list, shape) => {
+  const take = (sub, list, shape, mode = "member") => {
     for (const item of list) {
       const name = shape.exec(item)?.[1];
-      if (name) uses.push({ file, sub, name });
+      if (name) uses.push({ file, sub, name, mode });
       else problems.push(`${file}: cannot read ${JSON.stringify(item)} in its import of ${SDK}${sub}`);
     }
   };
@@ -161,7 +165,7 @@ export function scan(file, source) {
     if (!from && (kind === "export" || fallback || star || list !== undefined)) continue;
     read.add(match.index + match[0].lastIndexOf(SDK));
     uses.push({ file, sub, name: null });
-    take(sub, [...(fallback ? ["default"] : []), ...items(list ?? "")], /^([\w$]+)(?:\s+as\s+[\w$]+)?$/);
+    take(sub, [...(fallback ? ["default"] : []), ...items(list ?? "")], /^([\w$]+)(?:\s+as\s+[\w$]+)?$/, "static");
     if (star && kind === "import" && space) spaces.push({ sub, name: space, at: match.indices.groups.space[0] });
     else if (star) unread(match.index, sub, "re-exports all of");
   }
@@ -169,7 +173,9 @@ export function scan(file, source) {
   const elements = new Map();
   for (const match of bare.matchAll(ALL)) {
     const targets = split(match[1], match.indices[1][0]);
-    split(match[2], match.indices[2][0]).forEach((element, i) => elements.set(element.at, { length: element.text.length, target: targets[i] }));
+    const values = split(match[2], match.indices[2][0]);
+    const spread = [...targets, ...values].find(({ text }) => text.startsWith("..."));
+    values.forEach((element, i) => elements.set(element.at, { length: element.text.length, target: targets[i], spread }));
   }
   for (const match of code.matchAll(DYNAMIC)) {
     if (!bare.startsWith("import", match.index)) continue;
@@ -178,7 +184,8 @@ export function scan(file, source) {
     uses.push({ file, sub, name: null });
     const element = elements.get(match.index);
     const direct = AWAITED.exec(bare.slice(0, match.index));
-    if (element?.length === match[0].length) bind(sub, element.target?.text ?? "", element.target?.at);
+    if (element?.spread) problems.push(`${where(element.spread.at)}: cannot pair Promise.all SDK names with a spread`);
+    else if (element?.length === match[0].length) bind(sub, element.target?.text ?? "", element.target?.at);
     else if (direct && DONE.test(bare.slice(match.index + match[0].length))) bind(sub, direct[1], direct.index);
     else unread(match.index, sub, "does not give a name to its import of");
   }
@@ -192,7 +199,7 @@ export function scan(file, source) {
       const open = /\(\s*$/.exec(before);
       const member = MEMBER.exec(after) ?? (open && !ends(lastToken(before.slice(0, open.index))) ? GROUPED_MEMBER.exec(after) : null);
       const assigned = ASSIGNED.exec(before);
-      if (member) uses.push({ file, sub: space.sub, name: member[1] });
+      if (member) uses.push({ file, sub: space.sub, name: member[1], mode: "member" });
       else if (assigned && DONE.test(after)) bind(space.sub, assigned[1], assigned.index);
       else unread(index, space.sub, `uses ${space.name} in a way that hides what it reads from`);
     }
@@ -223,7 +230,7 @@ export function check(uses, root) {
   const host = `openclaw@${manifest.version}`;
   const problems = new Set();
   const entries = new Map();
-  for (const { file, sub, name } of uses) {
+  for (const { file, sub, name, mode } of uses) {
     const entry = manifest.exports?.[`./plugin-sdk/${sub}`];
     const path = `dist/plugin-sdk/${sub}.js`;
     if (entry === undefined) {
@@ -238,7 +245,7 @@ export function check(uses, root) {
       problems.add(`${host} names ${path} for ./plugin-sdk/${sub} and has no such file`);
       continue;
     }
-    if (name === null || OPTIONAL[sub]?.includes(name)) continue;
+    if (name === null || (mode === "member" && OPTIONAL[sub]?.includes(name))) continue;
     if (!entries.has(path)) entries.set(path, runtimeExports(`${host} ${path}`, readFileSync(join(root, path), "utf8")));
     const { names, unresolved } = entries.get(path);
     if (names.has(name)) continue;

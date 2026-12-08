@@ -222,7 +222,7 @@ jobs:
               if [ -z "$have" ]; then
                 upload+=("$name")
               elif [ "$have" != "$want" ] && [ "$kind" = stable ]; then
-                note error "$tag has $name with digest $have, and the build of $commit gives $want. A stable package is never replaced: compare the two and repair the release by hand."
+                note error "$tag has $name with digest $have, and the build of $commit gives $want. The stable rule never replaces an existing asset: compare the two and repair the release by hand."
                 return 1
               elif [ "$have" != "$want" ]; then
                 upload=("$file" "$file.sha256")
