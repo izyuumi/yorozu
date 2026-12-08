@@ -6,7 +6,7 @@ import { hello, host, peer } from "./hub-host.ts";
 import type { Event } from "../src/envelope.ts";
 
 const { answerRequest } = await import("../src/history.ts");
-const { encodeEvent, HISTORY_REQUEST_ID, LIMITS, parseEvent, PEER_INFO, rejection } = await import("../src/envelope.ts");
+const { encodeEvent, HISTORY_REPAIR, HISTORY_REQUEST_ID, LIMITS, parseEvent, PEER_INFO, rejection } = await import("../src/envelope.ts");
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const requestId = Buffer.alloc(16, 7).toString("base64url");
@@ -65,6 +65,7 @@ async function session(answers = true) {
 test("the host lists history-request-id for native peers", () => {
   assert.equal(HISTORY_REQUEST_ID, "history-request-id");
   assert.ok(PEER_INFO.capabilities.includes(HISTORY_REQUEST_ID));
+  assert.ok(PEER_INFO.capabilities.includes(HISTORY_REPAIR));
 });
 
 test("a history request without requestId is answered byte-for-byte as before", async () => {
@@ -100,8 +101,8 @@ test("the error answering a history request echoes its id: internal, bad_request
 
 for (const capabilities of [[], [HISTORY_REQUEST_ID]]) {
   for (const [outcome, convId, legacy] of [["page", conv, before.newest], ["internal", broken, before.internal], ["unsupported", conv, before.unsupported]] as const) {
-    for (const id of [requestId, undefined]) {
-      test(`a ${id ? "tagged" : "untagged"} history request answered after its session was replaced: ${outcome}, replacement lists ${JSON.stringify(capabilities)}`, async () => {
+    for (const [id, repair] of [[requestId, false], [undefined, false], [requestId, true]] as const) {
+      test(`a ${repair ? "repair" : id ? "tagged" : "untagged"} history request answered after its session was replaced: ${outcome}, replacement lists ${JSON.stringify(capabilities)}`, async () => {
         const entered = Promise.withResolvers<void>();
         const resume = Promise.withResolvers<void>();
         const listPending = Promise.withResolvers<void>();
@@ -122,7 +123,7 @@ for (const capabilities of [[], [HISTORY_REQUEST_ID]]) {
           return true;
         } });
         const a = await h.connect();
-        await a.send({ kind: "peer_info", data: { ...peer, capabilities: [HISTORY_REQUEST_ID] } });
+        await a.send({ kind: "peer_info", data: { ...peer, capabilities: [HISTORY_REQUEST_ID, ...(repair ? [HISTORY_REPAIR] : [])] } });
         const handling = a.send({ kind: "history", data: { convId, ...(id ? { requestId: id } : {}) } });
         await entered.promise;
         const b = await h.connect();
@@ -134,7 +135,7 @@ for (const capabilities of [[], [HISTORY_REQUEST_ID]]) {
         finishList.resolve();
         await listing;
         assert.deepEqual(a.sent, [], "the replaced session receives nothing");
-        const expected = id && outcome !== "page" ? [] : [legacy];
+        const expected = repair || (id && outcome !== "page") ? [] : [legacy];
         assert.deepEqual(b.plaintext(), [...expected, JSON.stringify(list)]);
       });
     }

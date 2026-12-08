@@ -519,9 +519,10 @@ public struct ErrorInfo: Codable, Equatable, Sendable {
     public var attachmentId: String?
     public var reason: String?
     public var provider: String?
+    public var requestId: String?
 
     public init(code: String, message: String, convId: String? = nil, messageId: String? = nil, attachmentId: String? = nil,
-                reason: String? = nil, provider: String? = nil) {
+                reason: String? = nil, provider: String? = nil, requestId: String? = nil) {
         self.code = code
         self.message = message
         self.convId = convId
@@ -529,6 +530,7 @@ public struct ErrorInfo: Codable, Equatable, Sendable {
         self.attachmentId = attachmentId
         self.reason = reason
         self.provider = provider
+        self.requestId = requestId
     }
 }
 
@@ -678,14 +680,18 @@ public struct ConvSummary: Codable, Equatable, Sendable {
 }
 
 public struct HistoryRequest: Codable, Equatable, Sendable {
+    public static let repairCapability = "history-repair"
+
     public var convId: String
     public var before: Int?
     public var after: Int?
+    public var requestId: String?
 
-    public init(convId: String, before: Int? = nil, after: Int? = nil) {
+    public init(convId: String, before: Int? = nil, after: Int? = nil, requestId: String? = nil) {
         self.convId = convId
         self.before = before
         self.after = after
+        self.requestId = requestId
     }
 }
 
@@ -693,14 +699,16 @@ public struct History: Codable, Equatable, Sendable {
     public var convId: String
     public var before: Int?
     public var after: Int?
+    public var requestId: String?
     public var items: [HistoryItem]
     public var more: Bool
     public var rev: Int
 
-    public init(convId: String, before: Int? = nil, after: Int? = nil, items: [HistoryItem], more: Bool, rev: Int) {
+    public init(convId: String, before: Int? = nil, after: Int? = nil, items: [HistoryItem], more: Bool, rev: Int, requestId: String? = nil) {
         self.convId = convId
         self.before = before
         self.after = after
+        self.requestId = requestId
         self.items = items
         self.more = more
         self.rev = rev
@@ -711,6 +719,7 @@ public struct History: Codable, Equatable, Sendable {
         convId = try c.decode(String.self, forKey: .convId)
         before = try c.decodeIfPresent(Int.self, forKey: .before)
         after = try c.decodeIfPresent(Int.self, forKey: .after)
+        requestId = try c.decodeIfPresent(String.self, forKey: .requestId)
         items = try c.decode([Lossy<HistoryItem>].self, forKey: .items).compactMap(\.value)
             .filter { WireEvent.isId($0.id) }
         more = try c.decode(Bool.self, forKey: .more)
