@@ -34,6 +34,7 @@ export class ActivityWatch<Timer> {
   private restore?: Promise<void>;
   private stopped = false;
   private activityTimestamp = false;
+  private savingEnd = new Map<string, ActivityRecord>();
   private unsentEnd = new Map<string, { token: string; push: Push; k: number }>();
   private forgottenBeforeLoad = new Set<string>();
   private dropWarned = false;
@@ -280,6 +281,7 @@ export class ActivityWatch<Timer> {
     this.options.clearTimer(watch?.timer);
     const record = this.records.get(deviceKey);
     this.activities.delete(deviceKey);
+    this.savingEnd.delete(deviceKey);
     this.unsentEnd.delete(deviceKey);
     if (this.health.kind === "unavailable") this.forgottenBeforeLoad.add(deviceKey);
     else if (record && !record.terminal) {
@@ -362,6 +364,7 @@ export class ActivityWatch<Timer> {
         ? tombstone({ ...record, kLast: k })
         : { ...record, kLast: k, sent: jobs };
       record.kLast = k;
+      if (reserved.terminal) this.savingEnd.set(deviceKey, record);
       await this.options.store.save([...this.records.values()].map((row) => ({ ...(row === record ? reserved : row) })));
       endToken = record.token;
       record.terminal = reserved.terminal;
@@ -377,8 +380,19 @@ export class ActivityWatch<Timer> {
       }
       this.health = { kind: "ready" };
       saved = true;
-    }, "(reserve k for push); push not sent");
-    if (!saved || this.records.get(deviceKey) !== record) return;
+    }, "(reserve k for push); push not sent").catch((error: unknown) => {
+      if (this.savingEnd.get(deviceKey) === record) this.savingEnd.delete(deviceKey);
+      throw error;
+    });
+    const endStillAuthorized = this.savingEnd.get(deviceKey) === record;
+    if (endStillAuthorized) this.savingEnd.delete(deviceKey);
+    if (!saved || (record.terminal && !endStillAuthorized)) return;
+    if (this.records.get(deviceKey) !== record) {
+      if (endToken && record.terminal && !this.stopped) {
+        this.unsentEnd.set(deviceKey, { token: endToken, push: next, k });
+      }
+      return;
+    }
     const current = this.activities.get(deviceKey);
     if (record.terminal && current) {
       current.lifetime = { kind: "ended", record };

@@ -2294,7 +2294,7 @@ test("LA-2k 2-f [behaviour] unsent END of a newer activity is sent with its own 
   assert.equal(f.relay.slots.get(DEVICE), undefined);
 });
 
-test("LA-2k 2-g [known gap] newer activity during the END save drops the END", async () => {
+test("LA-2k 2-g newer activity during the END save keeps the old END for reconnect", async () => {
   const f = await seeded();
   holdEnd(f);
   f.watch.turn(CONV, { kind: "done" });
@@ -2303,7 +2303,7 @@ test("LA-2k 2-g [known gap] newer activity during the END save drops the END", a
   f.watch.report(DEVICE, aNew(TC, onOther));
   f.store.release();
   await drain();
-  assert.deepEqual(short(f.relay.wire.slice(mark)), [["token", DEVICE, TC]], "A_old's END is neither sent nor kept");
+  assert.deepEqual(short(f.relay.wire.slice(mark)), [["token", DEVICE, TC]], "A_old's END does not replace A_new's live relay slot");
   assert.deepEqual(f.relay.delivered, []);
   assert.equal(f.relay.slots.get(DEVICE), TC);
   const saved = await f.store.load();
@@ -2314,7 +2314,29 @@ test("LA-2k 2-g [known gap] newer activity during the END save drops the END", a
   f.down();
   await f.up();
   await drain();
-  assert.deepEqual(short(f.relay.wire.slice(again)), [["token", DEVICE, TC]], "no unsent END at the next reconnect");
+  assert.deepEqual(short(f.relay.wire.slice(again)), [["token", DEVICE, TA], ["push", DEVICE, "end", 1_800_000_002], ["token", DEVICE, TC]]);
+  assert.deepEqual(f.relay.delivered, [{ device: DEVICE, event: "end", timestamp: 1_800_000_002, token: TA }]);
+  assert.equal(f.relay.slots.get(DEVICE), TC);
+  f.down();
+  await f.up();
+  assert.equal(f.relay.delivered.length, 1, "the old END is not sent twice");
+});
+
+test("forgetting a replaced activity while the old END is saving prevents replay", async () => {
+  const f = await seeded();
+  holdEnd(f);
+  f.watch.turn(CONV, { kind: "done" });
+  await drain();
+  f.watch.report(DEVICE, aNew(TC, onOther));
+  f.watch.forget(DEVICE, true);
+  f.watch.report(DEVICE, { ...aNew(TC, onOther), activityId: CONV, requestedAtMs: T0 + 60_000 });
+  f.store.release();
+  await drain();
+  const mark = f.relay.wire.length;
+  f.down();
+  await f.up();
+  await drain();
+  assert.deepEqual(short(f.relay.wire.slice(mark)), [["token", DEVICE, TC]]);
   assert.deepEqual(f.relay.delivered, []);
 });
 
