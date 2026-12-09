@@ -116,9 +116,17 @@ enum Step {
         expect_derived_id: Option<String>,
         #[serde(default, rename = "expectText")]
         expect_text: Option<String>,
-        #[serde(default, rename = "expectAttachments")]
+        #[serde(
+            default,
+            rename = "expectAttachments",
+            deserialize_with = "deserialize_double_option"
+        )]
         expect_attachments: Option<Option<Vec<Attachment>>>,
-        #[serde(default, rename = "expectReplyTo")]
+        #[serde(
+            default,
+            rename = "expectReplyTo",
+            deserialize_with = "deserialize_double_option"
+        )]
         expect_reply_to: Option<Option<ReplyTo>>,
         #[serde(default, rename = "expectNotice")]
         expect_notice: Option<String>,
