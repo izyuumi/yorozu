@@ -115,29 +115,15 @@ test("transfer wire conformance: Rust and TypeScript exchange all transfer envel
   assert.deepEqual(await exited, [0, null]);
 });
 
-test("upload and download round-trips match contract over resumable, non-resumable, and PQ sessions", async t => {
-  const work = await mkdtemp(join(tmpdir(), "yorozu-xfer-rt-"));
-  t.after(() => rm(work, { recursive: true, force: true }));
-
-  const host = await fakeHost({ peer: { capabilities: ["devices", "invite", "unversioned-wire", "attachments", "resume"] } });
-  t.after(() => host.stop());
-  const dir = join(work, "client");
-  const p = probe(dir);
-  t.after(() => p.quit());
-  p.send({ cmd: "pair", link: await host.link() });
-  await p.wait(e => e.ev === "list");
-  assert.ok(host.clientPeers[0]!.capabilities.includes("resume"));
-  assert.ok(host.clientPeers[0]!.capabilities.includes("attachments"));
-
+test("resumable upload delivers a multichunk file and an empty file together", async t => {
+  const { work, host, p, convId } = await setupUpload(t);
   const uploadBytes = patternBytes(3 * CHUNK_BYTES + 1234, 29);
   const uploadPath = join(work, "report.bin");
   await writeFile(uploadPath, uploadBytes);
   const emptyPath = join(work, "empty.txt");
   await writeFile(emptyPath, Buffer.alloc(0));
 
-  p.send({ cmd: "new" });
-  const { convId } = await p.wait(e => e.ev === "conv");
-  let from = p.events.length;
+  const from = p.events.length;
   p.send({
     cmd: "send_files",
     convId,
@@ -181,7 +167,10 @@ test("upload and download round-trips match contract over resumable, non-resumab
       { id: doneEmpty.attachmentId, name: "empty.txt", size: 0 },
     ],
   );
+});
 
+test("history attachments download intact and a repeat fetch uses the cache", async t => {
+  const { dir, host, p } = await setupTransfer(t, true);
   const dlBytes = patternBytes(4 * CHUNK_BYTES + 333, 47);
   const dlAtt = host.stageOutbound({ name: "diagram.png", mime: "image/png", bytes: dlBytes });
   const dlEmptyAtt = host.stageOutbound({ name: "zero.dat", mime: "application/octet-stream", bytes: Buffer.alloc(0) });
@@ -189,7 +178,7 @@ test("upload and download round-trips match contract over resumable, non-resumab
   host.seed(histConv, [
     { kind: "agent", id: randomUUID(), seq: 1, ts: 100, text: "files attached", attachments: [dlAtt, dlEmptyAtt] },
   ]);
-  from = p.events.length;
+  let from = p.events.length;
   p.send({ cmd: "open", convId: histConv });
   await p.wait(e => e.ev === "history" && e.convId === histConv && e.items === 1, from);
   const opened = await pollTransfers(p, s => s.open?.convId === histConv && s.open?.items?.length === 1);
@@ -210,59 +199,56 @@ test("upload and download round-trips match contract over resumable, non-resumab
   p.send({ cmd: "fetch", attachment: dlAtt });
   await p.wait(e => e.ev === "transfer_done" && e.attachmentId === dlAtt.id && e.direction === "download", from);
   assert.equal(host.downloads.length, beforeCache);
+});
 
-  from = p.events.length;
+test("an empty attachment downloads as a zero-byte file", async t => {
+  const { host, p } = await setupTransfer(t, true);
+  const dlEmptyAtt = host.stageOutbound({ name: "zero.dat", mime: "application/octet-stream", bytes: Buffer.alloc(0) });
+  const from = p.events.length;
   p.send({ cmd: "fetch", attachment: dlEmptyAtt });
   const dlEmptyDone = await p.wait(e => e.ev === "transfer_done" && e.attachmentId === dlEmptyAtt.id && e.direction === "download", from);
   assert.equal((await readFile(dlEmptyDone.path)).length, 0);
+});
 
+test("an unavailable attachment fails without leaving a partial file", async t => {
+  const { dir, p } = await setupTransfer(t, true);
   const missingAtt = { id: randomUUID(), name: "gone.bin", mime: "application/octet-stream", size: 64 };
-  from = p.events.length;
+  const from = p.events.length;
   p.send({ cmd: "fetch", attachment: missingAtt });
   const notFound = await p.wait(e => e.ev === "transfer_failed" && e.attachmentId === missingAtt.id, from);
   assert.match(notFound.error, /no longer available/i);
   assert.equal(existsSync(join(dir, "attachments", missingAtt.id, ".download.part")), false);
+});
 
-  const noResumeHost = await fakeHost({ peer: { capabilities: ["devices", "invite", "unversioned-wire", "attachments"] } });
-  t.after(() => noResumeHost.stop());
-  const p2 = probe(join(work, "client-no-resume"));
-  t.after(() => p2.quit());
-  p2.send({ cmd: "pair", link: await noResumeHost.link() });
-  await p2.wait(e => e.ev === "conn" && e.state === "Open");
+test("upload to a host without resume uses legacy chunks", async t => {
+  const { work, host, p, convId } = await setupUpload(t, false);
   const nrBytes = patternBytes(2 * CHUNK_BYTES + 77, 53);
   const nrPath = join(work, "legacy.bin");
   await writeFile(nrPath, nrBytes);
-  p2.send({ cmd: "new" });
-  const { convId: conv2 } = await p2.wait(e => e.ev === "conv");
-  from = p2.events.length;
-  p2.send({ cmd: "send_files", convId: conv2, text: "no resume", files: [{ name: "legacy.bin", mime: "application/octet-stream", path: nrPath }] });
-  const nrDone = await p2.wait(e => e.ev === "transfer_done" && e.direction === "upload", from);
-  assert.equal(noResumeHost.uploadStatuses.length, 0);
-  assert.equal(noResumeHost.uploads.length, 3);
-  assert.ok(noResumeHost.uploads.every(u => u.sha256 === undefined));
-  assert.equal(sha256(noResumeHost.storedFiles.get(nrDone.attachmentId)!.bytes), sha256(nrBytes));
+  const from = p.events.length;
+  p.send({ cmd: "send_files", convId, text: "no resume", files: [{ name: "legacy.bin", mime: "application/octet-stream", path: nrPath }] });
+  const nrDone = await p.wait(e => e.ev === "transfer_done" && e.direction === "upload", from);
+  assert.equal(host.uploadStatuses.length, 0);
+  assert.equal(host.uploads.length, 3);
+  assert.ok(host.uploads.every(u => u.sha256 === undefined));
+  assert.equal(sha256(host.storedFiles.get(nrDone.attachmentId)!.bytes), sha256(nrBytes));
+});
 
-  const pqHost = await fakeHost({ peer: { capabilities: ["devices", "invite", "unversioned-wire", "pq-kex-1", "attachments", "resume"] } });
-  t.after(() => pqHost.stop());
-  const p3 = probe(join(work, "client-pq"));
-  t.after(() => p3.quit());
-  p3.send({ cmd: "pair", link: await pqHost.link() });
-  await p3.wait(e => e.ev === "conn" && e.state === "Open");
+test("upload and download carry intact files with a PQ-capable host", async t => {
+  const { work, host, p, convId } = await setupUpload(t, true, ["pq-kex-1"]);
   const pqUpBytes = patternBytes(2 * CHUNK_BYTES + 99, 61);
   const pqUpPath = join(work, "pq.bin");
   await writeFile(pqUpPath, pqUpBytes);
-  p3.send({ cmd: "new" });
-  const { convId: conv3 } = await p3.wait(e => e.ev === "conv");
-  from = p3.events.length;
-  p3.send({ cmd: "send_files", convId: conv3, text: "pq transfer", files: [{ name: "pq.bin", mime: "application/octet-stream", path: pqUpPath }] });
-  const pqUpDone = await p3.wait(e => e.ev === "transfer_done" && e.direction === "upload", from);
-  assert.equal(sha256(pqHost.storedFiles.get(pqUpDone.attachmentId)!.bytes), sha256(pqUpBytes));
+  let from = p.events.length;
+  p.send({ cmd: "send_files", convId, text: "pq transfer", files: [{ name: "pq.bin", mime: "application/octet-stream", path: pqUpPath }] });
+  const pqUpDone = await p.wait(e => e.ev === "transfer_done" && e.direction === "upload", from);
+  assert.equal(sha256(host.storedFiles.get(pqUpDone.attachmentId)!.bytes), sha256(pqUpBytes));
 
   const pqDlBytes = patternBytes(2 * CHUNK_BYTES + 111, 71);
-  const pqDlAtt = pqHost.stageOutbound({ name: "pq-dl.bin", mime: "application/octet-stream", bytes: pqDlBytes });
-  from = p3.events.length;
-  p3.send({ cmd: "fetch", attachment: pqDlAtt });
-  const pqDlDone = await p3.wait(e => e.ev === "transfer_done" && e.attachmentId === pqDlAtt.id && e.direction === "download", from);
+  const pqDlAtt = host.stageOutbound({ name: "pq-dl.bin", mime: "application/octet-stream", bytes: pqDlBytes });
+  from = p.events.length;
+  p.send({ cmd: "fetch", attachment: pqDlAtt });
+  const pqDlDone = await p.wait(e => e.ev === "transfer_done" && e.attachmentId === pqDlAtt.id && e.direction === "download", from);
   assert.equal(sha256(await readFile(pqDlDone.path)), sha256(pqDlBytes));
 });
 
@@ -406,7 +392,7 @@ test("limit rejection: oversize and too many attachments on both upload and down
   assert.deepEqual(strictHost.messages.map(m => m.text), ["keep text", "fence"]);
 });
 
-async function setupTransfer(t: TestContext, resume: boolean) {
+async function setupTransfer(t: TestContext, resume: boolean, extraCapabilities: string[] = []) {
   const work = await mkdtemp(join(tmpdir(), "yorozu-xfer-resume-"));
   const dir = join(work, "client");
   let host: Awaited<ReturnType<typeof fakeHost>> | undefined;
@@ -419,7 +405,7 @@ async function setupTransfer(t: TestContext, resume: boolean) {
     }
   });
 
-  const capabilities = ["devices", "invite", "unversioned-wire", "attachments"];
+  const capabilities = ["devices", "invite", "unversioned-wire", "attachments", ...extraCapabilities];
   if (resume) capabilities.push("resume");
   host = await fakeHost({ peer: { capabilities } });
   const startProbe = () => p = probe(dir);
@@ -431,8 +417,8 @@ async function setupTransfer(t: TestContext, resume: boolean) {
   return { work, dir, host, p: client, startProbe };
 }
 
-async function setupUpload(t: TestContext, resume = true) {
-  const transfer = await setupTransfer(t, resume);
+async function setupUpload(t: TestContext, resume = true, extraCapabilities: string[] = []) {
+  const transfer = await setupTransfer(t, resume, extraCapabilities);
   const { p } = transfer;
   p.send({ cmd: "new" });
   const { convId } = await p.wait(e => e.ev === "conv");
