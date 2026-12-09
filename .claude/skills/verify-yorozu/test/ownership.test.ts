@@ -71,6 +71,9 @@ console.log = (...args) => {
 const rm = fs.rmSync;
 fs.rmSync = (path, options) => {
   if (process.env.PARK === "removing" && path === ${JSON.stringify(marker)}) park();
+  if (process.env.DRAFT_UNLINK_ERROR && String(path).startsWith(${JSON.stringify(marker + ".")}) && fs.existsSync(${JSON.stringify(marker)})) {
+    throw Object.assign(new Error("EIO: could not remove run record draft"), { code: "EIO" });
+  }
   return rm(path, options);
 };
 const read = fs.readFileSync;
@@ -418,6 +421,16 @@ test("an up that fails between publishing its record and owning it takes the rec
   assert.doesNotMatch(torn.stdout, /run id=/);
   assert.ok(!existsSync(marker));
   assert.equal(readFileSync(join(profile, "verify-run.json"), "utf8"), record("run-GGGGGG", "/another/worktree"));
+  assert.match(invoke("up", "--fake-host").stdout, /^run id=run-/m);
+});
+
+test("a failed draft removal does not strand the next up", async (t) => {
+  const { marker, invoke, start } = checkout(t);
+  const failed = await start(["up", "--fake-host"], { DRAFT_UNLINK_ERROR: "1" }).done;
+  assert.equal(failed.status, 1, failed.stderr);
+  assert.match(failed.stderr, /EIO: could not remove run record draft/);
+  assert.doesNotMatch(failed.stdout, /run id=/);
+  assert.ok(!existsSync(marker));
   assert.match(invoke("up", "--fake-host").stdout, /^run id=run-/m);
 });
 

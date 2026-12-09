@@ -829,11 +829,18 @@ function gatewayRunHere() {
 
 function publish(path: string, record: Run) {
   const draft = path + "." + record.id;
+  let published = false;
   try {
     writeFileSync(draft, JSON.stringify(record), { flag: "wx" });
     linkSync(draft, path);
+    published = true;
   } finally {
-    rmSync(draft, { force: true });
+    try {
+      rmSync(draft, { force: true });
+    } catch (error) {
+      if (published) rmSync(path, { force: true });
+      throw error;
+    }
   }
 }
 
