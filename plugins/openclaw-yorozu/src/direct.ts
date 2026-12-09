@@ -14,7 +14,7 @@ const PONG = JSON.stringify({ type: "pong" });
 
 const octets = (address: string): number[] => address.split(".").map(Number);
 
-function hextets(address: string): number[] {
+export function hextets(address: string): number[] {
   const [head = "", tail] = address.split("::");
   const part = (text: string) => (text ? text.split(":").map((h) => parseInt(h, 16)) : []);
   const front = part(head);

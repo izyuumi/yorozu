@@ -3,6 +3,7 @@ import dgram, { createSocket, type Socket } from "node:dgram";
 import { EventEmitter } from "node:events";
 import { existsSync } from "node:fs";
 import { syncBuiltinESMExports, registerHooks } from "node:module";
+import { networkInterfaces } from "node:os";
 import { test } from "node:test";
 registerHooks({ resolve(specifier, context, next) {
   if (specifier.startsWith("./") && specifier.endsWith(".js") && context.parentURL) {
@@ -87,6 +88,8 @@ test("answers carry PTR, SRV port/target, TXT tag and A, TTL 120 or goodbye 0", 
   assert.ok(records(buildResponse(tag, 8738, "192.168.1.5", 0)).every((r) => r.ttl === 0));
   assert.equal(sameSubnet({ address: "192.168.1.5", prefix: 24 }, "192.168.1.20"), true);
   assert.equal(sameSubnet({ address: "192.168.1.5", prefix: 24 }, "192.168.2.20"), false);
+  assert.equal(sameSubnet({ address: "fd12:3456:789a:beef::2", prefix: 65 }, "fd12:3456:789a:beef:7fff::1"), true);
+  assert.equal(sameSubnet({ address: "fd12:3456:789a:beef::2", prefix: 65 }, "fd12:3456:789a:beef:8000::1"), false);
 });
 
 const bind = (socket: Socket, address: string) => new Promise<void>((resolve, reject) => {
@@ -168,37 +171,46 @@ test("Bonjour rotates every address, answers only the current tag, and cancels r
   }
 });
 
-test("loopback Bonjour answers multicast and QU PTR queries from a second explicitly bound socket", async (t) => {
-  const observer = createSocket({ type: "udp4", reuseAddr: true });
-  let client = createSocket({ type: "udp4", reuseAddr: true });
+for (const family of [4, 6] as const) test(`IPv${family} loopback Bonjour answers multicast and QU queries`, async (t) => {
+  const local = family === 4 ? "127.0.0.1" : "::1";
+  const scope = family === 6 ? Object.entries(networkInterfaces()).find(([, list]) => list?.some((i) => i.address === local))?.[0] : undefined;
+  if (family === 6 && !scope) return t.skip("no IPv6 loopback interface");
+  const group = family === 4 ? "224.0.0.251" : "ff02::fb";
+  const destination = scope ? group + "%" + scope : group;
+  const member = scope ? "::%" + scope : local;
+  const type = family === 4 ? "udp4" : "udp6";
+  const observer = createSocket({ type, reuseAddr: true });
+  let client = createSocket({ type, reuseAddr: true });
   let responder: Awaited<ReturnType<typeof serveBonjour>> | undefined;
   const failures: string[] = [];
+  let probed = false;
   try {
-    await bind(observer, "224.0.0.251");
-    observer.addMembership("224.0.0.251", "127.0.0.1");
-    await bind(client, "127.0.0.1");
-    client.setMulticastInterface("127.0.0.1");
+    await bind(observer, family === 4 ? group : "::");
+    observer.addMembership(group, member);
+    await bind(client, local);
+    client.setMulticastInterface(member);
     client.setMulticastLoopback(true);
     let sawQuery = false;
     const probe = query("_loopback-probe._tcp.local");
     observer.on("message", (packet) => { if (packet.equals(probe)) sawQuery = true; });
-    await new Promise<void>((resolve, reject) => client.send(probe, 5353, "224.0.0.251", (error) => error ? reject(error) : resolve()));
+    await new Promise<void>((resolve, reject) => client.send(probe, 5353, destination, (error) => error ? reject(error) : resolve()));
     await new Promise((resolve) => setTimeout(resolve, 100));
     if (!sawQuery) return t.skip("loopback multicast unavailable (lo may lack MULTICAST)");
+    probed = true;
     await new Promise<void>((resolve) => client.close(() => resolve()));
     let announcements = 0;
     observer.on("message", (packet) => {
       if (packet.length >= 12 && (packet.readUInt16BE(2) & 0x8000) && records(packet).some((r) => r.type === 16 && r.data.subarray(1).toString() === `t=${tag}`)) announcements++;
     });
-    responder = await serveBonjour({ hostStaticPub: key, port: 8738, addresses: [{ address: "127.0.0.1", prefix: 8 }],
+    responder = await serveBonjour({ hostStaticPub: key, port: 8738, addresses: [{ address: local, prefix: family === 4 ? 8 : 128 }],
       now: () => epoch * 3_600_000,
       log: { info: () => {}, warn: (s) => failures.push(s) } });
     assert.deepEqual(failures, [], "responder must bind when the independent multicast probe works");
     await new Promise((resolve) => setTimeout(resolve, 1100));
     assert.ok(announcements >= 2, "announces twice on start");
-    client = createSocket({ type: "udp4", reuseAddr: true });
-    await bind(client, "127.0.0.1");
-    client.setMulticastInterface("127.0.0.1");
+    client = createSocket({ type, reuseAddr: true });
+    await bind(client, local);
+    client.setMulticastInterface(member);
     for (const qu of [false, true]) {
       const answer = new Promise<Buffer>((resolve, reject) => {
         const socket = qu ? client : observer;
@@ -211,17 +223,19 @@ test("loopback Bonjour answers multicast and QU PTR queries from a second explic
         const timer = setTimeout(() => { socket.removeListener("message", onMessage); reject(new Error("Bonjour PTR answer timed out")); }, 1500);
         socket.on("message", onMessage);
       });
-      const request = query(SERVICE, 12, qu);
+      const request = qu ? query(`${tag}.local`, family === 4 ? 1 : 28, true) : query();
       if (qu) request.writeUInt16BE(0x1234);
-      client.send(request, 5353, "224.0.0.251");
+      client.send(request, 5353, destination);
       const packet = await answer;
       assert.equal(packet.readUInt16BE(0), qu ? 0x1234 : 0);
       const rr = records(packet);
       assert.equal(rr.find((r) => r.type === 33)!.data.readUInt16BE(4), 8738);
-      assert.ok(rr.some((r) => r.name === `${tag}.${SERVICE}`));
+      const host = rr.find((r) => r.name === `${tag}.local`);
+      assert.equal(host?.type, family === 4 ? 1 : 28);
+      assert.equal(host?.data.toString("hex"), family === 4 ? "7f000001" : "00000000000000000000000000000001");
     }
   } catch (error) {
-    if (["EPERM", "EACCES", "EADDRNOTAVAIL", "ENETUNREACH", "ENODEV", "EADDRINUSE"].includes((error as NodeJS.ErrnoException).code ?? "")) {
+    if (!probed && ["EPERM", "EACCES", "EADDRNOTAVAIL", "ENETUNREACH", "ENODEV", "EADDRINUSE"].includes((error as NodeJS.ErrnoException).code ?? "")) {
       t.skip(`loopback multicast unavailable: ${(error as Error).message}`);
     } else throw error;
   } finally {

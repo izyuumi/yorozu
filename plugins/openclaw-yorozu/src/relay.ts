@@ -447,7 +447,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
       hints = next;
       if (next) hub.broadcast([{ kind: "direct_hints", data: next }]);
       if (opts.directBonjour !== false) {
-        const addresses = next?.lan.filter((i) => !i.address.includes(":")) ?? [];
+        const addresses = next?.lan ?? [];
         if (!addresses.length) {
           await bonjour?.close();
           bonjour = undefined;
