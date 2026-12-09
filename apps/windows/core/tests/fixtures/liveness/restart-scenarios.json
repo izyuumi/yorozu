@@ -1798,6 +1798,7 @@
           "expectDerivedId": "fb8b2247-a131-4206-8d5a-9d456dd0c3fd",
           "expectText": "Keep text",
           "expectAttachments": null,
+          "expectReplyTo": null,
           "expectNotice": "2 attachments weren’t resent"
         },
         {
