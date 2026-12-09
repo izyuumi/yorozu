@@ -28,7 +28,6 @@ enum ChatMarkdown {
         guard let parsed = try? AttributedString(markdown: text, options: options) else { return [.paragraph(AttributedString(text))] }
         let runs = parsed.runs.map { run -> Run in
             var rendered = AttributedString(parsed[run.range])
-            // Foundation emits a space for Markdown soft breaks. Chat keeps the line break.
             if let intent = run.inlinePresentationIntent, intent.contains(.softBreak) {
                 var attributes = run.attributes
                 attributes.inlinePresentationIntent = intent.subtracting(.softBreak).union(.lineBreak)
