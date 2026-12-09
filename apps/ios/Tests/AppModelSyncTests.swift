@@ -70,7 +70,7 @@ import YorozuWire
         harness.seed([Conversation(id: id, createdAt: 1, updatedAt: 30,
             items: [ChatItem(row(kept, seq: 10)), ChatItem(row(cachedOnly, seq: 30))],
             oldestSeq: 10, newestSeq: 30, complete: true, rev: 5)])
-        let transport = ScriptedTransport()
+        let transport = ScriptedTransport(trackConsumption: true)
         await transport.setSendResult(true)
         harness.transports.fails = false
         harness.transports.scripted = transport
@@ -130,14 +130,14 @@ import YorozuWire
         let beforeErase = try await repair(excluding: active.requestId)
         await transport.emit(.event(.convUpdate(ConvUpdate(convId: id, deleted: true))))
         try #require(await harness.settled { model.conversations[id] == nil })
-        await transport.emit(answer(beforeErase, rows: [row(stale, seq: 25)]))
-        await transport.emit(.event(.convList(ConvList(conversations: []))))
-        try await Task.sleep(for: .milliseconds(80))
+        let staleAnswer = answer(beforeErase, rows: [row(stale, seq: 25)])
+        try #require(await transport.emitAndWait(staleAnswer))
+        #expect(model.conversations[id] == nil)
+        try #require(await transport.emitAndWait(.event(.convList(ConvList(conversations: [])))))
         #expect(model.conversations[id] == nil)
         await transport.emit(.event(.history(History(convId: id, items: [row(newer, seq: 31)], more: false, rev: 1))))
         try #require(await harness.settled { model.conversations[id]?.items.map(\.id) == [newer] })
-        await transport.emit(answer(beforeErase, rows: [row(stale, seq: 25)]))
-        try await Task.sleep(for: .milliseconds(80))
+        try #require(await transport.emitAndWait(staleAnswer))
         #expect(model.conversations[id]?.items.map(\.id) == [newer])
     }
 
