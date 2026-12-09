@@ -251,7 +251,7 @@ export async function fakeHost(arg: string[] | HostOptions = {}) {
         entry.link.send([entry.session.seal(encodeEvent(event))]);
       }
     },
-    resetSpool() { spool = undefined; },
+    restartSpool() { spool = undefined; },
     async dropSpool(id: string) { if (spool) await spool.drop(id); },
     broadcast(events: Event[]) {return hub.broadcast(events);},
     seed(convId: string, items: HistoryItem[]) {store.set(convId,{items,updatedAt:items.at(-1)?.ts ?? 0});},

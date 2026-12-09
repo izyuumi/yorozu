@@ -339,8 +339,10 @@ test("live replies over the attachment limit are rejected without blocking the n
   const badReplyId = randomUUID();
   const fenceReplyId = randomUUID();
   const from = p.events.length;
-  host.sendRaw({ kind: "reply", data: { convId: convId, messageId: badReplyId, text: "too many", ts: 20, attachments: thirtyThreeAtts } });
-  host.sendRaw({ kind: "reply", data: { convId: convId, messageId: fenceReplyId, text: "fence ok", ts: 21 } });
+  assert.equal(host.broadcast([
+    { kind: "reply", data: { convId, messageId: badReplyId, text: "too many", ts: 20, attachments: thirtyThreeAtts } },
+    { kind: "reply", data: { convId, messageId: fenceReplyId, text: "fence ok", ts: 21 } },
+  ]), 1);
   await p.wait(e => e.ev === "reply" && e.messageId === fenceReplyId, from);
   assert.equal(p.events.slice(from).some(e => e.ev === "reply" && e.messageId === badReplyId), false);
 });
@@ -430,7 +432,7 @@ test("upload resume skips chunks already acknowledged before a drop", async t =>
   host.transferHooks.onUploadStatus = async (_query, _reply, next) => {
     statusCount++;
     if (statusCount === 2) {
-      host.resetSpool();
+      host.restartSpool();
       session2Start = host.uploads.length;
     }
     await next();
@@ -536,7 +538,7 @@ test("upload resume sends only the missing chunks across a gap", async t => {
     gapId = query.attachmentId;
     gapStatusCount++;
     if (gapStatusCount === 2) {
-      host.resetSpool();
+      host.restartSpool();
       gapResumeStart = host.uploads.length;
     }
     await next();
@@ -601,7 +603,7 @@ test("upload resume preserves the completed file while finishing the second one"
     batchStatusCounts.set(query.attachmentId, seen);
     if (query.size === batchB.length) batchBId = query.attachmentId;
     if (query.attachmentId === batchBId && seen === 2) {
-      host.resetSpool();
+      host.restartSpool();
       batchResumeStart = host.uploads.length;
     }
     await next();
