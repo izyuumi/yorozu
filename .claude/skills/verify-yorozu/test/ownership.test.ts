@@ -67,6 +67,17 @@ const log = console.log;
 console.log = (...args) => {
   if (process.env.PARK === "validated" && String(args[0]).startsWith("Evidence: ")) park();
   log(...args);
+  if (process.env.BLOCK_READY_OUTPUT && String(args[0]).startsWith("Ready. Evidence: ")) {
+    process.stdout.write(Buffer.alloc(2 * 1024 * 1024, 32));
+    let turns = 10;
+    const signalAfterFinalCheck = () => {
+      if (--turns) return setImmediate(signalAfterFinalCheck);
+      if (!process.stdout.writableNeedDrain) throw new Error("fixture stdout did not block");
+      process.once("SIGTERM", () => fs.writeFileSync(${JSON.stringify(parked)}, ""));
+      process.kill(process.pid, "SIGTERM");
+    };
+    setImmediate(signalAfterFinalCheck);
+  }
 };
 const rm = fs.rmSync;
 fs.rmSync = (path, options) => {
@@ -712,6 +723,20 @@ test("SIGTERM during the teardown of a successful ci lets the release finish and
   assert.match(result.stderr, new RegExp("Released run " + id));
   assert.ok(!existsSync(tools.device) && !existsSync(marker));
   assert.equal(result.status, 143, result.stdout + result.stderr);
+});
+
+test("SIGTERM while standalone up is still flushing ready output releases its run", async (t) => {
+  const { marker, parked, runs, start, stubTools } = checkout(t);
+  const tools = stubTools();
+  const up = start(["up", "--fake-host"], { BLOCK_READY_OUTPUT: "1" });
+  up.child.stdout.pause();
+  await eventually(() => existsSync(parked), "up never received SIGTERM with stdout blocked");
+  up.child.stdout.resume();
+  const result = await up.done;
+  assert.equal(result.status, 143, result.stderr);
+  const [id] = readdirSync(runs);
+  assert.match(result.stderr, new RegExp("Released run " + id));
+  assert.ok(!existsSync(marker) && !existsSync(tools.device));
 });
 
 test("a second down whose simulator delete loses to the first still reaches the released check", async (t) => {
