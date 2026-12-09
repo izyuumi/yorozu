@@ -1457,9 +1457,11 @@ function release() {
 if (import.meta.main) {
   process.umask(0o077);
   const [action, ...args] = process.argv.slice(2);
+  let finishOutputWait: (() => void) | undefined;
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
     process.on(signal, () => {
       interrupt ??= signal;
+      finishOutputWait?.();
       if (!releasing) for (const halt of halts) halt();
     });
   }
@@ -1517,6 +1519,13 @@ if (import.meta.main) {
     process.exitCode = (action === "ci" && (error as { status?: number }).status) || 1;
   }
   if (action === "ci" || (action === "up" && process.exitCode)) await release();
+  if (action === "up" && !interrupt && process.stdout.writableLength > 0) {
+    await new Promise<void>((resolve) => {
+      finishOutputWait = resolve;
+      process.stdout.write("", () => resolve());
+    });
+    finishOutputWait = undefined;
+  }
   await pendingSignals();
   if (interrupt) {
     await release();
