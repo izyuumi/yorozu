@@ -21,7 +21,7 @@ registerHooks({
   },
 });
 const { Hub } = await import("../../../../plugins/openclaw-yorozu/src/hub.ts");
-const { CHUNK_BYTES, encodeEvent } = await import("../../../../plugins/openclaw-yorozu/src/envelope.ts");
+const { CHUNK_BYTES } = await import("../../../../plugins/openclaw-yorozu/src/envelope.ts");
 const { Spool, receiveChunk, receiveStatus } = await import("../../../../plugins/openclaw-yorozu/src/spool.ts");
 const { pairer, PendingPairings, pairingQuery } = await import("../../../../plugins/openclaw-yorozu/src/pairing.ts");
 const { b64u, decodeFrame, ed25519Keypair, roomId, signFrame, x25519Keypair } = await import("../../../../plugins/openclaw-yorozu/src/wire.ts");
@@ -244,12 +244,6 @@ export async function fakeHost(arg: string[] | HostOptions = {}) {
       const attachment: Attachment = { id: file.id ?? randomUUID(), name: file.name, mime: file.mime, size: file.bytes.length };
       storedFiles.set(attachment.id, { ...attachment, bytes: file.bytes });
       return attachment;
-    },
-    sendRaw(event: Event) {
-      for (const entry of hub.served.values()) {
-        if (entry.phase !== "live") continue;
-        entry.link.send([entry.session.seal(encodeEvent(event))]);
-      }
     },
     restartSpool() { spool = undefined; },
     async dropSpool(id: string) { if (spool) await spool.drop(id); },

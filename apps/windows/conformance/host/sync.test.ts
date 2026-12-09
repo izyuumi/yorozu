@@ -72,7 +72,7 @@ for (const ordering of cases) {
         kind: "agent" as const, seq, ts: seq, text: String(seq),
         id: `00000000-0000-4000-8000-${String(seq).padStart(12, "0")}`,
       }));
-      host.sendRaw({ kind: "history", data: { ...q, items, more, rev: items.length } });
+      host.broadcast([{ kind: "history", data: { ...q, items, more, rev: items.length } }]);
     }
     async function accepted(q: Query, seqs: number[], more = false) {
       const start = p.events.length;
@@ -80,7 +80,7 @@ for (const ordering of cases) {
       await p.wait(e => e.ev === "history" && e.items === seqs.length && e.more === more, start);
     }
     function fail(q: Query) {
-      host.sendRaw({ kind: "error", data: { ...q, code: "internal", message: "history failed" } });
+      host.broadcast([{ kind: "error", data: { ...q, code: "internal", message: "history failed" } }]);
     }
     async function reconnect(duringList?: () => void) {
       host.held.add("conv_list");
