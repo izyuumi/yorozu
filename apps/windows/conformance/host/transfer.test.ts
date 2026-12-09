@@ -406,8 +406,8 @@ test("limit rejection: oversize and too many attachments on both upload and down
   assert.deepEqual(strictHost.messages.map(m => m.text), ["keep text", "fence"]);
 });
 
-async function setupUpload(t: TestContext, resume = true) {
-  const work = await mkdtemp(join(tmpdir(), "yorozu-xfer-resume-up-"));
+async function setupTransfer(t: TestContext, resume: boolean) {
+  const work = await mkdtemp(join(tmpdir(), "yorozu-xfer-resume-"));
   const dir = join(work, "client");
   let host: Awaited<ReturnType<typeof fakeHost>> | undefined;
   let p: ReturnType<typeof probe> | undefined;
@@ -422,14 +422,21 @@ async function setupUpload(t: TestContext, resume = true) {
   const capabilities = ["devices", "invite", "unversioned-wire", "attachments"];
   if (resume) capabilities.push("resume");
   host = await fakeHost({ peer: { capabilities } });
-  p = probe(dir);
-  p.send({ cmd: "pair", link: await host.link() });
-  await p.wait(e => e.ev === "list");
+  const startProbe = () => p = probe(dir);
+  const client = startProbe();
+  client.send({ cmd: "pair", link: await host.link() });
+  await client.wait(e => e.ev === "list");
   assert.ok(host.clientPeers[0]!.capabilities.includes("resume"));
   assert.ok(host.clientPeers[0]!.capabilities.includes("attachments"));
+  return { work, dir, host, p: client, startProbe };
+}
+
+async function setupUpload(t: TestContext, resume = true) {
+  const transfer = await setupTransfer(t, resume);
+  const { p } = transfer;
   p.send({ cmd: "new" });
   const { convId } = await p.wait(e => e.ev === "conv");
-  return { work, dir, host, p, convId };
+  return { ...transfer, convId };
 }
 
 test("upload resume skips chunks already acknowledged before a drop", async t => {
@@ -685,20 +692,8 @@ test("upload restarts from chunk zero when the host does not support resume", as
   assert.equal(sha256(host.storedFiles.get(legacyId!)!.bytes), sha256(legacyBytes));
 });
 
-test("interrupted download resume: connection drop and process relaunch skip received chunks and match original hash", async t => {
-  const work = await mkdtemp(join(tmpdir(), "yorozu-xfer-resume-dl-"));
-  t.after(() => rm(work, { recursive: true, force: true }));
-
-  const host = await fakeHost({ peer: { capabilities: ["devices", "invite", "unversioned-wire", "attachments", "resume"] } });
-  t.after(() => host.stop());
-  const dir = join(work, "client");
-  const p = probe(dir);
-  t.after(() => p.quit());
-  p.send({ cmd: "pair", link: await host.link() });
-  await p.wait(e => e.ev === "list");
-  assert.ok(host.clientPeers[0]!.capabilities.includes("resume"));
-  assert.ok(host.clientPeers[0]!.capabilities.includes("attachments"));
-
+test("download resumes missing chunks after reconnecting", async t => {
+  const { dir, host, p } = await setupTransfer(t, true);
   const payload = patternBytes(5 * CHUNK_BYTES + 4321, 59);
   const expectedHash = sha256(payload);
   const att = host.stageOutbound({ name: "resume-dl.bin", mime: "application/octet-stream", bytes: payload });
@@ -732,7 +727,10 @@ test("interrupted download resume: connection drop and process relaunch skip rec
   const received = await readFile(dlDone.path);
   assert.equal(received.length, payload.length);
   assert.equal(sha256(received), expectedHash);
+});
 
+test("download resumes persisted chunks after a process relaunch", async t => {
+  const { host, p, startProbe } = await setupTransfer(t, true);
   const relaunchBytes = patternBytes(4 * CHUNK_BYTES + 123, 67);
   const relaunchAtt = host.stageOutbound({ name: "relaunch-dl.bin", mime: "application/octet-stream", bytes: relaunchBytes });
   let holdRelaunch = true;
@@ -751,8 +749,7 @@ test("interrupted download resume: connection drop and process relaunch skip rec
   holdRelaunch = false;
   const relaunchStart = host.downloads.length;
   await host.reconnect();
-  const p2 = probe(dir);
-  t.after(() => p2.quit());
+  const p2 = startProbe();
   await p2.wait(e => e.ev === "conn" && e.state === "Open");
   p2.send({ cmd: "fetch", attachment: relaunchAtt });
   const relaunchDone = await p2.wait(e => e.ev === "transfer_done" && e.attachmentId === relaunchAtt.id && e.direction === "download");
@@ -761,7 +758,10 @@ test("interrupted download resume: connection drop and process relaunch skip rec
   const relaunchReceived = await readFile(relaunchDone.path);
   assert.equal(relaunchReceived.length, relaunchBytes.length);
   assert.equal(sha256(relaunchReceived), sha256(relaunchBytes));
+});
 
+test("download resumes around a gap in persisted chunks", async t => {
+  const { dir, host, p } = await setupTransfer(t, true);
   const oooBytes = patternBytes(5 * CHUNK_BYTES + 321, 83);
   const oooAtt = host.stageOutbound({ name: "ooo-dl.bin", mime: "application/octet-stream", bytes: oooBytes });
   let holdOoo = true;
@@ -769,20 +769,20 @@ test("interrupted download resume: connection drop and process relaunch skip rec
     if (holdOoo && req.attachmentId === oooAtt.id && (req.index === 1 || req.index >= 3)) return;
     await next();
   };
-  const oooFrom = p2.events.length;
-  p2.send({ cmd: "fetch", attachment: oooAtt });
-  await pollTransfers(p2, s => s.transfers.some((v: any) => v.attachmentId === oooAtt.id && v.doneChunks === 2));
-  const oooCloseFrom = p2.events.length;
+  const oooFrom = p.events.length;
+  p.send({ cmd: "fetch", attachment: oooAtt });
+  await pollTransfers(p, s => s.transfers.some((v: any) => v.attachmentId === oooAtt.id && v.doneChunks === 2));
+  const oooCloseFrom = p.events.length;
   await host.close();
-  await p2.wait(e => e.ev === "conn" && e.state === "Joined", oooCloseFrom);
-  await pollTransfers(p2, s => s.transfers.some((v: any) => v.attachmentId === oooAtt.id && v.status.state === "paused"));
+  await p.wait(e => e.ev === "conn" && e.state === "Joined", oooCloseFrom);
+  await pollTransfers(p, s => s.transfers.some((v: any) => v.attachmentId === oooAtt.id && v.status.state === "paused"));
   const oooLedger = JSON.parse(await readFile(join(dir, "attachments", oooAtt.id, ".download.json"), "utf8"));
   assert.deepEqual(oooLedger.have, [[0, 1], [2, 3]]);
 
   holdOoo = false;
   const oooResumeStart = host.downloads.length;
   await host.reconnect();
-  const oooDone = await p2.wait(e => e.ev === "transfer_done" && e.attachmentId === oooAtt.id && e.direction === "download", oooFrom);
+  const oooDone = await p.wait(e => e.ev === "transfer_done" && e.attachmentId === oooAtt.id && e.direction === "download", oooFrom);
   assert.deepEqual(
     host.downloads.slice(oooResumeStart).filter(d => d.attachmentId === oooAtt.id).map(d => d.index),
     [1, 3, 4, 5],
