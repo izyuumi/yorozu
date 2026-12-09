@@ -62,8 +62,7 @@ test("cron_list: the answer, then an error that keeps the list", async t => {
 test("automations: closing the chat keeps a reply from moving its read cursor; a new draft sends nothing", async t => {
   const { host, p } = await paired(t, { jobs: [] });
   await until(() => host.crons.asked === 1, "session open never asked cron_list");
-  // Both commands and relay writes are FIFO; a later request reaching the host fences earlier effects.
-  const roundTrip = async () => {
+  const waitForPriorRelayWrites = async () => {
     const asked = host.crons.asked;
     p.send({cmd:"crons"});
     await until(() => host.crons.asked === asked + 1, "cron_list barrier never reached the host");
@@ -76,11 +75,11 @@ test("automations: closing the chat keeps a reply from moving its read cursor; a
   await until(() => host.cursors.get(convId)?.ts === 1000, "opening never sent a read cursor");
 
   p.send({cmd:"open", convId:null});
-  await roundTrip();
+  await waitForPriorRelayWrites();
   let from = p.events.length;
   host.broadcast([{kind:"reply", data:{convId, messageId:randomUUID(), text:"hidden", ts:2000}}]);
   await p.wait(e => e.ev === "reply" && e.convId === convId, from);
-  await roundTrip();
+  await waitForPriorRelayWrites();
   assert.equal(host.cursors.get(convId)?.ts, 1000);
 
   from = p.events.length;
@@ -96,6 +95,6 @@ test("automations: closing the chat keeps a reply from moving its read cursor; a
   p.send({cmd:"new"});
   const fresh = await p.wait(e => e.ev === "conv", from);
   await p.wait(e => e.ev === "history" && e.convId === fresh.convId, from);
-  await roundTrip();
+  await waitForPriorRelayWrites();
   assert.equal(host.messages.length, sent);
 });
