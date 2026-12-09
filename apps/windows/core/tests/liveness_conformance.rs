@@ -850,55 +850,6 @@ fn load_all_fixtures() -> Vec<(String, Scenario)> {
     out
 }
 
-fn replay_file(file_name: &str) {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/liveness")
-        .join(file_name);
-    let raw = fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
-    let parsed: FixtureFile = serde_json::from_str(&raw)
-        .unwrap_or_else(|e| panic!("failed to parse {}: {e}", path.display()));
-    assert_eq!(
-        parsed.version, 1,
-        "{file_name}: unsupported fixture version"
-    );
-    assert!(!parsed.scenarios.is_empty(), "{file_name}: empty scenarios");
-    let mut failures = Vec::new();
-    for scenario in &parsed.scenarios {
-        let result = std::panic::catch_unwind(|| {
-            let mut harness = Harness::new(&scenario.id);
-            for (idx, step) in scenario.steps.iter().enumerate() {
-                harness.run_step(&scenario.id, idx, step);
-            }
-        });
-        if let Err(payload) = result {
-            let msg = payload
-                .downcast_ref::<String>()
-                .cloned()
-                .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_owned()))
-                .unwrap_or_else(|| "panic".into());
-            failures.push(format!("{file_name}::{} -> {msg}", scenario.id));
-        }
-    }
-    assert!(
-        failures.is_empty(),
-        "liveness conformance failures in {file_name} ({}/{}):\n{}",
-        failures.len(),
-        parsed.scenarios.len(),
-        failures.join("\n\n")
-    );
-}
-
-#[test]
-fn replay_restart_scenarios_fixture() {
-    replay_file("restart-scenarios.json");
-}
-
-#[test]
-fn replay_formal_f1_f2_fixture() {
-    replay_file("formal-f1-f2.json");
-}
-
 #[test]
 fn every_liveness_fixture_is_valid_and_covers_all_required_configs() {
     let client = PeerInfo::client("Desktop");
