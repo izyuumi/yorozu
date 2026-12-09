@@ -91,7 +91,7 @@ async fn main() {
     let driver = driver.with_locale(locale);
     let reader = handle.clone();
     std::thread::spawn(move || {
-        for line in io::stdin().lock().lines() {
+        'stdin: for line in io::stdin().lock().lines() {
             let Ok(line) = line else {
                 break;
             };
@@ -132,6 +132,7 @@ async fn main() {
                 },
                 Some("send_files") => {
                     let Some(conv_id) = value.get("convId").and_then(Value::as_str) else {
+                        eprintln!("send_files: expected a conversation ID");
                         continue;
                     };
                     let text = value
@@ -139,6 +140,7 @@ async fn main() {
                         .and_then(Value::as_str)
                         .unwrap_or_default();
                     let Some(raw_files) = value.get("files").and_then(Value::as_array) else {
+                        eprintln!("send_files: expected a files array");
                         continue;
                     };
                     let mut files = Vec::with_capacity(raw_files.len());
@@ -156,7 +158,14 @@ async fn main() {
                         let bytes = if let Some(path) = entry.get("path").and_then(Value::as_str) {
                             match fs::read(path) {
                                 Ok(bytes) => bytes,
-                                Err(_) => continue,
+                                Err(error) => {
+                                    eprintln!(
+                                        "send_files: could not read attachment {} ({:?}); no files sent",
+                                        files.len() + 1,
+                                        error.kind()
+                                    );
+                                    continue 'stdin;
+                                }
                             }
                         } else if let Some(inline) = entry.get("text").and_then(Value::as_str) {
                             inline.as_bytes().to_vec()
@@ -173,9 +182,11 @@ async fn main() {
                 }
                 Some("fetch") => {
                     let Some(raw) = value.get("attachment") else {
+                        eprintln!("fetch: missing attachment");
                         continue;
                     };
                     let Ok(attachment) = serde_json::from_value::<Attachment>(raw.clone()) else {
+                        eprintln!("fetch: invalid attachment");
                         continue;
                     };
                     Command::FetchAttachment(attachment)
