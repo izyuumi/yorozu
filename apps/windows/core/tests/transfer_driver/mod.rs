@@ -53,6 +53,27 @@ fn open_session_seen(
     driver: &mut Driver,
     host_peer: PeerInfo,
 ) -> (crate::outgoing::Writer, Session, Vec<Envelope>) {
+    let (mut rx, response, mut host) = pending_session(driver);
+    receive_frame(driver, &response);
+    let client_peer = pop_envelope(&mut rx, &mut host).unwrap();
+    let Envelope::PeerInfo(peer) = client_peer else {
+        panic!("expected client peer_info");
+    };
+    assert!(peer.capabilities.iter().any(|cap| cap == "attachments"));
+    assert!(peer.capabilities.iter().any(|cap| cap == "resume"));
+    send_from_host(driver, &mut host, &Envelope::PeerInfo(host_peer));
+    assert_eq!(driver.conn.state, State::Open);
+    let mut seen = Vec::new();
+    while let Some(env) = pop_envelope(&mut rx, &mut host) {
+        if matches!(env, Envelope::ConvList(_)) {
+            break;
+        }
+        seen.push(env);
+    }
+    (rx, host, seen)
+}
+
+fn pending_session(driver: &mut Driver) -> (crate::outgoing::Writer, Frame, Session) {
     assert_eq!(driver.conn.state, State::Dialing);
     let mut rx = driver.outgoing.open();
     let generation = driver.conn.socket_generation;
@@ -85,37 +106,69 @@ fn open_session_seen(
         sid,
         message: buf[..len].to_vec(),
     };
-    driver.relay(
-        json!({"type":"frame","payload":response.encode()}),
-        generation,
-    );
     let (recv, send) = responder.dangerously_get_raw_split();
-    let mut host = Session::new(sid, send, recv);
-    let client_peer = pop_envelope(&mut rx, &mut host).unwrap();
-    let Envelope::PeerInfo(peer) = client_peer else {
-        panic!("expected client peer_info");
-    };
-    assert!(peer.capabilities.iter().any(|cap| cap == "attachments"));
-    assert!(peer.capabilities.iter().any(|cap| cap == "resume"));
-    send_from_host(driver, &mut host, &Envelope::PeerInfo(host_peer));
-    assert_eq!(driver.conn.state, State::Open);
-    let mut seen = Vec::new();
-    while let Some(env) = pop_envelope(&mut rx, &mut host) {
-        if matches!(env, Envelope::ConvList(_)) {
-            break;
-        }
-        seen.push(env);
-    }
-    (rx, host, seen)
+    (rx, response, Session::new(sid, send, recv))
+}
+
+fn receive_frame(driver: &mut Driver, frame: &Frame) {
+    driver.relay(
+        json!({"type":"frame","payload":frame.encode()}),
+        driver.conn.socket_generation,
+    );
 }
 
 fn send_from_host(driver: &mut Driver, host: &mut Session, envelope: &impl serde::Serialize) {
     let bytes = serde_json::to_vec(envelope).unwrap();
     let frame = host.seal(&bytes).unwrap();
-    driver.relay(
-        json!({"type":"frame","payload":frame.encode()}),
-        driver.conn.socket_generation,
+    receive_frame(driver, &frame);
+}
+
+#[tokio::test]
+async fn relay_noise_response_allows_peer_info_and_open_boxes_only_after_keys() {
+    let dir = TempDir::new("noise-state");
+    let (_, mut driver) = paired_driver(&dir.0);
+    let (mut rx, response, mut host) = pending_session(&mut driver);
+    let peer = serde_json::to_vec(&Envelope::PeerInfo(plain_host_peer())).unwrap();
+    let peer_frame = host.seal(&peer).unwrap();
+
+    assert_eq!(driver.conn.state, State::Handshaking { keys: false });
+    receive_frame(&mut driver, &peer_frame);
+    assert_eq!(driver.conn.state, State::Handshaking { keys: false });
+    assert!(driver.host_capabilities.is_none());
+    assert!(pop_envelope(&mut rx, &mut host).is_none());
+
+    receive_frame(&mut driver, &response);
+    assert_eq!(driver.conn.state, State::Handshaking { keys: true });
+    assert!(matches!(
+        pop_envelope(&mut rx, &mut host),
+        Some(Envelope::PeerInfo(_))
+    ));
+
+    receive_frame(&mut driver, &peer_frame);
+    assert_eq!(driver.conn.state, State::Open);
+    assert_eq!(
+        driver.host_capabilities,
+        Some(plain_host_peer().capabilities)
     );
+
+    receive_frame(&mut driver, &response);
+    assert_eq!(driver.conn.state, State::Open);
+    let updated_peer = attachment_host();
+    let updated_capabilities = updated_peer.capabilities.clone();
+    send_from_host(&mut driver, &mut host, &Envelope::PeerInfo(updated_peer));
+    assert_eq!(driver.host_capabilities, Some(updated_capabilities));
+
+    driver.conn_event(EventKind::Stop, None);
+    let stopped = driver.conn.state.clone();
+    assert_ne!(stopped, State::Open);
+    let stopped_capabilities = driver.host_capabilities.clone();
+    send_from_host(
+        &mut driver,
+        &mut host,
+        &Envelope::PeerInfo(plain_host_peer()),
+    );
+    assert_eq!(driver.conn.state, stopped);
+    assert_eq!(driver.host_capabilities, stopped_capabilities);
 }
 
 fn pop_envelope(rx: &mut crate::outgoing::Writer, host: &mut Session) -> Option<Envelope> {
