@@ -218,17 +218,7 @@ struct ComposerTextView: UIViewRepresentable {
         view.takeFiles = onFiles
         view.takeImages = onImages
         view.takeData = onPasteData
-        if let focusKey, context.coordinator.focusedKey != focusKey {
-            context.coordinator.focusedKey = focusKey
-            DispatchQueue.main.async {
-                guard !view.becomeFirstResponder() else { return }
-                guard view.window == nil else { return }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                    guard context.coordinator.focusedKey == focusKey, view.window != nil else { return }
-                    view.becomeFirstResponder()
-                }
-            }
-        }
+        view.requestFocus(focusKey)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: ComposerUITextView, context: Context) -> CGSize? {
@@ -244,7 +234,6 @@ struct ComposerTextView: UIViewRepresentable {
     final class Coordinator: NSObject, UITextViewDelegate {
         var text: Binding<String>
         var cursor: ComposerCursor?
-        var focusedKey: String?
         init(text: Binding<String>) { self.text = text }
 
         func textViewDidChangeSelection(_ textView: UITextView) { cursor?.track(textView.selectedRange) }
@@ -262,6 +251,28 @@ final class ComposerUITextView: UITextView {
     var takeFiles: ([URL]) -> Bool = { _ in false }
     var takeImages: ([Data]) -> Bool = { _ in false }
     var takeData: (Data, String, String) -> Bool = { _, _, _ in false }
+
+    private var requestedFocusKey: String?
+    private var fulfilledFocusKey: String?
+
+    func requestFocus(_ key: String?) {
+        guard key != requestedFocusKey else { return }
+        requestedFocusKey = key
+        focusWhenAttached()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        focusWhenAttached()
+    }
+
+    private func focusWhenAttached() {
+        guard window != nil, let key = requestedFocusKey, key != fulfilledFocusKey else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, window != nil, requestedFocusKey == key, fulfilledFocusKey != key else { return }
+            if becomeFirstResponder() { fulfilledFocusKey = key }
+        }
+    }
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
         if action == #selector(paste(_:)), UIPasteboard.general.hasImages || UIPasteboard.general.hasURLs
