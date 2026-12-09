@@ -37,11 +37,12 @@ public enum LocalPairing {
         throw failure
     }
 
-    static func ask(_ socket: any LocalPairingSocket, timeout: Duration) async throws -> Found {
+    static func ask(_ socket: any LocalPairingSocket, timeout: Duration,
+        sleep: @escaping RacingConnection.Sleep = { try await Task.sleep(for: $0) }) async throws -> Found {
         try await withThrowingTaskGroup(of: Found.self) { group in
             group.addTask { try await exchange(socket) }
             group.addTask {
-                try await Task.sleep(for: timeout)
+                try await sleep(timeout)
                 throw Failure.notFound
             }
             defer {

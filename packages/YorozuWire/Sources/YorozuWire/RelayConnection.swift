@@ -121,6 +121,7 @@ public actor RelayConnection {
     private var socketOpen = false
     private var pqRefusals = 0
     private let handshakeTimeout: Duration
+    private let retrySleep: RacingConnection.Sleep
 
     static let pingInterval: Duration = .seconds(25)
     static let pongTimeout: Duration = .seconds(10)
@@ -135,7 +136,8 @@ public actor RelayConnection {
 
     init(path: Path, dial: URL, pairing: QrPayload, identity: PhoneIdentity, relayKnows: Bool, local: PeerInfo, unversionedWire: Bool = false,
         urlSession: URLSession, handshakeTimeout: Duration = RelayConnection.handshakeTimeout, pinPQ: (@Sendable () -> Void)? = nil,
-        previewKeys: (@Sendable (Data) -> Bool)? = nil) {
+        previewKeys: (@Sendable (Data) -> Bool)? = nil,
+        retrySleep: @escaping RacingConnection.Sleep = { try await Task.sleep(for: $0) }) {
         self.pinPQ = pinPQ
         self.path = path
         self.previewKeys = previewKeys
@@ -146,6 +148,7 @@ public actor RelayConnection {
         self.local = local
         wireFormat = pairing.pq == true ? .pq : Wire.Format(unversionedWire: unversionedWire)
         self.handshakeTimeout = handshakeTimeout
+        self.retrySleep = retrySleep
         self.urlSession = urlSession
         self.dial = dial
         host = Self.hostPort(dial)
@@ -344,11 +347,15 @@ public actor RelayConnection {
         set(final)
     }
 
+    static func retryDelay(attempt: Int) -> Duration {
+        .seconds(min(30, 1 << min(max(1, attempt) - 1, 5)))
+    }
+
     private func scheduleRetry() {
         attempt += 1
-        let delay = min(30, 1 << min(attempt - 1, 5))
+        let delay = Self.retryDelay(attempt: attempt)
         retry = Task {
-            try? await Task.sleep(for: .seconds(delay))
+            try? await retrySleep(delay)
             guard !Task.isCancelled, self.running else { return }
             self.connect()
         }

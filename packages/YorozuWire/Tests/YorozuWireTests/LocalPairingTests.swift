@@ -133,11 +133,20 @@ struct LocalPairingTests {
         }
     }
 
-    @Test func aSilentListenerTimesOutAndIsClosed() async {
+    @Test func aSilentListenerTimesOutAndIsClosed() async throws {
         let silent = scripted(reply: nil)
-        let start = ContinuousClock.now
-        await #expect(throws: LocalPairing.Failure.notFound) { try await LocalPairing.ask(silent, timeout: .milliseconds(100)) }
-        #expect(ContinuousClock.now - start < .seconds(10))
+        let timeout = Duration.milliseconds(100)
+        let sleeps = Sleeps()
+        let request = Task { try await LocalPairing.ask(silent, timeout: timeout, sleep: sleeps.controlled) }
+        defer { request.cancel() }
+        try await awaitFixture {
+            let scheduled = await sleeps.asked
+            return !scheduled.isEmpty && silent.sent.last?["type"] as? String == "local_pair"
+        }
+        try #require(await sleeps.asked == [timeout])
+        #expect(!silent.closed)
+        await sleeps.release(timeout)
+        await #expect(throws: LocalPairing.Failure.notFound) { try await request.value }
         #expect(silent.closed)
     }
 
