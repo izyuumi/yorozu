@@ -7,7 +7,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { fakeHost, probe } from "./fake-host.ts";
 import type { Event } from "../../../../plugins/openclaw-yorozu/src/envelope.ts";
@@ -406,20 +406,34 @@ test("limit rejection: oversize and too many attachments on both upload and down
   assert.deepEqual(strictHost.messages.map(m => m.text), ["keep text", "fence"]);
 });
 
-test("interrupted upload resume: drop mid-upload skips acknowledged chunks, done short-circuit, and hash_mismatch retry", async t => {
+async function setupUpload(t: TestContext, resume = true) {
   const work = await mkdtemp(join(tmpdir(), "yorozu-xfer-resume-up-"));
-  t.after(() => rm(work, { recursive: true, force: true }));
-
-  const host = await fakeHost({ peer: { capabilities: ["devices", "invite", "unversioned-wire", "attachments", "resume"] } });
-  t.after(() => host.stop());
   const dir = join(work, "client");
-  const p = probe(dir);
-  t.after(() => p.quit());
+  let host: Awaited<ReturnType<typeof fakeHost>> | undefined;
+  let p: ReturnType<typeof probe> | undefined;
+  t.after(async () => {
+    try { await p?.quit(); }
+    finally {
+      try { await host?.stop(); }
+      finally { await rm(work, { recursive: true, force: true }); }
+    }
+  });
+
+  const capabilities = ["devices", "invite", "unversioned-wire", "attachments"];
+  if (resume) capabilities.push("resume");
+  host = await fakeHost({ peer: { capabilities } });
+  p = probe(dir);
   p.send({ cmd: "pair", link: await host.link() });
   await p.wait(e => e.ev === "list");
   assert.ok(host.clientPeers[0]!.capabilities.includes("resume"));
   assert.ok(host.clientPeers[0]!.capabilities.includes("attachments"));
+  p.send({ cmd: "new" });
+  const { convId } = await p.wait(e => e.ev === "conv");
+  return { work, dir, host, p, convId };
+}
 
+test("upload resume skips chunks already acknowledged before a drop", async t => {
+  const { work, dir, host, p, convId } = await setupUpload(t);
   const payload = patternBytes(5 * CHUNK_BYTES + 4321, 37);
   const expectedHash = sha256(payload);
   const filePath = join(work, "resume-up.bin");
@@ -440,9 +454,7 @@ test("interrupted upload resume: drop mid-upload skips acknowledged chunks, done
     await next();
   };
 
-  p.send({ cmd: "new" });
-  const { convId } = await p.wait(e => e.ev === "conv");
-  let from = p.events.length;
+  const from = p.events.length;
   p.send({ cmd: "send_files", convId, text: "resumed upload", files: [{ name: "resume-up.bin", mime: "application/octet-stream", path: filePath }] });
 
   const mid = await pollTransfers(p, s => s.transfers.length === 1 && s.transfers[0].doneChunks === 2);
@@ -466,14 +478,16 @@ test("interrupted upload resume: drop mid-upload skips acknowledged chunks, done
   assert.ok(stored);
   assert.equal(stored.bytes.length, payload.length);
   assert.equal(sha256(stored.bytes), expectedHash);
+});
 
+test("upload resume sends no chunks when the host already stored the file", async t => {
+  const { work, host, p, convId } = await setupUpload(t);
   const doneShortBytes = patternBytes(CHUNK_BYTES + 55, 41);
   const doneShortPath = join(work, "short.bin");
   await writeFile(doneShortPath, doneShortBytes);
   let swallowFinalAck = true;
   let storedShortId: string | undefined;
   let dropAfterStore: Promise<void> | undefined;
-  host.transferHooks.onUploadStatus = undefined;
   host.transferHooks.onUpload = async (upload, _reply, next) => {
     if (swallowFinalAck && upload.index === 1) {
       swallowFinalAck = false;
@@ -485,7 +499,7 @@ test("interrupted upload resume: drop mid-upload skips acknowledged chunks, done
     await next();
   };
 
-  from = p.events.length;
+  const from = p.events.length;
   p.send({ cmd: "send_files", convId, text: "done short circuit", files: [{ name: "short.bin", mime: "application/octet-stream", path: doneShortPath }] });
   await p.wait(e => e.ev === "conn" && e.state === "Joined", from);
   await dropAfterStore;
@@ -497,7 +511,10 @@ test("interrupted upload resume: drop mid-upload skips acknowledged chunks, done
   await p.wait(e => e.ev === "transfer_done" && e.attachmentId === storedShortId && e.direction === "upload", from);
   await p.wait(e => e.ev === "mark" && e.convId === convId && e.mark === "delivered", from);
   assert.equal(host.uploads.slice(shortResumeStart).filter(u => u.attachmentId === storedShortId).length, 0);
+});
 
+test("upload retries from the start after a hash mismatch", async t => {
+  const { work, host, p, convId } = await setupUpload(t);
   const mismatchBytes = patternBytes(CHUNK_BYTES + 88, 43);
   const mismatchPath = join(work, "mismatch.bin");
   await writeFile(mismatchPath, mismatchBytes);
@@ -511,15 +528,18 @@ test("interrupted upload resume: drop mid-upload skips acknowledged chunks, done
     }
     await next();
   };
-  from = p.events.length;
+  const from = p.events.length;
   p.send({ cmd: "send_files", convId, text: "retry hash", files: [{ name: "mismatch.bin", mime: "application/octet-stream", path: mismatchPath }] });
-  const mismatchDone = await p.wait(e => e.ev === "transfer_done" && e.direction === "upload" && e.attachmentId !== attId && e.attachmentId !== storedShortId, from);
+  const mismatchDone = await p.wait(e => e.ev === "transfer_done" && e.direction === "upload", from);
   await p.wait(e => e.ev === "mark" && e.convId === convId && e.mark === "delivered", from);
   const mismatchStored = host.storedFiles.get(mismatchDone.attachmentId);
   assert.ok(mismatchStored);
   assert.equal(sha256(mismatchStored.bytes), sha256(mismatchBytes));
   assert.equal(host.uploads.filter(u => u.attachmentId === mismatchDone.attachmentId).length, 4);
+});
 
+test("upload resume sends only the missing chunks across a gap", async t => {
+  const { work, host, p, convId } = await setupUpload(t);
   const gapBytes = patternBytes(5 * CHUNK_BYTES + 2222, 73);
   const gapPath = join(work, "gap-up.bin");
   await writeFile(gapPath, gapBytes);
@@ -539,7 +559,7 @@ test("interrupted upload resume: drop mid-upload skips acknowledged chunks, done
     if (gapStatusCount === 1 && upload.index !== 0 && upload.index !== 2) return;
     await next();
   };
-  from = p.events.length;
+  const from = p.events.length;
   p.send({ cmd: "send_files", convId, text: "gap resume", files: [{ name: "gap-up.bin", mime: "application/octet-stream", path: gapPath }] });
   await pollTransfers(p, s => gapId !== undefined && s.transfers.some((v: any) => v.attachmentId === gapId && v.doneChunks === 2));
   const gapDropFrom = p.events.length;
@@ -552,7 +572,10 @@ test("interrupted upload resume: drop mid-upload skips acknowledged chunks, done
     [1, 3, 4, 5],
   );
   assert.equal(sha256(host.storedFiles.get(gapId!)!.bytes), sha256(gapBytes));
+});
 
+test("upload resume resends the last chunk when the host holds every index", async t => {
+  const { work, host, p, convId } = await setupUpload(t);
   const allHeldBytes = patternBytes(2 * CHUNK_BYTES + 17, 79);
   const allHeldPath = join(work, "all-held.bin");
   await writeFile(allHeldPath, allHeldBytes);
@@ -566,7 +589,7 @@ test("interrupted upload resume: drop mid-upload skips acknowledged chunks, done
   host.transferHooks.onUpload = async (upload, reply) => {
     reply([{ kind: "upload_ack", data: { attachmentId: upload.attachmentId, index: upload.index, done: true } }]);
   };
-  from = p.events.length;
+  const from = p.events.length;
   p.send({ cmd: "send_files", convId, text: "all held", files: [{ name: "all-held.bin", mime: "application/octet-stream", path: allHeldPath }] });
   await p.wait(e => e.ev === "transfer_done" && e.attachmentId === allHeldId && e.direction === "upload", from);
   await p.wait(e => e.ev === "mark" && e.convId === convId && e.mark === "delivered", from);
@@ -574,7 +597,10 @@ test("interrupted upload resume: drop mid-upload skips acknowledged chunks, done
     host.uploads.slice(allHeldStart).filter(u => u.attachmentId === allHeldId).map(u => u.index),
     [2],
   );
+});
 
+test("upload resume preserves the completed file while finishing the second one", async t => {
+  const { work, host, p, convId } = await setupUpload(t);
   const batchA = patternBytes(CHUNK_BYTES + 11, 89);
   const batchB = patternBytes(3 * CHUNK_BYTES + 29, 97);
   const batchAPath = join(work, "batch-a.bin");
@@ -598,7 +624,7 @@ test("interrupted upload resume: drop mid-upload skips acknowledged chunks, done
     if (upload.attachmentId === batchBId && (batchStatusCounts.get(batchBId) ?? 0) === 1 && upload.index >= 2) return;
     await next();
   };
-  from = p.events.length;
+  const from = p.events.length;
   p.send({
     cmd: "send_files",
     convId,
@@ -626,42 +652,37 @@ test("interrupted upload resume: drop mid-upload skips acknowledged chunks, done
   assert.deepEqual(batchMsg.attachments?.map(a => a.id), [doneA.attachmentId, batchBId]);
   assert.equal(sha256(host.storedFiles.get(doneA.attachmentId)!.bytes), sha256(batchA));
   assert.equal(sha256(host.storedFiles.get(batchBId!)!.bytes), sha256(batchB));
+});
 
-  const legacyHost = await fakeHost({ peer: { capabilities: ["devices", "invite", "unversioned-wire", "attachments"] } });
-  t.after(() => legacyHost.stop());
-  const pLegacy = probe(join(work, "client-legacy-drop"));
-  t.after(() => pLegacy.quit());
-  pLegacy.send({ cmd: "pair", link: await legacyHost.link() });
-  await pLegacy.wait(e => e.ev === "conn" && e.state === "Open");
+test("upload restarts from chunk zero when the host does not support resume", async t => {
+  const { work, host, p, convId } = await setupUpload(t, false);
   const legacyBytes = patternBytes(3 * CHUNK_BYTES + 19, 101);
   const legacyPath = join(work, "legacy-drop.bin");
   await writeFile(legacyPath, legacyBytes);
   let legacyDropActive = true;
   let legacyId: string | undefined;
-  legacyHost.transferHooks.onUpload = async (upload, _reply, next) => {
+  host.transferHooks.onUpload = async (upload, _reply, next) => {
     legacyId = upload.attachmentId;
     if (legacyDropActive && upload.index >= 2) return;
     await next();
   };
-  pLegacy.send({ cmd: "new" });
-  const { convId: legacyConv } = await pLegacy.wait(e => e.ev === "conv");
-  const legacyFrom = pLegacy.events.length;
-  pLegacy.send({ cmd: "send_files", convId: legacyConv, text: "restart from zero", files: [{ name: "legacy-drop.bin", mime: "application/octet-stream", path: legacyPath }] });
-  await pollTransfers(pLegacy, s => legacyId !== undefined && s.transfers.some((v: any) => v.attachmentId === legacyId && v.doneChunks === 2));
-  const legacyCloseFrom = pLegacy.events.length;
-  await legacyHost.close();
-  await pLegacy.wait(e => e.ev === "conn" && e.state === "Joined", legacyCloseFrom);
+  const legacyFrom = p.events.length;
+  p.send({ cmd: "send_files", convId, text: "restart from zero", files: [{ name: "legacy-drop.bin", mime: "application/octet-stream", path: legacyPath }] });
+  await pollTransfers(p, s => legacyId !== undefined && s.transfers.some((v: any) => v.attachmentId === legacyId && v.doneChunks === 2));
+  const legacyCloseFrom = p.events.length;
+  await host.close();
+  await p.wait(e => e.ev === "conn" && e.state === "Joined", legacyCloseFrom);
   legacyDropActive = false;
-  const legacyResumeStart = legacyHost.uploads.length;
-  await legacyHost.reconnect();
-  await pLegacy.wait(e => e.ev === "transfer_done" && e.attachmentId === legacyId && e.direction === "upload", legacyFrom);
-  assert.equal(legacyHost.uploadStatuses.length, 0);
+  const legacyResumeStart = host.uploads.length;
+  await host.reconnect();
+  await p.wait(e => e.ev === "transfer_done" && e.attachmentId === legacyId && e.direction === "upload", legacyFrom);
+  assert.equal(host.uploadStatuses.length, 0);
   assert.deepEqual(
-    legacyHost.uploads.slice(legacyResumeStart).filter(u => u.attachmentId === legacyId).map(u => u.index),
+    host.uploads.slice(legacyResumeStart).filter(u => u.attachmentId === legacyId).map(u => u.index),
     [0, 1, 2, 3],
   );
-  assert.ok(legacyHost.uploads.every(u => u.sha256 === undefined));
-  assert.equal(sha256(legacyHost.storedFiles.get(legacyId!)!.bytes), sha256(legacyBytes));
+  assert.ok(host.uploads.every(u => u.sha256 === undefined));
+  assert.equal(sha256(host.storedFiles.get(legacyId!)!.bytes), sha256(legacyBytes));
 });
 
 test("interrupted download resume: connection drop and process relaunch skip received chunks and match original hash", async t => {
