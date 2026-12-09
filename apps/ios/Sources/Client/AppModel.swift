@@ -56,6 +56,7 @@ final class AppModel {
 
     @ObservationIgnored private var connection: (any ClientTransport)?
     @ObservationIgnored private var listener: Task<Void, Never>?
+    @ObservationIgnored private var transportEffects: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private(set) var typingTimers: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private(set) var stallTimers: [String: Task<Void, Never>] = [:]
     private var typingDeadlines: [String: ContinuousClock.Instant] = [:]
@@ -662,12 +663,13 @@ final class AppModel {
         return visit
     }
 
-    func suspend(visit: SceneLifecycle.Visit) {
-        guard lifecycle.suspend(visit: visit) else { return }
+    @discardableResult
+    func suspend(visit: SceneLifecycle.Visit) -> Task<Void, Never>? {
+        guard lifecycle.suspend(visit: visit) else { return nil }
         updateForeground()
         publishWidgets()
-        guard !isDemo, let connection else { return }
-        Task {
+        guard !isDemo, let connection else { return nil }
+        return Task {
             try? await Task.sleep(for: .milliseconds(500))
             guard lifecycle.stillSuspended(visit: visit) else { return }
             outageMemory.appStops()
@@ -1155,11 +1157,16 @@ final class AppModel {
             .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
         let request = HistoryRequest(convId: id, before: newest + 1, requestId: requestId)
         historyRepairs[id] = request
-        Task { [weak self] in
+        scheduleTransportEffect { [weak self] in
             guard self?.historyRepairs[id] == request else { return }
-            let sent = await connection.send(.historyRequest(request))
-            if sent { try? await Task.sleep(for: Self.requestTimeout) }
-            if let self, self.historyRepairs[id] == request { self.historyRepairs[id] = nil }
+            if await connection.send(.historyRequest(request)) {
+                Task { [weak self] in
+                    try? await Task.sleep(for: Self.requestTimeout)
+                    if let self, self.historyRepairs[id] == request { self.historyRepairs[id] = nil }
+                }
+            } else if let self, self.historyRepairs[id] == request {
+                self.historyRepairs[id] = nil
+            }
         }
     }
 
@@ -1200,7 +1207,7 @@ final class AppModel {
             guard !Task.isCancelled, let self, self.queue.fail(request) else { return }
             self.settle()
         }
-        Task {
+        scheduleTransportEffect { [self] in
             let sent = await connection.send(request)
             if !sent, queue.fail(request) { inFlightTimer?.cancel() }
         }
@@ -1475,7 +1482,7 @@ final class AppModel {
     private func patch(_ patch: ConvPatch, local: @escaping (inout Conversation) -> Void) {
         guard let connection, WireEvent.isId(patch.convId) else { return }
         let generation = connectionGeneration
-        Task {
+        scheduleTransportEffect { [self] in
             guard await connection.send(.convPatch(patch)), generation == connectionGeneration else { return }
             if patch.deleted == true { return forget(patch.convId) }
             guard var conversation = conversations[patch.convId] else { return }
@@ -1563,6 +1570,18 @@ final class AppModel {
         }
         guard conversation != conversations[cursor.convId] else { return }
         store(conversation)
+    }
+
+    private func scheduleTransportEffect(_ effect: @escaping @MainActor () async -> Void) {
+        let id = UUID()
+        transportEffects[id] = Task { [weak self] in
+            await effect()
+            self?.transportEffects[id] = nil
+        }
+    }
+
+    func waitForTransportEffects() async {
+        while let pending = transportEffects.values.first { await pending.value }
     }
 
     private func transmit(_ event: WireEvent) {
