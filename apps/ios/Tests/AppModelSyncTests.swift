@@ -29,7 +29,7 @@ import YorozuWire
     @Test func aLateHistoryAnswerIsAppliedWithoutAdvancingTheNextRequest() async throws {
         let ids = [harness.convId, WireEvent.newId(), WireEvent.newId()]
         harness.seed(ids.map { Conversation(id: $0, createdAt: 1, updatedAt: 1, rev: 1) })
-        let transport = ScriptedTransport()
+        let transport = ScriptedTransport(trackConsumption: true)
         await transport.setSendResult(true)
         harness.transports.fails = false
         harness.transports.scripted = transport
@@ -51,9 +51,9 @@ import YorozuWire
         await transport.emit(.event(.error(ErrorInfo(code: "internal", message: "History unavailable"))))
         try #require(await sent(requests[1], over: transport))
         model.open(ids[2])
-        await transport.emit(.event(.history(History(convId: ids[0], items: [], more: false, rev: 2))))
+        try #require(await transport.emitAndWait(.event(.history(History(convId: ids[0], items: [], more: false, rev: 2)))))
         try #require(await harness.settled { model.conversations[ids[0]]?.rev == 2 })
-        try await Task.sleep(for: .milliseconds(100))
+        await model.waitForTransportEffects()
         #expect(await historyRequests(transport) == Array(requests.prefix(2)))
 
         await transport.emit(.event(.history(History(convId: ids[1], items: [], more: false, rev: 2))))
@@ -117,9 +117,9 @@ import YorozuWire
         #expect(model.conversations[id]?.newestSeq == 31)
         #expect(model.conversations[id]?.complete == true)
         #expect(model.conversations[id]?.rev == 6)
-        await transport.emit(answer(active, rows: [row(stale, seq: 25)]))
+        try #require(await transport.emitAndWait(answer(active, rows: [row(stale, seq: 25)])))
         model.open(id)
-        try await Task.sleep(for: .milliseconds(80))
+        await model.waitForTransportEffects()
         #expect(model.conversations[id]?.items.map(\.id) == [kept, recovered, cachedOnly, newer])
         let requests = await historyRequests(transport)
         #expect(requests.filter { if case .historyRequest(let request) = $0 { request.requestId != nil } else { false } }.count == 2)
@@ -144,7 +144,7 @@ import YorozuWire
     @Test func legacyHostKeepsOrdinaryCatchUpWithoutARepairRequest() async throws {
         let id = harness.convId
         harness.seed([Conversation(id: id, createdAt: 1, updatedAt: 30, oldestSeq: 10, newestSeq: 30, rev: 5)])
-        let transport = ScriptedTransport()
+        let transport = ScriptedTransport(trackConsumption: true)
         await transport.setSendResult(true)
         harness.transports.fails = false
         harness.transports.scripted = transport
@@ -161,12 +161,10 @@ import YorozuWire
 
         await transport.emit(.sessionOpen(PeerInfo(app: "updated", capabilities: [HistoryRequest.repairCapability])))
         try #require(await harness.settled { model.hostInfo?.app == "updated" })
-        await transport.emit(.state(.offline))
-        try #require(await harness.settled { model.state == .offline })
-        await transport.emit(.state(.ready))
-        try #require(await harness.settled { model.state == .ready })
+        try #require(await transport.emitAndWait(.state(.offline)))
+        try #require(await transport.emitAndWait(.state(.ready)))
         model.open(id)
-        try await Task.sleep(for: .milliseconds(80))
+        await model.waitForTransportEffects()
         let between = await historyRequests(transport)
         #expect(between.allSatisfy { if case .historyRequest(let request) = $0 { request.requestId == nil } else { true } })
         await transport.emit(.sessionOpen(PeerInfo(app: "legacy again")))
