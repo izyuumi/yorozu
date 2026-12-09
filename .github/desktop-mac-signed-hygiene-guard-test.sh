@@ -19,9 +19,12 @@ check_import() {
       for (i = 1; i <= NF; i++) {
         if ($i == "-A") bad = 1
         if ($i == "-x") x = 1
-        if ($i == "-T" && $(i + 1) == "/usr/bin/codesign") t = 1
+        if ($i == "-T") {
+          t++
+          if ($(i + 1) != "/usr/bin/codesign") bad = 1
+        }
       }
-      if (bad || !x || !t) wrong = 1
+      if (bad || !x || t != 1) wrong = 1
     }
     END { exit !(n == 1 && !wrong) }
   ' "$1"
@@ -31,8 +34,13 @@ check_cache() {
   awk '
     /^[[:space:]]*#/ { next }
     /^      - / { in_cache = 0; in_path = 0 }
-    /^      - uses: actions\/cache@/ { in_cache = 1; caches++ }
-    in_cache && /^          path:/ { in_path = 1; next }
+    /^      - uses:[[:space:]]+actions\/cache@/ || /^        uses:[[:space:]]+actions\/cache@/ { in_cache = 1; caches++ }
+    in_cache && /^          path:/ {
+      if ($0 !~ /^          path:[[:space:]]+\|[[:space:]]*$/) wrong = 1
+      paths++
+      in_path = 1
+      next
+    }
     in_cache && in_path && /^            [^[:space:]]/ {
       line = $0
       sub(/^[[:space:]]+/, "", line)
@@ -44,7 +52,7 @@ check_cache() {
     }
     in_cache && in_path && /^[[:space:]]*$/ { next }
     in_cache && in_path { in_path = 0 }
-    END { exit !(caches == 1 && index_dir && cache_dir && git_db && !wrong) }
+    END { exit !(caches == 1 && paths == 1 && index_dir && cache_dir && git_db && !wrong) }
   ' "$1"
 }
 
@@ -61,10 +69,10 @@ check_delete() {
     always && /^[[:space:]]*set \+e/ { strict = 0 }
     always && /^[[:space:]]*if \[ -e "\$keychain" \]; then[[:space:]]*$/ { exists = 1 }
     always && exists && /security delete-keychain/ {
-      del = 1
       line = $0
       sub(/[[:space:]]#.*$/, "", line)
-      if (line ~ /\|\|/) wrong = 1
+      if (line ~ /^[[:space:]]*security delete-keychain "\$keychain"[[:space:]]*$/) del = 1
+      else wrong = 1
     }
     END { flush(); exit !(cleanups >= 1 && !bad) }
   ' "$1"
@@ -175,6 +183,25 @@ sed -e '/security import "\$p12"/s/ -x -T \/usr\/bin\/codesign/ -A/' \
   -e 's|security delete-keychain "\$keychain"$|security delete-keychain "$keychain" \|\| true|' "$real" |
   awk '{ print } /^            ~\/\.cargo\/git\/db$/ { print "            apps/windows/target" }' >"$tmp/pre-fix.yml"
 reject check_all "$tmp/pre-fix.yml" "the pre-fix workflow with all three defects"
+
+awk '
+  /^      - name: Install Rust toolchain$/ {
+    print "      - name: Additional cache"
+    print "        uses: actions/cache@v6"
+    print "        with:"
+    print "          path: |"
+    print "            apps/windows/target"
+    print "          key: extra-cache"
+  }
+  { print }
+' "$real" >"$tmp/named-cache.yml"
+reject check_cache "$tmp/named-cache.yml" "a second named cache step with a build output path"
+
+sed 's|security delete-keychain "\$keychain"$|echo security delete-keychain "$keychain"|' "$real" >"$tmp/delete-echo.yml"
+reject check_delete "$tmp/delete-echo.yml" "a cleanup that only logs the delete command"
+
+sed '/security import "\$p12"/s| -T /usr/bin/codesign| -T /usr/bin/codesign -T /usr/bin/productsign|' "$real" >"$tmp/extra-T.yml"
+reject check_import "$tmp/extra-T.yml" "an import that trusts another tool alongside codesign"
 
 echo "passed=$passed failed=$failed"
 [ "$failed" -eq 0 ]
