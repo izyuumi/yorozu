@@ -1385,6 +1385,32 @@ test("an activity push queued before a new activity token is never sent to the n
   ]);
 });
 
+test.each([200, 410])("a queued END reaches its original token without clearing the replacement (%s)", async (status) => {
+  let release!: (status: number) => void;
+  const blocked = new Promise<number>((resolve) => { release = resolve; });
+  const calls = fakeApns(() => calls.length === 1 ? blocked : status);
+  const { mac, keys, room: name } = await withActivity();
+  try {
+    mac.send(activityPush(keys.pub));
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    mac.send(activityPush(keys.pub, { event: "end" }));
+    mac.send({ type: "activityToken", device: keys.pub, token: REPLACEMENT_TOKEN });
+    await macSettled(mac);
+  } finally {
+    release(200);
+  }
+  await runInDurableObject(room(name), async (instance) => {
+    await (instance as unknown as { activityTail: Promise<unknown> }).activityTail;
+  });
+  expect(calls.map((call) => [call.body.aps.event, call.url])).toEqual([
+    ["update", `https://apns.test/3/device/${ACTIVITY_TOKEN}`],
+    ["end", `https://apns.test/3/device/${ACTIVITY_TOKEN}`],
+  ]);
+  expect(await activityRecord(name, keys.pub)).toEqual({ token: REPLACEMENT_TOKEN });
+  mac.send({ type: "ping" });
+  expect(await mac.next()).toEqual({ type: "pong" });
+});
+
 test.each(["revoked", "forgotten"])("a push queued before the device is revoked or the token forgotten is not sent (%s)", async (action) => {
   let release!: (status: number) => void;
   const blocked = new Promise<number>((resolve) => { release = resolve; });
@@ -1393,12 +1419,16 @@ test.each(["revoked", "forgotten"])("a push queued before the device is revoked 
   try {
     mac.send(activityPush(keys.pub));
     await vi.waitFor(() => expect(calls).toHaveLength(1));
-    mac.send(activityPush(keys.pub));
+    mac.send(activityPush(keys.pub, { event: "end" }));
     mac.send(action === "revoked"
       ? { type: "revoke", pubkey: keys.pub }
       : { type: "activityToken", device: keys.pub });
     await macSettled(mac);
     expect(await activityRecord(name, keys.pub)).toBeUndefined();
+    mac.send({ type: "devices", devices: [keys.pub] });
+    mac.send({ type: "activityToken", device: keys.pub, token: REPLACEMENT_TOKEN });
+    await macSettled(mac);
+    expect(await activityRecord(name, keys.pub)).toEqual({ token: REPLACEMENT_TOKEN });
   } finally {
     release(200);
   }

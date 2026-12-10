@@ -137,6 +137,7 @@ const tokenPrefix = "t:";
 const activityPrefix = "activity:";
 
 type ActivityRecord = { token: string; sandbox?: boolean };
+type ActivityQueue = { count: number };
 
 const seenKey = "seen";
 
@@ -147,6 +148,7 @@ const vouchedKey = "vouched";
 export class Room implements DurableObject {
   private tail: Promise<unknown> = Promise.resolve();
   private activityTail: Promise<unknown> = Promise.resolve();
+  private activityQueues = new Map<string, ActivityQueue>();
   private keys = new Map<string, Promise<CryptoKey>>();
   private backgroundPending = new Set<string>();
 
@@ -449,7 +451,10 @@ export class Room implements DurableObject {
   private async forget(pubkeys: readonly string[]): Promise<void> {
     if (pubkeys.length === 0) return;
     const vouched = await this.vouched();
-    for (const key of pubkeys) vouched.delete(key);
+    for (const key of pubkeys) {
+      vouched.delete(key);
+      this.activityQueues.delete(key);
+    }
     await this.state.storage.put(vouchedKey, [...vouched]);
     await this.state.storage.delete(pubkeys.map((key) => devicePrefix + key));
     await this.state.storage.delete(pubkeys.map((key) => pushPrefix + key));
@@ -594,6 +599,7 @@ export class Room implements DurableObject {
   private async registerActivity(device: string, token: string | undefined): Promise<void> {
     const key = activityPrefix + device;
     if (token === undefined) {
+      this.activityQueues.delete(device);
       await this.state.storage.delete(key);
       return;
     }
@@ -604,11 +610,12 @@ export class Room implements DurableObject {
     await this.state.storage.put(key, { token, ...(sandbox ? { sandbox } : {}) } satisfies ActivityRecord);
   }
 
-  private async pushActivity(push: ActivityPush, record: ActivityRecord, now: number): Promise<void> {
+  private async pushActivity(push: ActivityPush, record: ActivityRecord, now: number, queue: ActivityQueue): Promise<void> {
     if (!apns.configured(this.env)) return;
     const key = activityPrefix + push.device;
     const current = await this.state.storage.get<ActivityRecord>(key);
-    if (current?.token !== record.token) return;
+    if (this.activityQueues.get(push.device) !== queue || !current) return;
+    if (current.token !== record.token && push.event !== "end") return;
     const result = await this.push({
       token: record.token,
       payload: activityPayload(push, now),
@@ -620,7 +627,7 @@ export class Room implements DurableObject {
     const ok = result.code >= 200 && result.code < 300;
     const forgotten = await this.state.storage.transaction(async (storage) => {
       const current = await storage.get<ActivityRecord>(key);
-      if (current?.token !== record.token) return false;
+      if (this.activityQueues.get(push.device) !== queue || current?.token !== record.token) return false;
       if (dead || (ok && push.event === "end")) {
         await storage.delete(key);
         return dead;
@@ -630,7 +637,7 @@ export class Room implements DurableObject {
       }
       return false;
     });
-    const mac = forgotten ? this.mac() : null;
+    const mac = forgotten && this.activityQueues.get(push.device) === queue ? this.mac() : null;
     if (mac) send(mac, JSON.stringify({ type: "activityGone", device: push.device }));
   }
 
@@ -843,9 +850,15 @@ export class Room implements DurableObject {
         }
         const record = await this.state.storage.get<ActivityRecord>(activityPrefix + push.device);
         if (!record) return;
+        const queue = this.activityQueues.get(push.device) ?? { count: 0 };
+        queue.count++;
+        this.activityQueues.set(push.device, queue);
         const pushed = this.activityTail
-          .then(() => this.pushActivity(push, record, now))
-          .catch((error: unknown) => log("error", { role: "mac", error: String(error) }));
+          .then(() => this.pushActivity(push, record, now, queue))
+          .catch((error: unknown) => log("error", { role: "mac", error: String(error) }))
+          .finally(() => {
+            if (--queue.count === 0 && this.activityQueues.get(push.device) === queue) this.activityQueues.delete(push.device);
+          });
         this.activityTail = pushed;
         this.state.waitUntil(pushed);
         return;
