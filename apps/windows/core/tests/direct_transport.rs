@@ -688,8 +688,10 @@ async fn driver_direct_stays_off_without_hints_and_roundtrips_over_loopback() {
         Some("gateway.tail0.ts.net".into()),
     );
     let server_hints = expected_hints.clone();
+    let (reply_observed_tx, reply_observed_rx) = tokio::sync::oneshot::channel();
+    let (close_observed_tx, close_observed_rx) = tokio::sync::oneshot::channel();
 
-    let server = tokio::spawn(async move {
+    let mut server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
         let mut ws = accept_hdr_async(stream, accept_no_origin).await.unwrap();
         let probe: Value =
@@ -807,12 +809,14 @@ async fn driver_direct_stays_off_without_hints_and_roundtrips_over_loopback() {
             }
         }
         assert!(saw_message);
+        reply_observed_rx.await.unwrap();
         ws.send(Message::Close(Some(CloseFrame {
             code: CloseCode::Library(CLOSE_UNAUTHORIZED),
             reason: "unauthorized".into(),
         })))
         .await
         .unwrap();
+        close_observed_rx.await.unwrap();
     });
 
     handle
@@ -853,29 +857,44 @@ async fn driver_direct_stays_off_without_hints_and_roundtrips_over_loopback() {
         })
         .unwrap();
 
-    let mut saw_reply = false;
-    let mut saw_close = false;
-    tokio::time::timeout(Duration::from_secs(3), async {
-        while let Some(n) = notify_rx.recv().await {
-            match n {
-                Notification::Chat(val) if val["ev"] == "reply" => saw_reply = true,
-                Notification::Close(code, _) if code == CLOSE_UNAUTHORIZED => {
-                    saw_close = true;
-                    break;
+    let reply = tokio::select! {
+        done = &mut server => panic!("Direct fixture stopped before observing the reply: {done:?}"),
+        reply = tokio::time::timeout(Duration::from_secs(3), async {
+            while let Some(note) = notify_rx.recv().await {
+                match note {
+                    Notification::Chat(val) if val["ev"] == "reply" => return val,
+                    Notification::Close(code, reason) => panic!("Direct closed before reply: {code} {reason}"),
+                    _ => {}
                 }
-                _ => {}
             }
+            panic!("Direct notification channel closed before reply");
+        }) => reply.expect("timed out waiting for the Direct reply"),
+    };
+    assert_eq!(reply["messageId"], reply_id);
+    reply_observed_tx.send(()).unwrap();
+
+    let close = tokio::select! {
+        done = &mut server => panic!("Direct fixture stopped before observing the close: {done:?}"),
+        close = tokio::time::timeout(Duration::from_secs(3), async {
+            while let Some(note) = notify_rx.recv().await {
+                if let Notification::Close(code, reason) = note {
+                    return (code, reason);
+                }
+            }
+            panic!("Direct notification channel closed before close frame");
+        }) => close.expect("timed out waiting for the Direct close frame"),
+    };
+    assert_eq!(close, (CLOSE_UNAUTHORIZED, "unauthorized".into()));
+    close_observed_tx.send(()).unwrap();
+    server.await.unwrap();
+
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while handle.direct_route() != DirectRoute::Relay {
+            tokio::task::yield_now().await;
         }
     })
     .await
-    .unwrap();
-
-    assert!(saw_reply);
-    assert!(saw_close);
-    server.await.unwrap();
-
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    assert_eq!(handle.direct_route(), DirectRoute::Relay);
+    .expect("Direct close did not fall back to Relay");
     assert_eq!(handle.direct_hints(), Some(expected_hints.clone()));
     assert_eq!(
         DirectHintStore::new(&dir).load(&host.room),
