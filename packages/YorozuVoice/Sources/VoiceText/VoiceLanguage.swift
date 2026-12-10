@@ -2,7 +2,7 @@ import Foundation
 
 public enum VoiceLanguage: String, CaseIterable, Identifiable, Sendable {
     case automatic, arabic, chinese, danish, dutch, english, finnish, french, german, greek, hebrew, italian,
-        japanese, korean, polish, portuguese, spanish, swedish, turkish
+        japanese, korean, polish, portuguese, spanish, swedish, turkish, vietnamese
 
     public var id: Self { self }
 
@@ -27,6 +27,7 @@ public enum VoiceLanguage: String, CaseIterable, Identifiable, Sendable {
         case .spanish: "es"
         case .swedish: "sv"
         case .turkish: "tr"
+        case .vietnamese: "vi"
         }
     }
 
@@ -45,8 +46,10 @@ extension VoiceEngineID {
     public var languages: [VoiceLanguage]? {
         switch self {
         case .apple: nil
-        case .lfm, .whisperTurbo, .whisperSmall: VoiceLanguage.allCases
+        case .lfm, .whisperTurbo, .whisperSmall: VoiceLanguage.allCases.filter { $0 != .vietnamese }
         case .nemotron: [.automatic, .chinese, .english, .french, .german, .italian, .japanese, .portuguese, .spanish]
+        case .cohereNano: [.automatic, .arabic, .chinese, .dutch, .english, .french, .german, .greek, .italian,
+                           .japanese, .korean, .polish, .portuguese, .spanish, .vietnamese]
         }
     }
 
@@ -54,7 +57,7 @@ extension VoiceEngineID {
         switch self {
         case .apple: nil
         case .lfm, .whisperTurbo: 6
-        case .whisperSmall, .nemotron: 4
+        case .whisperSmall, .nemotron, .cohereNano: 4
         }
     }
 }

@@ -8,6 +8,7 @@ public enum SpeechEngineError: Error, Equatable, Sendable {
     case modelUnavailable
     case languageUnavailable
     case unsupportedHardware
+    case transcriptionTruncated
 }
 
 public let speechSampleRate = 16_000

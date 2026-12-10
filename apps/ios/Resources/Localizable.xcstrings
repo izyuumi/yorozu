@@ -1121,6 +1121,58 @@
         }
       }
     },
+    "The model couldn’t finish transcribing this recording. Try a shorter recording or choose another model." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この録音を最後まで文字起こしできませんでした。短く録音するか、別のモデルを選んでください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "模型未能转录完整段录音。请缩短录音或选择其他模型。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "模型未能轉錄完整段錄音。請縮短錄音或選擇其他模型。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "모델이 녹음 전체를 텍스트로 변환하지 못했습니다. 더 짧게 녹음하거나 다른 모델을 선택하세요."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El modelo no pudo terminar de transcribir la grabación. Prueba con una grabación más corta o elige otro modelo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le modèle n’a pas pu terminer la transcription. Essayez un enregistrement plus court ou choisissez un autre modèle."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das Modell konnte die Aufnahme nicht vollständig transkribieren. Versuche es mit einer kürzeren Aufnahme oder einem anderen Modell."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O modelo não conseguiu transcrever a gravação inteira. Tente uma gravação mais curta ou escolha outro modelo."
+          }
+        }
+      }
+    },
     "The model is busy or unavailable right now. Wait a minute, then tap Resend." : {
       "localizations" : {
         "ja" : {

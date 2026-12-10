@@ -6,6 +6,7 @@ public enum VoiceEngineID: String, CaseIterable, Codable, Sendable, Identifiable
     case whisperTurbo = "whisper-large-v3-turbo"
     case whisperSmall = "whisper-small"
     case nemotron = "nemotron-3.5-asr"
+    case cohereNano = "cohere-transcribe-2-nano"
 
     public var id: Self { self }
 
@@ -16,6 +17,7 @@ public enum VoiceEngineID: String, CaseIterable, Codable, Sendable, Identifiable
         case .whisperTurbo: "Whisper Large v3 Turbo"
         case .whisperSmall: "Whisper Small"
         case .nemotron: "Nemotron 3.5 ASR"
+        case .cohereNano: "Cohere Transcribe 2 Nano"
         }
     }
 
@@ -25,6 +27,7 @@ public enum VoiceEngineID: String, CaseIterable, Codable, Sendable, Identifiable
         case .lfm: "Liquid AI"
         case .whisperTurbo, .whisperSmall: "OpenAI"
         case .nemotron: "NVIDIA"
+        case .cohereNano: "Cohere Labs"
         }
     }
 
@@ -35,6 +38,7 @@ public enum VoiceEngineID: String, CaseIterable, Codable, Sendable, Identifiable
         case .whisperTurbo: .whisperTurbo
         case .whisperSmall: .whisperSmall
         case .nemotron: .nemotron
+        case .cohereNano: .cohereNano
         }
     }
 
@@ -42,7 +46,7 @@ public enum VoiceEngineID: String, CaseIterable, Codable, Sendable, Identifiable
         switch self {
         case .apple: 0
         case .lfm, .whisperTurbo: 5 << 30
-        case .whisperSmall, .nemotron: 3 << 30
+        case .whisperSmall, .nemotron, .cohereNano: 3 << 30
         }
     }
 
@@ -52,13 +56,14 @@ public enum VoiceEngineID: String, CaseIterable, Codable, Sendable, Identifiable
         case .lfm: 18
         case .whisperTurbo, .whisperSmall: 99
         case .nemotron: 8
+        case .cohereNano: 14
         }
     }
 
     public var streaming: Bool {
         switch self {
         case .apple, .nemotron: true
-        case .lfm, .whisperTurbo, .whisperSmall: false
+        case .lfm, .whisperTurbo, .whisperSmall, .cohereNano: false
         }
     }
 
@@ -68,6 +73,7 @@ public enum VoiceEngineID: String, CaseIterable, Codable, Sendable, Identifiable
         case .lfm: ("LFM Open License v1.0", URL(string: "https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF/blob/main/LICENSE")!)
         case .whisperTurbo, .whisperSmall: ("MIT", URL(string: "https://github.com/openai/whisper/blob/main/LICENSE")!)
         case .nemotron: ("OpenMDW-1.1", URL(string: "https://openmdw.ai/license/1-1/")!)
+        case .cohereNano: ("Apache-2.0", URL(string: "https://www.apache.org/licenses/LICENSE-2.0")!)
         }
     }
 }
@@ -167,5 +173,24 @@ public struct VoiceModelSpec: Sendable, Equatable {
             File("encoder.mlmodelc/weights/weight.bin", "FluidInference/Nemotron-3.5-ASR-Streaming-Multilingual-0.6b-CoreML", "1a41b75758b0337ff67db7d5408280aaaf23074e", "multilingual/2240ms/encoder.mlmodelc/weights/weight.bin", 565_336_640, "2e00be98049a22e095452c020f183d2b23728e145cc814ba031436931b4f2e8f"),
             File("metadata.json", "FluidInference/Nemotron-3.5-ASR-Streaming-Multilingual-0.6b-CoreML", "1a41b75758b0337ff67db7d5408280aaaf23074e", "multilingual/2240ms/metadata.json", 3_005, "070ae181941003ff3e7d7ff8e5c5d47aebd026e8458549cef0c9a6803dbec004"),
             File("tokenizer.json", "FluidInference/Nemotron-3.5-ASR-Streaming-Multilingual-0.6b-CoreML", "1a41b75758b0337ff67db7d5408280aaaf23074e", "multilingual/2240ms/tokenizer.json", 284_969, "fb70c8fcb6472cda2bdb799b156a8941e72762344a7c636d3b1275f1d53c4a6b"),
+        ])
+
+    private static let cohereNanoRepo = "FluidInference/cohere-transcribe-2.0-nano-coreml"
+    private static let cohereNanoRevision = "e662d2c9cf781c4a6303f023d99999e8acfcbe87"
+
+    public static let cohereNano = VoiceModelSpec(
+        packID: "VoiceCohereNano", folder: "cohere-transcribe-2-nano",
+        files: [
+            File("cohere_decoder_cache_external_v3.mlmodelc/analytics/coremldata.bin", cohereNanoRepo, cohereNanoRevision, "q8/cohere_decoder_cache_external_v3.mlmodelc/analytics/coremldata.bin", 243, "59e1059c7766ca10b1bb9117628781d57bbce5109e99dd43a8bef008ddcc62ad"),
+            File("cohere_decoder_cache_external_v3.mlmodelc/coremldata.bin", cohereNanoRepo, cohereNanoRevision, "q8/cohere_decoder_cache_external_v3.mlmodelc/coremldata.bin", 1_127, "4aee9019bf9be03b38543480feb7a76e01a415762bd96474f8f2f591705dd277"),
+            File("cohere_decoder_cache_external_v3.mlmodelc/metadata.json", cohereNanoRepo, cohereNanoRevision, "q8/cohere_decoder_cache_external_v3.mlmodelc/metadata.json", 8_727, "2b0cea92a591f7870656c67c443da500fd7fcaae1cdb9988f09d077533e8cf45"),
+            File("cohere_decoder_cache_external_v3.mlmodelc/model.mil", cohereNanoRepo, cohereNanoRevision, "q8/cohere_decoder_cache_external_v3.mlmodelc/model.mil", 198_499, "664cb97f69c9385d15f3fec2d14dea3fb67bd0d69fed42cbcc83d88182a34d4f"),
+            File("cohere_decoder_cache_external_v3.mlmodelc/weights/weight.bin", cohereNanoRepo, cohereNanoRevision, "q8/cohere_decoder_cache_external_v3.mlmodelc/weights/weight.bin", 167_981_120, "466109cd7329c4c821a9dcd6fe100280aa07a64c7f2882a40788243d6403417f"),
+            File("cohere_encoder.mlmodelc/analytics/coremldata.bin", cohereNanoRepo, cohereNanoRevision, "q8/cohere_encoder.mlmodelc/analytics/coremldata.bin", 243, "c150fc09c261bf8463ba41155267c03c19dbf2be7312077f32c618e26aee574d"),
+            File("cohere_encoder.mlmodelc/coremldata.bin", cohereNanoRepo, cohereNanoRevision, "q8/cohere_encoder.mlmodelc/coremldata.bin", 540, "576fc238202d7677759121887a2fc97c904a330cafc08d40dbf77b4d83608769"),
+            File("cohere_encoder.mlmodelc/metadata.json", cohereNanoRepo, cohereNanoRevision, "q8/cohere_encoder.mlmodelc/metadata.json", 2_869, "f8514a5765b65fcb6851df62365d1d93b1f2399b587834039532d6e4bf3ee5de"),
+            File("cohere_encoder.mlmodelc/model.mil", cohereNanoRepo, cohereNanoRevision, "q8/cohere_encoder.mlmodelc/model.mil", 1_301_280, "2b6bcd7b39131ff3b87268781fdcaa14a8c13cef2fd6cb8b48500e23be20c5b8"),
+            File("cohere_encoder.mlmodelc/weights/weight.bin", cohereNanoRepo, cohereNanoRevision, "q8/cohere_encoder.mlmodelc/weights/weight.bin", 359_977_728, "6c7432dab450c7ada136c3b7efaceaac68cbddfba32c0cf664b07e79c8229475"),
+            File("vocab.json", cohereNanoRepo, cohereNanoRevision, "q8/vocab.json", 322_131, "43439bf10b6818ed8df748a119abd0c8bd8d4d783baf5fa470d3a16903311076"),
         ])
 }

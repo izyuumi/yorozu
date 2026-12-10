@@ -18,7 +18,7 @@ final class VoiceSetup {
     static func compiled(_ engine: VoiceEngineID) -> Bool {
         switch engine {
         case .lfm: Transcriber.available
-        case .apple, .whisperTurbo, .whisperSmall, .nemotron: true
+        case .apple, .whisperTurbo, .whisperSmall, .nemotron, .cohereNano: true
         }
     }
 
@@ -35,7 +35,7 @@ final class VoiceSetup {
         }
         if !VoiceModel.appleHosting { return String(localized: "Needs iOS 26 or later.") }
         #if !arch(arm64)
-        if engine == .nemotron { return String(localized: "Needs a Mac with Apple silicon.") }
+        if engine == .nemotron || engine == .cohereNano { return String(localized: "Needs a Mac with Apple silicon.") }
         #endif
         if ProcessInfo.processInfo.physicalMemory < engine.minimumMemory {
             return String(localized: "Needs a device with \(engine.memoryGB ?? 0) GB of memory or more.")
@@ -100,6 +100,9 @@ final class VoiceSetup {
         case .nemotron?:
             let folder = model!.folderURL
             return Task.detached(priority: .userInitiated) { try await NemotronSpeechEngine(folder: folder) }
+        case .cohereNano?:
+            let folder = model!.folderURL
+            return Task.detached(priority: .userInitiated) { try await CohereNanoSpeechEngine(folder: folder) }
         case .apple?:
             return Task.detached(priority: .userInitiated) {
                 guard #available(iOS 26, macOS 26, *), let locale = await AppleSpeech.locale(for: language.code) else {
@@ -185,6 +188,7 @@ extension SpeechEngineError: @retroactive LocalizedError {
         case .modelUnavailable: String(localized: "The voice model could not be loaded.")
         case .languageUnavailable: String(localized: "Apple Speech can’t transcribe this language on this device yet. Pick another language or model in Settings › Voice Input.")
         case .unsupportedHardware: String(localized: "Needs a Mac with Apple silicon.")
+        case .transcriptionTruncated: String(localized: "The model couldn’t finish transcribing this recording. Try a shorter recording or choose another model.")
         }
     }
 }
