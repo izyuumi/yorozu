@@ -1287,9 +1287,10 @@ test("registered only adds fields", async () => {
   const mac = await connect(name);
   const { nonce } = await mac.next();
   mac.send({ type: "register", pubkey: keys.pub, nonceSig: await sign(nonce, keys) });
-  const { activityTimestamp, ...legacy } = await mac.next();
+  const { activityTimestamp, activityGeneration, ...legacy } = await mac.next();
   expect(legacy).toEqual({ type: "registered", roomId: name, phones: 0, pushProxy: true, liveActivity: true });
   expect(activityTimestamp).toBe(true);
+  expect(activityGeneration).toBe(true);
 });
 
 test("a v0.13.0 host flow with no new fields works unchanged", async () => {
@@ -1352,6 +1353,7 @@ test("a relay without APNs advertises neither liveActivity nor activityTimestamp
   expect(registered).toMatchObject({ type: "registered", roomId: name });
   expect(registered).not.toHaveProperty("liveActivity");
   expect(registered).not.toHaveProperty("activityTimestamp");
+  expect(registered).not.toHaveProperty("activityGeneration");
   expect(await mac.next()).toEqual({ type: "pong" });
   expect(mac.ws.readyState).toBe(WebSocket.OPEN);
   expect(calls).toHaveLength(0);
@@ -1436,6 +1438,45 @@ test.each(["revoked", "forgotten"])("a push queued before the device is revoked 
     await (instance as unknown as { activityTail: Promise<unknown> }).activityTail;
   });
   expect(calls).toHaveLength(1);
+});
+
+test("a rollback registration cannot replace a newer generation or misroute its pushes", async () => {
+  const calls = fakeApns();
+  const { mac, keys, room: name } = await withActivity();
+  const older = { token: ACTIVITY_TOKEN, generation: 1_800_000_000_000 };
+  const newer = { token: REPLACEMENT_TOKEN, generation: older.generation + 1000 };
+  mac.send({ type: "activityToken", device: keys.pub, ...newer });
+  mac.send({ type: "activityToken", device: keys.pub, ...older });
+  mac.send({ type: "activityToken", device: keys.pub, generation: older.generation });
+  mac.send({ ...activityPush(keys.pub), target: older });
+  mac.send({ ...activityPush(keys.pub, { event: "end" }), target: { ...older, token: newer.token } });
+  mac.send({ ...activityPush(keys.pub, { event: "end" }), target: older });
+  mac.send({ ...activityPush(keys.pub), target: newer });
+  await macSettled(mac);
+  await runInDurableObject(room(name), async (instance) => {
+    await (instance as unknown as { activityTail: Promise<unknown> }).activityTail;
+  });
+  expect(await activityRecord(name, keys.pub)).toEqual(newer);
+  expect(calls.map((call) => [call.body.aps.event, call.url])).toEqual([
+    ["end", `https://apns.test/3/device/${older.token}`],
+    ["update", `https://apns.test/3/device/${newer.token}`],
+  ]);
+
+  mac.send({ ...activityPush(keys.pub, { event: "end" }), target: newer });
+  await macSettled(mac);
+  await runInDurableObject(room(name), async (instance) => {
+    await (instance as unknown as { activityTail: Promise<unknown> }).activityTail;
+  });
+  expect(await activityRecord(name, keys.pub)).toBeUndefined();
+  mac.send({ type: "activityToken", device: keys.pub, ...older });
+  mac.send({ type: "activityToken", device: keys.pub, ...newer });
+  mac.send({ ...activityPush(keys.pub), target: newer });
+  await macSettled(mac);
+  await runInDurableObject(room(name), async (instance) => {
+    await (instance as unknown as { activityTail: Promise<unknown> }).activityTail;
+  });
+  expect(await activityRecord(name, keys.pub)).toBeUndefined();
+  expect(calls).toHaveLength(3);
 });
 
 test("an activity push passes the host timestamp unchanged or defaults to relay time", async () => {

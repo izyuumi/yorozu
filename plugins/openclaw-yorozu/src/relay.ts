@@ -542,7 +542,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
             );
           case "registered": {
             registered = true;
-            const generation = activities.relayConnecting({ liveActivity: msg.liveActivity, activityTimestamp: msg.activityTimestamp });
+            const generation = activities.relayConnecting({ liveActivity: msg.liveActivity, activityTimestamp: msg.activityTimestamp, activityGeneration: msg.activityGeneration });
             relaySession.registered({ send, frames: sendFrames, pushProxy: msg.pushProxy === true });
             me.notify = notifyHere;
             me.mint = () =>
@@ -599,9 +599,16 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
           }
           case "state":
             return log?.info(`yorozu: relay state: ${String(msg.state).slice(0, 64)}`);
-          case "activityGone":
-            if (typeof msg.device === "string") activities.tokenGone(msg.device);
+          case "activityGone": {
+            if (typeof msg.device !== "string") return;
+            const target = msg.target;
+            if (target === undefined) return activities.tokenGone(msg.device);
+            if (target && typeof target === "object" && "token" in target && "generation" in target
+              && typeof target.token === "string" && typeof target.generation === "number") {
+              activities.tokenGone(msg.device, { token: target.token, generation: target.generation });
+            }
             return;
+          }
           case "phones":
             if (msg.count === 0) hub.relayGone();
             return;

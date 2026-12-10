@@ -263,10 +263,11 @@ export type ActivityJob = {
   finishedAt?: number;
 };
 export type ActivityState = { jobs: ActivityJob[] };
-export type ActivityToken = { device: string; token?: string };
+export type ActivityToken = { device: string; token?: string; generation?: number };
 export type ActivityPush = {
   device: string;
   event: "update" | "end";
+  target?: { token: string; generation: number };
   state: ActivityState;
   priority: 5 | 10;
   timestamp?: number;
@@ -315,12 +316,15 @@ export function parseActivityState(value: unknown): ActivityState | null {
   return { jobs };
 }
 
+const activityGeneration = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 1e11 && value < 1e14;
+
 export const parseActivityToken = (msg: Record<string, unknown>): ActivityToken | null => {
-  const device = msg.device;
-  if (!deviceKey(device)) return null;
-  if (msg.token === undefined) return { device };
-  const token = parsePush({ deviceToken: msg.token });
-  return token ? { device, token: token.deviceToken } : null;
+  const { device, generation } = msg;
+  if (!deviceKey(device) || (generation !== undefined && !activityGeneration(generation))) return null;
+  const token = msg.token === undefined ? undefined : parsePush({ deviceToken: msg.token });
+  if (token === null) return null;
+  return { device, ...(token ? { token: token.deviceToken } : {}), ...(generation !== undefined ? { generation } : {}) };
 };
 
 export const parseActivityPush = (msg: Record<string, unknown>): ActivityPush | null | undefined => {
@@ -330,11 +334,20 @@ export const parseActivityPush = (msg: Record<string, unknown>): ActivityPush | 
   if (msg.timestamp !== undefined && !epochSeconds(msg.timestamp)) return null;
   if (msg.staleDate !== undefined && !epochSeconds(msg.staleDate)) return null;
   if (msg.dismissalDate !== undefined && !epochSeconds(msg.dismissalDate)) return null;
+  const target = msg.target;
+  let explicit: ActivityPush["target"];
+  if (target !== undefined) {
+    if (!target || typeof target !== "object" || !("token" in target) || !("generation" in target)) return null;
+    const token = parsePush({ deviceToken: target.token });
+    if (!token || !activityGeneration(target.generation)) return null;
+    explicit = { token: token.deviceToken, generation: target.generation };
+  }
   const state = parseActivityState(msg.state);
   if (!state) return null;
   return {
     device: msg.device as string,
     event: msg.event as ActivityPush["event"],
+    ...(explicit ? { target: explicit } : {}),
     state,
     priority: msg.priority as ActivityPush["priority"],
     ...(msg.timestamp !== undefined ? { timestamp: msg.timestamp as number } : {}),
