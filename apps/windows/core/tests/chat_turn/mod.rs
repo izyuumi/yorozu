@@ -1060,3 +1060,42 @@ async fn the_first_live_reply_in_an_open_chat_produces_a_reply_notification() {
     assert_eq!(kinds(&handle), ["agent"]);
     assert_eq!(rx.try_recv().unwrap(), (CHAT.into(), "hello".into()));
 }
+
+#[tokio::test]
+async fn saved_turn_errors_only_restore_for_the_same_device_pairing() {
+    let dir = std::env::temp_dir().join(format!("yorozu-liveness-{}", uuid::Uuid::new_v4()));
+    let clock = Arc::new(Clock {
+        dir: dir.clone(),
+        now: AtomicU64::new(1_000),
+    });
+    let store = FileStore::new(dir.clone(), Box::new(Plain));
+    let first = paired_record();
+    store.save(&first).unwrap();
+    let (_, mut driver) = boot(&clock);
+    let message_id = "00000000-0000-4000-8000-0000000000a1";
+    wire(
+        &mut driver,
+        json!({"kind":"error","data":{"code":"run_failed","message":"no answer","convId":CHAT,"messageId":message_id}}),
+    );
+    assert!(driver.liveness.error_row(CHAT, message_id).is_some());
+    shut(&mut driver);
+
+    let (_, mut same_device) = boot(&clock);
+    assert!(same_device.liveness.error_row(CHAT, message_id).is_some());
+    shut(&mut same_device);
+
+    assert!(dir.join("liveness.json").is_file());
+    let second = Pairing {
+        ed_priv: b64([5; 32]),
+        ..first
+    };
+    store.save(&second).unwrap();
+    let (_, mut new_device) = boot(&clock);
+    let restored = new_device.liveness.error_row(CHAT, message_id).is_some();
+    shut(&mut new_device);
+    std::fs::remove_dir_all(dir).unwrap();
+    assert!(
+        !restored,
+        "a new device restored the previous pairing's error"
+    );
+}

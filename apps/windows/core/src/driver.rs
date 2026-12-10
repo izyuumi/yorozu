@@ -304,12 +304,15 @@ enum PendingHandshake {
     Pq(Box<PqHandshake>),
 }
 
-fn pairing_key(record: &crate::store::Pairing) -> String {
+fn pairing_key(record: &Pairing) -> std::io::Result<String> {
     use sha2::{Digest, Sha256};
-    Sha256::digest(format!("{}\n{}", record.room, record.host_key).as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    let (ed, _, _) = record
+        .keys()
+        .ok_or_else(|| std::io::Error::other("invalid liveness pairing keys"))?;
+    let mut hash = Sha256::new();
+    hash.update(format!("{}\n{}\n", record.room, record.host_key));
+    hash.update(wire::signing_public(&ed));
+    Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
 pub struct Driver {
@@ -493,15 +496,12 @@ impl Driver {
             return;
         }
         if let Loaded::Pairing(record) = &loaded {
-            if record.secret.is_none() {
-                let key = pairing_key(record);
-                if self
-                    .liveness
-                    .load_file(&self.platform.data_dir(), &key)
+            if record.secret.is_none()
+                && pairing_key(record)
+                    .and_then(|key| self.liveness.load_file(&self.platform.data_dir(), &key))
                     .is_err()
-                {
-                    self.notice_key(liveness::LOAD_FAILED);
-                }
+            {
+                self.notice_key(liveness::LOAD_FAILED);
             }
             match self.transfers.restore_pending() {
                 Ok(messages) => {
@@ -2349,10 +2349,8 @@ impl Driver {
         if self.pairing != pairing::State::Paired {
             return;
         }
-        let key = pairing_key(record);
-        if self
-            .liveness
-            .save_file(&self.platform.data_dir(), &key)
+        if pairing_key(record)
+            .and_then(|key| self.liveness.save_file(&self.platform.data_dir(), &key))
             .is_err()
         {
             self.notice_key(liveness::SAVE_FAILED);
