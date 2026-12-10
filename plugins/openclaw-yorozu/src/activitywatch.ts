@@ -34,8 +34,9 @@ export class ActivityWatch<Timer> {
   private restore?: Promise<void>;
   private stopped = false;
   private activityTimestamp = false;
+  private activityGeneration = false;
   private savingEnd = new Map<string, ActivityRecord>();
-  private unsentEnd = new Map<string, { token: string; push: Push; k: number }>();
+  private unsentEnd = new Map<string, { token: string; push: Push; k: number; generation: number }>();
   private forgottenBeforeLoad = new Set<string>();
   private dropWarned = false;
   private stampWarned = new WeakSet<ActivityRecord>();
@@ -146,31 +147,32 @@ export class ActivityWatch<Timer> {
     return !this.stopped && this.health.kind === "ready" && this.registered && this.liveActivity && this.activityTimestamp;
   }
 
-  relayConnecting({ liveActivity, activityTimestamp }: { liveActivity?: unknown; activityTimestamp?: unknown }): number {
+  relayConnecting({ liveActivity, activityTimestamp, activityGeneration }: { liveActivity?: unknown; activityTimestamp?: unknown; activityGeneration?: unknown }): number {
     const generation = ++this.generation;
     this.relayUp = true;
     this.registered = false;
     this.liveActivity = liveActivity === true;
     this.activityTimestamp = activityTimestamp === true;
+    this.activityGeneration = activityGeneration === true;
     return generation;
   }
 
-  async relayRegistered(registration: number | { liveActivity?: unknown; activityTimestamp?: unknown }): Promise<void> {
+  async relayRegistered(registration: number | { liveActivity?: unknown; activityTimestamp?: unknown; activityGeneration?: unknown }): Promise<void> {
     const generation = typeof registration === "number" ? registration : this.relayConnecting(registration);
     if (this.stopped || generation !== this.generation) return;
     if (this.restore) await this.restore;
     else if (this.health.kind === "unavailable" && this.lockBlocked) await this.start();
     if (this.stopped || generation !== this.generation) return;
     if (this.liveActivity && this.activityTimestamp) {
-      for (const [device, { token, push, k }] of this.unsentEnd) {
+      for (const [device, { token, push, k, generation }] of this.unsentEnd) {
         this.unsentEnd.delete(device);
-        this.sendPush(device, token, { ...push, timestamp: k });
+        this.sendPush(device, token, generation, { ...push, timestamp: k });
       }
     }
     for (const [device, watch] of this.activities) {
       if (this.stopped || generation !== this.generation) return;
       if (watch.lifetime.kind === "seeded" && !watch.lifetime.record.terminal && watch.lifetime.record.token) {
-        this.options.send(JSON.stringify({ type: "activityToken", device, token: watch.lifetime.record.token }));
+        this.registerToken(device, watch.lifetime.record.token, watch.lifetime.record.requestedAtMs);
       }
     }
     if (this.stopped || generation !== this.generation) return;
@@ -291,11 +293,15 @@ export class ActivityWatch<Timer> {
     if (tellRelay) this.options.send(JSON.stringify({ type: "activityToken", device: deviceKey }));
   }
 
-  tokenGone(deviceKey: string): void {
+  tokenGone(deviceKey: string, target?: { token: string; generation: number }): void {
     const watch = this.activities.get(deviceKey);
-    if (watch?.lifetime.kind === "legacy") return this.forget(deviceKey, false);
+    if (watch?.lifetime.kind === "legacy") {
+      if (!target) this.forget(deviceKey, false);
+      return;
+    }
     const record = this.records.get(deviceKey);
     if (!record || record.terminal) return;
+    if (target && (record.token !== target.token || record.requestedAtMs !== target.generation)) return;
     delete record.token;
     this.options.clearTimer(watch?.timer);
     if (watch) watch.timer = undefined;
@@ -389,7 +395,7 @@ export class ActivityWatch<Timer> {
     if (!saved || (record.terminal && !endStillAuthorized)) return;
     if (this.records.get(deviceKey) !== record) {
       if (endToken && record.terminal && !this.stopped) {
-        this.unsentEnd.set(deviceKey, { token: endToken, push: next, k });
+        this.unsentEnd.set(deviceKey, { token: endToken, push: next, k, generation: record.requestedAtMs });
       }
       return;
     }
@@ -405,21 +411,25 @@ export class ActivityWatch<Timer> {
     if (record.terminal) {
       if (!endToken) return;
       if (!this.hostWriterReady) {
-        if (!this.stopped) this.unsentEnd.set(deviceKey, { token: endToken, push: next, k });
+        if (!this.stopped) this.unsentEnd.set(deviceKey, { token: endToken, push: next, k, generation: record.requestedAtMs });
         return;
       }
-      this.sendPush(deviceKey, endToken, { ...next, timestamp: k });
+      this.sendPush(deviceKey, endToken, record.requestedAtMs, { ...next, timestamp: k });
     } else {
       if (current !== watch || record.token !== token || !this.hostWriterReady) return;
-      this.sendPush(deviceKey, token, { ...next, timestamp: k });
+      this.sendPush(deviceKey, token, record.requestedAtMs, { ...next, timestamp: k });
       watch.sent = jobs;
     }
     watch.pushedAt = now;
   }
 
-  private sendPush(deviceKey: string, token: string, push: Push & { timestamp: number }): void {
-    this.options.send(JSON.stringify({ type: "activityToken", device: deviceKey, token }));
-    this.options.send(JSON.stringify({ type: "activityPush", device: deviceKey, ...push }));
+  private registerToken(device: string, token: string | undefined, generation: number): void {
+    this.options.send(JSON.stringify({ type: "activityToken", device, token, ...(this.activityGeneration ? { generation } : {}) }));
+  }
+
+  private sendPush(device: string, token: string, generation: number, push: Push & { timestamp: number }): void {
+    if (!this.activityGeneration) this.registerToken(device, token, generation);
+    this.options.send(JSON.stringify({ type: "activityPush", device, ...push, ...(this.activityGeneration ? { target: { token, generation } } : {}) }));
   }
 
   report(deviceKey: string, report: ActivityReport): void {
@@ -459,7 +469,7 @@ export class ActivityWatch<Timer> {
       this.records.set(deviceKey, record);
       this.activities.set(deviceKey, watch);
       this.persist();
-      this.options.send(JSON.stringify({ type: "activityToken", device: deviceKey, token: report.pushToken }));
+      this.registerToken(deviceKey, report.pushToken, record.requestedAtMs);
       this.push(deviceKey);
       return;
     }
