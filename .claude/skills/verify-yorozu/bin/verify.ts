@@ -9,7 +9,7 @@ import { constants, tmpdir, userInfo } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { defaultTrace, fixedReply, loopback, model, turnPlan } from "./services.ts";
-import { type DriveStep as Step, readTrace, renameArchive, replaySteps, traceIds } from "./replay.ts";
+import { type DriveStep as Step, reactionBothWays, readTrace, renameArchive, replaySteps, traceIds } from "./replay.ts";
 
 const root = realpathSync(resolve(import.meta.dirname, "../../../.."));
 const runner = resolve(import.meta.dirname, "../runner");
@@ -1107,6 +1107,7 @@ async function runUI(udid: string, steps: Step[], evidence: string, prefix: stri
     } catch (error) {
       testError = error;
     }
+    let reactionIndex = 0;
     if (existsSync(result)) {
       const exportResult = await running("xcrun", ["xcresulttool", "export", "attachments", "--path", result, "--output-path", exported]);
       if (exportResult.status !== 0 && testError) throw testError;
@@ -1122,6 +1123,9 @@ async function runUI(udid: string, steps: Step[], evidence: string, prefix: stri
         } else if (label === "ui") {
           copyFileSync(source, join(evidence, prefix + "-ui.json"));
           copyFileSync(source, join(evidence, "ui.json"));
+        } else if (label === "reaction-ui") {
+          const name = prefix + "-" + String(++reactionIndex).padStart(2, "0") + "-reaction-ui.json";
+          copyFileSync(source, join(evidence, name));
         } else if (label === "clipboard-code" && steps.some(({ action }) => action === "clipboard-code")) {
           clipboardCode = readFileSync(source, "utf8");
         } else if (["screen", "pairing-prompt", "delivered", "typing", "reply", "typing-gone", "quiet"].includes(label)) {
@@ -1134,6 +1138,8 @@ async function runUI(udid: string, steps: Step[], evidence: string, prefix: stri
     if (testError && driveFailure && screenshots.length) throw new Error(driveFailure);
     if (testError) throw testError;
     requireThat(screenshots.length > 0 && existsSync(join(evidence, prefix + "-ui.json")), "XCUITest did not export drive evidence");
+    requireThat(reactionIndex === steps.filter(({ action }) => action === "trace-reaction-state").length,
+      "XCUITest did not export every reaction checkpoint tree");
     return { screenshots, clipboardCode };
   } finally {
     tested = true;
@@ -1192,6 +1198,11 @@ async function pairCode() {
 }
 
 async function drive([action, ...args]: string[]) {
+  const subaction = args[0];
+  const dropAgentReaction = action === "turn" && subaction === reactionBothWays && args.length === 2 && args[1] === "--drop-agent-reaction";
+  if (action === "turn" && args.includes("--drop-agent-reaction")) {
+    requireThat(dropAgentReaction, "Usage: drive turn " + reactionBothWays + " --drop-agent-reaction");
+  }
   if (action === "owner" || action === "auth") {
     requireThat((process.env.OPENCLAW_STATE_DIR ?? state) === state,
       "Sign-in drive requires the isolated verification state directory");
@@ -1199,7 +1210,6 @@ async function drive([action, ...args]: string[]) {
   loadRun();
   requireThat(existsSync(file("ready.json")), "Run is not ready");
   let { udid } = await bootedDevice();
-  const subaction = args[0];
   const name = action === "relay" || action === "gateway" ? action + "-" + subaction : action;
   requireThat(!fake || fakeActions.has(action), "drive " + action + " needs the isolated gateway; a fake-host run cannot do it");
   const feature = process.env.YOROZU_VERIFY_FEATURE ?? ({
@@ -1290,17 +1300,19 @@ async function drive([action, ...args]: string[]) {
       }
       case "turn": {
         const dropRenameConfirmation = subaction === renameArchive && args[1] === "--drop-rename-confirmation";
-        requireThat(fake && (args.length <= 1 || (args.length === 2 && dropRenameConfirmation)),
-          "Usage: drive turn [trace id] in a fake-host run. Only " + renameArchive + " accepts --drop-rename-confirmation");
+        requireThat(fake && (args.length <= 1 || (args.length === 2 && dropRenameConfirmation) || dropAgentReaction),
+          "Usage: drive turn [trace id] in a fake-host run. Use --drop-rename-confirmation with " + renameArchive +
+          " or --drop-agent-reaction with " + reactionBothWays);
         const trace = subaction ?? defaultTrace;
         if (subaction) {
           const fixture = readTrace(trace);
-          const { title } = await hostCall<{ title: string }>("/replay", {
-            trace, dropReply: ci && trace === process.env.VERIFY_YOROZU_DROP_REPLY, dropRenameConfirmation,
+          const { title, retiredTitle } = await hostCall<{ title: string; retiredTitle?: string }>("/replay", {
+            trace, dropReply: ci && trace === process.env.VERIFY_YOROZU_DROP_REPLY, dropRenameConfirmation, dropAgentReaction,
           });
           const target = "http://" + loopback + ":" + hostEndpoint().control;
           details.trace = trace;
           steps = replaySteps(fixture, title, target);
+          if (retiredTitle !== undefined) steps.unshift({ action: "trace-retired", target: retiredTitle });
           break;
         }
         const plan = turnPlan(trace);

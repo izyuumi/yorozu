@@ -12,6 +12,7 @@ private struct Step: Decodable {
     var typing: Bool?
     var stalled: Bool?
     var archived: Bool?
+    var chips: [String]?
 }
 
 final class DriveTests: XCTestCase {
@@ -137,6 +138,28 @@ final class DriveTests: XCTestCase {
         case "trace-send":
             try type(try XCTUnwrap(step.text), into: "composer.text", in: app)
             try tap("composer.send", in: app)
+        case "trace-retired":
+            try list(app)
+            let title = try XCTUnwrap(step.target)
+            try expect(exactRow(title, in: app).waitForNonExistence(timeout: 10), "Retired reaction conversation still listed: " + title)
+        case "trace-react":
+            let reply = try XCTUnwrap(step.target)
+            let transcript = try reactionTranscript(reply, in: app)
+            let menu = app.buttons.matching(NSPredicate(format: "label == %@", "React")).firstMatch
+            try expect(menu.waitForExistence(timeout: 10), "Missing React button for " + reply)
+            try dismissTip(in: app)
+            try expect(menu.wait(for: \.isHittable, toEqual: true, timeout: 5), "React button exists but is not hittable for " + reply)
+            let frame = menu.frame
+            func containsMenu(_ node: any XCUIElementSnapshot) -> Bool {
+                (node.elementType == .button && node.label == "React" && node.frame == frame)
+                    || node.children.contains(where: containsMenu)
+            }
+            try expect(containsMenu(try transcript.snapshot()), "React button is outside the transcript for " + reply)
+            menu.tap()
+            let emoji = try XCTUnwrap(step.text)
+            let choice = element(emoji, in: app)
+            try expect(choice.wait(for: \.isHittable, toEqual: true, timeout: 5), "React tap did not open a hittable choice for " + emoji)
+            choice.tap()
         case "trace-rename":
             try list(app)
             let source = try XCTUnwrap(step.target)
@@ -180,7 +203,7 @@ final class DriveTests: XCTestCase {
                            "Typing returned during the quiet period")
             }
             try await played
-        case "trace-state":
+        case "trace-state", "trace-reaction-state":
             if step.afterAdvance != true, let last = step.labels?.last { try wait(last, in: app, seconds: 5) }
             for (selector, expected) in [("The agent is typing", step.typing), ("The agent hasn’t responded in 5 minutes.", step.stalled)] {
                 if let expected {
@@ -193,6 +216,11 @@ final class DriveTests: XCTestCase {
                         throw DriveError(detail: "Trace \(checkpoint) expected \(selector) visible=\(expected), saw \(visible); query \(start.formatted(format)) to \(finish.formatted(format))")
                     }
                 }
+            }
+            if step.action == "trace-reaction-state" {
+                if let title = step.target { try wait(title, in: app, seconds: 5) }
+                try reactionState(try XCTUnwrap(step.text), chips: try XCTUnwrap(step.chips), in: app)
+                attachUI(app, named: "reaction-ui")
             }
             if let labels = step.labels {
                 let transcript = if let first = labels.first {
@@ -309,6 +337,43 @@ final class DriveTests: XCTestCase {
     }
 
     @MainActor
+    private func reactionTranscript(_ reply: String, in app: XCUIApplication) throws -> XCUIElement {
+        let transcript = app.scrollViews.containing(.staticText, identifier: reply).firstMatch
+        try expect(transcript.waitForExistence(timeout: 5), "Missing reply " + reply)
+        return transcript
+    }
+
+    @MainActor
+    private func reactionState(_ reply: String, chips: [String], in app: XCUIApplication) throws {
+        let transcript = try reactionTranscript(reply, in: app)
+        if chips.isEmpty { try dismissTip(in: app, seconds: 2) }
+        for chip in chips {
+            let query = chip.hasPrefix("You reacted ") ? transcript.buttons : transcript.staticTexts
+            let element = query[chip]
+            try expect(element.waitForExistence(timeout: 5), "Missing " + chip)
+            try expect(!element.frame.isEmpty && transcript.frame.intersects(element.frame), "Offscreen " + chip)
+        }
+        var text: [String] = []
+        var actualChips: [String] = []
+        var extraControls: [String] = []
+        func visit(_ node: any XCUIElementSnapshot) {
+            if (node.elementType == .button && node.label.hasPrefix("You reacted "))
+                || (node.elementType == .staticText && node.label.hasPrefix("Agent reacted ")) {
+                actualChips.append(node.label)
+                return
+            }
+            if node.elementType == .button && ["React", "Reply", "Copy as Markdown"].contains(node.label) { return }
+            if node.elementType == .button || node.elementType == .image { extraControls.append(node.label) }
+            if node.elementType == .staticText { text.append(node.label) }
+            for child in node.children { visit(child) }
+        }
+        visit(try transcript.snapshot())
+        try expect(text == [reply], "Expected one reply \(reply), saw \(text)")
+        try expect(actualChips.sorted() == chips.sorted(), "Expected reaction chips \(chips), saw \(actualChips)")
+        try expect(extraControls.isEmpty, "Unexpected transcript controls \(extraControls)")
+    }
+
+    @MainActor
     private func shot() {
         attach(XCTAttachment(screenshot: XCUIScreen.main.screenshot()), named: "screen")
     }
@@ -356,15 +421,20 @@ final class DriveTests: XCTestCase {
     }
 
     @MainActor
+    private func dismissTip(in app: XCUIApplication, seconds: Double = 0) throws {
+        let tip = app.otherElements["TipView"]
+        let close = tip.buttons["xmark.circle.fill"]
+        if (seconds > 0 ? close.waitForExistence(timeout: seconds) : close.exists) && close.isHittable {
+            close.tap()
+            try expect(tip.waitForNonExistence(timeout: 3), "TipKit popover stayed open")
+        }
+    }
+
+    @MainActor
     private func list(_ app: XCUIApplication) throws {
         let new = element("conversations.new", in: app)
         if !new.isHittable {
-            let tip = app.otherElements["TipView"]
-            let close = tip.buttons["xmark.circle.fill"]
-            if close.exists && close.isHittable {
-                close.tap()
-                try expect(tip.waitForNonExistence(timeout: 3), "TipKit popover stayed open")
-            }
+            try dismissTip(in: app)
             if !new.isHittable {
                 let buttons = app.navigationBars.buttons
                 let identified = buttons["BackButton"]
@@ -501,13 +571,18 @@ final class DriveTests: XCTestCase {
 
     @MainActor
     private func attachState(_ app: XCUIApplication) {
+        attachUI(app, named: "ui")
+        shot()
+    }
+
+    @MainActor
+    private func attachUI(_ app: XCUIApplication, named name: String) {
         let foreground = app.state == .runningForeground
         let visible = foreground ? app : XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let snapshot = ["appState": String(describing: app.state), "tree": visible.debugDescription]
         if let data = try? JSONEncoder().encode(snapshot) {
-            attach(XCTAttachment(data: data, uniformTypeIdentifier: "public.json"), named: "ui")
+            attach(XCTAttachment(data: data, uniformTypeIdentifier: "public.json"), named: name)
         }
-        attach(XCTAttachment(screenshot: XCUIScreen.main.screenshot()), named: "screen")
     }
 
     @MainActor
