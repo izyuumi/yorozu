@@ -85,6 +85,7 @@ export function List({ conversations, activeId, act, automations, canPatch = fal
     setMenu({ conv: c, x: keyboard ? box.left : e.clientX, y: keyboard ? box.bottom : e.clientY, from: e.currentTarget });
   };
   const needsAttention = t("Needs attention");
+  const unread = t("Unread");
   return <nav className="conversations" aria-label={t("Conversations")}>
     <div className="client-brand"><span aria-hidden="true" />{t("Yorozu")}</div>
     {field && <input type="search" className="conv-search" placeholder={t("Search Conversations")} aria-label={t("Search Conversations")} value={field.query}
@@ -98,8 +99,9 @@ export function List({ conversations, activeId, act, automations, canPatch = fal
       {conversations.length === 0 && <p>{t("No conversations yet.")}</p>}
       <ul>{conversations.map(c => <li key={c.convId}><button className="conv-item" aria-current={activeId === c.convId ? "true" : undefined} aria-haspopup="menu"
         title={c.title} onClick={() => open(c.convId)} onContextMenu={showMenu(c)}>
-        <span className="conv-title">{c.title || t("Untitled")}</span>
-        {c.needsAttention && <span className="attention-dot" role="img" aria-label={needsAttention} title={needsAttention} />}
+        <span className={c.unread ? "conv-title unread" : "conv-title"}>{c.title || t("Untitled")}</span>
+        {c.needsAttention ? <span className="attention-dot" role="img" aria-label={needsAttention} title={needsAttention} />
+          : c.unread && <span className="unread-dot" role="img" aria-label={unread} title={unread} />}
       </button></li>)}</ul>
     </>}
     {menu && <ConversationMenu conv={menu.conv} x={menu.x} y={menu.y} enabled={patchable(menu.conv)} close={closeMenu}

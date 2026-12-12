@@ -62,7 +62,7 @@ export type Snapshot = {
   findingLocalHost?: boolean;
   importedPairing?: boolean;
   notice: { seq: number; text: string } | null;
-  list: { convId: string; title: string; name?: string; renamable?: boolean; needsAttention?: boolean }[];
+  list: { convId: string; title: string; name?: string; renamable?: boolean; unread?: boolean; needsAttention?: boolean }[];
   erased?: Erased[];
   open: OpenConv | null;
   transfers?: TransferView[];

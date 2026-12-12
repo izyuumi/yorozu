@@ -2411,6 +2411,7 @@ impl Driver {
             .map(|c| crate::ConvSummary {
                 conv_id: c.conv_id.clone(),
                 title: self.chat.title_for(self.locale, c),
+                unread: self.unread.count(&c.conv_id) > 0,
                 needs_attention: self.liveness.needs_attention(&c.conv_id),
                 name: c.title.clone(),
                 renamable: self.chat.hosted(&c.conv_id),
@@ -2775,6 +2776,17 @@ mod desktop_tests {
         driver.publish();
     }
 
+    fn assert_sidebar_unread(handle: &Handle, expected: &[(&str, bool)]) {
+        let snapshot = serde_json::to_value(handle.snapshot()).unwrap();
+        assert!(snapshot.get("unread").is_none());
+        let rows = snapshot["list"].as_array().unwrap();
+        assert_eq!(rows.len(), expected.len());
+        for &(id, unread) in expected {
+            let row = rows.iter().find(|row| row["convId"] == id).unwrap();
+            assert_eq!(row.get("unread"), unread.then_some(&json!(true)), "{id}");
+        }
+    }
+
     #[tokio::test]
     async fn unread_total_follows_replies_and_read_cursors_across_conversations() {
         let (handle, mut driver) = driver();
@@ -2782,24 +2794,36 @@ mod desktop_tests {
         reply(&mut driver, A, "a2", 20);
         reply(&mut driver, B, "b1", 15);
         assert_eq!(handle.unread(), 3);
+        assert_sidebar_unread(&handle, &[(A, true), (B, true)]);
 
         cursor(&mut driver, A, "a2", 20, false);
         assert_eq!(handle.unread(), 1);
+        assert_sidebar_unread(&handle, &[(A, false), (B, true)]);
 
         driver.focus(true);
         driver.sync_event(sync::Event::Open(Some(B.into())));
         reply(&mut driver, B, "b2", 30);
         assert_eq!(handle.unread(), 0);
+        assert_sidebar_unread(&handle, &[(A, false), (B, false)]);
 
         driver.focus(false);
         reply(&mut driver, B, "b3", 40);
         assert_eq!(handle.unread(), 1);
+        assert_sidebar_unread(&handle, &[(A, false), (B, true)]);
 
         cursor(&mut driver, A, "a2", 20, true);
         assert_eq!(handle.unread(), 2);
+        assert_sidebar_unread(&handle, &[(A, true), (B, true)]);
         cursor(&mut driver, B, "b3", 40, false);
+        assert_sidebar_unread(&handle, &[(A, true), (B, false)]);
+        reply(&mut driver, B, "b4", 50);
+        assert_sidebar_unread(&handle, &[(A, true), (B, true)]);
+        update(&mut driver, B, false, true);
+        assert_eq!(handle.unread(), 1);
+        assert_sidebar_unread(&handle, &[(A, true)]);
         cursor(&mut driver, A, "a2", 20, false);
         assert_eq!(handle.unread(), 0);
+        assert_sidebar_unread(&handle, &[(A, false)]);
     }
 
     #[tokio::test]
