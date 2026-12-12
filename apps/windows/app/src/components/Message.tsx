@@ -47,7 +47,6 @@ export function Message({
     ? <MessageAttachments attachments={item.attachments} transfers={transfers} attachmentsAvailable={attachmentsAvailable} act={act} />
     : null;
   const reactLabel = t("React");
-  const readLabel = t("Read");
   const markLabel = mark && mark.state !== "failed"
     ? mark.state === "queued"
       ? t("Queued")
@@ -55,7 +54,7 @@ export function Message({
         ? t("Sent")
         : mark.state === "delivered"
           ? t("Delivered")
-          : readLabel
+          : t("Read")
     : undefined;
   return <SharedLabelsProvider value={sharedLabels(t)}><TextMessage kind={item.kind} text={item.text} itemId={item.id} before={item.kind === "user" ? attachmentsEl : undefined}>
     {item.presentation && <Card card={item.presentation} />}
@@ -67,7 +66,7 @@ export function Message({
     </div>}
     {mark && <div className="mark">{mark.state === "failed" ? <>
       <span>{t("Not delivered")}: {mark.reason}</span>{" "}<button onClick={() => act(command("retry_message", { convId, messageId: item.id }))}>{t("Retry")}</button>
-    </> : <span aria-label={markLabel}>{mark.state === "sent" ? "✓" : mark.state === "delivered" ? "✓✓" : mark.state === "read" ? readLabel : ""}</span>}</div>}
+    </> : <span aria-label={markLabel}>{mark.state === "sent" ? "✓" : mark.state === "delivered" ? "✓✓" : markLabel}</span>}</div>}
     {item.notice && <p className="message-notice">{item.notice}</p>}
     {item.runFailed && !hasErrorRow && <p role="status">{t("Run failed")}</p>}
   </TextMessage></SharedLabelsProvider>;
