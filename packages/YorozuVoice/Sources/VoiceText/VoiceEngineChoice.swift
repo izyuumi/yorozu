@@ -3,6 +3,7 @@ public enum VoiceEngineChoice {
         if let stored, usable.contains(stored) { return stored }
         if usable.contains(.lfm), downloaded.contains(.lfm) { return .lfm }
         if usable.contains(.apple) { return .apple }
-        return usable.first(where: downloaded.contains) ?? usable.first
+        let defaults = usable.filter { $0 != .cohereNano }
+        return defaults.first(where: downloaded.contains) ?? defaults.first
     }
 }

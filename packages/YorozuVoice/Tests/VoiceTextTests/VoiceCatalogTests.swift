@@ -11,6 +11,12 @@ struct VoiceEngineChoiceTests {
         #expect(VoiceEngineChoice.resolve(stored: nil, usable: [.apple, .lfm, .whisperTurbo], downloaded: []) == .apple)
     }
 
+    @Test func cohereNanoDoesNotReplaceTheDefaultEvenIfDownloaded() {
+        #expect(VoiceEngineChoice.resolve(stored: nil, usable: [.apple, .cohereNano], downloaded: [.cohereNano]) == .apple)
+        #expect(VoiceEngineChoice.resolve(stored: nil, usable: [.whisperSmall, .cohereNano], downloaded: [.cohereNano]) == .whisperSmall)
+        #expect(VoiceEngineChoice.resolve(stored: .cohereNano, usable: [.apple, .cohereNano], downloaded: []) == .cohereNano)
+    }
+
     @Test func anOwnerWithLFMDownloadedKeepsIt() {
         #expect(VoiceEngineChoice.resolve(stored: nil, usable: [.apple, .lfm], downloaded: [.lfm]) == .lfm)
     }

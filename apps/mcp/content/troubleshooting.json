@@ -26,7 +26,7 @@
     },
     {
       "symptom": "Voice input says \"The voice model isn’t available for this version of Yorozu yet. Try again later.\"",
-      "fix": "On iPhone and iPad each voice model is an Apple-hosted asset pack (IDs VoiceModel, VoiceWhisperTurbo, VoiceWhisperSmall and VoiceNemotron); Settings › Voice Input › Model shows such a model as Not available yet. Until App Store Connect has processed the pack (and, for the App Store and external TestFlight, approved it), the system knows no pack with that ID (ManagedBackgroundAssetsError.assetPackNotFound). Nothing on the device fixes it: pick another model, tap Try Again later, or update the app. Copy Diagnostics (Settings › About) includes the underlying error.",
+      "fix": "On iPhone and iPad each voice model is an Apple-hosted asset pack (IDs VoiceModel, VoiceWhisperTurbo, VoiceWhisperSmall, VoiceNemotron and VoiceCohereNano); Settings › Voice Input › Model shows such a model as Not available yet. Until App Store Connect has processed the pack (and, for the App Store and external TestFlight, approved it), the system knows no pack with that ID (ManagedBackgroundAssetsError.assetPackNotFound). Nothing on the device fixes it: pick another model, tap Try Again later, or update the app. Copy Diagnostics (Settings › About) includes the underlying error.",
       "quotes": [
         { "file": "apps/ios/Sources/YorozuIOS/VoiceSettings.swift", "text": "The voice model isn’t available for this version of Yorozu yet. Try again later." },
         { "file": "apps/ios/Sources/YorozuIOS/VoiceSettings.swift", "text": "Not available yet" },

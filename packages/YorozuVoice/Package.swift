@@ -10,7 +10,7 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/argmaxinc/argmax-oss-swift", exact: "1.1.1"),
-        .package(url: "https://github.com/FluidInference/FluidAudio", exact: "0.18.0", traits: []),
+        .package(url: "https://github.com/FluidInference/FluidAudio", exact: "0.18.6", traits: []),
     ],
     targets: [
         .target(name: "VoiceText"),
