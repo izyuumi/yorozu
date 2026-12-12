@@ -6,6 +6,10 @@ import { Server } from "node:net";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 
+import { replay } from "./replay.ts";
+import type { HubOptions } from "../../../../plugins/openclaw-yorozu/src/hub.ts";
+import type { Message, PeerInfo, Reply } from "../../../../plugins/openclaw-yorozu/src/envelope.ts";
+
 export const loopback = "127.0.0.1";
 export const model = "yorozu-fixed/reply";
 export const fixedReply = "Yorozu verification reply.";
@@ -53,6 +57,12 @@ if (import.meta.main) {
 }
 
 async function relay(port: number): Promise<number> {
+  const server = await startRelayServer(port);
+  process.once("SIGTERM", () => void server.close());
+  return server.port;
+}
+
+async function startRelayServer(port: number) {
   registerHooks({
     resolve(specifier, context, next) {
       if (specifier.startsWith("./") && specifier.endsWith(".js") && context.parentURL?.includes("/apps/relay/src/")) {
@@ -62,9 +72,7 @@ async function relay(port: number): Promise<number> {
     },
   });
   const { startRelay } = await import("../../../../apps/relay/src/index.ts");
-  const server = await onLoopback(port, () => startRelay(port));
-  process.once("SIGTERM", () => void server.close());
-  return server.port;
+  return onLoopback(port, () => startRelay(port));
 }
 
 function onLoopback<T>(port: number, start: () => Promise<T>): Promise<T> {
@@ -94,13 +102,82 @@ async function host(): Promise<{ port: number; control: number }> {
   const { fakeHost } = await import("../../../../apps/windows/conformance/host/fake-host.ts");
   const { fingerprint } = await import("../../../../plugins/openclaw-yorozu/src/wire.ts");
   const say = (entry: object) => console.log(JSON.stringify({ at: new Date().toISOString(), ...entry }));
-  const fake = await onLoopback(0, () => fakeHost());
-  const options = (fake.hub as unknown as { opts?: { onMessage?: unknown; log?: unknown } }).opts;
+  const peer: Partial<PeerInfo> = {};
+  const fake = await onLoopback(0, () => fakeHost({ peer }));
+  const options = (fake.hub as unknown as { opts?: HubOptions }).opts;
   if (typeof options?.onMessage !== "function") throw new Error("The conformance fake host no longer exposes its Hub options");
   const line = (text: string) => say({ ev: "hub", line: text });
-  options.log = { info: line, warn: line, error: line, debug: line };
+  options.log = { info: line, warn: line };
+  let active: ReturnType<typeof replay> | undefined;
+  const dispatch = options.dispatch;
+  const archived = new Set<string>();
+  options.dispatch = async request => {
+    if (active?.query(request)) return true;
+    const event = request.event;
+    if (event.kind === "conv_patch" && event.data.archived === true) {
+      const { convId } = event.data;
+      const row = fake.store.get(convId);
+      if (!row) throw new Error("Archive for missing conversation");
+      archived.add(convId);
+      say({ ev: "archive", convId });
+      fake.broadcast([{ kind: "conv_update", data: { convId, title: row.title, archived: true } }]);
+      return true;
+    }
+    if (event.kind === "conv_list" && archived.size) {
+      return dispatch({ ...request, reply: events => request.reply(events.map(answer => {
+        if (answer.kind !== "conv_list" || !answer.data.conversations) return answer;
+        const conversations = answer.data.conversations.map(row => {
+          if (!archived.has(row.convId)) return row;
+          say({ ev: "archived-list", convId: row.convId, title: row.title });
+          return { ...row, archived: true as const };
+        });
+        return { ...answer, data: { ...answer.data, conversations } };
+      })) });
+    }
+    return dispatch(request);
+  };
+  let resend = false;
+  let pending: { message: Message; reply: Reply } | undefined;
+  const installReceipts = () => {
+    const send = fake.hub.broadcast.bind(fake.hub);
+    fake.hub.broadcast = (events, generationOnly) => {
+      const ack = events.find(event => event.kind === "delivered");
+      if (ack?.kind === "delivered") {
+        say({ ev: "receipt", ...ack.data });
+        if (active) {
+          active.receipts.add(ack.data.messageId);
+          return 0;
+        }
+        if (resend) {
+          if (!pending) return 0;
+          const { message, reply } = pending;
+          if (message.messageId !== ack.data.messageId) throw new Error("Resend changed message ID");
+          const count = send(events);
+          fake.seed(message.convId, [
+            { kind: "user", id: message.messageId, seq: 1, ts: reply.ts - 1, text: message.text },
+            { kind: "agent", id: reply.messageId, seq: 2, ts: reply.ts, text: reply.text },
+          ]);
+          say({ ev: "resend-reply", sessions: send([{ kind: "reply", data: reply }]) });
+          resend = false;
+          return count;
+        }
+      }
+      return send(events, generationOnly);
+    };
+    return send;
+  };
+  let original: typeof fake.broadcast | undefined;
   let armed = defaultTrace;
-  options.onMessage = (message: { convId: string; messageId: string; text: string }) => void (async () => {
+  options.onMessage = message => void (async () => {
+    if (active || resend) {
+      say({ ev: "message", ...message });
+      if (active) active.messages.push(message);
+      else {
+        pending = { message, reply: { convId: message.convId, messageId: randomUUID(), text: fixedReply, ts: Date.now() } };
+        await fake.close();
+      }
+      return;
+    }
     const trace = armed;
     const plan = turnPlan(trace);
     const ids = new Map([[plan.convId, message.convId], [plan.message.messageId, message.messageId]]);
@@ -135,6 +212,48 @@ async function host(): Promise<{ port: number; control: number }> {
         const info = fake.hostInfo();
         answer = { link: await fake.link(), fingerprint: fingerprint(Buffer.from(info.hostKey, "base64url")) };
         say({ ev: "pair-link" });
+      } else if (request.method === "POST" && request.url === "/replay") {
+        original ??= installReceipts();
+        const { trace, dropReply } = JSON.parse(body);
+        active = replay(fake, trace, original, dropReply === true, peer);
+        answer = { title: active.title };
+      } else if (request.method === "POST" && request.url === "/open" && active) {
+        await active.open();
+        answer = {};
+      } else if (request.method === "POST" && request.url === "/step" && active) {
+        const { index } = JSON.parse(body);
+        const outcome = await active.step(index);
+        say({ ev: "step", index, trace: active.title, ...outcome });
+        answer = {};
+      } else if (request.method === "POST" && request.url === "/finish" && active) {
+        active.finish();
+        active = undefined;
+        answer = {};
+      } else if (request.method === "POST" && request.url === "/resend") {
+        original ??= installReceipts();
+        pending = undefined;
+        resend = true;
+        answer = {};
+      } else if (request.method === "POST" && request.url === "/relay-down") {
+        await fake.relay.close();
+        say({ ev: "relay-down", port: fake.relay.port });
+        answer = {};
+      } else if (request.method === "POST" && request.url === "/relay-up") {
+        const restarted = await startRelayServer(fake.relay.port);
+        fake.relay.close = restarted.close;
+        say({ ev: "relay-up", port: restarted.port });
+        await fake.reconnect();
+        answer = {};
+      } else if (request.method === "POST" && request.url === "/disconnect") {
+        await fake.close();
+        answer = {};
+      } else if (request.method === "POST" && request.url === "/connect") {
+        await fake.reconnect();
+        answer = {};
+      } else if (request.method === "POST" && request.url === "/conversation") {
+        const { text } = JSON.parse(body);
+        const [convId, row] = [...fake.store].find(([, row]) => row.items.some(item => item.kind === "user" && item.text === text)) ?? [];
+        answer = { convId, title: row?.title, archived: archived.has(convId ?? "") };
       } else if (request.method === "POST" && request.url === "/turn") {
         const { trace } = JSON.parse(body);
         turnPlan(trace);

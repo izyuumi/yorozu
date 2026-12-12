@@ -5,6 +5,12 @@ private struct Step: Decodable {
     var target: String?
     var text: String?
     var seconds: Double?
+    var index: Int?
+    var afterAdvance: Bool?
+    var labels: [String]?
+    var resendButtons: Int?
+    var typing: Bool?
+    var stalled: Bool?
 }
 
 final class DriveTests: XCTestCase {
@@ -16,17 +22,26 @@ final class DriveTests: XCTestCase {
     }
 
     @MainActor
-    func testDrive() throws {
+    func testDrive() async throws {
         continueAfterFailure = false
         let command = try XCTUnwrap(ProcessInfo.processInfo.environment["YOROZU_VERIFY_STEPS"])
         let steps = try JSONDecoder().decode([Step].self, from: Data(command.utf8))
         let app = XCUIApplication(bundleIdentifier: bundleID)
-        defer { attachState(app) }
-        for step in steps { try perform(step, in: app) }
+        let paste = steps.first?.action == "pair-paste-code"
+        do {
+            for step in steps { try await perform(step, in: app) }
+        } catch {
+            if !paste {
+                attachState(app)
+                attach(XCTAttachment(string: error.localizedDescription), named: "drive-failure")
+            }
+            throw error
+        }
+        attachState(app)
     }
 
     @MainActor
-    private func perform(_ step: Step, in app: XCUIApplication) throws {
+    private func perform(_ step: Step, in app: XCUIApplication) async throws {
         switch step.action {
         case "observe":
             break
@@ -34,11 +49,11 @@ final class DriveTests: XCTestCase {
             app.activate()
             try expect(app.wait(for: .runningForeground, timeout: 10), "App did not enter the foreground")
         case "background":
-            try background(app)
+            try await background(app)
         case "fast-flips":
             let start = ContinuousClock.now
             for _ in 0..<2 {
-                try background(app)
+                try await background(app, deadline: start + .seconds(1))
                 app.activate()
             }
             let elapsed = start.duration(to: .now)
@@ -47,10 +62,14 @@ final class DriveTests: XCTestCase {
             try expect(!matching(banners, in: app).firstMatch.exists, "Outage banner after two scene cycles")
         case "ready":
             try wait("pairing.scan", "pairing.code", in: app, seconds: 15)
-        case "pair":
-            dismissOpenConfirmation(titled: "Open in", button: "Cancel", seconds: 2)
-            signalReady()
-            try confirmOpenConfirmation(in: app)
+        case "pair", "pair-paste-code":
+            if step.action == "pair-paste-code" {
+                try tap("pairing.paste", in: app)
+            } else {
+                dismissOpenConfirmation(titled: "Open in", button: "Cancel", seconds: 2)
+                signalReady()
+                try confirmOpenConfirmation(in: app)
+            }
             let alert = app.alerts["Pair with this host?"]
             try expect(alert.waitForExistence(timeout: 15), "Pairing prompt did not appear")
             let fingerprint = try XCTUnwrap(step.text)
@@ -59,7 +78,7 @@ final class DriveTests: XCTestCase {
                 format: "label CONTAINS %@ AND label CONTAINS %@", "Host fingerprint: " + fingerprint, "Relay: " + host
             ))
             try expect(body.count == 1, "Pairing prompt fingerprint or relay host differs from the CLI")
-            attach(XCTAttachment(screenshot: XCUIScreen.main.screenshot()), named: "pairing-prompt")
+            if step.action == "pair" { attach(XCTAttachment(screenshot: XCUIScreen.main.screenshot()), named: "pairing-prompt") }
             alert.buttons["Pair"].tap()
             try wait("conversations.new", in: app, seconds: 30)
             dismissNotificationPrompt()
@@ -72,10 +91,7 @@ final class DriveTests: XCTestCase {
                 if newChat.exists && newChat.isHittable {
                     newChat.tap()
                 } else {
-                    if !element("conversations.new", in: app).isHittable {
-                        let back = app.navigationBars.buttons["Chats"]
-                        if back.exists && back.isHittable { back.tap() }
-                    }
+                    try list(app)
                     try tap("conversations.new", in: app)
                 }
             }
@@ -105,6 +121,141 @@ final class DriveTests: XCTestCase {
             } else {
                 try expect(marks.count == previousMarks, "Queued message showed a delivered or read mark")
             }
+        case "open-trace", "trace-relaunch":
+            if step.action == "open-trace" {
+                app.activate()
+                try await host(step, "/open")
+            }
+            if step.action == "trace-relaunch" {
+                app.terminate()
+                app.launch()
+            }
+            try list(app)
+            try row(try XCTUnwrap(step.text), in: app).tap()
+            try wait("composer.text", in: app, seconds: 10)
+        case "trace-send":
+            try type(try XCTUnwrap(step.text), into: "composer.text", in: app)
+            try tap("composer.send", in: app)
+        case "delivery":
+            let mark = matching(["Delivered", "Read"], in: app).element(boundBy: (step.index ?? 1) - 1)
+            try expect(mark.waitForExistence(timeout: 10), "Missing delivery mark")
+        case "host-step":
+            async let played: Void = host(step, "/step", index: step.index)
+            if let seconds = step.seconds {
+                try expect(!element("The agent is typing", in: app).waitForExistence(timeout: seconds),
+                           "Typing returned during the quiet period")
+            }
+            try await played
+        case "trace-state":
+            if step.afterAdvance != true, let last = step.labels?.last { try wait(last, in: app, seconds: 5) }
+            for (selector, expected) in [("The agent is typing", step.typing), ("The agent hasn’t responded in 5 minutes.", step.stalled)] {
+                if let expected {
+                    let start = Date()
+                    let visible = element(selector, in: app).exists
+                    if visible != expected {
+                        let finish = Date()
+                        let checkpoint = step.index.map { "step \($0)" } ?? "end"
+                        let format = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+                        throw DriveError(detail: "Trace \(checkpoint) expected \(selector) visible=\(expected), saw \(visible); query \(start.formatted(format)) to \(finish.formatted(format))")
+                    }
+                }
+            }
+            if let labels = step.labels {
+                let transcript = app.scrollViews.containing(.staticText, identifier: labels.first ?? "").firstMatch
+                var actual: [String] = []
+                var resendButtons = 0
+                func visit(_ node: any XCUIElementSnapshot) {
+                    let isResend = node.elementType == .button && node.label == "Resend"
+                    if isResend { resendButtons += 1 }
+                    if node.elementType == .staticText { actual.append(node.label) }
+                    for child in node.children {
+                        if isResend && child.elementType == .staticText && child.label == node.label { continue }
+                        visit(child)
+                    }
+                }
+                visit(try transcript.snapshot())
+                try expect(actual == labels, "Expected transcript " + String(describing: labels) + ", saw " + String(describing: actual))
+                let expectedButtons = try XCTUnwrap(step.resendButtons)
+                try expect(resendButtons == expectedButtons, "Expected \(expectedButtons) Resend buttons, saw \(resendButtons)")
+            }
+            shot()
+        case "offline-banner":
+            try list(app)
+            let banner = "Can’t reach the relay. Retrying…"
+            try await host(step, "/relay-down")
+            try wait(banner, in: app, seconds: 30)
+            shot()
+            try await host(step, "/relay-up")
+            try expect(element(banner, in: app).waitForNonExistence(timeout: 30), "Offline banner stayed after reconnect")
+            shot()
+            try await background(app)
+            try await Task.sleep(for: .seconds(2))
+            app.activate()
+            let banners = matching([banner, "OpenClaw Gateway is offline. Messages will send when it’s back."], in: app)
+            try expect(!banners.firstMatch.waitForExistence(timeout: 2), "False offline banner on foreground")
+            shot()
+        case "resend-after-reconnect":
+            try list(app)
+            try tap("conversations.new", in: app)
+            try type("Verify resend", into: "composer.text", in: app)
+            try tap("composer.send", in: app)
+            try wait("OpenClaw Gateway is offline. Messages will send when it’s back.", in: app, seconds: 30)
+            try wait("You: Verify resend", in: app, seconds: 5)
+            try expect(!matching(["Delivered", "Read"], in: app).firstMatch.exists, "Message already delivered")
+            shot()
+            try await host(step, "/connect")
+            try wait("Delivered", "Read", in: app, seconds: 30)
+            let reply = try XCTUnwrap(step.text)
+            try wait(reply, in: app, seconds: 15)
+            try await host(step, "/disconnect")
+            try wait("OpenClaw Gateway is offline. Messages will send when it’s back.", in: app, seconds: 30)
+            try await host(step, "/connect")
+            try expect(element("OpenClaw Gateway is offline. Messages will send when it’s back.", in: app).waitForNonExistence(timeout: 30), "Session did not recover")
+            try expect(matching([reply], in: app).count == 1 && matching(["You: Verify resend"], in: app).count == 1, "Expected one message and one reply")
+        case "conversations":
+            let text = try XCTUnwrap(step.text)
+            try list(app)
+            try tap("conversations.new", in: app)
+            try type(text, into: "composer.text", in: app)
+            try tap("composer.send", in: app)
+            try wait("The report looks complete.", in: app, seconds: 30)
+            try list(app)
+            try row(text, in: app).press(forDuration: 1)
+            try tap("Rename…", in: app)
+            let alert = app.alerts["Rename Conversation"]
+            try expect(alert.waitForExistence(timeout: 10), "Rename Conversation alert missing")
+            let identified = alert.textFields["conversations.rename.field"]
+            let field = identified.exists ? identified : alert.textFields.matching(NSPredicate(format: "placeholderValue == %@", "Title")).element
+            try expect(field.isHittable, "Rename title field unavailable")
+            field.tap()
+            field.typeKey("a", modifierFlags: .command)
+            let title = "Archived verification " + String(try XCTUnwrap(step.index))
+            field.typeText(title)
+            try expect(field.value as? String == title, "Rename field did not contain the exact title")
+            alert.buttons["Rename"].tap()
+            let renamed = try row(title, in: app)
+            shot()
+            renamed.press(forDuration: 1)
+            try tap("Archive", in: app)
+            try expect(renamed.waitForNonExistence(timeout: 5), "Archived row still in chat list")
+            try showArchived(in: app)
+            _ = try row(title, in: app)
+            shot()
+            app.terminate()
+            app.launch()
+            try list(app)
+            try showArchived(in: app)
+            _ = try row(title, in: app)
+            let search = app.searchFields.firstMatch
+            for _ in 0..<12 where !search.isHittable { app.swipeDown() }
+            try expect(search.waitForExistence(timeout: 5), "Conversation search field missing")
+            search.tap()
+            search.typeText(text)
+            let hit = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "search.result.", text)).firstMatch
+            try expect(hit.waitForExistence(timeout: 10), "No search hit for archived message")
+            shot()
+            hit.tap()
+            try wait("You: " + text, in: app, seconds: 10)
         case "tap":
             try tap(try XCTUnwrap(step.target), in: app)
         case "type":
@@ -129,16 +280,70 @@ final class DriveTests: XCTestCase {
         }
     }
 
+    @MainActor
+    private func shot() {
+        attach(XCTAttachment(screenshot: XCUIScreen.main.screenshot()), named: "screen")
+    }
+
+    @MainActor
+    private func showArchived(in app: XCUIApplication) throws {
+        let archived = element("conversations.archived", in: app)
+        for _ in 0..<12 where !archived.isHittable { app.swipeUp() }
+        try tap("conversations.archived", in: app)
+    }
+
+    @MainActor
+    private func list(_ app: XCUIApplication) throws {
+        let new = element("conversations.new", in: app)
+        if !new.isHittable {
+            let tip = app.otherElements["TipView"]
+            let close = tip.buttons["xmark.circle.fill"]
+            if close.exists && close.isHittable {
+                close.tap()
+                try expect(tip.waitForNonExistence(timeout: 3), "TipKit popover stayed open")
+            }
+            if !new.isHittable {
+                let buttons = app.navigationBars.buttons
+                let identified = buttons["BackButton"]
+                let back = identified.waitForExistence(timeout: 3) ? identified : buttons["Chats"]
+                if back.wait(for: \.isHittable, toEqual: true, timeout: 3) { back.tap() }
+            }
+        }
+        try expect(new.wait(for: \.isHittable, toEqual: true, timeout: 10), "Conversation list unavailable")
+    }
+
+    @MainActor
+    private func row(_ title: String, in app: XCUIApplication) throws -> XCUIElement {
+        let row = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
+        try expect(row.waitForExistence(timeout: 10) && row.isHittable, "Missing conversation " + title)
+        return row
+    }
+
+    private func host(_ step: Step, _ path: String, index: Int? = nil) async throws {
+        let base = try XCTUnwrap(step.target)
+        let url = try XCTUnwrap(URL(string: base + path))
+        var request = URLRequest(url: url, timeoutInterval: 160)
+        request.httpMethod = "POST"
+        request.httpBody = try JSONEncoder().encode(index.map { ["index": $0] } ?? [:])
+        let (data, response) = try await URLSession.shared.data(for: request)
+        try expect((response as? HTTPURLResponse)?.statusCode == 200, "Fake host " + path + ": " + String(decoding: data, as: UTF8.self))
+    }
+
     private func expect(_ condition: Bool, _ detail: String) throws {
         guard condition else { throw DriveError(detail: detail) }
     }
 
     @MainActor
-    private func background(_ app: XCUIApplication) throws {
+    private func background(_ app: XCUIApplication, deadline: ContinuousClock.Instant = .now + .seconds(10)) async throws {
         try expect(app.state == .runningForeground, "App must be in front before pressing Home")
         XCUIDevice.shared.press(.home)
-        let state = app.state
-        try expect(state == .runningBackground || state == .runningBackgroundSuspended, "App did not enter the background")
+        while true {
+            let state = app.state
+            if state == .runningBackground || state == .runningBackgroundSuspended { return }
+            let now = ContinuousClock.now
+            guard now < deadline else { throw DriveError(detail: "App did not enter the background (last state: \(state))") }
+            try await Task.sleep(until: min(deadline, now + .milliseconds(50)), clock: .continuous)
+        }
     }
 
     @MainActor
