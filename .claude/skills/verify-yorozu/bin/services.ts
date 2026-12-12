@@ -6,7 +6,7 @@ import { Server } from "node:net";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 
-import { replay } from "./replay.ts";
+import { readTrace, replay } from "./replay.ts";
 import type { HubOptions } from "../../../../plugins/openclaw-yorozu/src/hub.ts";
 import type { Message, PeerInfo, Reply } from "../../../../plugins/openclaw-yorozu/src/envelope.ts";
 
@@ -114,6 +114,10 @@ async function host(): Promise<{ port: number; control: number }> {
   options.dispatch = async request => {
     if (active?.query(request)) return true;
     const event = request.event;
+    if (event.kind === "conv_patch" && active?.patch(event.data)) {
+      say({ ev: "conv_patch", trace: active.id, patch: event.data });
+      return true;
+    }
     if (event.kind === "conv_patch" && event.data.archived === true) {
       const { convId } = event.data;
       const row = fake.store.get(convId);
@@ -214,21 +218,32 @@ async function host(): Promise<{ port: number; control: number }> {
         say({ ev: "pair-link" });
       } else if (request.method === "POST" && request.url === "/replay") {
         original ??= installReceipts();
-        const { trace, dropReply } = JSON.parse(body);
-        active = replay(fake, trace, original, dropReply === true, peer);
+        const { trace, dropReply, dropRenameConfirmation } = JSON.parse(body);
+        active = replay(fake, readTrace(trace), original, dropReply === true, peer, archived, dropRenameConfirmation === true);
         answer = { title: active.title };
       } else if (request.method === "POST" && request.url === "/open" && active) {
         await active.open();
         answer = {};
       } else if (request.method === "POST" && request.url === "/step" && active) {
         const { index } = JSON.parse(body);
-        const outcome = await active.step(index);
-        say({ ev: "step", index, trace: active.title, ...outcome });
+        try {
+          const outcome = await active.step(index);
+          say({ ev: "step", index, trace: active.id, convId: active.convId, ...outcome });
+        } catch (error) {
+          say({ ev: "step-failed", index, trace: active.id, convId: active.convId, error: String(error) });
+          throw error;
+        }
         answer = {};
       } else if (request.method === "POST" && request.url === "/finish" && active) {
-        active.finish();
+        try {
+          const outcome = active.finish();
+          if (outcome) say({ ev: "trace-done", trace: active.id, convId: active.convId, ...outcome });
+          answer = outcome ?? {};
+        } catch (error) {
+          say({ ev: "finish-failed", trace: active.id, convId: active.convId, error: String(error) });
+          throw error;
+        }
         active = undefined;
-        answer = {};
       } else if (request.method === "POST" && request.url === "/resend") {
         original ??= installReceipts();
         pending = undefined;

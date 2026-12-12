@@ -11,6 +11,7 @@ private struct Step: Decodable {
     var resendButtons: Int?
     var typing: Bool?
     var stalled: Bool?
+    var archived: Bool?
 }
 
 final class DriveTests: XCTestCase {
@@ -136,6 +137,39 @@ final class DriveTests: XCTestCase {
         case "trace-send":
             try type(try XCTUnwrap(step.text), into: "composer.text", in: app)
             try tap("composer.send", in: app)
+        case "trace-rename":
+            try list(app)
+            let source = try XCTUnwrap(step.target)
+            let title = try XCTUnwrap(step.text)
+            try rename(try conversationRow(source, in: app), to: title, in: app)
+        case "trace-archive":
+            let title = try XCTUnwrap(step.target)
+            let archived = try XCTUnwrap(step.archived)
+            try conversationRow(title, archived: !archived, in: app).press(forDuration: 1)
+            try tap(archived ? "Archive" : "Unarchive", in: app)
+        case "trace-conversation":
+            let title = try XCTUnwrap(step.text)
+            let archived = try XCTUnwrap(step.archived)
+            let checkpoint = step.index.map { "step \($0)" } ?? "end"
+            let shown = app.descendants(matching: .any).matching(NSPredicate(
+                format: "identifier == %@ AND value == %@", "conversations.archived", "Shown"
+            )).firstMatch
+            if shown.exists {
+                try showArchived(in: app)
+                try expect(shown.waitForNonExistence(timeout: 5), "Archived section did not close")
+            }
+            if archived {
+                try expect(exactRow(title, in: app).waitForNonExistence(timeout: 10),
+                           "Trace \(checkpoint): archived conversation still in the active list")
+                shot()
+                try showArchived(in: app)
+                try expect(shown.waitForExistence(timeout: 5), "Archived section did not open")
+            }
+            _ = try conversationRow(title, archived: archived, in: app)
+            shot()
+        case "trace-reopen":
+            try conversationRow(try XCTUnwrap(step.text), in: app).tap()
+            try wait("composer.text", in: app, seconds: 10)
         case "delivery":
             let mark = matching(["Delivered", "Read"], in: app).element(boundBy: (step.index ?? 1) - 1)
             try expect(mark.waitForExistence(timeout: 10), "Missing delivery mark")
@@ -161,7 +195,12 @@ final class DriveTests: XCTestCase {
                 }
             }
             if let labels = step.labels {
-                let transcript = app.scrollViews.containing(.staticText, identifier: labels.first ?? "").firstMatch
+                let transcript = if let first = labels.first {
+                    app.scrollViews.containing(.staticText, identifier: first).firstMatch
+                } else {
+                    app.scrollViews.firstMatch
+                }
+                try expect(transcript.waitForExistence(timeout: 5), "Trace transcript unavailable")
                 var actual: [String] = []
                 var resendButtons = 0
                 func visit(_ node: any XCUIElementSnapshot) {
@@ -220,19 +259,8 @@ final class DriveTests: XCTestCase {
             try tap("composer.send", in: app)
             try wait("The report looks complete.", in: app, seconds: 30)
             try list(app)
-            try row(text, in: app).press(forDuration: 1)
-            try tap("Rename…", in: app)
-            let alert = app.alerts["Rename Conversation"]
-            try expect(alert.waitForExistence(timeout: 10), "Rename Conversation alert missing")
-            let identified = alert.textFields["conversations.rename.field"]
-            let field = identified.exists ? identified : alert.textFields.matching(NSPredicate(format: "placeholderValue == %@", "Title")).element
-            try expect(field.isHittable, "Rename title field unavailable")
-            field.tap()
-            field.typeKey("a", modifierFlags: .command)
             let title = "Archived verification " + String(try XCTUnwrap(step.index))
-            field.typeText(title)
-            try expect(field.value as? String == title, "Rename field did not contain the exact title")
-            alert.buttons["Rename"].tap()
+            try rename(try row(text, in: app), to: title, in: app)
             let renamed = try row(title, in: app)
             shot()
             renamed.press(forDuration: 1)
@@ -290,6 +318,41 @@ final class DriveTests: XCTestCase {
         let archived = element("conversations.archived", in: app)
         for _ in 0..<12 where !archived.isHittable { app.swipeUp() }
         try tap("conversations.archived", in: app)
+    }
+
+    @MainActor
+    private func rename(_ row: XCUIElement, to title: String, in app: XCUIApplication) throws {
+        row.press(forDuration: 1)
+        try tap("Rename…", in: app)
+        let alert = app.alerts["Rename Conversation"]
+        try expect(alert.waitForExistence(timeout: 10), "Rename Conversation alert missing")
+        let identified = alert.textFields["conversations.rename.field"]
+        let field = identified.exists ? identified : alert.textFields.matching(NSPredicate(format: "placeholderValue == %@", "Title")).element
+        try expect(field.isHittable, "Rename title field unavailable")
+        field.tap()
+        field.typeKey("a", modifierFlags: .command)
+        field.typeText(title)
+        try expect(field.value as? String == title, "Rename field did not contain the exact title")
+        alert.buttons["Rename"].tap()
+    }
+
+    @MainActor
+    private func exactRow(_ title: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(
+            format: "label == %@ OR label BEGINSWITH %@ OR label BEGINSWITH %@", title, title + ", ", title + "\n"
+        )).firstMatch
+    }
+
+    @MainActor
+    private func conversationRow(_ title: String, archived: Bool = false, in app: XCUIApplication) throws -> XCUIElement {
+        let row = exactRow(title, in: app)
+        if !row.wait(for: \.isHittable, toEqual: true, timeout: 2) {
+            for _ in 0..<12 where !row.isHittable {
+                if archived { app.swipeUp() } else { app.swipeDown() }
+            }
+        }
+        try expect(row.wait(for: \.isHittable, toEqual: true, timeout: 10), "Missing conversation with title " + title)
+        return row
     }
 
     @MainActor

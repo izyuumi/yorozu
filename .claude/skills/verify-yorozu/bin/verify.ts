@@ -9,7 +9,7 @@ import { constants, tmpdir, userInfo } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { defaultTrace, fixedReply, loopback, model, turnPlan } from "./services.ts";
-import { type DriveStep as Step, readTrace, replaySteps, traceIds } from "./replay.ts";
+import { type DriveStep as Step, readTrace, renameArchive, replaySteps, traceIds } from "./replay.ts";
 
 const root = realpathSync(resolve(import.meta.dirname, "../../../.."));
 const runner = resolve(import.meta.dirname, "../runner");
@@ -1289,11 +1289,15 @@ async function drive([action, ...args]: string[]) {
         break;
       }
       case "turn": {
-        requireThat(fake && args.length <= 1, "Usage: drive turn [trace id], in a fake-host run");
+        const dropRenameConfirmation = subaction === renameArchive && args[1] === "--drop-rename-confirmation";
+        requireThat(fake && (args.length <= 1 || (args.length === 2 && dropRenameConfirmation)),
+          "Usage: drive turn [trace id] in a fake-host run. Only " + renameArchive + " accepts --drop-rename-confirmation");
         const trace = subaction ?? defaultTrace;
         if (subaction) {
           const fixture = readTrace(trace);
-          const { title } = await hostCall<{ title: string }>("/replay", { trace, dropReply: ci && trace === process.env.VERIFY_YOROZU_DROP_REPLY });
+          const { title } = await hostCall<{ title: string }>("/replay", {
+            trace, dropReply: ci && trace === process.env.VERIFY_YOROZU_DROP_REPLY, dropRenameConfirmation,
+          });
           const target = "http://" + loopback + ":" + hostEndpoint().control;
           details.trace = trace;
           steps = replaySteps(fixture, title, target);
@@ -1414,7 +1418,7 @@ async function drive([action, ...args]: string[]) {
           "Expected one execution, two receipts for the same message and one delivered reply");
       }
       if (action === "turn" && subaction) {
-        await hostCall("/finish");
+        Object.assign(details, await hostCall("/finish"));
       } else if (action === "turn") {
         await until(() => events().some(({ ev }) => ev === "turn-done" || ev === "turn-failed"), "Fake host did not finish the trace");
         const messages = events().filter(({ ev }) => ev === "message");

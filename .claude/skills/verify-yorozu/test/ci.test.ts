@@ -177,12 +177,12 @@ test("all-traces is CI-only and a negative run must name a trace carrying a repl
   for (const args of [["--all-traces"], ["--simulator-prefix", "suite", "--all-traces"]]) {
     const result = invoke("ci", args, "final-reply-typing-stop-dropped");
     assert.equal(result.status, 1);
-    assert.match(result.stdout, /Skipped 5 v2 traces .*issues\/955/);
+    assert.match(result.stdout, /Skipped 4 v2 traces .*issues\/955\): attachment-missing, delete-survives-stale-list-and-reply, reaction-both-ways, reply-with-attachment/);
     assert.match(result.stdout, /Skipping fast-flips: XCUITest transition latency over 1s/);
     assert.match(result.stderr, /root|EEXIST/i);
     assert.doesNotMatch(result.stderr, /Usage:/);
   }
-  for (const trace of ["missing-trace", "attachment-missing", "overlapping-history-fills-earlier-gap"]) {
+  for (const trace of ["missing-trace", "attachment-missing", "overlapping-history-fills-earlier-gap", "rename-archive-round-trip"]) {
     assert.match(invoke("ci", ["--all-traces"], trace).stderr, /trace with a wire reply/);
   }
   assert.match(invoke("ci", [], "plain-turn-host-stop").stderr, /requires ci --all-traces/);
