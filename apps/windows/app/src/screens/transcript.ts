@@ -8,6 +8,10 @@ export function visibleItems(items: Item[]): VisibleItem[] {
 
 export const itemKey = (item: Pick<Item, "kind" | "id">) => `${item.kind}:${item.id}`;
 
+export function isNearBottom({ scrollHeight, scrollTop, clientHeight }: Pick<HTMLElement, "scrollHeight" | "scrollTop" | "clientHeight">) {
+  return scrollHeight - scrollTop - clientHeight <= 48;
+}
+
 export function transcript(items: Item[], typing: boolean) {
   const rows = visibleItems(items);
   return {

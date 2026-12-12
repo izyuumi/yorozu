@@ -3,22 +3,67 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { build, type Plugin } from "vite";
 import type { Item, OpenConv } from "../src/api.ts";
+import type { ConversationMemory } from "../src/screens/Conversation.tsx";
 import { seekStep } from "../src/screens/search.ts";
 import { historyControls, pageFlight, transcript, visibleItems } from "../src/screens/transcript.ts";
 
 const entry = "virtual:transcript-render";
+const hooksModule = "virtual:transcript-hooks";
 const stubs: Plugin = {
   name: "transcript-render",
   enforce: "pre",
-  resolveId: id => id === entry || id.endsWith("/Composer") ? `\0${id}` : undefined,
+  resolveId: (id, importer) => {
+    if (id === "react" && importer?.endsWith("/Conversation.tsx")) return `\0${hooksModule}`;
+    return id === entry || id === hooksModule || id.endsWith("/Composer") ? `\0${id}` : undefined;
+  },
   load: id => id === `\0${entry}`
-    ? `import { createElement } from "react"; import { renderToStaticMarkup } from "react-dom/server"; import { Conversation } from ${JSON.stringify(new URL("../src/screens/Conversation.tsx", import.meta.url).pathname)}; export const render = props => renderToStaticMarkup(createElement(Conversation, props));`
-    : id.startsWith("\0") && id.endsWith("/Composer") ? "export const Composer = () => null;" : undefined,
+    ? `
+      import { Children, createElement, isValidElement } from "react";
+      import { renderToStaticMarkup } from "react-dom/server";
+      import { Conversation } from ${JSON.stringify(new URL("../src/screens/Conversation.tsx", import.meta.url).pathname)};
+      import { setHooks } from ${JSON.stringify(hooksModule)};
+      export const render = props => renderToStaticMarkup(createElement(Conversation, props));
+      function find(node, label) {
+        if (!isValidElement(node)) return;
+        if (node.props["aria-label"] === label) return node.props;
+        for (const child of Children.toArray(node.props.children)) {
+          const found = find(child, label);
+          if (found) return found;
+        }
+      }
+      export function renderViewport(props, hooks) {
+        let tree;
+        setHooks(hooks);
+        try {
+          renderToStaticMarkup(createElement(() => (tree = Conversation(props))));
+        } finally {
+          setHooks(undefined);
+        }
+        return { viewport: find(tree, "Message history"), jump: find(tree, "Jump to Latest") };
+      }
+    `
+    : id === `\0${hooksModule}` ? `
+      import * as React from "react";
+      let hooks;
+      export const setHooks = value => { hooks = value; };
+      export const useEffect = (...args) => (hooks ?? React).useEffect(...args);
+      export const useLayoutEffect = (...args) => (hooks ?? React).useLayoutEffect(...args);
+      export const useRef = (...args) => (hooks ?? React).useRef(...args);
+      export const useState = (...args) => (hooks ?? React).useState(...args);
+    ` : id.startsWith("\0") && id.endsWith("/Composer") ? "export const Composer = () => null;" : undefined,
 };
 const bundle = await build({ configFile: false, logLevel: "silent", ssr: { noExternal: true }, plugins: [stubs], build: { ssr: true, write: false, minify: false, rollupOptions: { input: entry } } });
 const code = (bundle as { output: { code: string }[] }).output[0].code.replaceAll("import.meta.url", JSON.stringify(import.meta.url));
-const { render } = await import(`data:text/javascript;base64,${Buffer.from(code).toString("base64")}`) as { render: (props: object) => string };
-const markup = (open: Partial<OpenConv>) => render({ conversation: { convId: "c1", title: "Chat", items: [], olderMore: false, typing: false, ...open }, canReact: true, transfers: [], attachmentsAvailable: false, mediaMaxBytes: 0, memory: { draft: "" }, act() {}, actions: null, status: null, navigation: null });
+type ViewportRender = {
+  viewport: { ref: { current: unknown }; onScroll: (event: { currentTarget: unknown }) => void };
+  jump?: { onClick: () => void };
+};
+const { render, renderViewport } = await import(`data:text/javascript;base64,${Buffer.from(code).toString("base64")}`) as {
+  render: (props: object) => string;
+  renderViewport: (props: object, hooks: object) => ViewportRender;
+};
+const propsFor = (open: Partial<OpenConv>, memory: ConversationMemory = { draft: "" }) => ({ conversation: { convId: "c1", title: "Chat", items: [], olderMore: false, typing: false, ...open }, canReact: true, transfers: [], attachmentsAvailable: false, mediaMaxBytes: 0, memory, act() {}, actions: null, status: null, navigation: null });
+const markup = (open: Partial<OpenConv>) => render(propsFor(open));
 const count = (html: string, part: string) => html.split(part).length - 1;
 
 const read = (path: string) => readFileSync(new URL(`../src/${path}`, import.meta.url), "utf8");
@@ -31,6 +76,108 @@ const item = (id: string, kind: Item["kind"], more: Partial<Item> = {}): Item =>
 const tools = (id: string) => item(id, "tools", { tools: [{ callId: `${id}-call`, name: "exec", status: "running" }] });
 const failure = (originalMessageId: string) => ({ originalMessageId, errorCode: "run_failed", resent: false, offersResend: true, canResend: true });
 const ids = (items: Item[]) => items.map(i => i.id);
+
+function viewportFixture(items: Item[], memory: ConversationMemory = { draft: "" }, height = 900) {
+  const slots: unknown[] = [];
+  let index = 0;
+  let layout: (() => void)[] = [];
+  let top = 0;
+  const node = {
+    scrollHeight: height, clientHeight: 400,
+    get scrollTop() { return top; },
+    set scrollTop(value) { top = Math.max(0, Math.min(value, this.scrollHeight - this.clientHeight)); },
+    querySelectorAll: () => [],
+    getBoundingClientRect: () => ({ top: 0 }),
+    focus: test.mock.fn(),
+  };
+  const hooks = {
+    useEffect() {},
+    useLayoutEffect(run: () => void, deps: unknown[]) {
+      const slot = index++;
+      const old = slots[slot] as unknown[] | undefined;
+      if (!old || deps.some((value, i) => !Object.is(value, old[i]))) layout.push(run);
+      slots[slot] = deps;
+    },
+    useRef(value: unknown) { return slots[index++] ??= { current: value }; },
+    useState(initial: unknown) {
+      const slot = index++;
+      if (!(slot in slots)) slots[slot] = typeof initial === "function" ? initial() : initial;
+      return [slots[slot], (value: unknown) => { slots[slot] = value; }];
+    },
+  };
+  const render = () => {
+    index = 0;
+    const result = renderViewport(propsFor({ items }, memory), hooks);
+    result.viewport.ref.current = node;
+    return result;
+  };
+  const update = () => {
+    const result = render();
+    if (!layout.length) return result;
+    const pending = layout;
+    layout = [];
+    for (const run of pending) run();
+    return render();
+  };
+  return {
+    node, memory, update,
+    scrollTo(distance: number) {
+      node.scrollTop = node.scrollHeight - node.clientHeight - distance;
+      update().viewport.onScroll({ currentTarget: node });
+      return update();
+    },
+    append() {
+      node.scrollHeight += 100;
+      items = [...items, item("new-reply", "agent")];
+      return update();
+    },
+  };
+}
+
+for (const [distance, follows] of [[47, true], [48, true], [48.5, false], [80, false], [139, false], [140, false]] as const) {
+  test(`scroll at ${distance}px keeps Jump to Latest and reply following in sync`, () => {
+    const fixture = viewportFixture([item("a1", "agent")]);
+    fixture.update();
+    const { jump } = fixture.scrollTo(distance);
+    assert.deepEqual([fixture.memory.scroll?.follows, !!jump], [follows, !follows]);
+    const before = fixture.node.scrollTop;
+    assert.equal(!!fixture.append().jump, !follows);
+    assert.equal(fixture.node.scrollTop, before + (follows ? distance + 100 : 0));
+  });
+
+  test(`restoring at ${distance}px updates saved follow state and Jump to Latest before scroll`, () => {
+    const top = 500 - distance;
+    const memory = { draft: "draft", scroll: { top, follows: false, offset: 0 } };
+    const fixture = viewportFixture([item("a1", "agent")], memory);
+    assert.deepEqual([!!fixture.update().jump, memory.scroll.follows], [!follows, follows]);
+    assert.equal(fixture.node.scrollTop, top);
+    assert.equal(memory.draft, "draft");
+  });
+}
+
+test("Jump to Latest scrolls to the end, focuses history, and resumes following", () => {
+  const fixture = viewportFixture([item("a1", "agent")]);
+  fixture.update();
+  const { jump } = fixture.scrollTo(80);
+  assert.ok(jump);
+  jump.onClick();
+  assert.equal(fixture.node.scrollTop, 500);
+  assert.deepEqual(fixture.node.focus.mock.calls.map(call => call.arguments), [[{ preventScroll: true }]]);
+  const { viewport } = fixture.update();
+  viewport.onScroll({ currentTarget: fixture.node });
+  assert.equal(fixture.update().jump, undefined);
+  assert.equal(fixture.append().jump, undefined);
+  assert.equal(fixture.node.scrollTop, 600);
+});
+
+test("empty and short transcripts hide Jump to Latest", () => {
+  for (const items of [[], [item("a1", "agent")]]) {
+    const fixture = viewportFixture(items, { draft: "" }, 400);
+    assert.equal(fixture.update().jump, undefined);
+    assert.equal(fixture.scrollTo(0).jump, undefined);
+    assert.equal(fixture.memory.scroll?.follows, items.length ? true : undefined);
+  }
+});
 
 test("tools items stay in the snapshot types and in the data handed to the transcript", () => {
   assert.match(api, /export type Item = \{ id: string; kind: "user" \| "agent" \| "tools" \| "reset" \| "error"; text: string; tools: \{callId:string;name:string;status:string\}\[\];/);
