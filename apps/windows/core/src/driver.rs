@@ -1395,6 +1395,7 @@ impl Driver {
     fn handle_chat_event(&mut self, event: Envelope) {
         let now = self.platform.now_ms();
         let mut notify_reply = None;
+        let reply_in_open_chat = matches!(&event, Envelope::Reply(r) if self.chat.open.as_ref().is_some_and(|o| o.conv_id == r.conv_id));
         match &event {
             Envelope::Delivered(r) => {
                 self.liveness.on_delivered(&r.conv_id, &r.message_id, now);
@@ -1471,18 +1472,19 @@ impl Driver {
             }
             Envelope::Reply(r) => {
                 self.unread.reply(&r.conv_id, &r.message_id, r.ts);
-                self.liveness.on_reply(&r.conv_id);
+                let duplicate = self
+                    .chat
+                    .items(&r.conv_id)
+                    .iter()
+                    .any(|i| i.kind == "agent" && i.id == r.message_id);
+                if !duplicate {
+                    self.liveness.on_reply(&r.conv_id);
+                }
                 use sha2::{Digest, Sha256};
                 (self.notify)(Notification::Chat(
                     json!({"ev":"reply","convId":r.conv_id,"messageId":r.message_id,"length":r.text.encode_utf16().count(),"sha256":format!("{:x}",Sha256::digest(r.text.as_bytes())),"card":r.presentation.as_ref().and_then(|p| p.shown(&r.text)).map(|(c, only)| json!({"blocks":c.blocks.iter().map(crate::presentation::Block::kind).collect::<Vec<_>>(),"cardOnly":only}))}),
                 ));
-                let duplicate = self.chat.open.as_ref().is_some_and(|o| {
-                    o.conv_id == r.conv_id
-                        && o.items
-                            .iter()
-                            .any(|i| i.kind == "agent" && i.id == r.message_id)
-                });
-                if !duplicate {
+                if !reply_in_open_chat || !duplicate {
                     let title = self
                         .chat
                         .list
@@ -1497,7 +1499,6 @@ impl Driver {
             }
             _ => {}
         }
-        let reply = matches!(&event, Envelope::Reply(r) if self.chat.open.as_ref().is_some_and(|o|o.conv_id==r.conv_id));
         self.sync_event(sync::Event::Live(event));
         if let Some((conv_id, title, text)) = notify_reply {
             (self.notify)(Notification::Reply {
@@ -1506,7 +1507,7 @@ impl Driver {
                 text,
             });
         }
-        if reply {
+        if reply_in_open_chat {
             self.advance_open();
         }
     }
