@@ -91,8 +91,8 @@ export function List({ conversations, activeId, act, automations, canPatch = fal
     {field && <input type="search" className="conv-search" placeholder={t("Search Conversations")} aria-label={t("Search Conversations")} value={field.query}
       maxLength={SEARCH_MAX} onChange={e => field.setQuery(e.target.value)}
       onKeyDown={e => { if (e.key === "Escape" && field.query) { e.preventDefault(); field.setQuery(""); } }} />}
+    <button className="new-chat" onClick={() => act(command("new_conversation"))}><span aria-hidden="true">＋</span> {t("New Conversation")}</button>
     {searching ? <Results found={search} activeId={activeId} open={(convId, messageId) => { if (messageId) reveal?.(convId, messageId); open(convId); }} /> : <>
-      <button className="new-chat" onClick={() => act(command("new_conversation"))}><span aria-hidden="true">＋</span> {t("New Conversation")}</button>
       {automations && <button className="automations" aria-current={automations.current ? "page" : undefined}
         onClick={automations.show}><CronIcon name="clock" />{t("Automations")}</button>}
       <h2>{automations ? t("Chats") : t("Recent chats")}</h2>
