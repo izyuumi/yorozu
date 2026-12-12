@@ -1,0 +1,14 @@
+data: {"type":"RUN_STARTED","threadId":"t1","runId":"r1"}
+
+data: {"type":"STATE_SNAPSHOT","snapshot":{"todo":["a"],"meta":{"n":1},"a~b":{"c/d":0}}}
+
+data: {"type":"STATE_DELTA","delta":[{"op":"add","path":"/todo/-","value":"b"},{"op":"replace","path":"/meta/n","value":2},{"op":"copy","from":"/todo/0","path":"/first"},{"op":"move","from":"/meta","path":"/info"},{"op":"test","path":"/info/n","value":2},{"op":"replace","path":"/a~0b/c~1d","value":1},{"op":"remove","path":"/todo/0"}]}
+
+data: {"type":"STATE_DELTA","delta":[{"op":"merge","path":"/todo","value":["z"]},{"op":"add","path":"/seen","value":true}]}
+
+data: {"type":"STATE_DELTA","delta":[{"op":"add","path":"/half","value":"applied then rolled back"},{"op":"remove","path":"/missing"}]}
+
+data: {"type":"STATE_DELTA","delta":[{"op":"test","path":"/seen","value":false},{"op":"add","path":"/never","value":1}]}
+
+data: {"type":"RUN_FINISHED","threadId":"t1","runId":"r1","result":"State updated."}
+

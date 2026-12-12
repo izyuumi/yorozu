@@ -1,0 +1,22 @@
+data: {"type":"RUN_STARTED","threadId":"t1","runId":"r1"}
+
+data: {"type":"TEXT_MESSAGE_START","messageId":"sys1","role":"system"}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"sys1","delta":"producer system text"}
+
+data: {"type":"TEXT_MESSAGE_END","messageId":"sys1"}
+
+data: {"type":"TEXT_MESSAGE_START","messageId":"usr1","role":"user"}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"usr1","delta":"producer user text"}
+
+data: {"type":"TEXT_MESSAGE_END","messageId":"usr1"}
+
+data: {"type":"TEXT_MESSAGE_START","messageId":"sub1","subagentRunId":"s1"}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"sub1","subagentRunId":"s1","delta":"subagent text"}
+
+data: {"type":"TEXT_MESSAGE_END","messageId":"sub1","subagentRunId":"s1"}
+
+data: {"type":"RUN_FINISHED","threadId":"t1","runId":"r1","result":{"not":"text"}}
+

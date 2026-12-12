@@ -1,0 +1,24 @@
+data: {"type":"RUN_STARTED","threadId":"t1","runId":"r1","protocolVersion":"1.0"}
+
+data: {"type":"TEXT_MESSAGE_START","messageId":"m1"}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"m1","delta":"I need approval first."}
+
+data: {"type":"TEXT_MESSAGE_END","messageId":"m1"}
+
+data: {"type":"TOOL_CALL_START","toolCallId":"c1","toolCallName":"send_email","parentMessageId":"m1"}
+
+data: {"type":"TOOL_CALL_ARGS","toolCallId":"c1","delta":"{\"to\":\"someone\"}"}
+
+data: {"type":"TOOL_CALL_END","toolCallId":"c1"}
+
+data: {"type":"TOOL_CALL_START","toolCallId":"c2","toolCallName":"pay_invoice","parentMessageId":"m1"}
+
+data: {"type":"TOOL_CALL_END","toolCallId":"c2"}
+
+data: {"type":"TOOL_CALL_START","toolCallId":"c3","toolCallName":"open_browser","parentMessageId":"m1"}
+
+data: {"type":"TOOL_CALL_END","toolCallId":"c3"}
+
+data: {"type":"RUN_FINISHED","threadId":"t1","runId":"r1","outcome":{"type":"interrupt","interrupts":[{"id":"i1","reason":"approval","toolCallId":"c1"},{"id":"i2","reason":"approval"}],"pendingToolCallIds":["c2"]}}
+

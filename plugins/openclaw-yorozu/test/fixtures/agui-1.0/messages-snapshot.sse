@@ -1,0 +1,6 @@
+data: {"type":"RUN_STARTED","threadId":"t1","runId":"r1"}
+
+data: {"type":"MESSAGES_SNAPSHOT","messages":[{"id":"a0","role":"assistant","content":"Earlier answer, rewritten by the agent."},{"id":"u1","role":"user","content":"Next question"},{"id":"a1","role":"assistant","content":"Snapshot answer."},{"id":"sub","role":"assistant","content":"subagent words","subagentRunId":"s1"},{"id":"act1","role":"activity","activityType":"PLAN","content":{"steps":[]}},{"id":"odd","role":"narrator","content":"stripped"}]}
+
+data: {"type":"RUN_FINISHED","threadId":"t1","runId":"r1"}
+
