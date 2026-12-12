@@ -3,6 +3,8 @@ mod attachments;
 mod badge;
 mod commands;
 mod conversations;
+#[cfg(test)]
+mod desktop_pairing_tests;
 mod local_network;
 mod menu;
 mod notice;
@@ -21,8 +23,9 @@ use tauri::{Emitter, Manager, RunEvent};
 #[cfg(target_os = "macos")]
 use yorozu_core::store::{KeychainProtector, DESKTOP_KEYCHAIN_SERVICE};
 use yorozu_core::{
-    driver::{Driver, Notification, Options},
-    platform::SystemPlatform,
+    driver::{Driver, Handle, Notification, Options},
+    i18n::Locale,
+    platform::{Platform, SystemPlatform},
     store::Protector,
 };
 
@@ -42,6 +45,22 @@ pub fn allowed_navigation(url: &tauri::Url) -> bool {
     matches!(
         (url.scheme(), url.host_str(), url.port()),
         ("http", Some("tauri.localhost"), None) | ("tauri", Some("localhost"), None)
+    )
+}
+
+fn desktop_driver(
+    platform: Arc<dyn Platform>,
+    protector: Box<dyn Protector>,
+    locale: Locale,
+    notify: impl Fn(Notification) + Send + Sync + 'static,
+) -> (Handle, Driver) {
+    Driver::new_with_locale(
+        platform,
+        protector,
+        Options::default(),
+        env!("YOROZU_BUILD_SHA"),
+        locale,
+        notify,
     )
 }
 
@@ -112,11 +131,10 @@ pub fn run() {
                 }));
                 let driver_notifier = Arc::clone(&notifier);
                 let events = app.handle().clone();
-                let (handle, driver) = Driver::new(
+                let (handle, driver) = desktop_driver(
                     Arc::new(SystemPlatform { dir }),
                     protector,
-                    Options::default(),
-                    env!("YOROZU_BUILD_SHA"),
+                    Locale::system(),
                     move |event| match event {
                         Notification::Changed(scope) => {
                             let _ = events.emit("changed", serde_json::json!({"scope":scope}));
@@ -158,9 +176,6 @@ pub fn run() {
                         _ => {}
                     },
                 );
-                #[cfg(target_os = "macos")]
-                let driver =
-                    driver.with_macos_importer(yorozu_core::import_macos::Importer::production());
                 let focused = app
                     .get_webview_window("main")
                     .and_then(|w| w.is_focused().ok())
@@ -211,8 +226,6 @@ pub fn run() {
             commands::cancel_pairing,
             commands::forget_pairing,
             commands::pair_again,
-            commands::import_pairing,
-            commands::skip_import,
             commands::pair_with_this_mac,
             commands::retry_connection,
             commands::retry_upload,

@@ -188,6 +188,49 @@ fn start(dir: &Path) -> (Handle, Driver, Arc<Clock>) {
     (handle, driver, clock)
 }
 
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "current_thread")]
+async fn revoked_import_wipes_desktop_enrollment_and_stays_unpaired_on_relaunch() {
+    use crate::import_marker::{load_marker_record, ImportMarker, MarkerState, NOTICE_REVOKED};
+    use std::fs;
+
+    let dir = TempDir::new("revoked-import");
+    fs::create_dir(&dir.0).unwrap();
+    let marker = dir.0.join("import.json");
+    fs::write(&marker, br#"{"state":"imported","fp":"6a3803d5f059902a"}"#).unwrap();
+    let (handle, mut driver, clock) = launch_on(&dir.0, known_record(), Some((Vec::new(), WIFI)));
+    driver.set_locale(Locale::En);
+    assert!(matches!(handle.snapshot().pairing, PairingView::Paired));
+    assert!(handle.snapshot().imported_pairing);
+
+    driver.conn_event(
+        EventKind::Close {
+            code: 4001,
+            reason: "revoked".into(),
+        },
+        None,
+    );
+    driver.publish();
+    let snapshot = handle.snapshot();
+    assert!(matches!(snapshot.pairing, PairingView::Unpaired));
+    assert!(!snapshot.imported_pairing);
+    assert_eq!(snapshot.notice.unwrap().text, NOTICE_REVOKED);
+    assert!(!dir.0.join("pairing.bin").exists());
+    let revoked = Some(ImportMarker {
+        state: MarkerState::Revoked,
+        fp: Some("6a3803d5f059902a".into()),
+    });
+    assert_eq!(load_marker_record(&dir.0), revoked);
+    drop(driver);
+
+    let (handle, mut driver) = Driver::new(clock, Box::new(Plain), DIRECT_ON, "test", |_| {});
+    driver.launch();
+    assert!(matches!(handle.snapshot().pairing, PairingView::Unpaired));
+    assert!(!handle.snapshot().imported_pairing);
+    assert!(!dir.0.join("pairing.bin").exists());
+    assert_eq!(load_marker_record(&dir.0), revoked);
+}
+
 fn idle(driver: &mut Driver) {
     driver.conn_event(EventKind::Stop, None);
     assert_eq!(driver.conn.state, State::Idle(None));

@@ -33,10 +33,6 @@ pub enum Removed {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum State {
     Unpaired,
-    #[cfg(target_os = "macos")]
-    ImportOffer,
-    #[cfg(target_os = "macos")]
-    Importing,
     Confirming(Link),
     Pairing,
     Paired,
@@ -46,10 +42,6 @@ impl State {
     pub fn name(&self) -> &'static str {
         match self {
             Self::Unpaired => "Unpaired",
-            #[cfg(target_os = "macos")]
-            Self::ImportOffer => "ImportOffer",
-            #[cfg(target_os = "macos")]
-            Self::Importing => "Importing",
             Self::Confirming(_) => "Confirming",
             Self::Pairing => "Pairing",
             Self::Paired => "Paired",
@@ -132,7 +124,7 @@ pub fn step(state: State, event: Event) -> (State, Vec<Effect>) {
             vec![
                 F::Stop,
                 F::Wipe,
-                F::Notice(crate::import_macos::NOTICE_REVOKED),
+                F::Notice(crate::import_marker::NOTICE_REVOKED),
             ],
         ),
         #[cfg(target_os = "macos")]
@@ -141,7 +133,7 @@ pub fn step(state: State, event: Event) -> (State, Vec<Effect>) {
             vec![
                 F::Stop,
                 F::Wipe,
-                F::Notice(crate::import_macos::NOTICE_FORGOTTEN),
+                F::Notice(crate::import_marker::NOTICE_FORGOTTEN),
             ],
         ),
         (S::Removed(_), E::PairAgain) => (S::Unpaired, vec![F::Wipe]),

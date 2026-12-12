@@ -659,7 +659,7 @@ fn token_join_flow_reset_and_handshake_retry_generations() {
 #[cfg(target_os = "macos")]
 #[test]
 fn imported_pairing_rejection_and_forget_go_to_the_new_device_screen() {
-    use yorozu_core::import_macos::{NOTICE_FORGOTTEN, NOTICE_REVOKED};
+    use yorozu_core::import_marker::{NOTICE_FORGOTTEN, NOTICE_REVOKED};
     for state in [PS::Pairing, PS::Paired] {
         assert_eq!(
             p::step(state, PE::ImportRejected),
