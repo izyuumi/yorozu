@@ -561,15 +561,6 @@ test("Version unavailable resolves through the desktop English catalog and falls
 });
 
 const MAC_PAIRING_DESKTOP_KEYS: Record<string, string[]> = {
-  "../screens/Pairing.tsx": [
-    "Use your Mac app's pairing?",
-    "macOS will ask you to allow it.",
-    'Choosing "Allow" once is enough — Yorozu copies it into its own store and will not ask for that Keychain item again. Only one Yorozu Mac app can stay connected at a time.',
-    "Pair as a new device instead",
-    "Waiting for Keychain access…",
-    'Approve the macOS Keychain prompt to use your Mac app\'s pairing. Choosing "Allow" once is enough.',
-    "Use Mac app's pairing",
-  ],
   "../screens/Devices.tsx": [
     "This app uses the Yorozu Mac app’s pairing. Forget clears only this app’s copy. Revoke removes the shared device on the host and signs out both apps.",
     "Clears this app’s copy of the pairing and cached chats here. The Yorozu Mac app stays paired, and its device stays listed on the host.",
@@ -633,7 +624,6 @@ test("the Mac pairing, Devices, Status and Local Network sources keep no raw lit
   }
   const pairing = read("../screens/Pairing.tsx");
   assert.match(pairing, /\{findingLocalHost \? t\("Finding the Gateway…"\) : t\("Pair with the Gateway on this Mac"\)\}/);
-  assert.match(pairing, /command\("import_pairing"\)\)\}>\{t\("Continue"\)\}<\/button>/);
   assert.doesNotMatch(pairing, />[^<>{}]*[A-Za-z][^<>{}]*<\/(h1|p|button)>/);
   const devices = read("../screens/Devices.tsx");
   assert.doesNotMatch(devices, /imported\s*\? "/);

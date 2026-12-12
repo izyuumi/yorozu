@@ -133,7 +133,7 @@ export function App() {
         </dialog>
       </> : <>
         <div className="entry-brand client-brand"><span aria-hidden="true" />{t("Yorozu")}</div>
-        <Pairing pairing={snapshot.pairing} deviceCode={snapshot.deviceCode} canImportMacPairing={!!snapshot.canImportMacPairing} canPairWithThisMac={snapshot.canPairWithThisMac} findingLocalHost={snapshot.findingLocalHost} act={act} />
+        <Pairing pairing={snapshot.pairing} deviceCode={snapshot.deviceCode} canPairWithThisMac={snapshot.canPairWithThisMac} findingLocalHost={snapshot.findingLocalHost} act={act} />
         {snapshot.pairing.state === "pairing" && <Status snapshot={snapshot} act={act} />}
       </>}
     </main>

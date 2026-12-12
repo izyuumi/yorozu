@@ -14,8 +14,6 @@ pub struct Snapshot {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub replaced: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub can_import_mac_pairing: bool,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub can_pair_with_this_mac: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub finding_local_host: bool,
@@ -65,10 +63,6 @@ pub struct DeviceCodeView {
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum PairingView {
     Unpaired,
-    #[cfg(target_os = "macos")]
-    ImportOffer,
-    #[cfg(target_os = "macos")]
-    Importing,
     Confirming {
         fingerprint: String,
         #[serde(rename = "relayHost")]
@@ -158,7 +152,6 @@ impl Snapshot {
             last_close: None,
             update_required: false,
             replaced: false,
-            can_import_mac_pairing: false,
             can_pair_with_this_mac: false,
             finding_local_host: false,
             imported_pairing: false,

@@ -32,5 +32,5 @@ main { display: flex; flex-direction: column; align-items: center; height: 100%;
 
 .app-notice { display: flex; align-items: center; gap: var(--yorozu-inner, 8px); }
 .app-notice p { margin: 0; overflow-wrap: anywhere; }
-.import-retry { display: flex; justify-content: flex-start; margin-top: .25rem; }
+.local-pair { display: flex; justify-content: flex-start; margin-top: .25rem; }
 .pair-actions { flex-wrap: wrap; }

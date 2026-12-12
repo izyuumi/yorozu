@@ -12,7 +12,7 @@ const { WebSocketServer } = createRequire(new URL("../../../relay/package.json",
   WebSocketServer: new (opts: { host: string; port: number }) => any;
 };
 
-test("imported identity completes handshake against a host that already pinned pq1", { timeout: 25000 }, async t => {
+test("already enrolled desktop identity completes handshake against a host that already pinned pq1", { timeout: 25000 }, async t => {
   const host = await fakeHost(["pq-kex-1"]); t.after(() => host.stop());
   const ed = ed25519Keypair();
   const x = x25519Keypair();
@@ -20,7 +20,7 @@ test("imported identity completes handshake against a host that already pinned p
   host.seedDevice(devicePub, b64u(x.publicKey), { pq: true });
 
   const info = host.hostInfo();
-  const dir = await mkdtemp(join(tmpdir(), "yorozu-import-pq-pinned-"));
+  const dir = await mkdtemp(join(tmpdir(), "yorozu-enrolled-pq-pinned-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   await writeFile(join(dir, "pairing.bin"), JSON.stringify({
     v: 1,
@@ -41,12 +41,12 @@ test("imported identity completes handshake against a host that already pinned p
 
   p.send({ cmd: "new" });
   const conv = await p.wait(e => e.ev === "conv");
-  p.send({ cmd: "send", convId: conv.convId, text: "hello from imported pq1" });
+  p.send({ cmd: "send", convId: conv.convId, text: "hello from enrolled pq1" });
   await p.wait(e => e.ev === "reply" && e.convId === conv.convId);
-  assert.equal(host.messages.at(-1)?.text, "hello from imported pq1");
+  assert.equal(host.messages.at(-1)?.text, "hello from enrolled pq1");
 });
 
-test("imported classical identity upgrades via pq re-handshake and host pins pq1", { timeout: 25000 }, async t => {
+test("already enrolled classical identity upgrades via pq re-handshake and host pins pq1", { timeout: 25000 }, async t => {
   const host = await fakeHost(["pq-kex-1"]); t.after(() => host.stop());
   const ed = ed25519Keypair();
   const x = x25519Keypair();
@@ -55,7 +55,7 @@ test("imported classical identity upgrades via pq re-handshake and host pins pq1
   assert.equal(host.pinnedPq.has(devicePub), false);
 
   const info = host.hostInfo();
-  const dir = await mkdtemp(join(tmpdir(), "yorozu-import-pq-upgrade-"));
+  const dir = await mkdtemp(join(tmpdir(), "yorozu-enrolled-pq-upgrade-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   await writeFile(join(dir, "pairing.bin"), JSON.stringify({
     v: 1,

@@ -5,7 +5,7 @@ import type { Presentation } from "./components/Card";
 import type { Erased } from "./screens/erased";
 import type { LocalNetworkView, Route } from "./screens/localNetworkLogic";
 export type PairingView =
-  | { state: "unpaired" | "importOffer" | "importing" | "pairing" | "paired" }
+  | { state: "unpaired" | "pairing" | "paired" }
   | { state: "confirming"; fingerprint: string; relayHost: string }
   | { state: "removed"; reason: "revoked" | "unreadable" };
 export type Mark = { state: "queued" | "sent" | "delivered" | "read" } | { state: "failed"; reason: string };
@@ -58,7 +58,6 @@ export type Snapshot = {
   lastClose?: string;
   updateRequired?: boolean;
   replaced?: boolean;
-  canImportMacPairing?: boolean;
   canPairWithThisMac?: boolean;
   findingLocalHost?: boolean;
   importedPairing?: boolean;
@@ -83,7 +82,7 @@ export type Snapshot = {
 export type SignInProvider = { id: string; status: "expired" };
 export type HostView = { name?: string; agent?: string; hostVersion?: string; app?: string; capabilities?: string[]; connected: boolean; relay: string; fingerprint: string; pairedAt?: number; signIn?: SignInProvider[]; signInHiddenUntil?: number };
 export const fetchSnapshot = () => invoke<Snapshot>("snapshot");
-export type Command = "submit_link" | "confirm_pairing" | "cancel_pairing" | "forget_pairing" | "pair_again" | "import_pairing" | "skip_import" | "pair_with_this_mac" |"retry_connection" | "retry_upload" | "open_conversation" | "new_conversation" | "load_older" | "send_message" | "retry_message" | "resend_message" | "dismiss_sign_in" | "start_device_code" | "stop_device_code" | "refresh_crons" | "ack_erased" | "erase_conversation" | "rename_conversation" | "search_conversations" | "open_settings" | "refresh_devices" | "remove_device" | "request_invite" | "revoke_this_device" | "react" | "set_local_network" | "explain_local_network" | "open_local_network_settings";
+export type Command = "submit_link" | "confirm_pairing" | "cancel_pairing" | "forget_pairing" | "pair_again" | "pair_with_this_mac" |"retry_connection" | "retry_upload" | "open_conversation" | "new_conversation" | "load_older" | "send_message" | "retry_message" | "resend_message" | "dismiss_sign_in" | "start_device_code" | "stop_device_code" | "refresh_crons" | "ack_erased" | "erase_conversation" | "rename_conversation" | "search_conversations" | "open_settings" | "refresh_devices" | "remove_device" | "request_invite" | "revoke_this_device" | "react" | "set_local_network" | "explain_local_network" | "open_local_network_settings";
 export const command = (name: Command, args?: { link?: string; convId?: string | null; text?: string; messageId?: string; id?: string; ids?: string[]; seq?: number; emoji?: string; title?: string; query?: string; originalMessageId?: string; itemId?: string; allowed?: boolean }) => invoke<void>(name, args);
 export function onChanged(callback: () => void): () => void {
   let active = true;
