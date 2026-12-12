@@ -281,7 +281,7 @@ test("desktop-only English strings resolve in en and fall back to English in eve
   }
 });
 
-test("screens render in English, Japanese and French with English fallback for desktop-only strings", async () => {
+test("screens render in English, Japanese and French with English fallback for desktop-only strings", async (t) => {
   const reactUrl = import.meta.resolve("react");
   const jsxUrl = import.meta.resolve("react/jsx-runtime");
   const coreUrl = new URL("./core.ts", import.meta.url).href;
@@ -452,6 +452,7 @@ test("screens render in English, Japanese and French with English fallback for d
   assert.match(enHtml, /Connect to your Mac/);
   assert.match(enHtml, /Automations/);
   assert.match(enHtml, /New Conversation/);
+  assert.match(enHtml, /No conversations yet\./);
   assert.match(enHtml, /Paired Devices/);
   assert.match(enHtml, /General settings will appear here\./);
   assert.match(enHtml, /No sign-in problems found\./);
@@ -521,6 +522,36 @@ test("screens render in English, Japanese and French with English fallback for d
     const source = readFileSync(new URL(`../components/shared/${file}`, import.meta.url), "utf8");
     assert.doesNotMatch(source, /i18n/, `${file} must not import the desktop i18n runtime`);
   }
+
+  await t.test("sidebar renders unread and attention in all shipped locales", () => {
+    const conversations = [
+      { convId: "a", title: "Alpha", unread: true },
+      { convId: "b", title: "Beta", unread: true, needsAttention: true },
+      { convId: "c", title: "Gamma", unread: false, needsAttention: true },
+      { convId: "d", title: "Delta" },
+    ];
+    for (const locale of SUPPORTED_LOCALES) {
+      const html = renderToStaticMarkup(createElement(I18nProvider, { locale },
+        createElement(List, { conversations, activeId: "d", act }),
+      ));
+      const rows = [...html.matchAll(/<button class="conv-item"([^>]*)>(.*?)<\/button>/g)];
+      assert.equal(rows.length, conversations.length, locale);
+      for (const [index, [, attributes, body]] of rows.entries()) {
+        const { title, unread, needsAttention } = conversations[index]!;
+        const label = `${locale}: ${title}`;
+        assert.ok(attributes.includes(`title="${title}"`), label);
+        assert.equal(attributes.includes('aria-current="true"'), index === 3, label);
+        assert.ok(attributes.includes('aria-haspopup="menu"'), label);
+        const status = needsAttention ? "Needs attention" : unread ? "Unread" : undefined;
+        const dots = [...body.matchAll(/<span class="([^"]+)" role="img" aria-label="([^"]+)"/g)];
+        assert.deepEqual(dots.map(([, className, name]) => [className, name]), status
+          ? [[needsAttention ? "attention-dot" : "unread-dot", catalogs[locale][status]]]
+          : [], label);
+        const titleClass = unread ? "conv-title unread" : "conv-title";
+        assert.ok(body.includes(`<span class="${titleClass}">${title}</span>`), label);
+      }
+    }
+  });
 });
 
 function formatLocaleModuleUrl(): string {

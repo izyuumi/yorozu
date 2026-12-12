@@ -88,6 +88,8 @@ pub struct ConvSummary {
     pub conv_id: String,
     pub title: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unread: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub needs_attention: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -201,6 +203,7 @@ mod tests {
         snapshot.list.push(ConvSummary {
             conv_id: "c".to_owned(),
             title: "t".to_owned(),
+            unread: false,
             needs_attention: false,
             name: None,
             renamable: false,

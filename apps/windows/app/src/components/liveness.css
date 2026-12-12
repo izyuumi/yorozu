@@ -1,9 +1,11 @@
 :root {
   --yorozu-warning: #c96a00;
+  --yorozu-unread: #0067c0;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --yorozu-warning: #f59e0b;
+    --yorozu-unread: #58a6ff;
   }
 }
 .failed-row {
@@ -117,10 +119,23 @@
   white-space: nowrap;
   min-width: 0;
 }
-.attention-dot {
+.conv-title.unread {
+  font-weight: 700;
+}
+.attention-dot, .unread-dot {
   width: .5rem;
   height: .5rem;
   border-radius: 50%;
-  background: var(--yorozu-warning);
   flex: none;
+}
+.attention-dot {
+  background: var(--yorozu-warning);
+}
+.unread-dot {
+  background: var(--yorozu-unread);
+}
+@media (forced-colors: active) {
+  .attention-dot, .unread-dot {
+    border: 1px solid ButtonText;
+  }
 }
