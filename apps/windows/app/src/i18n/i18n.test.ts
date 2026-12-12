@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
+import type { SearchResults } from "../api.ts";
 import {
   catalogs,
   createTranslator,
@@ -551,6 +552,52 @@ test("screens render in English, Japanese and French with English fallback for d
         assert.ok(body.includes(`<span class="${titleClass}">${title}</span>`), label);
       }
     }
+  });
+
+  await t.test("sidebar renders exactly one localized New Conversation button throughout search", () => {
+    const conversations = [{ convId: "a", title: "Recent conversation" }];
+    const query = "match";
+    const noResults: SearchResults = { query, truncated: false, groups: [] };
+    const matches: SearchResults = {
+      ...noResults,
+      groups: [{
+        convId: "b",
+        title: "Matched conversation",
+        archived: false,
+        hits: [{ convId: "b", messageId: "m1", ts: 0, snippet: "A match", highlights: [[2, 7]] }],
+      }],
+    };
+    const failures: string[] = [];
+    for (const locale of SUPPORTED_LOCALES) {
+      const translate = createTranslator(locale);
+      const recent = '<span class="conv-title">Recent conversation</span>';
+      const cases = [
+        { state: "empty query", query: "", expected: recent },
+        { state: "whitespace query", query: "  ", expected: recent },
+        { state: "quoted empty query", query: '""', expected: recent },
+        { state: "searching", query, expected: `<p role="status">${translate("Searching…")}</p>` },
+        { state: "no results", query, search: noResults, expected: `<h2>${translate("No Results for “%@”", query)}</h2>` },
+        { state: "matched results", query, search: matches, expected: `aria-label="${translate("Search results")}"` },
+      ];
+      for (const scenario of cases) {
+        const label = `${locale} / ${scenario.state}`;
+        const html = renderToStaticMarkup(createElement(I18nProvider, { locale },
+          createElement(List, { conversations, act, field: { query: scenario.query, setQuery: () => {} }, search: scenario.search }),
+        ));
+        assert.ok(html.includes(scenario.expected), label);
+        assert.equal(html.includes(recent), scenario.expected === recent, label);
+        if (scenario.search === matches) {
+          assert.ok(html.includes("Matched conversation"), label);
+          assert.ok(html.includes("<mark>match</mark>"), label);
+        }
+        const buttons = [...html.matchAll(/<button class="new-chat"[^>]*>(.*?)<\/button>/g)];
+        const expected = `<span aria-hidden="true">＋</span> ${catalogs[locale]["New Conversation"]}`;
+        if (buttons.length !== 1 || buttons[0]?.[1] !== expected) {
+          failures.push(`${label}: found ${buttons.length} New Conversation buttons, expected one with the localized label`);
+        }
+      }
+    }
+    assert.deepEqual(failures, []);
   });
 });
 
