@@ -177,7 +177,7 @@ test("all-traces is CI-only and a negative run must name a trace carrying a repl
   for (const args of [["--all-traces"], ["--simulator-prefix", "suite", "--all-traces"]]) {
     const result = invoke("ci", args, "final-reply-typing-stop-dropped");
     assert.equal(result.status, 1);
-    assert.match(result.stdout, /Skipped 4 v2 traces .*issues\/955\): attachment-missing, delete-survives-stale-list-and-reply, reaction-both-ways, reply-with-attachment/);
+    assert.match(result.stdout, /Skipped 3 v2 traces .*issues\/955\): attachment-missing, delete-survives-stale-list-and-reply, reply-with-attachment/);
     assert.match(result.stdout, /Skipping fast-flips: XCUITest transition latency over 1s/);
     assert.match(result.stderr, /root|EEXIST/i);
     assert.doesNotMatch(result.stderr, /Usage:/);
@@ -189,4 +189,15 @@ test("all-traces is CI-only and a negative run must name a trace carrying a repl
   assert.match(invoke("ci", ["--all-traces", "--all-traces"]).stderr, /Usage:/);
   assert.match(invoke("up", ["--all-traces"]).stderr, /Usage:/);
   assert.deepEqual(readdirSync(existing), []);
+});
+
+test("drop-agent-reaction is rejected on every other turn before loading a run", () => {
+  for (const args of [[], ["plain-turn-host-stop"], ["rename-archive-round-trip"], ["reply-with-attachment"],
+    ["reaction-both-ways", "--drop-rename-confirmation"]]) {
+    const result = spawnSync(process.execPath, [
+      join(import.meta.dirname, "../bin/verify.ts"), "drive", "turn", ...args, "--drop-agent-reaction",
+    ], { encoding: "utf8" });
+    assert.equal(result.status, 1);
+    assert.match(result.stdout, /Usage: drive turn reaction-both-ways --drop-agent-reaction/);
+  }
 });

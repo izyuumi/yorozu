@@ -6,7 +6,7 @@ import { Server } from "node:net";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 
-import { readTrace, replay } from "./replay.ts";
+import { reactionBothWays, readTrace, replay } from "./replay.ts";
 import type { HubOptions } from "../../../../plugins/openclaw-yorozu/src/hub.ts";
 import type { Message, PeerInfo, Reply } from "../../../../plugins/openclaw-yorozu/src/envelope.ts";
 
@@ -109,6 +109,7 @@ async function host(): Promise<{ port: number; control: number }> {
   const line = (text: string) => say({ ev: "hub", line: text });
   options.log = { info: line, warn: line };
   let active: ReturnType<typeof replay> | undefined;
+  let completedReaction: ReturnType<typeof replay> | undefined;
   const dispatch = options.dispatch;
   const archived = new Set<string>();
   options.dispatch = async request => {
@@ -116,6 +117,10 @@ async function host(): Promise<{ port: number; control: number }> {
     const event = request.event;
     if (event.kind === "conv_patch" && active?.patch(event.data)) {
       say({ ev: "conv_patch", trace: active.id, patch: event.data });
+      return true;
+    }
+    if (event.kind === "reaction" && active?.react(event.data)) {
+      say({ ev: "reaction-command", trace: active.id, command: event.data });
       return true;
     }
     if (event.kind === "conv_patch" && event.data.archived === true) {
@@ -138,7 +143,7 @@ async function host(): Promise<{ port: number; control: number }> {
         return { ...answer, data: { ...answer.data, conversations } };
       })) });
     }
-    return dispatch(request);
+    return dispatch(active?.history(request) ?? request);
   };
   let resend = false;
   let pending: { message: Message; reply: Reply } | undefined;
@@ -218,9 +223,14 @@ async function host(): Promise<{ port: number; control: number }> {
         say({ ev: "pair-link" });
       } else if (request.method === "POST" && request.url === "/replay") {
         original ??= installReceipts();
-        const { trace, dropReply, dropRenameConfirmation } = JSON.parse(body);
-        active = replay(fake, readTrace(trace), original, dropReply === true, peer, archived, dropRenameConfirmation === true);
-        answer = { title: active.title };
+        const { trace, dropReply, dropRenameConfirmation, dropAgentReaction } = JSON.parse(body);
+        const next = replay(fake, readTrace(trace), original, dropReply === true, peer, archived, dropRenameConfirmation === true,
+          dropAgentReaction === true);
+        const retiredTitle = completedReaction?.retireReaction();
+        if (completedReaction) say({ ev: "reaction-retired", convId: completedReaction.convId, title: retiredTitle });
+        completedReaction = undefined;
+        active = next;
+        answer = { title: active.title, retiredTitle };
       } else if (request.method === "POST" && request.url === "/open" && active) {
         await active.open();
         answer = {};
@@ -238,6 +248,7 @@ async function host(): Promise<{ port: number; control: number }> {
         try {
           const outcome = active.finish();
           if (outcome) say({ ev: "trace-done", trace: active.id, convId: active.convId, ...outcome });
+          if (active.id === reactionBothWays) completedReaction = active;
           answer = outcome ?? {};
         } catch (error) {
           say({ ev: "finish-failed", trace: active.id, convId: active.convId, error: String(error) });

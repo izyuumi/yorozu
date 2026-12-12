@@ -44,7 +44,7 @@ The #958 evidence below is historical. On candidate `e476a3c9d4befe72d9c8d7a22ef
 | `resend-after-reconnect` | Isolated `run-LDQxVQ` passed and released its run. Two receipts for one ID, one host execution and one visible reply after reconnect. Host process restart remains gateway-only. |
 | `conversations` | `run-LegPJm` passed create, send, rename, archive, relaunch and archived search, including the host's conversation and archived-list checks. Evidence is in `evidence/conversations/`. |
 
-`--all-traces` discovers 20 v1 traces plus `rename-archive-round-trip`. It reports four v2 skips by name: `attachment-missing`, `delete-survives-stale-list-and-reply`, `reaction-both-ways` and `reply-with-attachment`. An unlisted v2 fixture, a missing or reversioned skip, or an unknown version fails discovery before pairing. #955 remains open. [v2 simulator replay issue #955](https://github.com/izyuumi/yorozu/issues/955)
+`--all-traces` discovers 20 v1 traces plus `reaction-both-ways` and `rename-archive-round-trip`. It reports three v2 skips by name: `attachment-missing`, `delete-survives-stale-list-and-reply` and `reply-with-attachment`. An unlisted v2 fixture, a missing or reversioned skip, or an unknown version fails discovery before pairing. #955 remains open. [v2 simulator replay issue #955](https://github.com/izyuumi/yorozu/issues/955)
 
 `bin/drive offline-banner` checks relay recovery and that the banner stays clear after foregrounding in the loopback simulator. Its session check is not independent proof of a new live session after that transition. `bin/drive fast-flips` is standalone and advisory because of “XCUITest transition latency over 1s”. Deterministic timing coverage comes from `AppModelOutageTests.aQuickReturnNeverStopsTheTransport` (600 ms), `SceneLifecycleTests.aDrainThatOutlivesAQuickReturnDoesNotSuspend` and `SceneLifecycleTests.aReturnAndLeaveAgainInvalidatesTheOldDrain`. Reverting the protection in #957 turned all three red. [#957 app job](https://github.com/izyuumi/yorozu/actions/runs/47795775603/job/146549111956)
 
@@ -76,6 +76,78 @@ for result in "$proof/positive" "$proof/negative"; do
 done
 test ! -e .build/verify-yorozu/run.json
 ```
+
+## Reaction both ways candidate
+
+The uncommitted #955 harness candidate is based on `bf2dfab0d6a82dfb29cb24972eb18707d4b377b8`. Export it from the candidate worktree and apply it to a clean checkout of that base:
+
+```sh
+proof=$(mktemp -d) &&
+git diff --binary --full-index bf2dfab0 -- .claude/skills/verify-yorozu > "$proof/reactions.patch" &&
+shasum -a 256 "$proof/reactions.patch" &&
+git worktree add --detach "$proof/checkout" bf2dfab0 &&
+cd "$proof/checkout" &&
+git apply --check "$proof/reactions.patch" &&
+git apply "$proof/reactions.patch" &&
+git diff --check &&
+mise exec node@24.24.0 -- node --test .claude/skills/verify-yorozu/test/{fake-host,ci}.test.ts
+```
+
+Before publication, independently run both trials on a simulator-capable Mac with the lane available. Install the [fake-host prerequisites](../SKILL.md#launch) in the clean checkout. Run each trial on its own fresh simulator and loopback host. Release each run before starting the next.
+
+```sh
+bin=.claude/skills/verify-yorozu/bin
+
+run_reactions() (
+  trial=$1
+  expected=$2
+  shift 2
+  test -n "${proof:-}" && test -d "$proof" || exit 1
+  report=$(mktemp "$proof/reactions-$trial.XXXXXX") || exit 1
+  VERIFY_YOROZU_OUTPUT="$report" mise exec node@24.24.0 -- "$bin/up" --fake-host \
+    --simulator-prefix "q955-react-$trial" || exit 1
+  run_id=$(sed -n 's/^run_id=//p' "$report") || exit 1
+  case "$run_id" in
+    run-[a-zA-Z0-9][a-zA-Z0-9][a-zA-Z0-9][a-zA-Z0-9][a-zA-Z0-9][a-zA-Z0-9]) ;;
+    *) printf 'Invalid run ID in %s\n' "$report" >&2; exit 1 ;;
+  esac
+  trap 'trial_status=$?; mise exec node@24.24.0 -- "$bin/down" "$run_id" || exit 1; exit "$trial_status"' EXIT
+  evidence=$(sed -n 's/^evidence=//p' "$report") || exit 1
+  test -n "$evidence" && test -d "$evidence" || exit 1
+  mise exec node@24.24.0 -- "$bin/doctor" || exit 1
+  mise exec node@24.24.0 -- "$bin/drive" pair-paste-code || exit 1
+  drive_status=0
+  mise exec node@24.24.0 -- "$bin/drive" turn reaction-both-ways "$@" || drive_status=$?
+  if [ "$drive_status" -ne 0 ]; then
+    mise exec node@24.24.0 -- "$bin/doctor" || true
+  fi
+  printf '%s exited %s. Evidence %s\n' "$trial" "$drive_status" "$evidence"
+  test "$drive_status" -eq "$expected" || exit 1
+  if [ "$expected" -eq 1 ]; then
+    turn="$evidence/send-and-reply/01-turn"
+    grep -F 'Error: Missing Agent reacted 🎉"' "$turn-action.json" || exit 1
+    grep -F '"op":"drop-agent-reaction"' "$turn-host.log" || exit 1
+    test -s "$turn-ui.json" && test -s "$turn-03-screen.png" || exit 1
+  fi
+)
+
+run_reactions positive 0 && run_reactions negative 1 --drop-agent-reaction
+```
+
+- Positive must exit 0. Match the single decoded command `{convId, messageId, emoji: "👍"}` in the numbered host log to the mapped `Reports` conversation and `Ready.` reply. Verify separate user and agent broadcasts with one session each and both slots on that host item. The user chip can come from the app's optimistic update. The host log establishes that the echo was sent. Check the screenshots for one reply with no chips, then 👍, then 👍 and 🎉. Check the three numbered `*-reaction-ui.json` checkpoint trees for the corresponding actor labels `You reacted 👍` and `Agent reacted 🎉`.
+- Negative must exit 1 at `Missing Agent reacted 🎉`. Check the final screenshot for `Ready.` and 👍 and the final UI tree for `You reacted 👍` with no agent chip. Match the user command and sent echo in the numbered host log. Check `drop-agent-reaction` for both host slots and zero recipients. History replies for that run exclude the suppressed agent slot.
+
+Keep the numbered host logs, action results, UI trees and screenshots under the reported `evidence/send-and-reply/` paths. The first positive trial stopped before sending a reaction. The exported failure screenshot and UI tree show the React tip open over the reply.
+
+After both trials pass, run the combined ordering on a fresh lane:
+
+```sh
+VERIFY_YOROZU_OUTPUT="$proof/reactions-combined" mise exec node@24.24.0 -- \
+  "$bin/ci" --all-traces --simulator-prefix q955-react-combined &&
+test ! -e .build/verify-yorozu/run.json
+```
+
+Verify both traces complete in filename order. In the rename trace's numbered host log, match `reaction-retired` to the completed reaction trace's mapped conversation ID. The runner checks that its old `Reports` row is gone before opening the rename trace. Check that the rename and archive patches use the rename trace's own mapped conversation ID.
 
 ## Feature entry contract
 

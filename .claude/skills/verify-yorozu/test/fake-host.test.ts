@@ -5,8 +5,9 @@ import { resolve } from "node:path";
 import { test } from "node:test";
 import { defaultTrace, turnPlan } from "../bin/services.ts";
 
-import { readTrace, renameArchive, replay, replaySteps, traceIds } from "../bin/replay.ts";
-import type { ConvPatch, Event } from "../../../../plugins/openclaw-yorozu/src/envelope.ts";
+import { reactionBothWays, readTrace, renameArchive, replay, replaySteps, traceIds } from "../bin/replay.ts";
+import type { ConvPatch, Event, Reaction } from "../../../../plugins/openclaw-yorozu/src/envelope.ts";
+import type { Request } from "../../../../plugins/openclaw-yorozu/src/hub.ts";
 
 const traces = readdirSync(resolve(import.meta.dirname, "../../../../testdata/chat-turn"))
   .filter((name) => name.endsWith(".json")).map((name) => name.slice(0, -5));
@@ -61,13 +62,14 @@ test("one run can drop its reply while a concurrent replay delivers its own", as
   assert.deepEqual(dropped, []);
 });
 
-test("20 v1 traces and rename/archive are runnable, with four named v2 skips", () => {
+test("20 v1 and two named v2 traces are runnable, with three named v2 skips", () => {
   const { runnable, skipped } = traceIds();
   assert.deepEqual(skipped, [
-    "attachment-missing", "delete-survives-stale-list-and-reply", "reaction-both-ways",
+    "attachment-missing", "delete-survives-stale-list-and-reply",
     "reply-with-attachment",
   ]);
-  assert.equal(runnable.length, 21);
+  assert.equal(runnable.filter(id => readTrace(id).version === 1).length, 20);
+  assert.deepEqual(runnable.filter(id => readTrace(id).version === 2), [reactionBothWays, renameArchive]);
   assert.deepEqual(runnable, traces.filter(id => !skipped.includes(id)).sort());
   for (const id of runnable) replaySteps(readTrace(id), id, "http://127.0.0.1");
   for (const id of skipped) assert.throws(() => readTrace(id), /Invalid trace/);
@@ -79,6 +81,7 @@ test("trace discovery rejects unknown versions, unlisted v2 and stale skips", t 
   const write = (id: string, version: number) => writeFileSync(resolve(dir, id + ".json"), JSON.stringify({ id, version }));
   for (const id of traceIds().skipped) write(id, 2);
   write(renameArchive, 2);
+  write(reactionBothWays, 2);
   write("new-trace", 3);
   assert.throws(() => traceIds(dir), /Unknown trace version 3 for new-trace/);
   write("new-trace", 2);
@@ -91,6 +94,12 @@ test("trace discovery rejects unknown versions, unlisted v2 and stale skips", t 
   write("attachment-missing", 2);
   write(renameArchive, 1);
   assert.throws(() => traceIds(dir), /Expected v2 trace rename-archive-round-trip/);
+  write(renameArchive, 2);
+  write(reactionBothWays, 1);
+  assert.throws(() => traceIds(dir), /Expected v2 trace reaction-both-ways/);
+  rmSync(resolve(dir, reactionBothWays + ".json"));
+  assert.throws(() => traceIds(dir), /Missing v2 trace reaction-both-ways/);
+  write(reactionBothWays, 2);
   rmSync(resolve(dir, renameArchive + ".json"));
   assert.throws(() => traceIds(dir), /Missing v2 trace rename-archive-round-trip/);
 });
@@ -117,10 +126,10 @@ test("an error checkpoint expects the failure message and a separate retry butto
   assert.equal(state.resendButtons, 1);
 });
 
-function conversationReplay(fixture = readTrace(renameArchive), dropRenameConfirmation = false) {
+function conversationReplay(fixture = readTrace(renameArchive), dropRenameConfirmation = false,
+  store: Parameters<typeof replay>[0]["store"] = new Map()) {
   const wire: Event[] = [];
   const archived = new Set<string>();
-  const store: Parameters<typeof replay>[0]["store"] = new Map();
   const run = replay({ store } as Parameters<typeof replay>[0], fixture, events => {
     wire.push(...events);
     return 1;
@@ -245,4 +254,181 @@ test("the UI checks the fixture's host title separately from the rename input an
   assert.deepEqual(steps.filter(step => step.action === "trace-archive").map(step => step.archived), [true, false]);
   Object.assign(fixture.steps[3].state!.conversations![0], { pinned: true });
   assert.throws(() => replaySteps(fixture, renameArchive, "http://127.0.0.1"), /Unsupported screen expectation/);
+});
+
+async function reactionReplay(fixture = readTrace(reactionBothWays), dropAgentReaction = false, reactionSessions = 1) {
+  const wire: Event[] = [];
+  const store: Parameters<typeof replay>[0]["store"] = new Map();
+  const served = new Map([["device", { phase: "live", peer: { capabilities: ["reactions"] } }]]);
+  const update = (data: Parameters<Parameters<typeof replay>[0]["update"]>[0]) => {
+    assert.equal(data.deleted, true);
+    store.delete(data.convId);
+    wire.push({ kind: "conv_update", data });
+  };
+  const run = replay({ store, hub: { served }, update } as unknown as Parameters<typeof replay>[0], fixture, events => {
+    wire.push(...events);
+    return events[0]?.kind === "reaction" ? reactionSessions : 1;
+  }, false, {}, undefined, false, dropAgentReaction);
+  const { convId } = run;
+  store.set(convId, { title: run.title, updatedAt: 0, items: [] });
+  await run.step(0);
+  await run.step(1);
+  const item = store.get(convId)!.items[0];
+  const command = { convId, messageId: item.id, emoji: "👍" };
+  assert.notEqual(convId, fixture.start.convId);
+  assert.notEqual(item.id, fixture.steps[3].messageId);
+  assert.deepEqual(wire.map(event => event.kind), ["conv_update", "reply"]);
+  assert.deepEqual(await run.step(2), {
+    op: "expect", kind: undefined, transcript: [{ kind: "agent", id: item.id, text: "Ready.", attachments: [], reactions: {} }],
+  });
+  const capture = (data: Reaction) => assert(run.react(data));
+  return { run, wire, store, command, capture, served };
+}
+
+test("the mapped user command unlocks the echo and the agent reaction occupies a separate slot", async () => {
+  const { run, wire, command, capture } = await reactionReplay();
+  const user = { ...command, by: "user" };
+  const agent = { ...command, by: "agent", emoji: "🎉" };
+  capture(command);
+  assert.deepEqual(await run.step(3), { op: "react", kind: undefined, command });
+  assert.equal(wire.length, 2);
+  assert.deepEqual(await run.step(4), { op: "wire", kind: "reaction", reaction: user, sessions: 1 });
+  assert.deepEqual(await run.step(5), {
+    op: "expect", kind: undefined,
+    transcript: [{ kind: "agent", id: command.messageId, text: "Ready.", attachments: [], reactions: { user: "👍" } }],
+  });
+  assert.deepEqual(await run.step(6), { op: "wire", kind: "reaction", reaction: agent, sessions: 1 });
+  assert.deepEqual(wire.slice(2), [{ kind: "reaction", data: user }, { kind: "reaction", data: agent }]);
+  assert.deepEqual(run.finish(), {
+    conversation: { id: run.convId, title: "Reports", archived: false, deleted: false },
+    transcript: [{ kind: "agent", id: command.messageId, text: "Ready.", attachments: [], reactions: { user: "👍", agent: "🎉" } }],
+  });
+  capture(command);
+  assert.throws(() => run.finish(), /Unexpected extra simulator reaction/);
+});
+
+test("retiring a completed reaction replay keeps the next Reports row exclusive to rename", async () => {
+  const { run, wire, store, command, capture } = await reactionReplay();
+  assert.throws(() => run.retireReaction(), /Expected a completed reaction proof/);
+  store.set("unrelated", { title: "Other", updatedAt: 0, items: [] });
+  capture(command);
+  for (const index of [3, 4, 5, 6]) await run.step(index);
+  assert.equal(run.finish()?.conversation.title, "Reports");
+  assert.equal(store.get(run.convId)?.title, "Reports");
+  assert.equal(run.retireReaction(), "Reports");
+  assert.deepEqual(wire.at(-1), { kind: "conv_update", data: { convId: run.convId, deleted: true } });
+
+  const { run: rename } = conversationReplay(undefined, false, store);
+  await rename.step(0);
+  assert.deepEqual([...store.keys()], ["unrelated", rename.convId]);
+  assert.deepEqual([...store].filter(([, row]) => row.title === "Reports").map(([id]) => id), [rename.convId]);
+});
+
+test("missing, mismapped or extra reaction commands fail at the echo boundary", async t => {
+  const cases: Record<string, Partial<Reaction>[] | undefined> = {
+    missing: undefined,
+    conversation: [{ convId: crypto.randomUUID() }],
+    message: [{ messageId: crypto.randomUUID() }],
+    emoji: [{ emoji: "🎉" }],
+    actor: [{ by: "user" }],
+    removal: [{ remove: true }],
+    "explicit false removal": [{ remove: false }],
+    duplicate: [{}, {}],
+  };
+  for (const [name, overrides] of Object.entries(cases)) {
+    await t.test(name, async t => {
+      const { run, wire, command, capture } = await reactionReplay();
+      if (overrides) for (const override of overrides) capture({ ...command, ...override });
+      else {
+        let now = Date.now();
+        t.mock.method(Date, "now", () => now += 25_001);
+      }
+      await assert.rejects(run.step(3), overrides ? /Unexpected reaction command at step 3/ : /Missing reaction at step 3/);
+      await assert.rejects(run.step(4), /Trace step out of order/);
+      assert.equal(wire.length, 2);
+    });
+  }
+  const { run, wire, command, capture } = await reactionReplay();
+  capture(command);
+  await run.step(3);
+  capture(command);
+  await assert.rejects(run.step(4), /Unexpected extra reaction before step 4/);
+  assert.equal(wire.length, 2);
+});
+
+test("the echo needs a reaction-capable simulator and exactly one recipient", async () => {
+  for (const sessions of [0, 2]) {
+    const { run, command, capture } = await reactionReplay(undefined, false, sessions);
+    capture(command);
+    await run.step(3);
+    await assert.rejects(run.step(4), /Expected exactly one simulator session/);
+  }
+  const { run, wire, command, capture, served } = await reactionReplay();
+  capture(command);
+  await run.step(3);
+  served.get("device")!.peer.capabilities = [];
+  await assert.rejects(run.step(4), /No live simulator session supports reactions/);
+  assert.equal(wire.length, 2);
+});
+
+test("wrong scripted actor or emoji fails against independent checkpoints", async () => {
+  for (const change of [{ by: "agent" }, { emoji: "🎉" }]) {
+    const fixture = readTrace(reactionBothWays);
+    Object.assign(fixture.steps[4].event!.data, change);
+    const { run, command, capture } = await reactionReplay(fixture);
+    capture(command);
+    await run.step(3);
+    if ("by" in change) await assert.rejects(run.step(4), /Unexpected scripted reaction at step 4/);
+    else {
+      await run.step(4);
+      await assert.rejects(run.step(5), /Host reaction mismatch at step 5/);
+    }
+  }
+});
+
+test("dropping only the agent broadcast keeps its host slot out of history replies", async () => {
+  const { run, wire, store, command, capture } = await reactionReplay(undefined, true);
+  capture(command);
+  for (const index of [3, 4, 5]) await run.step(index);
+  const dropped = await run.step(6);
+  assert.equal(dropped.op, "drop-agent-reaction");
+  assert("sessions" in dropped && dropped.sessions === 0);
+  assert("reaction" in dropped);
+  assert.deepEqual(dropped.reaction, { ...command, by: "agent", emoji: "🎉" });
+  assert.deepEqual(wire.slice(2), [{ kind: "reaction", data: { ...command, by: "user" } }]);
+  const items = store.get(run.convId)!.items;
+  const history: Event = { kind: "history", data: { convId: run.convId, items, more: false, rev: 1 } };
+  const request: Request = {
+    deviceKey: "device", generation: false, event: { kind: "history", data: { convId: run.convId } },
+    refuse: () => assert.fail("History was refused"),
+    reply: events => assert.deepEqual(events, [{ ...history, data: {
+      ...history.data, items: [{ ...items[0], reactions: { user: "👍" } }],
+    } }]),
+  };
+  run.history(request).reply([history]);
+  const unrelated: Request = { ...request, event: { kind: "history", data: { convId: crypto.randomUUID() } } };
+  assert.equal(run.history(unrelated), unrelated);
+  assert.deepEqual(run.finish()?.transcript, [
+    { kind: "agent", id: command.messageId, text: "Ready.", attachments: [], reactions: { user: "👍", agent: "🎉" } },
+  ]);
+  assert.throws(() => replay({} as Parameters<typeof replay>[0], readTrace(renameArchive), () => 1, false, {}, undefined, false, true),
+    /--drop-agent-reaction requires reaction-both-ways/);
+});
+
+test("UI reaction expectations come from fixture checkpoints and follow the host gates", () => {
+  const fixture = readTrace(reactionBothWays);
+  Object.assign(fixture.steps[4].event!.data, { by: "agent", emoji: "😂" });
+  Object.assign(fixture.steps[6].event!.data, { emoji: "😮" });
+  const steps = replaySteps(fixture, fixture.id, "http://127.0.0.1");
+  assert.deepEqual(steps.map(step => step.action), [
+    "open-trace", "host-step", "host-step", "trace-reaction-state", "host-step", "trace-react",
+    "host-step", "host-step", "trace-reaction-state", "host-step", "host-step", "trace-reaction-state",
+  ]);
+  assert.deepEqual(steps[5], { action: "trace-react", text: "👍", target: "Ready." });
+  assert.deepEqual(steps.filter(step => step.action === "trace-reaction-state").map(step => step.chips),
+    [[], ["You reacted 👍"], ["You reacted 👍", "Agent reacted 🎉"]]);
+  assert.deepEqual(steps.at(-1), {
+    action: "trace-reaction-state", index: undefined, target: "Reports", text: "Ready.",
+    chips: ["You reacted 👍", "Agent reacted 🎉"], typing: false, stalled: false,
+  });
 });

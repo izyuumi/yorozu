@@ -5,13 +5,15 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { fakeHost } from "../../../../apps/windows/conformance/host/fake-host.ts";
 import type { Request } from "../../../../plugins/openclaw-yorozu/src/hub.ts";
-import type { ConvPatch, Event, Message, PeerInfo } from "../../../../plugins/openclaw-yorozu/src/envelope.ts";
+import type { ConvPatch, Event, Message, PeerInfo, Reaction, Reactions } from "../../../../plugins/openclaw-yorozu/src/envelope.ts";
 
 const directory = join(import.meta.dirname, "../../../../testdata/chat-turn");
 export const renameArchive = "rename-archive-round-trip";
+export const reactionBothWays = "reaction-both-ways";
+const v2Runnable = [renameArchive, reactionBothWays];
 
 const v2Skips = [
-  "attachment-missing", "delete-survives-stale-list-and-reply", "reaction-both-ways",
+  "attachment-missing", "delete-survives-stale-list-and-reply",
   "reply-with-attachment",
 ];
 
@@ -23,39 +25,41 @@ export function traceIds(dir = directory) {
     const trace = JSON.parse(readFileSync(join(dir, name), "utf8"));
     assert.equal(trace.id, id, "Invalid trace " + id);
     assert(trace.version === 1 || trace.version === 2, "Unknown trace version " + trace.version + " for " + id);
-    if (trace.version === 2 && id !== renameArchive) {
+    if (trace.version === 2 && !v2Runnable.includes(id)) {
       assert(v2Skips.includes(id), "Unlisted v2 trace " + id);
       skipped.push(id);
     } else {
-      assert(id !== renameArchive || trace.version === 2, "Expected v2 trace " + id);
+      assert(!v2Runnable.includes(id) || trace.version === 2, "Expected v2 trace " + id);
       runnable.push(id);
     }
   }
   for (const id of v2Skips) assert(skipped.includes(id), "Stale v2 skip " + id);
-  assert(runnable.some(id => id !== renameArchive), "No runnable v1 chat-turn traces");
-  assert(runnable.includes(renameArchive), "Missing v2 trace " + renameArchive);
+  assert(runnable.some(id => !v2Runnable.includes(id)), "No runnable v1 chat-turn traces");
+  for (const id of v2Runnable) assert(runnable.includes(id), "Missing v2 trace " + id);
   return { runnable, skipped };
 }
 
-type Row = { kind: "user" | "agent"; text?: string } | { kind: "error"; messageId: string };
+type Row = { kind: "user" | "agent"; text?: string; id?: string; reactions?: Reactions; attachments?: unknown[] }
+  | { kind: "error"; messageId: string };
 type Conversation = { id: string; title: string; archived: boolean; deleted: false };
 type State = { typing?: boolean; stalled?: boolean; transcript?: Row[]; conversations?: Conversation[] };
 type Peer = { kind: "peer_info"; data: PeerInfo };
-type Step = { peerInfo?: Peer; op: string; ms?: number; message?: Message; event?: Event; state?: State; title?: string; archived?: boolean };
+type Step = { peerInfo?: Peer; op: string; ms?: number; message?: Message; event?: Event; state?: State; title?: string; archived?: boolean;
+  messageId?: string; emoji?: string };
 
 export function readTrace(id: string) {
   assert(/^[a-z0-9-]+$/.test(id), "Invalid trace id");
   const trace = JSON.parse(readFileSync(join(directory, id + ".json"), "utf8")) as {
     version: number; id: string; start: { convId: string; clockMs: number; peerInfo: Peer }; steps: Step[]; end: { state: State };
   };
-  assert(trace.id === id && trace.version === (id === renameArchive ? 2 : 1), "Invalid trace " + id);
+  assert(trace.id === id && trace.version === (v2Runnable.includes(id) ? 2 : 1), "Invalid trace " + id);
   return trace;
 }
 
-export type DriveStep = { action: string; target?: string; text?: string; seconds?: number; index?: number; afterAdvance?: boolean; labels?: string[]; resendButtons?: number; typing?: boolean; stalled?: boolean; archived?: boolean };
+export type DriveStep = { action: string; target?: string; text?: string; seconds?: number; index?: number; afterAdvance?: boolean; labels?: string[]; resendButtons?: number; typing?: boolean; stalled?: boolean; archived?: boolean; chips?: string[] };
 
-function conversation(state: State, id: string, end = false) {
-  const unsupported = "Unsupported screen expectation in " + renameArchive;
+function conversation(state: State, id: string, end = false, trace = renameArchive) {
+  const unsupported = "Unsupported screen expectation in " + trace;
   assert(state && typeof state === "object", unsupported);
   assert.deepEqual(Object.keys(state).sort(), end ? ["conversations", "stalled", "transcript", "typing"] : ["conversations"], unsupported);
   assert(Array.isArray(state.conversations) && state.conversations.length === 1, unsupported);
@@ -65,7 +69,7 @@ function conversation(state: State, id: string, end = false) {
   assert(row.id === id && typeof row.title === "string" && row.title.length > 0
     && typeof row.archived === "boolean" && row.deleted === false, unsupported);
   if (end) assert(state.typing === false && state.stalled === false && Array.isArray(state.transcript)
-    && state.transcript.length === 0 && !row.archived, unsupported);
+    && (trace !== renameArchive || state.transcript.length === 0) && !row.archived, unsupported);
   return row;
 }
 
@@ -102,7 +106,42 @@ function conversationSteps(fixture: ReturnType<typeof readTrace>, title: string,
   return steps;
 }
 
+function reactionRow(state: State) {
+  const unsupported = "Unsupported reaction transcript";
+  assert(state?.transcript?.length === 1, unsupported);
+  const [row] = state.transcript;
+  assert(row.kind === "agent" && typeof row.id === "string" && typeof row.text === "string"
+    && row.text.length > 0 && row.reactions && Array.isArray(row.attachments) && row.attachments.length === 0, unsupported);
+  assert.deepEqual(Object.keys(row).sort(), ["attachments", "id", "kind", "reactions", "text"], unsupported);
+  assert(Object.entries(row.reactions).every(([actor, emoji]) =>
+    ["user", "agent"].includes(actor) && typeof emoji === "string" && emoji.length > 0), unsupported);
+  return { kind: row.kind, id: row.id, text: row.text, reactions: row.reactions, attachments: row.attachments };
+}
+
+function reactionSteps(fixture: ReturnType<typeof readTrace>, title: string, target: string) {
+  assert.deepEqual(fixture.steps.map(step => step.op),
+    ["wire", "wire", "expect", "react", "wire", "expect", "wire"], "Unsupported reaction sequence");
+  const checkpoint = (state: State, index?: number): DriveStep => {
+    const { text, reactions } = reactionRow(state);
+    const chips: string[] = [];
+    if (reactions.user) chips.push("You reacted " + reactions.user);
+    if (reactions.agent) chips.push("Agent reacted " + reactions.agent);
+    return { action: "trace-reaction-state", text, chips, index };
+  };
+  const steps: DriveStep[] = [{ action: "open-trace", text: title, target }];
+  for (const [index, step] of fixture.steps.entries()) {
+    if (step.op === "expect") steps.push(checkpoint(step.state!, index));
+    if (step.op === "react") steps.push({ action: "trace-react", text: step.emoji, target: reactionRow(fixture.steps[2].state!).text });
+    steps.push({ action: "host-step", index, target });
+  }
+  const state = fixture.end.state;
+  const row = conversation(state, fixture.start.convId, true, reactionBothWays);
+  steps.push({ ...checkpoint(state), target: row.title, typing: state.typing, stalled: state.stalled });
+  return steps;
+}
+
 export function replaySteps(fixture: ReturnType<typeof readTrace>, title: string, target: string) {
+  if (fixture.id === reactionBothWays) return reactionSteps(fixture, title, target);
   if (fixture.version === 2) return conversationSteps(fixture, title, target);
   const failures = new Map<string, string>();
   const stateStep = (state: State): DriveStep => {
@@ -159,8 +198,10 @@ async function until(check: () => boolean, reason: string) {
 }
 
 export function replay(fake: Awaited<ReturnType<typeof fakeHost>>, trace: ReturnType<typeof readTrace>, broadcast: typeof fake.broadcast,
-  dropReply: boolean, peer: Partial<PeerInfo>, archived = new Set<string>(), dropRenameConfirmation = false) {
+  dropReply: boolean, peer: Partial<PeerInfo>, archived = new Set<string>(), dropRenameConfirmation = false, dropAgentReaction = false) {
   const id = trace.id;
+  const reactions = id === reactionBothWays;
+  assert(!dropAgentReaction || reactions, "--drop-agent-reaction requires " + reactionBothWays);
   const convId = randomUUID();
   const title = "Replay " + id;
   const ids = new Map<string, string>([[trace.start.convId, convId]]);
@@ -168,6 +209,9 @@ export function replay(fake: Awaited<ReturnType<typeof fakeHost>>, trace: Return
   const receipts = new Set<string>();
   const queries: Request[] = [];
   const patches: ConvPatch[] = [];
+  const commands: Reaction[] = [];
+  let reactionMatched = false;
+  let droppedMessageId: string | undefined;
   let syncing = false;
   let index = 0;
   let elapsed = 0;
@@ -177,16 +221,46 @@ export function replay(fake: Awaited<ReturnType<typeof fakeHost>>, trace: Return
   const conversationState = (state: State, checkpoint: string) => {
     const row = fake.store.get(convId);
     const actual = { id: convId, title: row?.title, archived: archived.has(convId), deleted: !row };
-    assert.deepEqual(actual, { ...conversation(state, trace.start.convId, checkpoint === "end"), id: convId },
+    assert.deepEqual(actual, { ...conversation(state, trace.start.convId, checkpoint === "end", id), id: convId },
       "Host conversation mismatch at " + checkpoint);
     return actual;
   };
+  const reactionState = (state: State, checkpoint: string) => {
+    const expected = reactionRow(state);
+    const transcript = fake.store.get(convId)?.items.map(item => ({
+      kind: item.kind, id: item.id, text: "text" in item ? item.text : undefined,
+      reactions: "reactions" in item ? item.reactions : {}, attachments: "attachments" in item ? item.attachments : [],
+    }));
+    assert.deepEqual(transcript, [{ ...expected, id: ids.get(expected.id) }], "Host reaction mismatch at " + checkpoint);
+    return transcript;
+  };
+  let completedReactionTitle: string | undefined;
   return {
     id, title, messages, convId, receipts,
+    retireReaction() {
+      assert(completedReactionTitle !== undefined, "Expected a completed reaction proof before retiring its conversation");
+      fake.update({ convId, deleted: true });
+      return completedReactionTitle;
+    },
     patch(data: ConvPatch) {
-      if (trace.version !== 2) return false;
+      if (id !== renameArchive) return false;
       patches.push(data);
       return true;
+    },
+    react(data: Reaction) {
+      if (!reactions) return false;
+      commands.push(data);
+      return true;
+    },
+    history(request: Request): Request {
+      if (!dropAgentReaction || request.event.kind !== "history" || request.event.data.convId !== convId) return request;
+      return { ...request, reply: events => request.reply(events.map(event => {
+        if (!droppedMessageId || event.kind !== "history" || event.data.convId !== convId || !("items" in event.data)) return event;
+        return { ...event, data: { ...event.data, items: event.data.items.map(item => {
+          if (item.id !== droppedMessageId || !("reactions" in item)) return item;
+          return { ...item, reactions: { user: item.reactions?.user } };
+        }) } };
+      })) };
     },
     async open() {
       Object.assign(peer, trace.start.peerInfo.data);
@@ -221,13 +295,24 @@ export function replay(fake: Awaited<ReturnType<typeof fakeHost>>, trace: Return
         }
         case "rename":
         case "archive": {
-          assert.equal(trace.version, 2, "Unsupported trace operation " + step.op);
+          assert.equal(id, renameArchive, "Unsupported trace operation " + step.op);
           const expected = step.op === "rename" ? { convId, title: step.title } : { convId, archived: step.archived };
           await until(() => patches.length > 0, "Missing conv_patch at step " + i + ": " + JSON.stringify(expected));
           const patch = patches[0];
           assert.deepEqual(patch, expected, "Unexpected conv_patch at step " + i);
           patches.shift();
           observed = { patch };
+          break;
+        }
+        case "react": {
+          assert(reactions, "Unsupported trace operation " + step.op);
+          const messageId = ids.get(step.messageId!);
+          assert(messageId && fake.store.get(convId)?.items.some(item => item.id === messageId), "Missing mapped reaction target");
+          const expected = { convId, messageId, emoji: step.emoji };
+          await until(() => commands.length > 0, "Missing reaction at step " + i + ": " + JSON.stringify(expected));
+          assert.deepEqual(commands, [expected], "Unexpected reaction command at step " + i);
+          observed = { command: commands.shift() };
+          reactionMatched = true;
           break;
         }
         case "relaunch":
@@ -244,6 +329,7 @@ export function replay(fake: Awaited<ReturnType<typeof fakeHost>>, trace: Return
           break;
         case "wire": {
           if (trace.version === 2) assert.deepEqual(patches, [], "Unexpected extra conv_patch before step " + i);
+          if (reactions) assert.deepEqual(commands, [], "Unexpected extra reaction before step " + i);
           const event = JSON.parse(JSON.stringify(step.event).replace(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g,
             value => ids.get(value) ?? ids.set(value, randomUUID()).get(value)!), (key, value) =>
               ["ts", "updatedAt"].includes(key) && typeof value === "number" ? value + epochOffset : value) as Event;
@@ -259,7 +345,38 @@ export function replay(fake: Awaited<ReturnType<typeof fakeHost>>, trace: Return
               index++;
               return { op: "drop-reply", messageId: event.data.messageId };
             }
-            if (trace.version === 2 && event.kind === "conv_update") {
+            if (reactions && event.kind === "reply") {
+              const { messageId, text, ts, attachments } = event.data;
+              const row = fake.store.get(convId);
+              assert(event.data.convId === convId && row && row.items.length === 0, "Unexpected reaction trace reply");
+              row.items.push({ kind: "agent", id: messageId, seq: 1, text, ts, reactions: {}, attachments: attachments ?? [] });
+              row.updatedAt = ts;
+              const sessions = broadcast([event]);
+              assert.equal(sessions, 1, "Expected exactly one simulator session");
+              observed = { reply: event.data, sessions };
+            } else if (reactions && event.kind === "reaction") {
+              const { messageId, emoji, by } = event.data;
+              const item = fake.store.get(convId)?.items[0];
+              const final = i === trace.steps.length - 1;
+              assert(reactionMatched && event.data.convId === convId && item?.kind === "agent" && item.id === messageId
+                && by === (final ? "agent" : "user"), "Unexpected scripted reaction at step " + i);
+              assert.deepEqual(event.data, { convId, messageId, emoji, by }, "Unexpected scripted reaction payload at step " + i);
+              item.reactions = { ...item.reactions, [by]: emoji };
+              const end = final ? {
+                conversation: conversationState(trace.end.state, "end"), transcript: reactionState(trace.end.state, "end"),
+              } : undefined;
+              if (final && dropAgentReaction) {
+                droppedMessageId = messageId;
+                index++;
+                return { op: "drop-agent-reaction", reaction: event.data, sessions: 0, ...end };
+              }
+              assert([...fake.hub.served.values()].some(entry =>
+                entry.phase === "live" && !entry.browser && entry.peer.capabilities.includes("reactions")),
+              "No live simulator session supports reactions");
+              const sessions = broadcast([event]);
+              assert.equal(sessions, 1, "Expected exactly one simulator session");
+              observed = { reaction: event.data, sessions };
+            } else if (trace.version === 2 && event.kind === "conv_update") {
               const row = fake.store.get(convId);
               assert(event.data.convId === convId && row, "Update for missing trace conversation");
               row.title = event.data.title;
@@ -290,7 +407,8 @@ export function replay(fake: Awaited<ReturnType<typeof fakeHost>>, trace: Return
         case "foreground":
           break;
         case "expect":
-          if (trace.version === 2) observed = { conversation: conversationState(step.state!, "step " + i) };
+          if (id === renameArchive) observed = { conversation: conversationState(step.state!, "step " + i) };
+          if (reactions) observed = { transcript: reactionState(step.state!, "step " + i) };
           break;
         default:
           throw new Error("Unknown trace operation " + step.op);
@@ -301,6 +419,13 @@ export function replay(fake: Awaited<ReturnType<typeof fakeHost>>, trace: Return
     finish() {
       assert.equal(index, trace.steps.length, "Trace ended before its last step");
       assert.equal(messages.length, 0, "Unexpected extra simulator send");
+      if (reactions) {
+        assert.deepEqual(commands, [], "Unexpected extra simulator reaction");
+        const conversation = conversationState(trace.end.state, "end");
+        const transcript = reactionState(trace.end.state, "end");
+        completedReactionTitle = conversation.title;
+        return { conversation, transcript };
+      }
       if (trace.version === 2) {
         assert.deepEqual(patches, [], "Unexpected extra simulator conv_patch");
         const row = conversationState(trace.end.state, "end");
