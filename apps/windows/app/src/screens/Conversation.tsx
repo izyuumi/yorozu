@@ -17,7 +17,7 @@ import { ChatHeader } from "../components/shared/ClientUI";
 import "../components/liveness.css";
 import { useI18n } from "../i18n";
 import { seekStep } from "./search";
-import { historyControls, itemKey, pageFlight, transcript } from "./transcript";
+import { historyControls, isNearBottom, itemKey, pageFlight, transcript } from "./transcript";
 
 type ReadingPosition = { id?: string; offset: number; top: number; follows: boolean };
 export type ConversationMemory = { draft: string; draftListeners?: Set<() => void>; scroll?: ReadingPosition; automation?: CronJob; attachments?: StagedAttachment[]; attachmentError?: string; sending?: boolean };
@@ -83,12 +83,16 @@ export function Conversation({ conversation: c, canReact, transfers, attachments
     setLoading(true);
     act(command("load_older", { convId: c.convId }).catch(error => { page.finish(); throw error; }));
   };
-  const storeReadingPosition = (node: HTMLDivElement) => {
+  const syncReadingPosition = (node: HTMLDivElement) => {
+    const follows = isNearBottom(node);
+    previous.current.bottom = follows;
+    previous.current.offset = node.scrollTop;
+    setShowLatest(!follows);
     if (!view.rows.length) return;
     const edge = node.getBoundingClientRect().top;
     const row = Array.from(node.querySelectorAll<HTMLElement>("[data-message-anchor]")).find(el => el.getBoundingClientRect().bottom > edge);
     memory.scroll = { id: row?.dataset.messageAnchor, offset: row ? row.getBoundingClientRect().top - edge : 0,
-      top: node.scrollTop, follows: node.scrollHeight - node.scrollTop - node.clientHeight < 48 };
+      top: node.scrollTop, follows };
   };
   useLayoutEffect(() => {
     const node = scroll.current;
@@ -109,10 +113,8 @@ export function Conversation({ conversation: c, canReact, transfers, attachments
       anchor.current = undefined;
     } else if (old.bottom && (last !== old.last || c.typing)) node.scrollTop = node.scrollHeight;
     if ((prepended || !c.olderMore) && page.active()) page.finish();
-    const distance = node.scrollHeight - node.scrollTop - node.clientHeight;
-    previous.current = { first, last, height: node.scrollHeight, bottom: distance < 48, offset: node.scrollTop };
-    setShowLatest(distance >= 140);
-    storeReadingPosition(node);
+    previous.current = { ...old, first, last, height: node.scrollHeight };
+    syncReadingPosition(node);
   }, [c.items, c.olderMore, c.typing]);
   useLayoutEffect(() => {
     const node = scroll.current;
@@ -137,11 +139,7 @@ export function Conversation({ conversation: c, canReact, transfers, attachments
       const node = e.currentTarget, top = node.scrollTop;
       if (page.active()) takeAnchor();
       else if (top < previous.current.offset && top < 80) loadEarlier();
-      const distance = node.scrollHeight - top - node.clientHeight;
-      previous.current.bottom = distance < 48;
-      previous.current.offset = top;
-      setShowLatest(distance >= 140);
-      storeReadingPosition(node);
+      syncReadingPosition(node);
     }}>
       <div className="reading-column">
         {history.older && <div className="history-control"><button disabled={loading} onClick={loadEarlier}>{loading ? t("Loading earlier messages…") : t("Load earlier messages")}</button></div>}
