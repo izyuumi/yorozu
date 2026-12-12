@@ -1,4 +1,3 @@
-Swift delivered
 Swift foreground
 Swift cron_list
 plugin read_cursor

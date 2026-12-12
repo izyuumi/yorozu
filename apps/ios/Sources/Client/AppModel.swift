@@ -17,7 +17,8 @@ final class AppModel {
     private var outageMemory = OutageMemory()
     var outage: RelayConnection.State? { outageMemory.outage }
     private(set) var stalled: Set<String> = []
-    private(set) var loadingOlder: Set<String> = []
+    private var olderRequests: [String: Int] = [:]
+    var loadingOlder: Set<String> { Set(olderRequests.keys) }
     private(set) var catchingUp: Set<String> = []
     var pairingEntry = PairingEntry()
     var pendingPairing: QrPayload? {
@@ -69,7 +70,7 @@ final class AppModel {
     @ObservationIgnored private let removeDelivered: @MainActor (String, Int64?) -> Void
     @ObservationIgnored private var queue = RequestQueue() {
         didSet {
-            if loadingOlder != queue.loadingOlder { loadingOlder = queue.loadingOlder }
+            if olderRequests != queue.olderRequests { olderRequests = queue.olderRequests }
             if catchingUp != queue.catchingUp { catchingUp = queue.catchingUp }
         }
     }
@@ -1097,7 +1098,13 @@ final class AppModel {
                 receiveHistoryRepair(page, requestId: requestId)
                 return
             }
-            if queue.finish(answering: event) { settle() }
+            let request = queue.inFlight
+            if queue.finish(answering: event) {
+                if case .historyRequest(let historyRequest) = request, historyRequest.before != nil {
+                    queue.loadedOlder(page.convId)
+                }
+                settle()
+            }
             history(page)
         case .cronList(let list):
             guard list.jobs != nil || list.error != nil else { return }
@@ -1131,10 +1138,14 @@ final class AppModel {
         repairHistory(conversation)
     }
 
+    func olderHistoryTrigger(_ convId: String) -> Int? {
+        olderRequests[convId] ?? conversations[convId]?.olderHistoryCursor
+    }
+
     func loadOlder(_ convId: String) {
-        guard let conversation = conversations[convId], conversation.complete != true, !loadingOlder.contains(convId) else { return }
-        guard let oldest = conversation.oldestSeq else { return enqueue(catchUp(conversation), first: true) }
-        queue.loadOlder(convId, before: oldest)
+        guard let conversation = conversations[convId], conversation.complete != true, olderRequests[convId] == nil else { return }
+        guard let cursor = conversation.olderHistoryCursor else { return enqueue(catchUp(conversation), first: true) }
+        queue.loadOlder(convId, before: cursor)
         pump()
     }
 
@@ -1282,12 +1293,25 @@ final class AppModel {
         conversation.merge(page.items.map(ChatItem.init))
         if page.before == nil, answers(conversation.items) > answered, conversation.answered { hideTyping(page.convId) }
         let seqs = page.items.map(\.seq)
-        if let low = seqs.min(), page.after == nil { conversation.oldestSeq = min(conversation.oldestSeq ?? low, low) }
-        if let high = seqs.max(), page.before == nil { conversation.newestSeq = max(conversation.newestSeq ?? high, high) }
-        if page.before != nil || page.after == nil {
-            conversation.complete = !page.more
-            queue.loadedOlder(page.convId)
+        let low = seqs.min(), high = seqs.max()
+        if page.after == nil {
+            let cursor = conversation.olderHistoryCursor
+            conversation.historyBefore = cursor
+            if let before = page.before {
+                if before == cursor, conversation.complete != true {
+                    conversation.historyBefore = low ?? before
+                    conversation.complete = !page.more
+                }
+            } else if cursor == nil || low.map({ $0 > (conversation.newestSeq ?? .min) }) == true {
+                conversation.historyBefore = low
+                conversation.complete = !page.more
+            } else if let cursor, let low, let high, low <= cursor, cursor <= high {
+                conversation.historyBefore = low
+                if !page.more { conversation.complete = true }
+            }
+            if let low { conversation.oldestSeq = min(conversation.oldestSeq ?? low, low) }
         }
+        if let high, page.before == nil { conversation.newestSeq = max(conversation.newestSeq ?? high, high) }
         if page.before == nil {
             if page.after != nil && page.more {
                 enqueue(.historyRequest(HistoryRequest(convId: page.convId, after: conversation.newestSeq)), first: true)
