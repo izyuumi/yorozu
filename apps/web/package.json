@@ -11,10 +11,10 @@
   "devDependencies": {
     "@astrojs/react": "^7.1.9",
     "@yorozu/help-mcp": "workspace:*",
-    "astro": "^7.4.13",
-    "lucide-react": "^1.84.0",
+    "astro": "^7.4.14",
+    "lucide-react": "^1.88.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "wrangler": "^4.169.1"
+    "wrangler": "^4.171.0"
   }
 }
