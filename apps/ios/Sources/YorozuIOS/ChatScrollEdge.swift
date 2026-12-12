@@ -19,8 +19,8 @@ struct ChatScrollEdge: Equatable {
         opening ? .milliseconds(80) : .milliseconds(150)
     }
 
-    func openStep(snaps: Int, catchingUp: Bool) -> OpenStep {
-        let hold = catchingUp ? OpenStep.wait : .reveal
+    func openStep(snaps: Int, catchingUp: Bool, hasCachedTranscript: Bool = false) -> OpenStep {
+        let hold = catchingUp && !hasCachedTranscript ? OpenStep.wait : .reveal
         guard maxOffset > minOffset else { return hold }
         if snaps == 0 { return .snap }
         let pastTheEnd = offset > maxOffset + 1
