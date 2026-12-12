@@ -147,7 +147,6 @@ struct ChatView: View {
         .onDisappear {
             model.setOnScreen(convId, false)
             model.setVisible(nil, leaving: convId)
-            // Leaving before the cached transcript appears should not save an intermediate position.
             if model.paired, !restoringAnchor, opening != .cached {
                 let anchor = atBottom ? nil : position.viewID(type: String.self)
                 model.chatReadingAnchors[convId] = anchor.flatMap { candidate in
