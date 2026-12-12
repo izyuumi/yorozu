@@ -2,7 +2,7 @@
   "version": 2,
   "id": "rename-archive-round-trip",
   "title": "Rename, archive and restore",
-  "proves": "A local rename reaches the host. Its updates hide the archived chat and restore it with the confirmed title.",
+  "proves": "A local rename reaches the host. The host supplies a distinct title, then hides and restores the chat through its updates.",
   "optionalSteps": [
     "archive"
   ],
@@ -54,7 +54,7 @@
         "kind": "conv_update",
         "data": {
           "convId": "00000000-0000-4000-8000-00000000c001",
-          "title": "Reports for May"
+          "title": "May Reports"
         }
       }
     },
@@ -65,7 +65,7 @@
         "conversations": [
           {
             "id": "00000000-0000-4000-8000-00000000c001",
-            "title": "Reports for May",
+            "title": "May Reports",
             "archived": false,
             "deleted": false
           }
@@ -83,7 +83,7 @@
         "kind": "conv_update",
         "data": {
           "convId": "00000000-0000-4000-8000-00000000c001",
-          "title": "Reports for May",
+          "title": "May Reports",
           "archived": true
         }
       }
@@ -95,7 +95,7 @@
         "conversations": [
           {
             "id": "00000000-0000-4000-8000-00000000c001",
-            "title": "Reports for May",
+            "title": "May Reports",
             "archived": true,
             "deleted": false
           }
@@ -113,7 +113,7 @@
         "kind": "conv_update",
         "data": {
           "convId": "00000000-0000-4000-8000-00000000c001",
-          "title": "Reports for May"
+          "title": "May Reports"
         }
       }
     }
@@ -125,7 +125,7 @@
       "conversations": [
         {
           "id": "00000000-0000-4000-8000-00000000c001",
-          "title": "Reports for May",
+          "title": "May Reports",
           "archived": false,
           "deleted": false
         }
