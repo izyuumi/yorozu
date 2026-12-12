@@ -184,6 +184,38 @@ import YorozuWire
         try await expectAnsweredAfterRelaunch(by: answer)
     }
 
+    @Test(arguments: [false, true])
+    func replayingAnEarlierReplyKeepsTheCurrentTurnActive(fromHistory: Bool) async throws {
+        let (model, transport) = try await running()
+        let earlier = WireEvent.newId()
+        if fromHistory {
+            try await page(transport, model, after: 1, [answerRow(earlier, seq: 2)])
+        } else {
+            _ = try await reply(transport, model, id: earlier)
+        }
+        expectAnswered(model, by: earlier)
+
+        pass(1)
+        let current = WireEvent.newId()
+        model.send("Follow up", in: convId, messageId: current)
+        await transport.emit(.event(.runStarted(MessageRef(convId: convId, messageId: current))))
+        try #require(await harness.settled { rows(model).last?.status == .read })
+        try await hostTypes(transport, model)
+        let typingTimer = try #require(model.typingTimers[convId])
+        let stallTimer = try #require(model.stallTimers[convId])
+
+        pass(5)
+        _ = try await reply(transport, model, id: earlier)
+        #expect(shown(model))
+        #expect(model.typingTimers[convId] == typingTimer)
+        #expect(model.stallTimers[convId] == stallTimer)
+        #expect(rows(model).map(\.id) == [messageId, earlier, current])
+
+        let answer = try await reply(transport, model)
+        #expect(ended(model))
+        #expect(rows(model).map(\.id) == [messageId, earlier, current, answer])
+    }
+
     @Test func theReplyEndsTypingWhileAToolIsStillRunning() async throws {
         let (model, transport) = try await running()
         try await tool(transport, model, "a", .running)

@@ -1008,7 +1008,8 @@ final class AppModel {
             setTyping(t.convId, t.active)
         case .reply(let reply):
             let hostSignIn = reply.convId == hostSignInId
-            if !hostSignIn, !inView(reply.convId), conversations[reply.convId]?.items.contains(where: { $0.id == reply.messageId }) != true {
+            guard hostSignIn || conversations[reply.convId]?.items.contains(where: { $0.id == reply.messageId }) != true else { return }
+            if !hostSignIn, !inView(reply.convId) {
                 let title = noticeTitle(reply.convId, hint: "")
                 let text = reply.text.isEmpty ? (reply.attachments?.first.map { "📎 \($0.name)" } ?? "") : reply.text
                 if active {
