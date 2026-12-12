@@ -290,3 +290,41 @@ test("submitComposerMessage sends attachments, keeps mid-send additions and reco
   assert.equal(memory.sending, false);
   assert.deepEqual(memory.attachments?.map(a => a.id), ["two"]);
 });
+
+test("delayed text admission keeps editable draft on failure and preserves newer revisions", async () => {
+  const memory: ComposerDraftMemory = { draft: "submitted" };
+  const noAttachments = async () => { throw new Error("expected text-only send"); };
+  let settle!: (error?: Error) => void;
+  const admit = (text: string) => {
+    assert.equal(text, "submitted");
+    return new Promise<void>((resolve, reject) => {
+      settle = error => error ? reject(error) : resolve();
+    });
+  };
+
+  const first = submitComposerMessage(memory, DEFAULT_MAX_BYTES, false, admit, noAttachments)!;
+  settle(new Error("storage unavailable"));
+  await assert.rejects(first, /storage unavailable/);
+  assert.equal(memory.draft, "submitted");
+  assert.equal(memory.sending, false);
+
+  const second = submitComposerMessage(memory, DEFAULT_MAX_BYTES, false, admit, noAttachments)!;
+  updateComposerDraft(memory, { draft: "newer edit" });
+  settle(new Error("storage unavailable"));
+  await assert.rejects(second, /storage unavailable/);
+  assert.equal(memory.draft, "newer edit");
+
+  updateComposerDraft(memory, { draft: "submitted" });
+  const third = submitComposerMessage(memory, DEFAULT_MAX_BYTES, false, admit, noAttachments)!;
+  updateComposerDraft(memory, { draft: "" });
+  updateComposerDraft(memory, { draft: "submitted" });
+  settle();
+  await third;
+  assert.equal(memory.draft, "submitted");
+  assert.equal(memory.sending, false);
+
+  const fourth = submitComposerMessage(memory, DEFAULT_MAX_BYTES, false, admit, noAttachments)!;
+  settle();
+  await fourth;
+  assert.equal(memory.draft, "");
+});
