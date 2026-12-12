@@ -21,8 +21,11 @@ const stubs: Plugin = {
       import { Children, createElement, isValidElement } from "react";
       import { renderToStaticMarkup } from "react-dom/server";
       import { Conversation } from ${JSON.stringify(new URL("../src/screens/Conversation.tsx", import.meta.url).pathname)};
+      import { I18nProvider } from ${JSON.stringify(new URL("../src/i18n/index.ts", import.meta.url).pathname)};
       import { setHooks } from ${JSON.stringify(hooksModule)};
-      export const render = props => renderToStaticMarkup(createElement(Conversation, props));
+      export const render = (props, table) => renderToStaticMarkup(
+        createElement(I18nProvider, { locale: "en", table }, createElement(Conversation, props))
+      );
       function find(node, label) {
         if (!isValidElement(node)) return;
         if (node.props["aria-label"] === label) return node.props;
@@ -59,7 +62,7 @@ type ViewportRender = {
   jump?: { onClick: () => void };
 };
 const { render, renderViewport } = await import(`data:text/javascript;base64,${Buffer.from(code).toString("base64")}`) as {
-  render: (props: object) => string;
+  render: (props: object, table?: { en: Record<string, string> }) => string;
   renderViewport: (props: object, hooks: object) => ViewportRender;
 };
 const propsFor = (open: Partial<OpenConv>, memory: ConversationMemory = { draft: "" }) => ({ conversation: { convId: "c1", title: "Chat", items: [], olderMore: false, typing: false, ...open }, canReact: true, transfers: [], attachmentsAvailable: false, mediaMaxBytes: 0, memory, act() {}, actions: null, status: null, navigation: null });
@@ -301,6 +304,39 @@ test("Message and Conversation render no tools row", () => {
   assert.equal(count(html, "session-divider"), 1);
   assert.equal(count(html, "exec"), 0);
   assert.equal(count(html, "running"), 0);
+});
+
+test("the outgoing delivery mark shows localized queued text alongside its accessible label", () => {
+  const act = test.mock.fn();
+  const renderMark = (state: "queued" | "sent", table?: { en: Record<string, string> }) =>
+    render({ ...propsFor({ items: [item("u1", "user", { mark: { state } })] }), act }, table);
+  assert.match(renderMark("queued"), /<div class="mark"><span aria-label="Queued">Queued<\/span><\/div>/);
+  assert.match(renderMark("sent"), /<div class="mark"><span aria-label="Sent">✓<\/span><\/div>/);
+  assert.match(renderMark("queued", { en: { Queued: "Waiting to send" } }), /<div class="mark"><span aria-label="Waiting to send">Waiting to send<\/span><\/div>/);
+  assert.equal(act.mock.callCount(), 0);
+});
+
+test("normal delivery marks keep their content and accessibility labels", () => {
+  for (const [state, label, content] of [["sent", "Sent", "✓"], ["delivered", "Delivered", "✓✓"], ["read", "Read", "Read"]] as const) {
+    const html = markup({ items: [item("u1", "user", { mark: { state } })] });
+    assert.ok(html.includes(`<div class="mark"><span aria-label="${label}">${content}</span></div>`));
+  }
+  const html = markup({ items: [item("u1", "user"), item("a1", "agent"), item("r1", "reset"), item("error:u1", "error", { failure: failure("u1") })] });
+  assert.doesNotMatch(html, /class="mark"|Queued/);
+});
+
+test("failed delivery and queued attachments keep their own status and controls", () => {
+  const failed = markup({ items: [item("u1", "user", { mark: { state: "failed", reason: "Offline" } })] });
+  assert.match(failed, /<div class="mark"><span>Not delivered: Offline<\/span> <button>Retry<\/button><\/div>/);
+
+  const attachment = { id: "file1", name: "note.txt", mime: "text/plain", size: 512 };
+  const transfer = { ...attachment, attachmentId: attachment.id, direction: "upload", status: { state: "queued" }, doneChunks: 0, totalChunks: 1, progress: 0 };
+  const html = render({ ...propsFor({ items: [item("u1", "user", { attachments: [attachment] })] }), transfers: [transfer], attachmentsAvailable: true });
+  assert.match(html, /class="attachment-file-main" disabled="" aria-label="note.txt, 512 B · Queued"/);
+  assert.match(html, /class="attachment-file-detail">512 B · Queued<\/span>/);
+  assert.match(html, /role="progressbar" aria-valuenow="0"/);
+  assert.match(html, /<button[^>]*>Save As…<\/button>/);
+  assert.doesNotMatch(html, /class="mark"/);
 });
 
 test("actionable rows still render: failed turn, presentation card, delivery retry, session divider", () => {
