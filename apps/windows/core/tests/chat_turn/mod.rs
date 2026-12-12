@@ -226,23 +226,23 @@ fn shut(driver: &mut Driver) {
 }
 
 impl Replay {
-    fn start(dir: &Path, trace: &Trace) -> Result<Self, String> {
+    fn start(dir: &Path, start: &Start, version: u32) -> Result<Self, String> {
         let clock = Arc::new(Clock {
             dir: dir.to_path_buf(),
-            now: AtomicU64::new(trace.start.clock_ms),
+            now: AtomicU64::new(start.clock_ms),
         });
         FileStore::new(dir.to_path_buf(), Box::new(Plain))
             .save(&paired_record())
             .map_err(|e| e.to_string())?;
         let (handle, driver) = boot(&clock);
         let mut replay = Self {
-            next_tick: trace.start.clock_ms + TICK_MS,
+            next_tick: start.clock_ms + TICK_MS,
             clock,
             handle,
             driver,
             host: None,
-            conv_id: trace.start.conv_id.clone(),
-            version: trace.version,
+            conv_id: start.conv_id.clone(),
+            version,
             writer: None,
             resurrected_title: None,
             archived_metadata_gap: false,
@@ -253,7 +253,7 @@ impl Replay {
             .driver
             .sync_event(sync::Event::New(replay.conv_id.clone()));
         replay.driver.focus(true);
-        replay.connect(&trace.start.peer_info)?;
+        replay.connect(&start.peer_info)?;
         replay.sealed(&json!({"kind":"conv_list","data":{"conversations":[]}}))?;
         replay.sealed(
             &json!({"kind":"history","data":{"convId":replay.conv_id,"items":[],"more":false}}),
@@ -793,7 +793,7 @@ fn replay_trace(path: &Path, raw: &Value) -> Result<Vec<String>, String> {
     }
     let dir = std::env::temp_dir().join(format!("yorozu-chat-turn-{}", uuid::Uuid::new_v4()));
     let result = (|| {
-        let mut replay = Replay::start(&dir, &trace)?;
+        let mut replay = Replay::start(&dir, &trace.start, trace.version)?;
         let run = (|| {
             for (index, step) in trace.steps.iter().enumerate() {
                 replay
@@ -907,6 +907,51 @@ async fn v2_rejects_lost_updates_and_damaged_payloads() {
 }
 
 const CHAT: &str = "00000000-0000-4000-8000-00000000c001";
+
+#[tokio::test]
+async fn a_duplicate_reply_leaves_the_next_request_typing() {
+    let dir = std::env::temp_dir().join(format!("yorozu-chat-turn-{}", uuid::Uuid::new_v4()));
+    let start = Start {
+        clock_ms: 1_800_000_000_000,
+        conv_id: CHAT.into(),
+        peer_info: json!({"kind":"peer_info","data":{"protocolMin":3,"protocolMax":3,
+            "app":"test-host","capabilities":[]}}),
+    };
+    let mut replay = Replay::start(&dir, &start, 1).unwrap();
+    let reply = json!({"kind":"reply","data":{"convId":CHAT,
+        "messageId":"00000000-0000-4000-8000-0000000000b1","text":"First answer","ts":start.clock_ms}});
+    for (message_id, text) in [
+        ("00000000-0000-4000-8000-0000000000a1", "First request"),
+        ("00000000-0000-4000-8000-0000000000a2", "Second request"),
+    ] {
+        let message =
+            serde_json::from_value(json!({"convId":CHAT,"messageId":message_id,"text":text}))
+                .unwrap();
+        replay.send(&message).unwrap();
+        replay
+            .sealed(&json!({"kind":"run_started","data":{"convId":CHAT,"messageId":message_id}}))
+            .unwrap();
+        replay.driver.publish();
+        assert!(replay.open().unwrap().typing);
+        if text == "First request" {
+            replay.sealed(&reply).unwrap();
+            replay.driver.publish();
+            assert!(!replay.open().unwrap().typing);
+            replay.advance(TICK_MS, None).unwrap();
+        }
+    }
+
+    replay.sealed(&reply).unwrap();
+    replay.driver.publish();
+    let open = replay.open().unwrap();
+    shut(&mut replay.driver);
+    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(open.items.iter().filter(|i| i.kind == "agent").count(), 1);
+    assert!(
+        open.typing,
+        "duplicate reply cleared the second request's typing"
+    );
+}
 
 fn wire(driver: &mut Driver, event: Value) {
     let envelope = Envelope::from_value(&event).expect("the core decodes the event");
