@@ -50,10 +50,10 @@ if (DRIVE_ID) {
       assert(!entry.isSymbolicLink(), "Symbolic link in evidence");
       const path = join(folder, entry.name);
       const output = join(relative, entry.name);
-      if (entry.isDirectory() && relative === "evidence" && ["pair-a-device", "send-and-reply"].includes(entry.name)) {
+      if (entry.isDirectory() && relative === "evidence" && ["pair-a-device", "send-and-reply", "offline-banner", "resend-after-reconnect", "conversations"].includes(entry.name)) {
         directory(path);
         collectEvidence(path, output);
-      } else if (/^(ui\.json|host\.log|(?:ready|\d+-(?:pair|turn))-(?:ui\.json|action\.json|code\.json|host\.log|\d+-(?:screen|pairing-prompt|delivered|typing|reply|typing-gone|quiet)\.png))$/.test(entry.name)) {
+      } else if (/^(ui\.json|host\.log|(?:ready|\d+-(?:pair|turn|pair-paste-code|offline-banner|resend-after-reconnect|conversations))-(?:ui\.json|action\.json|code\.json|host\.log|\d+-(?:screen|pairing-prompt|delivered|typing|reply|typing-gone|quiet)\.png))$/.test(entry.name)) {
         collect(path, output);
       }
     }

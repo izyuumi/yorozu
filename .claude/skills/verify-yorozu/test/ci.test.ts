@@ -84,10 +84,18 @@ test("successful CI evidence includes timing, xcode output and attachments, excl
   writeFileSync(join(run, "host.json"), "private");
   writeFileSync(join(evidence, "clipboard-code.txt"), "private");
   writeFileSync(join(evidence, "01-pair-01-screen.png"), "screenshot");
+  const failure = "evidence/send-and-reply/09-turn-01-screen.png";
+  const outage = "evidence/offline-banner/01-offline-banner-action.json";
+  for (const [path, data] of [[failure, "missing reply"], [outage, '{"ok":true}']]) {
+    mkdirSync(join(run, path, ".."), { recursive: true });
+    writeFileSync(join(run, path), data);
+  }
   const result = collect("run-ABC123");
   assert.equal(result.status, 0, result.stderr);
   const dest = join(root, "artifact");
   assert.equal(readFileSync(output, "utf8").trim(), "path=" + realpathSync(dest));
+  assert.equal(readFileSync(join(dest, failure), "utf8"), "missing reply");
+  assert.equal(JSON.parse(readFileSync(join(dest, outage), "utf8")).ok, true);
   assert.deepEqual(readdirSync(dest).sort(), ["build.log", "drive.log", "evidence", "runner.log"]);
   assert.match(readFileSync(join(dest, "drive.log"), "utf8"), /elapsed=17ms/);
   assert.equal(readFileSync(join(dest, "build.log"), "utf8"), "compiler output\n");
@@ -158,4 +166,27 @@ syncBuiltinESMExports();
     assert.equal(result.status, 1);
     assert.ok(!existsSync(output));
   }
+});
+
+test("all-traces is CI-only and a negative run must name a trace carrying a reply", t => {
+  const existing = temp(t);
+  const invoke = (action: string, args: string[], trace?: string) => spawnSync(process.execPath,
+    [join(import.meta.dirname, "../bin/verify.ts"), action, ...args], {
+      encoding: "utf8", env: { ...process.env, VERIFY_YOROZU_ROOT: existing, VERIFY_YOROZU_DROP_REPLY: trace },
+    });
+  for (const args of [["--all-traces"], ["--simulator-prefix", "suite", "--all-traces"]]) {
+    const result = invoke("ci", args, "final-reply-typing-stop-dropped");
+    assert.equal(result.status, 1);
+    assert.match(result.stdout, /Skipped 5 v2 traces .*issues\/955/);
+    assert.match(result.stdout, /Skipping fast-flips: XCUITest transition latency over 1s/);
+    assert.match(result.stderr, /root|EEXIST/i);
+    assert.doesNotMatch(result.stderr, /Usage:/);
+  }
+  for (const trace of ["missing-trace", "attachment-missing", "overlapping-history-fills-earlier-gap"]) {
+    assert.match(invoke("ci", ["--all-traces"], trace).stderr, /trace with a wire reply/);
+  }
+  assert.match(invoke("ci", [], "plain-turn-host-stop").stderr, /requires ci --all-traces/);
+  assert.match(invoke("ci", ["--all-traces", "--all-traces"]).stderr, /Usage:/);
+  assert.match(invoke("up", ["--all-traces"]).stderr, /Usage:/);
+  assert.deepEqual(readdirSync(existing), []);
 });

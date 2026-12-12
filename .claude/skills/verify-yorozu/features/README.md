@@ -27,9 +27,54 @@ The behaviour-level inventory for Yorozu on this branch. Start here to decide wh
 <details>
 <summary>Historical iPhone proof and negative control (2026-11-30 and 2026-12-07)</summary>
 
-`pair-link`, `pair-fingerprint`, `send-new-chat`, `send-delivered`, `send-reply`, and `send-once` were proven on `2b662a2a9364b68e43438233992a71f9cd47e121` (2026-11-30, Asia/Tokyo), against the isolated gateway. `pair-link`, `pair-fingerprint`, `send-new-chat`, `send-delivered`, `send-typing`, `send-reply`, and `send-typing-clears` (typing gone once the final reply is visible, trace `final-reply-typing-stop-dropped`) were proven against the fake host in one `bin/ci` run on `3fca86e9b0bc60d6817e4c79d97517cde6b91a87` with this PR's changes (2026-12-07, Asia/Tokyo), evidence kept, before that in one `bin/ci` run on `dad82d0aa6804950f8696e4b059a5af0cffbeecc` with the changes of this PR's first commit (same date), and before that on `15821a0232e1e537e73ad28b5ac93932168f9ff3` with the fix of #918 (same date), twice: step by step (launch, doctor, `drive pair`, `drive turn`, `down <run id>`) and in one `bin/ci` run. Interrupts, on `dad82d0aa6804950f8696e4b059a5af0cffbeecc` with the changes of this PR's first commit (2026-12-07, Asia/Tokyo), not repeated since: SIGINT during the simulator boot, before the build, and SIGTERM during a build that was replaced by a long sleep for that run only each stopped the running child, released the host, the simulator and the run record, kept the evidence, and exited 130 and 143. Red run, on `15821a0232e1e537e73ad28b5ac93932168f9ff3` and the same date, not repeated since: with a host changed for that run only to send `typing true` 2 seconds after the final reply, `bin/ci` failed at "typing does not come back", exited 1, kept the evidence (dots under the reply in the last screenshot) and released its host and simulator. That shows the check fails when the dots are on screen after the reply; it was not run against an app with the t603 bug. Unproven, for later PRs: offline banner, conversations, resend after reconnect including host restart, paste/cancel, fresh device, relay down/up, gateway restart, sign-in, approval cards, follow-up queue and steer, and every `bin/drive turn` trace but `final-reply-typing-stop-dropped`.
+`pair-link`, `pair-fingerprint`, `send-new-chat`, `send-delivered`, `send-reply`, and `send-once` were proven on `2b662a2a9364b68e43438233992a71f9cd47e121` (2026-11-30, Asia/Tokyo), against the isolated gateway. `pair-link`, `pair-fingerprint`, `send-new-chat`, `send-delivered`, `send-typing`, `send-reply`, and `send-typing-clears` (typing gone once the final reply is visible, trace `final-reply-typing-stop-dropped`) were proven against the fake host in one `bin/ci` run on `3fca86e9b0bc60d6817e4c79d97517cde6b91a87` with this PR's changes (2026-12-07, Asia/Tokyo), evidence kept, before that in one `bin/ci` run on `dad82d0aa6804950f8696e4b059a5af0cffbeecc` with the changes of this PR's first commit (same date), and before that on `15821a0232e1e537e73ad28b5ac93932168f9ff3` with the fix of #918 (same date), twice: step by step (launch, doctor, `drive pair`, `drive turn`, `down <run id>`) and in one `bin/ci` run. Interrupts, on `dad82d0aa6804950f8696e4b059a5af0cffbeecc` with the changes of this PR's first commit (2026-12-07, Asia/Tokyo), not repeated since: SIGINT during the simulator boot, before the build, and SIGTERM during a build that was replaced by a long sleep for that run only each stopped the running child, released the host, the simulator and the run record, kept the evidence, and exited 130 and 143. Red run, on `15821a0232e1e537e73ad28b5ac93932168f9ff3` and the same date, not repeated since: with a host changed for that run only to send `typing true` 2 seconds after the final reply, `bin/ci` failed at "typing does not come back", exited 1, kept the evidence (dots under the reply in the last screenshot) and released its host and simulator. That shows the check fails when the dots are on screen after the reply; it was not run against an app with the t603 bug. These earlier runs left the following paths unproven: offline banner, conversations, resend after reconnect including host restart, paste/cancel, fresh device, relay down/up, gateway restart, sign-in, approval cards, follow-up queue and steer, and every `bin/drive turn` trace but `final-reply-typing-stop-dropped`.
 
 </details>
+
+## Expanded fake-host run
+
+The #958 evidence below is historical. On candidate `e476a3c9d4befe72d9c8d7a22ef6e74674dfeb90`, targeted run `run-LegPJm` passed paste pairing, offline-banner and conversations. The later #958 head `e283054e30a3d6264af6aa7be258b84e633fbf2e` recorded all 20 v1 traces and four recipes passing in `run-rIlbgh`, and the intended dropped-reply failure in `run-jkk6s6`; both runs recorded clean teardown. These are historical results, not proof for the updated tree.
+
+| Drive | Retained fake-host simulator evidence |
+|---|---|
+| `pair-paste-code` | Passed in `run-K1dTbN` and `run-LegPJm`, including fingerprint, relay and one paired session. |
+| `turn <id>` | All 20 v1 traces passed in `run-K1dTbN`. Dropping the reply in `final-reply-typing-stop-dropped` made `run-HcLQKS` exit 1 at the missing “The report looks complete.” assertion and retain the failure screenshot. Both runs released their simulators and loopback listeners. The 15-minute virtual-clock tail belongs to the unit replays. |
+| `offline-banner` | `run-LegPJm` passed outage, recovery, background/foreground without a false banner and the final host-session check. |
+| `resend-after-reconnect` | Isolated `run-LDQxVQ` passed and released its run. Two receipts for one ID, one host execution and one visible reply after reconnect. Host process restart remains gateway-only. |
+| `conversations` | `run-LegPJm` passed create, send, rename, archive, relaunch and archived search, including the host's conversation and archived-list checks. Evidence is in `evidence/conversations/`. |
+
+`--all-traces` reports five v2 skips by name. An unlisted v2 fixture, a missing or reversioned skip, or an unknown version fails discovery before pairing. Simulator replay for v2 remains open. [v2 simulator replay issue #955](https://github.com/izyuumi/yorozu/issues/955)
+
+`bin/drive offline-banner` checks relay recovery and that the banner stays clear after foregrounding in the loopback simulator. Its session check is not independent proof of a new live session after that transition. `bin/drive fast-flips` is standalone and advisory because of “XCUITest transition latency over 1s”. Deterministic timing coverage comes from `AppModelOutageTests.aQuickReturnNeverStopsTheTransport` (600 ms), `SceneLifecycleTests.aDrainThatOutlivesAQuickReturnDoesNotSuspend` and `SceneLifecycleTests.aReturnAndLeaveAgainInvalidatesTheOldDrain`. Reverting the protection in #957 turned all three red. [#957 app job](https://github.com/izyuumi/yorozu/actions/runs/47795775603/job/146549111956)
+
+For a targeted proof on a fresh paired fake host, run `bin/drive conversations`, `bin/drive offline-banner` or `bin/drive resend-after-reconnect` after `bin/up --fake-host`, `bin/doctor` and `bin/drive pair-paste-code`. Release each run with `bin/down <run id>`.
+
+To repeat the positive and negative controls, run from the worktree root on a simulator-capable Mac:
+
+```sh
+suite=.claude/skills/verify-yorozu/bin/ci
+proof=$(mktemp -d)
+VERIFY_YOROZU_OUTPUT="$proof/positive" "$suite" --all-traces --simulator-prefix prnine-positive
+VERIFY_YOROZU_OUTPUT="$proof/negative" VERIFY_YOROZU_DROP_REPLY=final-reply-typing-stop-dropped "$suite" --all-traces --simulator-prefix prnine-negative
+```
+
+Expected statuses are 0 and 1 respectively. For the negative run check the failed trace's action JSON, its `screen.png` attachment and the `drop-reply` entry in its host excerpt. A setup failure returning 1 does not establish the negative control. Both output files name their run and evidence directory. For each completed teardown, the following checks should find zero owned simulators, zero owned listeners and no run record.
+
+```sh
+for result in "$proof/positive" "$proof/negative"; do
+  run=$(sed -n 's/^run=//p' "$result")
+  test -f "$run/host.json" || break
+  xcrun simctl list devices -j > "$proof/inventory.json" || break
+  for receipt in "$run"/simulators/*; do
+    jq -e --arg id "$(cat "$receipt")" '[.devices[][] | select(.udid == $id)] | length == 0' "$proof/inventory.json"
+  done
+  pid=$(jq -r .pid "$run/host.json")
+  for port in $(jq -r '.port, .control' "$run/host.json"); do
+    lsof -nP -a -p "$pid" -iTCP:"$port" -sTCP:LISTEN
+  done
+done
+test ! -e .build/verify-yorozu/run.json
+```
 
 ## Feature entry contract
 
@@ -39,16 +84,16 @@ Each feature file starts with an H1 and one paragraph on the user-visible behavi
 
 | Area | Read this recipe | Evidence available |
 | --- | --- | --- |
-| Onboarding | [Pair a device](./pair-a-device.md) | iPhone smoke: link and fingerprint; paste and cancel are separate paths. |
-| Chat | [Send and get a reply](./send-and-reply.md) | iPhone smoke: new chat, send, delivered, reply and typing lifecycle for the default trace. |
+| Onboarding | [Pair a device](./pair-a-device.md) | iPhone smoke: link and fingerprint; paste passed in the expanded fake-host runs above; cancel and fresh-device proof remain open. |
+| Chat | [Send and get a reply](./send-and-reply.md) | iPhone smoke: new chat, send, delivered, reply and typing lifecycle for the default trace. The expanded run above records historical proof for all 20 v1 traces. |
 | Chat | [Composer, attachments and voice](./composer-media-and-voice.md) | Component tests; native chooser, share and microphone paths need device proof. |
-| Conversations | [Conversations](./conversations.md) | iPhone recipes for lifecycle and search; consult each recipe’s proof status. |
-| Connection | [Offline banner](./offline-banner.md) | iPhone recipe and formal checks; the smoke does not drive it. |
-| Connection | [Resend after a lost session](./resend-after-reconnect.md) | iPhone recipes and a formal run-ledger check; no smoke proof for reconnect or restart. |
+| Conversations | [Conversations](./conversations.md) | iPhone recipes for lifecycle and search; see the historical fake-host proof above and consult the recipe’s proof status. |
+| Connection | [Offline banner](./offline-banner.md) | iPhone recipe and formal checks; the smoke does not drive it. See the historical fake-host proof above. |
+| Connection | [Resend after a lost session](./resend-after-reconnect.md) | iPhone recipes and a formal run-ledger check; no smoke proof for reconnect or restart. The targeted fake-host reconnect passed; host process restart remains gateway-only and unproven. |
 | Connection | [Recover history after reconnect](./history-after-reconnect.md) | App model regressions; a live older-gap recipe is missing. |
 | Host and permissions | [ChatGPT sign-in](./sign-in.md) | Isolated sign-in recipe; no live provider authentication in the smoke. |
 | Host and permissions | [Approval cards](./approval-cards.md) | Live recipe blocked; see the entry. |
-| Turn control | [Follow-up queue and steer](./follow-up-and-steer.md) | Live recipe blocked; see the entry. |
+| Turn control | [Follow-up queue and steer](./follow-up-and-steer.md) | Fake-host follow-up passed in `run-K1dTbN`; isolated gateway follow-up and steer remain blocked. See the recipe. |
 | System surfaces | [Notifications, widgets and Live Activity](./notifications-and-widgets.md) | Component tests; real system delivery and locked UI are separate. |
 | Other clients | [Desktop and browser chat](./desktop-and-browser.md) | Desktop core conformance and browser CI; installed UI proof is separate. |
 | Cross-device | [Cross-device journeys](./multi-surface-journeys.md) | Two-client core tests; native cross-platform UI proof is missing. |
