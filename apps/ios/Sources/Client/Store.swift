@@ -7,6 +7,7 @@ struct Conversation: Codable, Identifiable, Equatable {
     var updatedAt: Int64
     var items: [ChatItem] = []
     var oldestSeq: Int?
+    var historyBefore: Int?
     var newestSeq: Int?
     var complete: Bool?
     var rev: Int?
@@ -15,6 +16,8 @@ struct Conversation: Codable, Identifiable, Equatable {
     var title: String?
     var archived: Bool?
     var pinnedAt: Int64?
+
+    var olderHistoryCursor: Int? { historyBefore ?? oldestSeq }
 
     var transcript: [ChatItem] { items.filter { $0.kind != .tools } }
 

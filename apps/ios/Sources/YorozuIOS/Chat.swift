@@ -49,7 +49,7 @@ struct ChatView: View {
                     ProgressView()
                         .frame(maxWidth: .infinity)
                         .opacity(model.loadingOlder.contains(convId) ? 1 : 0)
-                        .task(id: conversation.oldestSeq) { model.loadOlder(convId) }
+                        .task(id: model.olderHistoryTrigger(convId)) { model.loadOlder(convId) }
                 }
                 ForEach(items) { item in
                     ItemRow(model: model, item: item, latest: item.id == latestReply, quote: quote(of: item, in: items),

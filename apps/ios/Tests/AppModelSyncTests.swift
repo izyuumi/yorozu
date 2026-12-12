@@ -61,6 +61,192 @@ import YorozuWire
         #expect(await historyRequests(transport) == requests)
     }
 
+    @Test(arguments: [false, true])
+    func ordinaryReconnectPagesBelowTheNewestWindow(grouped: Bool) async throws {
+        let id = harness.convId
+        func row(_ seq: Int, text: String = "History row") -> HistoryItem {
+            HistoryItem(kind: .agent, id: WireEvent.newId(), seq: seq, ts: Int64(seq), text: text)
+        }
+        let cached = row(1), recovered = row(2, text: "The totals match.")
+        let rev = grouped ? 61 : 62
+        var newest = (3...rev).map { row($0) }
+        if grouped { newest.insert(row(3, text: "Second chunk"), at: 1) }
+
+        let transport = ScriptedTransport(trackConsumption: true)
+        await transport.setSendResult(true)
+        harness.transports.fails = false
+        harness.transports.scripted = transport
+        let model = harness.makeModel()
+        defer { model.unpair() }
+
+        let listRequest = WireEvent.convList(ConvList())
+        let newestRequest = WireEvent.historyRequest(HistoryRequest(convId: id))
+        let before3 = WireEvent.historyRequest(HistoryRequest(convId: id, before: 3))
+        let before2 = WireEvent.historyRequest(HistoryRequest(convId: id, before: 2))
+        let list = ConvList(conversations: [ConvSummary(convId: id, updatedAt: Int64(rev), rev: rev)])
+        func connect() async throws {
+            try #require(await transport.emitAndWait(.state(.ready)))
+            try #require(await transport.emitAndWait(.sessionOpen(PeerInfo(app: "legacy"))))
+            await model.waitForTransportEffects()
+            try #require(await transport.sent.last == listRequest)
+            try #require(await transport.emitAndWait(.event(.convList(list))))
+            await model.waitForTransportEffects()
+        }
+        func answer(_ items: [HistoryItem], before: Int? = nil, more: Bool, rev: Int) async throws {
+            let page = History(convId: id, before: before, items: items, more: more, rev: rev)
+            try #require(await transport.emitAndWait(.event(.history(page))))
+        }
+
+        try await connect()
+        try #require(await historyRequests(transport) == [newestRequest])
+        try #require(model.conversations[id]?.items.isEmpty == true)
+        try #require(await transport.emitAndWait(.state(.offline)))
+        let pending = WireEvent.newId()
+        model.send("Pending message", in: id, messageId: pending)
+        #expect(model.conversations[id]?.items.last?.status == .queued)
+        try await connect()
+        try #require(await harness.settled { model.conversations[id]?.items.last?.status == .sending })
+        let reconnectRequests = [newestRequest, newestRequest]
+        try #require(await historyRequests(transport) == reconnectRequests)
+
+        try await answer([cached], more: false, rev: 1)
+        try await answer(newest, more: true, rev: rev)
+        #expect(model.conversations[id]?.transcript.map(\.id) == ([cached] + newest).map(\.id) + [pending])
+        #expect(model.conversations[id]?.complete == false)
+        model.loadOlder(id)
+        await model.waitForTransportEffects()
+        var expectedRequests = reconnectRequests + [before3]
+        let actualRequests = await historyRequests(transport)
+        try #require(actualRequests == expectedRequests)
+
+        if grouped {
+            try await answer([recovered], before: 3, more: true, rev: rev)
+            try await answer(newest, more: true, rev: rev)
+            try await answer([cached], more: false, rev: 1)
+            #expect(model.conversations[id]?.complete == false)
+            model.loadOlder(id)
+            await model.waitForTransportEffects()
+            expectedRequests.append(before2)
+            try #require(await historyRequests(transport) == expectedRequests)
+            try await answer([recovered], before: 3, more: true, rev: rev)
+            #expect(model.loadingOlder.contains(id))
+            try await answer([cached], before: 2, more: false, rev: rev)
+            try await answer([recovered], before: 3, more: true, rev: rev)
+        } else {
+            try await answer([cached, recovered], before: 3, more: false, rev: rev)
+            try await answer([cached, recovered], before: 3, more: false, rev: rev)
+        }
+
+        #expect(model.conversations[id]?.items.last?.status == .sending)
+        try #require(await transport.emitAndWait(.event(.delivered(MessageRef(convId: id, messageId: pending)))))
+        #expect(await transport.messages.map(\.messageId) == [pending])
+        let conversation = try #require(model.conversations[id])
+        #expect(conversation.transcript.map(\.id) == ([cached, recovered] + newest).map(\.id) + [pending])
+        #expect(conversation.transcript.count { $0.seq != nil } == 62)
+        #expect(conversation.items.last?.status == .delivered)
+        #expect(conversation.transcript.count { $0.id == recovered.id && $0.text == "The totals match." } == 1)
+        #expect(conversation.oldestSeq == 1)
+        #expect(conversation.newestSeq == rev)
+        #expect(conversation.complete == true)
+        #expect(!model.loadingOlder.contains(id))
+        model.loadOlder(id)
+        await model.waitForTransportEffects()
+        #expect(await historyRequests(transport) == expectedRequests)
+    }
+
+    @Test(arguments: [false, true])
+    func visibleOlderTriggerRearmsAfterQueuedObsoletePage(fails: Bool) async throws {
+        let id = harness.convId, blocker = WireEvent.newId(), pending = WireEvent.newId()
+        let rows = (1...124).map { seq in
+            HistoryItem(kind: .agent, id: WireEvent.newId(), seq: seq, ts: Int64(seq), text: "History \(seq)")
+        }
+        harness.seed([Conversation(id: blocker, createdAt: 1, updatedAt: 1)])
+        let transport = ScriptedTransport(trackConsumption: true)
+        await transport.setSendResult(true)
+        harness.transports.fails = false
+        harness.transports.scripted = transport
+        let model = harness.makeModel()
+        defer { model.unpair() }
+
+        func emit(_ update: RelayConnection.Update) async throws {
+            try #require(await transport.emitAndWait(update))
+            await model.waitForTransportEffects()
+        }
+        func answer(_ range: Range<Int>, before: Int? = nil, more: Bool) async throws {
+            try await emit(.event(.history(History(
+                convId: id, before: before, items: Array(rows[range]), more: more, rev: 124))))
+        }
+        func request(_ convId: String, before: Int? = nil) -> WireEvent {
+            .historyRequest(HistoryRequest(convId: convId, before: before))
+        }
+
+        model.send("Pending message", in: id, messageId: pending)
+        #expect(model.conversations[id]?.items.last?.status == .queued)
+        try await emit(.state(.ready))
+        try await emit(.sessionOpen(PeerInfo(app: "legacy")))
+        try #require(await harness.settled { model.conversations[id]?.items.last?.status == .sending })
+        try await emit(.event(.convList(ConvList(conversations: [
+            ConvSummary(convId: blocker, updatedAt: 1, rev: 1)
+        ]))))
+        try await answer(2..<62, more: true)
+
+        var renderedCursor: Int?
+        func renderOlderTrigger() async {
+            guard model.conversations[id]?.complete != true else { return }
+            let cursor = model.olderHistoryTrigger(id)
+            guard cursor != renderedCursor else { return }
+            renderedCursor = cursor
+            model.loadOlder(id)
+            await model.waitForTransportEffects()
+        }
+
+        await renderOlderTrigger()
+        #expect(model.loadingOlder.contains(id))
+        try #require(await historyRequests(transport) == [request(blocker)])
+        try await answer(64..<124, more: true)
+        #expect(model.conversations[id]?.olderHistoryCursor == 65)
+        await renderOlderTrigger()
+        try #require(await historyRequests(transport) == [request(blocker)])
+        try await emit(.event(.history(History(convId: blocker, items: [], more: false, rev: 1))))
+        try #require(await historyRequests(transport) == [request(blocker), request(id, before: 3)])
+
+        try await answer(0..<2, before: 3, more: false)
+        #expect(!model.loadingOlder.contains(id))
+        #expect(model.conversations[id]?.complete == false)
+        await renderOlderTrigger()
+        await renderOlderTrigger()
+        var expected = [request(blocker), request(id, before: 3), request(id, before: 65)]
+        let rearmedRequests = await historyRequests(transport)
+        try #require(rearmedRequests == expected)
+
+        try await answer(4..<64, before: 65, more: true)
+        await renderOlderTrigger()
+        expected.append(request(id, before: 5))
+        try #require(await historyRequests(transport) == expected)
+        if fails {
+            try await emit(.event(.error(ErrorInfo(code: "internal", message: "History unavailable"))))
+        } else {
+            try await answer(0..<0, before: 5, more: true)
+        }
+        #expect(!model.loadingOlder.contains(id))
+        await renderOlderTrigger()
+        #expect(await historyRequests(transport) == expected)
+
+        model.loadOlder(id)
+        await model.waitForTransportEffects()
+        expected.append(request(id, before: 5))
+        try await answer(0..<4, before: 5, more: false)
+        try await emit(.event(.delivered(MessageRef(convId: id, messageId: pending))))
+        await renderOlderTrigger()
+        #expect(await historyRequests(transport) == expected)
+        #expect(await transport.messages.map(\.messageId) == [pending])
+        let conversation = try #require(model.conversations[id])
+        #expect(conversation.transcript.map(\.id) == rows.map(\.id) + [pending])
+        #expect(conversation.newestSeq == 124)
+        #expect(conversation.items.last?.status == .delivered)
+        #expect(conversation.complete == true)
+    }
+
     @Test func reconnectBackfillsAnOlderMissingReplyWithoutReplacingCachedRows() async throws {
         let id = harness.convId, kept = WireEvent.newId(), cachedOnly = WireEvent.newId()
         let recovered = WireEvent.newId(), newer = WireEvent.newId(), stale = WireEvent.newId()
