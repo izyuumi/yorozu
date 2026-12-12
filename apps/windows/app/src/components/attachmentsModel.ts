@@ -442,6 +442,7 @@ export function bytesToBase64(bytes: Uint8Array): string {
 
 export type ComposerDraftMemory = {
   draft: string;
+  draftRevision?: number;
   automation?: CronJob;
   attachments?: StagedAttachment[];
   attachmentError?: string;
@@ -459,7 +460,10 @@ export function updateComposerDraft(
     sending?: boolean;
   },
 ): void {
-  if ("draft" in change) memory.draft = change.draft ?? "";
+  if ("draft" in change) {
+    memory.draft = change.draft ?? "";
+    memory.draftRevision = (memory.draftRevision ?? 0) + 1;
+  }
   if ("automation" in change) memory.automation = change.automation;
   if ("attachments" in change) memory.attachments = change.attachments;
   if ("attachmentError" in change) memory.attachmentError = change.attachmentError;
@@ -476,6 +480,7 @@ export function submitComposerMessage(
 ): Promise<void> | undefined {
   if (memory.sending) return undefined;
   const sentDraft = memory.draft;
+  const sentRevision = memory.draftRevision;
   const sentAutomation = memory.automation;
   const sentAttachments = [...(memory.attachments ?? [])];
   const state = composerAttachmentState(
@@ -501,7 +506,7 @@ export function submitComposerMessage(
       attachments: StagedAttachment[];
       sending: boolean;
     } = { sending: false, attachments: remainingAttachments };
-    if (memory.draft === sentDraft) change.draft = "";
+    if (memory.draft === sentDraft && memory.draftRevision === sentRevision) change.draft = "";
     if (memory.automation === sentAutomation) change.automation = undefined;
     updateComposerDraft(memory, change);
   }, error => {
