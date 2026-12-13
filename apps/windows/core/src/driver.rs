@@ -2055,6 +2055,23 @@ impl Driver {
         self.outbox_step(event, None);
     }
     fn outbox_step(&mut self, event: outbox::Event, local: Option<&[Attachment]>) {
+        if let outbox::Event::Retry {
+            conv_id,
+            message_id,
+            new_id,
+        } = &event
+        {
+            if self.outbox.rows.iter().any(|row| {
+                row.message.conv_id == *conv_id
+                    && row.message.message_id == *message_id
+                    && matches!(row.mark, outbox::Mark::Failed(_))
+            }) {
+                if let Err(e) = self.transfers.retry_pending(conv_id, message_id, new_id) {
+                    self.handle.notice(&e.to_string());
+                    return;
+                }
+            }
+        }
         let before: Vec<_> = self
             .outbox
             .rows
@@ -2067,14 +2084,6 @@ impl Driver {
                 )
             })
             .collect();
-        let retried = match &event {
-            outbox::Event::Retry {
-                conv_id,
-                message_id,
-                new_id,
-            } => Some((conv_id.clone(), message_id.clone(), new_id.clone())),
-            _ => None,
-        };
         let effects = self.outbox.step(event);
         let added: Vec<_> = self
             .outbox
@@ -2098,13 +2107,6 @@ impl Driver {
             })
             .map(|(conv, id, _)| (conv.clone(), id.clone()))
             .collect();
-        if let Some((conv, old, new)) =
-            retried.filter(|(conv, old, _)| gone.iter().any(|(c, id)| c == conv && id == old))
-        {
-            if let Err(e) = self.transfers.retry_pending(&conv, &old, &new) {
-                self.handle.notice(&e.to_string());
-            }
-        }
         for (conv_id, message_id) in gone {
             if self.liveness.forget_message(&conv_id, &message_id) {
                 self.persist_liveness();

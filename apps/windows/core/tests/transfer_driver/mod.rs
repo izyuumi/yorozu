@@ -985,6 +985,38 @@ async fn retrying_a_failed_attachment_rekeys_only_its_own_conversations_journal_
     assert_failed_caption(&finished, CONV_B, &b);
 }
 
+#[tokio::test]
+async fn attachment_retry_waits_for_the_journal_and_survives_relaunch_after_write_failure() {
+    let dir = TempDir::new("retry-journal-write-failure");
+    let (_, mut driver) = paired_driver(&dir.0);
+    let (mut rx, mut host) = open_session(&mut driver, attachment_host());
+    let attachment = fail_captioned(&mut driver, &mut rx, &mut host, CONV_A);
+    let journal_tmp = dir.0.join("attachments/.pending-sends.json.tmp");
+    std::fs::create_dir(&journal_tmp).unwrap();
+
+    retry_a(&mut driver);
+
+    assert!(!drain(&mut rx, &mut host).iter().any(
+        |envelope| matches!(envelope, Envelope::Message(message) if message.message_id == RETRY_ID)
+    ));
+    assert_failed_caption(&driver, CONV_A, &attachment);
+    assert!(outbox_row(&driver, CONV_A, RETRY_ID).is_none());
+    drop(driver);
+    std::fs::remove_dir(journal_tmp).unwrap();
+
+    let (_, mut relaunched) = new_driver(&dir.0);
+    relaunched.launch();
+    assert_failed_caption(&relaunched, CONV_A, &attachment);
+    let (mut rx, mut host) = open_session(&mut relaunched, attachment_host());
+    assert!(!drain(&mut rx, &mut host)
+        .iter()
+        .any(|envelope| matches!(envelope, Envelope::Message(_))));
+    retry_a(&mut relaunched);
+    assert!(drain(&mut rx, &mut host).iter().any(
+        |envelope| matches!(envelope, Envelope::Message(message) if message.message_id == RETRY_ID)
+    ));
+}
+
 fn answer_history(
     driver: &mut Driver,
     rx: &mut crate::outgoing::Writer,
