@@ -50,7 +50,6 @@ export function Conversation({ conversation: c, canReact, transfers, attachments
         setDragging(false);
         return;
       }
-      // Tauri reports physical webview pixels; DOM hit testing uses CSS pixels.
       const scale = window.devicePixelRatio;
       const hit = event.x == null || event.y == null ? null
         : document.elementFromPoint(event.x / scale, event.y / scale);
