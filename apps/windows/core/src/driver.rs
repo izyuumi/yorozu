@@ -2214,7 +2214,11 @@ impl Driver {
     }
     fn newest_cursor(&self) -> Option<ReadCursor> {
         let o = self.chat.open.as_ref()?;
-        let i = o.items.iter().rev().find(|i| i.kind == "agent")?;
+        let i = o
+            .items
+            .iter()
+            .filter(|i| i.kind == "agent")
+            .max_by_key(|i| i.ts)?;
         Some(ReadCursor {
             conv_id: o.conv_id.clone(),
             message_id: i.id.clone(),
@@ -3151,20 +3155,24 @@ mod desktop_tests {
     }
 
     #[tokio::test]
-    async fn refocusing_the_chat_reads_a_reply_that_arrived_behind_settings() {
+    async fn refocusing_reads_the_newest_timestamp_even_if_an_older_reply_arrived_last() {
         let (handle, mut driver) = driver();
         driver.focus(true);
         driver.sync_event(sync::Event::Open(Some(B.into())));
         driver.focus(false);
+        reply(&mut driver, B, "b2", 20);
         reply(&mut driver, B, "b1", 10);
-        assert_eq!(handle.unread(), 1);
+        assert_eq!(handle.unread(), 2);
         assert!(driver.reads.pending().is_empty());
 
         driver.focus(true);
         driver.publish();
         assert_eq!(handle.unread(), 0);
         let sent = driver.reads.pending().last().cloned().unwrap();
-        assert_eq!((sent.message_id.as_str(), sent.unread), ("b1", false));
+        assert_eq!(
+            (sent.message_id.as_str(), sent.ts, sent.unread),
+            ("b2", 20, false)
+        );
     }
 
     #[tokio::test]
