@@ -322,7 +322,6 @@ export function replay(fake: Awaited<ReturnType<typeof fakeHost>>, trace: Return
         if ((!mappedAttachment && !droppedMessageId) || event.kind !== "history" ||
           event.data.convId !== convId || !("items" in event.data)) return event;
         let { items } = event.data;
-        // /finish follows successful export and validation of the attachment display checkpoint.
         if (mappedAttachment && completedTitle === undefined) {
           items = items.filter(item => item.id !== mappedAttachment.messageId);
           historyRowsWithheld += event.data.items.length - items.length;

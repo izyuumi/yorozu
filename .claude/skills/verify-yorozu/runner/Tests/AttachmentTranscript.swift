@@ -51,14 +51,12 @@ func attachmentTranscript(in app: AttachmentAXNode, reply: String, fileName: Str
 
     func content(_ node: AttachmentAXNode) throws -> [AttachmentAXNode] {
         if node.role == .button {
-            // SwiftUI's React menu exposes an unlabeled button for its label.
             if node.label == "React", node.children.count == 1, let menuLabel = node.children.first,
                menuLabel.role == .button, menuLabel.label.isEmpty, menuLabel.identifier.isEmpty,
                menuLabel.frame == node.frame, menuLabel.children.count == 1, let icon = menuLabel.children.first,
                icon.role == .image, icon.identifier == "face.smiling", icon.frame == node.frame, icon.children.isEmpty {
                 return [node]
             }
-            // A SwiftUI label can expose its own icon and text inside the button.
             let labels = node.label == fileLabel ? [fileName, String(fileLabel.dropFirst(fileName.count + 2)), fileLabel] : [node.label]
             guard node.descendants.allSatisfy({ child in
                 switch child.role {
@@ -89,7 +87,6 @@ func attachmentTranscript(in app: AttachmentAXNode, reply: String, fileName: Str
         return anonymous(node) && node.children.contains { replyContent($0, frame: frame) }
     }
     let buttonLabels = (actionLabels + files.map(\.label)).sorted()
-    // Text-sized wrappers are transparent; the controls must be siblings in the message content.
     let rows = scroll.descendants.filter { row in
         anonymous(row) && row.children.filter { $0.role == .button }.map(\.label).sorted() == buttonLabels
             && row.children.contains { replyContent($0, frame: replyFrame) }

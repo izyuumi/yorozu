@@ -1471,7 +1471,6 @@ async function drive([action, ...args]: string[]) {
       }
       if (action === "turn" && subaction) {
         Object.assign(details, await hostCall("/finish"));
-        // Only report the negative after the runner evidence and canonical host transcript pass.
         if (ui.missingAttachment) throw new Error(ui.missingAttachment);
       } else if (action === "turn") {
         await until(() => events().some(({ ev }) => ev === "turn-done" || ev === "turn-failed"), "Fake host did not finish the trace");

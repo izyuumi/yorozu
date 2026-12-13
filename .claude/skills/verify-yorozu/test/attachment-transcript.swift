@@ -32,7 +32,6 @@ enum AttachmentTranscriptTests {
             } catch AttachmentTranscriptError.ambiguous {}
         }
 
-        // run-r5SqyM / 01-turn-ui.json, including both scrollbar nodes and empty Other wrappers.
         func ax(_ role: AttachmentAXNode.Role = .container, _ label: String = "",
                 _ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, id: String = "",
                 _ children: [AttachmentAXNode] = []) -> AttachmentAXNode {
@@ -93,7 +92,6 @@ enum AttachmentTranscriptTests {
         misleadingActions[3].children[0].label = "Other action"
         try rejects("React wrapping a separate button", [observed([observedText, observedFile] + misleadingActions)])
 
-        // AX traversal order can differ from vertical visual order.
         let present = try check([scroll(actions + [file, text])])
         precondition(present.missing == nil)
         let absent = try check([scroll([text] + actions)])
