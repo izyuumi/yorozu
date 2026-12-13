@@ -911,6 +911,7 @@ pub enum Event {
         media_max_bytes: u64,
     },
     SessionLost,
+    EraseConversation(String),
     SendFiles {
         conv_id: String,
         message_id: String,
@@ -1276,6 +1277,9 @@ impl Machine {
                     self.pause_active_download();
                 }
             }
+            Event::EraseConversation(conv_id) => {
+                self.erase_conversation(&conv_id, now, &mut effects);
+            }
             Event::Resume => {
                 if self.online && self.attachments_available() {
                     self.pump_uploads(now, &mut effects);
@@ -1291,6 +1295,47 @@ impl Machine {
             Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
             Err(e) => Err(e),
+        }
+    }
+
+    fn erase_conversation(&mut self, conv_id: &str, now: u64, effects: &mut Vec<Effect>) {
+        let mut removed = BTreeSet::new();
+        self.pending_batches.retain(|batch| {
+            if batch.message.as_ref().is_some_and(|m| m.conv_id == conv_id) {
+                removed.extend(batch.items.iter().map(|item| item.attachment.id.clone()));
+                false
+            } else {
+                true
+            }
+        });
+        if self.active_upload.as_ref().is_some_and(|upload| {
+            removed.contains(&upload.attachment.id)
+                && !self.pending_batches.iter().any(|batch| {
+                    batch.items.iter().any(|item| {
+                        item.attachment.id == upload.attachment.id
+                            && item.state == UploadItemState::Pending
+                    })
+                })
+        }) {
+            self.active_upload = None;
+        }
+        self.views.retain(|view| {
+            view.direction != TransferDirection::Upload || view.conv_id.as_deref() != Some(conv_id)
+        });
+
+        let result = self.pending_messages().and_then(|mut messages| {
+            let count = messages.len();
+            messages.retain(|pending| pending.message().conv_id != conv_id);
+            if messages.len() != count {
+                self.save_pending(&messages)?;
+            }
+            Ok(())
+        });
+        if let Err(err) = result {
+            effects.push(Effect::Notice(err.to_string()));
+        }
+        if !removed.is_empty() {
+            self.pump_uploads(now, effects);
         }
     }
 
@@ -1331,9 +1376,13 @@ impl Machine {
             }
             (None, None) => return Ok(()),
         }
+        self.save_pending(&messages)
+    }
+
+    fn save_pending(&self, messages: &[PendingSend]) -> io::Result<()> {
         write_atomic(
             &self.dir.join(".pending-sends.json"),
-            &serde_json::to_vec(&messages)?,
+            &serde_json::to_vec(messages)?,
         )?;
         #[cfg(unix)]
         File::open(&self.dir)?.sync_all()?;
