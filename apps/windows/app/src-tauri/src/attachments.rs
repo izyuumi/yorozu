@@ -1,11 +1,12 @@
 use crate::{commands::Core, notice};
 use base64::{engine::general_purpose::STANDARD, Engine};
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 use serde::Serialize;
 use serde_json::Value;
 use std::{
     collections::HashMap,
     fs::{self, File, OpenOptions},
-    io::{self, Read, Write},
+    io::{self, Cursor, Read, Write},
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -24,7 +25,12 @@ use yorozu_core::{
     },
 };
 
-const MAX_PREVIEW_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_AVIF_PREVIEW_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_THUMBNAIL_INPUT_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_THUMBNAIL_DECODED_BYTES: u64 = 96 * 1024 * 1024;
+const MAX_THUMBNAIL_INPUT_EDGE: u32 = 8192;
+const THUMBNAIL_EDGE: u32 = 640;
+static THUMBNAIL_DECODE: Mutex<()> = Mutex::new(());
 const STAGED_DIR_NAME: &str = ".staged";
 const COPY_BUF_BYTES: usize = 64 * 1024;
 const UNSUPPORTED_MESSAGE: &str = "Attachments are not supported by this host.";
@@ -311,11 +317,7 @@ impl AttachmentBridge {
         }
 
         let is_image = is_image_mime(&mime);
-        let preview_url = if is_previewable_image(&mime) && size <= MAX_PREVIEW_BYTES {
-            Some(format!("data:{mime};base64,{}", STANDARD.encode(&bytes)))
-        } else {
-            None
-        };
+        let preview_url = build_preview_url(&dest, &mime, size);
         let entry = StagedEntry {
             path: dest,
             name: name.clone(),
@@ -491,19 +493,6 @@ pub fn is_image_mime(mime: &str) -> bool {
     mime.trim().to_ascii_lowercase().starts_with("image/")
 }
 
-pub fn is_previewable_image(mime: &str) -> bool {
-    matches!(
-        mime.trim().to_ascii_lowercase().as_str(),
-        "image/png"
-            | "image/jpeg"
-            | "image/jpg"
-            | "image/gif"
-            | "image/webp"
-            | "image/bmp"
-            | "image/avif"
-    )
-}
-
 fn sniff_image_mime(head: &[u8]) -> Option<&'static str> {
     if head.len() >= 8 && head[..8] == [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A] {
         return Some("image/png");
@@ -612,11 +601,53 @@ fn ensure_extension(name: &str, mime: &str) -> String {
 }
 
 fn build_preview_url(path: &Path, mime: &str, size: u64) -> Option<String> {
-    if !is_previewable_image(mime) || size > MAX_PREVIEW_BYTES {
+    let mime = mime.trim().to_ascii_lowercase();
+    let format = match mime.as_str() {
+        "image/png" => ImageFormat::Png,
+        "image/jpeg" | "image/jpg" => ImageFormat::Jpeg,
+        "image/gif" => ImageFormat::Gif,
+        "image/webp" => ImageFormat::WebP,
+        "image/bmp" => ImageFormat::Bmp,
+        "image/avif" if size <= MAX_AVIF_PREVIEW_BYTES => {
+            let bytes = read_bounded(path, MAX_AVIF_PREVIEW_BYTES).ok()?;
+            return Some(format!("data:image/avif;base64,{}", STANDARD.encode(bytes)));
+        }
+        _ => return None,
+    };
+    if size > MAX_THUMBNAIL_INPUT_BYTES {
         return None;
     }
-    let bytes = read_bounded(path, MAX_PREVIEW_BYTES).ok()?;
-    Some(format!("data:{mime};base64,{}", STANDARD.encode(&bytes)))
+    let _permit = THUMBNAIL_DECODE.lock().ok()?;
+    let bytes = read_bounded(path, MAX_THUMBNAIL_INPUT_BYTES).ok()?;
+    if image::guess_format(&bytes).ok()? != format {
+        return None;
+    }
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_THUMBNAIL_INPUT_EDGE);
+    limits.max_image_height = Some(MAX_THUMBNAIL_INPUT_EDGE);
+    limits.max_alloc = Some(MAX_THUMBNAIL_DECODED_BYTES);
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
+    reader.limits(limits.clone());
+    let mut decoder = reader.into_decoder().ok()?;
+    let (width, height) = decoder.dimensions();
+    limits.check_dimensions(width, height).ok()?;
+    limits.reserve(decoder.total_bytes()).ok()?;
+    decoder.set_limits(limits).ok()?;
+    let orientation = decoder.orientation().ok()?;
+    let source = DynamicImage::from_decoder(decoder).ok()?;
+    let thumbnail = if width.max(height) > THUMBNAIL_EDGE {
+        source.thumbnail(THUMBNAIL_EDGE, THUMBNAIL_EDGE)
+    } else {
+        source
+    };
+    let mut preview = DynamicImage::ImageRgba8(thumbnail.into_rgba8());
+    preview.apply_orientation(orientation);
+    let mut png = Cursor::new(Vec::new());
+    preview.write_to(&mut png, ImageFormat::Png).ok()?;
+    Some(format!(
+        "data:image/png;base64,{}",
+        STANDARD.encode(png.into_inner())
+    ))
 }
 
 enum CopyError {
@@ -1340,8 +1371,11 @@ mod tests {
     fn staging_pasted_image_sniffs_png_builds_preview_and_rejects_oversize() {
         let dir = TempDir::new("paste");
         let bridge = AttachmentBridge::with_locale(dir.0.clone(), Locale::En);
-        let png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 1, 2, 3];
-        let encoded = STANDARD.encode(&png);
+        let mut png = Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(8, 4, image::Rgb([22, 90, 128]))
+            .write_to(&mut png, ImageFormat::Png)
+            .unwrap();
+        let encoded = STANDARD.encode(png.into_inner());
 
         let staged = bridge
             .stage_bytes("Pasted image", "application/octet-stream", &encoded, 1024)
@@ -1349,10 +1383,17 @@ mod tests {
         assert_eq!(staged.name, "Pasted image.png");
         assert_eq!(staged.mime, "image/png");
         assert!(staged.is_image);
-        assert_eq!(
-            staged.preview_url.as_deref(),
-            Some(format!("data:image/png;base64,{encoded}").as_str())
-        );
+        let prefix = staged
+            .preview_url
+            .as_deref()
+            .unwrap()
+            .strip_prefix("data:image/png;base64,")
+            .unwrap();
+        let pixels = image::load_from_memory(&STANDARD.decode(prefix).unwrap())
+            .unwrap()
+            .to_rgb8();
+        assert_eq!(pixels.dimensions(), (8, 4));
+        assert_eq!(*pixels.get_pixel(3, 2), image::Rgb([22, 90, 128]));
 
         let too_big = bridge.stage_bytes("Pasted image", "image/png", &encoded, 4);
         assert!(too_big.is_err());
@@ -1467,10 +1508,44 @@ mod tests {
     }
 
     #[test]
+    fn large_local_image_gets_a_small_thumbnail_without_replacing_the_original() {
+        let dir = TempDir::new("large-image-thumbnail");
+        let path = dir.0.join("large.bmp");
+        let original = image::RgbImage::from_pixel(2048, 1536, image::Rgb([22, 90, 128]));
+        original.save(&path).unwrap();
+        let size = fs::metadata(&path).unwrap().len();
+        assert!(size > 8 * 1024 * 1024);
+        let preview =
+            build_preview_url(&path, "image/bmp", size).expect("thumbnail for large image");
+        let encoded = preview.strip_prefix("data:image/png;base64,").unwrap();
+        let png = STANDARD.decode(encoded).unwrap();
+        assert!(png.len() < 64 * 1024);
+        let thumbnail = image::load_from_memory(&png).unwrap().to_rgb8();
+        assert_eq!(thumbnail.dimensions(), (640, 480));
+        assert_eq!(*thumbnail.get_pixel(320, 240), image::Rgb([22, 90, 128]));
+        assert_eq!(fs::metadata(&path).unwrap().len(), size);
+    }
+
+    #[test]
+    fn a_valid_over_limit_image_and_a_mismatched_format_fall_back_to_file_only() {
+        let dir = TempDir::new("thumbnail-limits");
+        let path = dir.0.join("wide.bmp");
+        image::RgbImage::new(MAX_THUMBNAIL_INPUT_EDGE + 1, 2)
+            .save(&path)
+            .unwrap();
+        let size = fs::metadata(&path).unwrap().len();
+        assert!(build_preview_url(&path, "image/bmp", size).is_none());
+        assert!(build_preview_url(&path, "image/png", size).is_none());
+    }
+
+    #[test]
     fn svg_is_not_inlined_as_raster_preview() {
         assert!(is_image_mime("image/svg+xml"));
-        assert!(!is_previewable_image("image/svg+xml"));
-        assert!(is_previewable_image("image/png"));
-        assert!(is_previewable_image("image/jpeg"));
+        let dir = TempDir::new("svg-no-preview");
+        let path = dir.0.join("image.svg");
+        fs::write(&path, b"<svg xmlns='http://www.w3.org/2000/svg'/>").unwrap();
+        assert!(
+            build_preview_url(&path, "image/svg+xml", fs::metadata(&path).unwrap().len()).is_none()
+        );
     }
 }
