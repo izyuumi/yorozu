@@ -1131,14 +1131,25 @@ async fn failed_attachment_send_stays_visible_through_history_until_the_host_has
     answer_history(&mut relaunched, &mut rx, &mut host, vec![hosted]);
     relaunched.publish();
     let open = handle.snapshot().open.unwrap();
-    assert_eq!(
-        open.items
-            .iter()
-            .filter(|i| i.id == sent.message_id)
-            .count(),
-        1,
-        "hosted copy duplicated the failed row"
-    );
+    let rows: Vec<_> = open
+        .items
+        .iter()
+        .filter(|i| i.id == sent.message_id)
+        .collect();
+    assert_eq!(rows.len(), 1, "hosted copy duplicated the failed row");
+    assert!(!matches!(rows[0].mark, Some(outbox::Mark::Failed(_))));
+    relaunched.outbox_event(outbox::Event::Retry {
+        conv_id: sent.conv_id.clone(),
+        message_id: sent.message_id.clone(),
+        new_id: RETRY_ID.into(),
+    });
+    assert!(!drain(&mut rx, &mut host)
+        .iter()
+        .any(|envelope| matches!(envelope, Envelope::Message(_))));
+    drop(relaunched);
+    let (_, mut reopened) = new_driver(&dir.0);
+    reopened.launch();
+    assert!(outbox_row(&reopened, &sent.conv_id, &sent.message_id).is_none());
 }
 
 fn drain(rx: &mut crate::outgoing::Writer, host: &mut Session) -> Vec<Envelope> {
