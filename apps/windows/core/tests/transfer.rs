@@ -1018,6 +1018,7 @@ fn machine_resumable_upload_reconnect_relaunch_and_done_short_circuit() {
     assert!(ledger_path.is_file());
     let views = m.views();
     assert_eq!(views[0].status, TransferStatus::Paused);
+    assert_eq!(serde_json::to_value(&views[0]).unwrap()["convId"], CONV_ID);
     assert_eq!(views[0].done_chunks, 3);
     assert_eq!(views[0].total_chunks, 6);
 

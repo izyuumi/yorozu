@@ -102,17 +102,21 @@ test("composerAttachmentState enforces text, count, size and host-capability lim
   assert.equal(tooLong.limitMessage, enLabels.tooLong);
 });
 
-test("activeUploadTransfers filters snapshot transfers and formats upload progress", () => {
+test("activeUploadTransfers filters snapshot transfers by conversation and formats upload progress", () => {
   const transfers = [
-    { attachmentId: "u1", name: "a.pdf", mime: "application/pdf", size: 2048, direction: "upload" as const, status: { state: "queued" as const }, doneChunks: 0, totalChunks: 2, progress: 0 },
-    { attachmentId: "u2", name: "b.png", mime: "image/png", size: 4096, direction: "upload" as const, status: { state: "transferring" as const }, doneChunks: 1, totalChunks: 2, progress: 0.5 },
-    { attachmentId: "u3", name: "c.bin", mime: "application/octet-stream", size: 1024, direction: "upload" as const, status: { state: "paused" as const }, doneChunks: 1, totalChunks: 4, progress: 0.25 },
-    { attachmentId: "u4", name: "d.txt", mime: "text/plain", size: 10, direction: "upload" as const, status: { state: "completed" as const }, doneChunks: 1, totalChunks: 1, progress: 1 },
-    { attachmentId: "u5", name: "e.zip", mime: "application/zip", size: 999, direction: "upload" as const, status: { state: "failed" as const, reason: "Too large" }, doneChunks: 0, totalChunks: 1, progress: 0 },
-    { attachmentId: "u6", name: "f.zip", mime: "application/zip", size: 999, direction: "upload" as const, status: { state: "failed" as const, reason: "Gone" }, doneChunks: 0, totalChunks: 1, progress: 0 },
+    { attachmentId: "u1", convId: "current-chat", name: "a.pdf", mime: "application/pdf", size: 2048, direction: "upload" as const, status: { state: "queued" as const }, doneChunks: 0, totalChunks: 2, progress: 0 },
+    { attachmentId: "u2", convId: "current-chat", name: "b.png", mime: "image/png", size: 4096, direction: "upload" as const, status: { state: "transferring" as const }, doneChunks: 1, totalChunks: 2, progress: 0.5 },
+    { attachmentId: "u3", convId: "current-chat", name: "c.bin", mime: "application/octet-stream", size: 1024, direction: "upload" as const, status: { state: "paused" as const }, doneChunks: 1, totalChunks: 4, progress: 0.25 },
+    { attachmentId: "u4", convId: "current-chat", name: "d.txt", mime: "text/plain", size: 10, direction: "upload" as const, status: { state: "completed" as const }, doneChunks: 1, totalChunks: 1, progress: 1 },
+    { attachmentId: "u5", convId: "current-chat", name: "e.zip", mime: "application/zip", size: 999, direction: "upload" as const, status: { state: "failed" as const, reason: "Too large" }, doneChunks: 0, totalChunks: 1, progress: 0 },
+    { attachmentId: "u6", convId: "current-chat", name: "f.zip", mime: "application/zip", size: 999, direction: "upload" as const, status: { state: "failed" as const, reason: "Gone" }, doneChunks: 0, totalChunks: 1, progress: 0 },
     { attachmentId: "d1", name: "in.pdf", mime: "application/pdf", size: 500, direction: "download" as const, status: { state: "transferring" as const }, doneChunks: 0, totalChunks: 1, progress: 0.2 },
   ];
-  const active = activeUploadTransfers(transfers, new Set(["u6"]));
+  transfers.push(
+    { ...transfers[0], attachmentId: "other", convId: "other-chat" },
+    { ...transfers[0], attachmentId: "unscoped", convId: undefined },
+  );
+  const active = activeUploadTransfers(transfers, new Set(["u6"]), "current-chat");
   assert.deepEqual(active.map(t => t.attachmentId), ["u1", "u2", "u3", "u5"]);
   assert.equal(uploadChipStatus(active[0], enLabels), "2 KB · Queued");
   assert.equal(uploadChipStatus(active[1], enLabels), "4 KB · Transferring… 50%");
