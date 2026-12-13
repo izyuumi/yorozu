@@ -13,6 +13,7 @@ import { authCapabilities, watchAuthHealth, type AuthHealth, type AuthSource } f
 import { watchDirect } from "./hints.js";
 import { bindAddresses, serveDirect, type DirectListener } from "./direct.js";
 import {
+  answering,
   BROWSER_INVITE,
   DIRECT,
   LIVE_ACTIVITY_PUSH,
@@ -54,12 +55,16 @@ export type RelayHostOptions = {
   log?: ChannelGatewayContext["log"];
   onStatus: (status: Status) => void;
   claim?: HubOptions["claim"];
+  bind?: HubOptions["bind"];
   report?: HubOptions["report"];
   reported?: HubOptions["reported"];
+  checkPluginUpdate?: HubOptions["checkPluginUpdate"];
   onMessage: HubOptions["onMessage"];
   liveTurn?: (convId: string) => Readonly<{ steps: number; startedAt: number }> | undefined;
   onReaction: (reaction: Reaction) => void;
-  onRequest?: (event: Event, reply: (events: Event[]) => void) => Promise<Event | Event[] | undefined>;
+  onRequest?: (event: Event, reply: (events: Event[]) => void, generation: boolean) => Promise<Event | Event[] | undefined>;
+  onStop?: (convId: string) => boolean | Promise<boolean>;
+  inputModes?: PeerInfo["inputModes"];
   mediaMaxBytes: number;
   agent?: string;
   hostVersion?: string;
@@ -94,7 +99,7 @@ let host: {
   mint: (() => Promise<{ token: string; expiresAt: number }>) | null;
   hints: () => DirectHints | undefined;
   forget: (deviceKeys: string[]) => void;
-  broadcast: (events: Event[]) => number;
+  broadcast: (events: Event[], generationOnly?: boolean) => number;
   notify: ((convId: string, messageId: string, text: string) => Promise<void>) | null;
   activityTurn: (convId: string, change: OwnerTurnChange) => void;
   authHealth?: ReturnType<typeof watchAuthHealth>;
@@ -105,8 +110,8 @@ const audible = (event: Event): boolean => {
   return typeof convId !== "string" || !fencedNow(convId) || (event.kind === "conv_update" && event.data.deleted === true);
 };
 
-export function broadcast(events: Event[]): number {
-  return host?.broadcast(events.filter(audible)) ?? 0;
+export function broadcast(events: Event[], generationOnly = false): number {
+  return host?.broadcast(events.filter(audible), generationOnly) ?? 0;
 }
 
 export function activityTurn(convId: string, change: OwnerTurnChange): void {
@@ -158,6 +163,15 @@ export async function unpairDevice(deviceKey: string): Promise<boolean> {
   });
 }
 
+async function stopRun(onStop: RelayHostOptions["onStop"], convId: string, log?: RelayHostOptions["log"]): Promise<boolean> {
+  try {
+    return (await onStop?.(convId)) === true;
+  } catch (error) {
+    log?.warn(`yorozu: stop failed ${convId}: ${String(error)}`);
+    return false;
+  }
+}
+
 export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
   const { keys, signal, log } = opts;
   const peerInfo: PeerInfo = {
@@ -166,6 +180,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
     mediaMaxBytes: opts.mediaMaxBytes,
     ...(opts.agent && { agent: opts.agent }),
     ...(opts.hostVersion && { hostVersion: opts.hostVersion }),
+    ...(opts.inputModes && { inputModes: opts.inputModes }),
   };
   const alerted = new Map<string, Set<string>>();
 
@@ -237,7 +252,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
     relaySession.send?.(JSON.stringify({ type: "notify", class: "sync", threadRef: threadRef(convId), devices }));
   };
 
-  async function dispatch({ deviceKey, event, reply, refuse }: Request): Promise<boolean> {
+  async function dispatch({ deviceKey, event, reply, refuse, generation }: Request): Promise<boolean> {
     switch (event.kind) {
       case "reaction":
         if ((await guarded(event.data.convId, () => opts.onReaction(event.data))) === "deleted") reply([gone(event.data.convId)]);
@@ -273,6 +288,9 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
       case "error":
         log?.info(`yorozu: device error ${event.data.code}`);
         return true;
+      case "input_stop":
+        reply([{ kind: "input_stop", data: { convId: event.data.convId, ok: await stopRun(opts.onStop, event.data.convId, log) } }]);
+        return true;
       case "device_list":
         reply([await deviceList(deviceKey)]);
         return true;
@@ -297,9 +315,9 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
       case "conv_list":
       case "history":
       case "conv_patch": {
-        const answer = await opts.onRequest?.(event, reply);
+        const answer = await opts.onRequest?.(event, reply, generation);
         if (answer) reply(Array.isArray(answer) ? answer : [answer]);
-        else if (event.kind !== "conv_patch") refuse({ code: "unsupported", message: `this host does not answer "${event.kind}"` });
+        else if (event.kind !== "conv_patch") refuse({ code: "unsupported", message: `this host does not answer "${event.kind}"`, ...answering(event) });
         return true;
       }
       default:
@@ -371,7 +389,9 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
       await replayCursors((data) => reply([{ kind: "read_cursor", data }]));
     },
     admit,
+    checkPluginUpdate: opts.checkPluginUpdate,
     claim: opts.claim,
+    bind: opts.bind,
     report: opts.report,
     reported: opts.reported,
     onMessage: opts.onMessage,
@@ -384,7 +404,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
     log,
     mint: null,
     hints: () => direct?.listening ? hints : undefined,
-    broadcast: (events) => hub.broadcast(events),
+    broadcast: (events, generationOnly) => hub.broadcast(events, generationOnly),
     notify: null,
     forget: (deviceKeys) => {
       for (const key of deviceKeys) {
@@ -434,7 +454,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
       hints = next;
       if (next) hub.broadcast([{ kind: "direct_hints", data: next }]);
       if (opts.directBonjour !== false) {
-        const addresses = next?.lan.filter((i) => !i.address.includes(":")) ?? [];
+        const addresses = next?.lan ?? [];
         if (!addresses.length) {
           await bonjour?.close();
           bonjour = undefined;
@@ -529,7 +549,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
             );
           case "registered": {
             registered = true;
-            const generation = activities.relayConnecting({ liveActivity: msg.liveActivity, activityTimestamp: msg.activityTimestamp });
+            const generation = activities.relayConnecting({ liveActivity: msg.liveActivity, activityTimestamp: msg.activityTimestamp, activityGeneration: msg.activityGeneration });
             relaySession.registered({ send, frames: sendFrames, pushProxy: msg.pushProxy === true });
             me.notify = notifyHere;
             me.mint = () =>
@@ -586,9 +606,16 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
           }
           case "state":
             return log?.info(`yorozu: relay state: ${String(msg.state).slice(0, 64)}`);
-          case "activityGone":
-            if (typeof msg.device === "string") activities.tokenGone(msg.device);
+          case "activityGone": {
+            if (typeof msg.device !== "string") return;
+            const target = msg.target;
+            if (target === undefined) return activities.tokenGone(msg.device);
+            if (target && typeof target === "object" && "token" in target && "generation" in target
+              && typeof target.token === "string" && typeof target.generation === "number") {
+              activities.tokenGone(msg.device, { token: target.token, generation: target.generation });
+            }
             return;
+          }
           case "phones":
             if (msg.count === 0) hub.relayGone();
             return;

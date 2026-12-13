@@ -42,7 +42,7 @@ export default {
     setupTitle: '或者自己动手设置',
     stepsIntro: '你需要运行装有 Yorozu 插件的 <a href="https://docs.openclaw.ai/install">OpenClaw</a>。请让运行 Gateway 的电脑保持唤醒并联网，才能联系到你的智能体。',
     steps: [
-      ['安装插件', '在你的 OpenClaw Gateway（OpenClaw 2026.9.8 或更高版本）中安装 Yorozu 频道插件。<a href="https://github.com/izyuumi/yorozu/blob/main/docs/setup.md">设置指南</a>（英文）中有所需的命令和设置。'],
+      ['安装插件', '在你的 OpenClaw Gateway（OpenClaw 2026.10.5 或更高版本）中安装 Yorozu 频道插件。<a href="https://github.com/izyuumi/yorozu/blob/main/docs/setup.md">设置指南</a>（英文）中有所需的命令和设置。'],
       ['生成配对代码', '在运行 Gateway 的电脑上执行 <code>openclaw yorozu pair</code>。它会显示一个二维码和一个链接，均只能使用一次，10 分钟后过期。'],
       ['配对你的设备', '用相机或在 Yorozu 中扫描二维码，或粘贴链接。确认指纹与命令显示的一致。无需 Yorozu 账户。以后要添加 Mac 时，用已配对的 iPhone 或 iPad 扫描 Mac 上显示的代码即可。'],
     ],

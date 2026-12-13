@@ -1,8 +1,8 @@
 import type { Keyed } from "./cards.js";
-import type { Event, Message } from "./envelope.js";
+import type { Event, InputMode, Message, TurnStamp } from "./envelope.js";
 
 export type RunState = "accepted" | "handed" | "started" | "parked" | "interrupted" | "settled";
-export type RunRecord = {
+export type RunRecord = TurnStamp & {
   convId: string;
   at: number;
   boot: string;
@@ -11,6 +11,7 @@ export type RunRecord = {
   deviceKey?: string;
   requeued?: true;
   afterReturn?: true;
+  evictedMode?: InputMode;
 };
 export type Store<T> = Keyed<T> & { entries(): Promise<{ key: string; value: T }[]> };
 type Seen = "found" | "missing" | "unreadable";
@@ -37,7 +38,7 @@ export type Ledger = {
   handing(messageId: string, convId: string): Promise<void>;
   runStarted(messageId: string, attempt: number, afterReturn: boolean): void;
   dispatchReturned(messageId: string, deferred: unknown, started: boolean): void;
-  turnEnded(messageId: string, convId: string, outcome: { parked: boolean; queued: boolean }): void;
+  turnEnded(messageId: string, convId: string, outcome: { parked: boolean; queued: boolean; evictedMode?: InputMode }): Promise<boolean>;
   idle(): Promise<void>;
 };
 
@@ -52,6 +53,7 @@ export function createLedger({ runs, now, bootId, log, inTranscript, turnStatus,
   const pending = new Map<string, Promise<void>>();
   const checks = new Map<string, Promise<Seen>>();
   const reporting = new Set<string>();
+  const durableEvictions = new WeakSet<RunRecord>();
   let loading: ReturnType<Ledger["load"]> | undefined;
   let degraded = false;
   let countLines: string[] = [];
@@ -79,10 +81,14 @@ export function createLedger({ runs, now, bootId, log, inTranscript, turnStatus,
     const previous = records.get(messageId);
     const body = KEEPS_BODY.includes(state) && !extra.requeued ? extra.body ?? previous?.body : undefined;
     const deviceKey = extra.deviceKey ?? previous?.deviceKey;
+    const generation = extra.generation ?? extra.body?.generation ?? previous?.generation;
+    const turnId = extra.turnId ?? extra.body?.turnId ?? previous?.turnId;
     const value: RunRecord = {
       convId, at: previous?.at ?? at, boot: bootId, state,
       ...(body && { body }),
+      ...(extra.evictedMode && { evictedMode: extra.evictedMode }),
       ...(deviceKey && { deviceKey }),
+      ...(generation !== undefined && { generation }), ...(turnId && { turnId }),
       ...((extra.requeued || previous?.requeued) && { requeued: true as const }),
       ...((extra.afterReturn || previous?.afterReturn) && { afterReturn: true as const }),
     };
@@ -148,7 +154,10 @@ export function createLedger({ runs, now, bootId, log, inTranscript, turnStatus,
       if (value.at < at - MAX_AGE_MS) {
         dropOwed(key, value, "too old");
         expired.push(persist(key, () => runs().delete(key)));
-      } else records.set(key, value);
+      } else {
+        records.set(key, value);
+        if (value.evictedMode) durableEvictions.add(value);
+      }
     }
     trim();
     countLines = startupCounts();
@@ -272,7 +281,14 @@ export function createLedger({ runs, now, bootId, log, inTranscript, turnStatus,
   async function report(deviceKey: string): Promise<Event[]> {
     const events: Event[] = [];
     for (const [messageId, record] of [...records]) {
-      if (record.state !== "interrupted" || record.deviceKey !== deviceKey || reporting.has(messageId)) continue;
+      if (record.deviceKey !== deviceKey) continue;
+      if (record.state === "settled" && record.evictedMode && durableEvictions.has(record) && now() - record.at <= MAX_AGE_MS) {
+        const { convId, evictedMode, generation, turnId } = record;
+        events.push({ kind: "input_state", data: { convId, messageId, mode: evictedMode, state: "dropped", reason: "queue-evicted",
+          ...(generation !== undefined && { generation }), ...(turnId && { turnId }),
+        } });
+      }
+      if (record.state !== "interrupted" || reporting.has(messageId)) continue;
       reporting.add(messageId);
       try {
         const { convId } = record;
@@ -286,7 +302,9 @@ export function createLedger({ runs, now, bootId, log, inTranscript, turnStatus,
           log.info(`yorozu: turn not reported ${messageId} ${status === "gone" ? "session gone" : "reply arrived"}`);
           void write(messageId, convId, "settled");
         } else {
-          events.push({ kind: "error", data: { code: "run_failed", message: INTERRUPTED, convId, messageId, reason: "interrupted" } });
+          events.push({ kind: "error", data: { code: "run_failed", message: INTERRUPTED, convId, messageId, reason: "interrupted",
+            ...(record.generation !== undefined && { generation: record.generation }), ...(record.turnId && { turnId: record.turnId }),
+          } });
         }
       } catch (error) {
         log.warn(`yorozu: turn report check failed ${messageId}: ${String(error)}`);
@@ -323,8 +341,15 @@ export function createLedger({ runs, now, bootId, log, inTranscript, turnStatus,
         : deferred == null ? "none" : `other:${String(deferred)}`;
       log.info(`yorozu: dispatch returned ${messageId} deferred ${value} started ${started}`);
     },
-    turnEnded(messageId, convId, { parked, queued }) {
-      if (parked || !queued) void write(messageId, convId, parked ? "parked" : "settled");
+    turnEnded(messageId, convId, { parked, queued, evictedMode }) {
+      if (!parked && queued) return Promise.resolve(true);
+      let durable = true;
+      const written = write(messageId, convId, parked ? "parked" : "settled", undefined, { evictedMode }, () => { durable = false; });
+      const record = records.get(messageId);
+      return written.then(() => {
+        if (durable && record?.evictedMode) durableEvictions.add(record);
+        return durable;
+      });
     },
     async idle() {
       while (pending.size || checks.size) await Promise.allSettled([...pending.values(), ...checks.values()]);

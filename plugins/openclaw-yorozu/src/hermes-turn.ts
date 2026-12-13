@@ -1,18 +1,21 @@
 import type { ChannelGatewayContext } from "openclaw/plugin-sdk/channel-contract";
-import { sendDurableMessageBatch } from "openclaw/plugin-sdk/channel-outbound";
-import { resolveThreadSessionKeys } from "openclaw/plugin-sdk/routing";
 import type { HermesBackend, HermesState, KeyRecord } from "./backends.js";
 import { errorTag, type Keyed } from "./cards.js";
-import { dropTurn, externalTurn, handleMessage, resolveOwnerRoute, type ConversationContext, type ExternalTurn } from "./conversation.js";
+import { dropTurn, externalTurn, handleMessage, reportInput, type ConversationContext, type ExternalTurn } from "./conversation.js";
 import { exclusive, fencedNow, handOff } from "./deleted.js";
 import type { Message } from "./envelope.js";
+import { mirrorUser as mirrorNow, sendText as sendNow, threadSession, timer } from "./external.js";
 import { createHermesClient, HermesError, mapRunUsage, type HermesClient, type RunEvent, type RunStatus } from "./hermes-client.js";
 import { liveSessionId } from "./history.js";
 import { isTemporary } from "./retry.js";
 import { currentLedger } from "./runs.js";
-import { PEER } from "./target.js";
 
-const CHANNEL_ID = "yorozu";
+const sendText = (ctx: ConversationContext, convId: string, text: string, mirror: boolean) =>
+  exclusive(convId, async () => fencedNow(convId) ? "deleted" : sendNow(ctx, convId, text, mirror));
+
+const mirrorUser = (ctx: ConversationContext, message: Message) =>
+  exclusive(message.convId, async () => fencedNow(message.convId) ? "deleted" : mirrorNow(ctx, message));
+
 type Log = ChannelGatewayContext["log"];
 
 export type TurnOutcome = "completed" | "failed" | "interrupted" | "cancelled" | "unresolved" | "unreachable" | "refused"
@@ -54,7 +57,6 @@ const APPROVAL_FAILED = "Hermes asked for an approval that could not be answered
 
 const TERMINAL = new Set(["completed", "failed", "interrupted", "cancelled"]);
 const APPROVAL_KIND = "approval";
-const MIRROR_MS = 10_000;
 const EARLIER_MS = 60_000;
 const CAP_MS = 30 * 60 * 1000;
 const POLL_MS = 5_000;
@@ -107,100 +109,7 @@ function enqueue(state: HermesState, convId: string, fn: () => Promise<void>): P
   });
 }
 
-function threadSession(ctx: ConversationContext, convId: string) {
-  const route = resolveOwnerRoute(ctx.cfg, ctx.agent, ctx.accountId);
-  const { sessionKey } = resolveThreadSessionKeys({ baseSessionKey: route.sessionKey, threadId: convId });
-  return { agentId: route.agentId, sessionKey };
-}
-
-const DELETED = "deleted";
-
-function sendText(ctx: ConversationContext, convId: string, text: string, mirror: boolean): Promise<string> {
-  return exclusive(convId, async (): Promise<string> => (fencedNow(convId) ? DELETED : sendNow(ctx, convId, text, mirror)));
-}
-
-async function sendNow(ctx: ConversationContext, convId: string, text: string, mirror: boolean): Promise<string> {
-  const { agentId, sessionKey } = threadSession(ctx, convId);
-  try {
-    const sent = await sendDurableMessageBatch({
-      cfg: ctx.cfg,
-      channel: CHANNEL_ID,
-      to: PEER,
-      accountId: ctx.accountId,
-      threadId: convId,
-      payloads: [{ text }],
-      durability: "best_effort",
-      ...(mirror && { mirror: { sessionKey, agentId, text } }),
-    });
-    return sent.status;
-  } catch (error) {
-    return errorTag(error);
-  }
-}
-
-type Mirrored = "done" | "failed" | "timeout" | "skipped" | typeof DELETED;
-
-function mirrorUser(ctx: ConversationContext, message: Message): Promise<Mirrored> {
-  return exclusive(message.convId, async (): Promise<Mirrored> => (fencedNow(message.convId) ? DELETED : mirrorNow(ctx, message)));
-}
-
-async function mirrorNow(ctx: ConversationContext, message: Message): Promise<Mirrored> {
-  const { agentId, sessionKey } = threadSession(ctx, message.convId);
-  const sessionId = await liveSessionId(agentId, sessionKey);
-  if (!sessionId) return "skipped";
-  const now = Date.now();
-  const append = (async () => {
-    const { appendSessionTranscriptMessageByIdentity } = await import("openclaw/plugin-sdk/session-transcript-runtime");
-    await appendSessionTranscriptMessageByIdentity({
-      agentId,
-      sessionKey,
-      sessionId,
-      config: ctx.cfg,
-      now,
-      message: {
-        role: "user",
-        content: [{ type: "text", text: message.text }],
-        timestamp: now,
-        provenance: { kind: "external_user" },
-        __openclaw: { transport: { messageId: message.messageId } },
-      },
-    });
-  })();
-  const timeout = timer(MIRROR_MS, "timeout" as const);
-  try {
-    return await Promise.race([
-      append.then(() => "done" as const, (error: unknown) => {
-        ctx.log?.warn(`yorozu: hermes mirror failed ${message.messageId}: ${errorTag(error)}`);
-        return "failed" as const;
-      }),
-      timeout.promise,
-    ]);
-  } finally {
-    timeout.cancel();
-  }
-}
-
-function timer<T>(ms: number, value: T) {
-  let fired = false;
-  let handle: ReturnType<typeof setTimeout> | undefined;
-  const promise = new Promise<T>((resolve) => {
-    handle = setTimeout(() => {
-      fired = true;
-      resolve(value);
-    }, ms);
-  });
-  return {
-    promise,
-    get fired() {
-      return fired;
-    },
-    cancel() {
-      if (!fired && handle) clearTimeout(handle);
-    },
-  };
-}
-
-async function notice(deps: HermesDeps, message: Message, text: string, opts: { user: boolean; ledger: boolean }): Promise<void> {
+async function notice(deps: HermesDeps, message: Message, text: string, opts: { user: boolean; ledger: boolean; backend?: "hermes" }): Promise<void> {
   const { convId, messageId } = message;
   const { agentId, sessionKey } = threadSession(deps.turn, convId);
   const entry = (await liveSessionId(agentId, sessionKey)) !== undefined;
@@ -209,6 +118,7 @@ async function notice(deps: HermesDeps, message: Message, text: string, opts: { 
   }
   const status = await sendText(deps.turn, convId, text, entry);
   if (status !== "sent") deps.log?.warn(`yorozu: hermes notice not sent: ${status}`);
+  if (opts.user) await reportInput(message, "handled", { backend: opts.backend }, deps.log);
   if (opts.ledger) currentLedger()?.turnEnded(messageId, convId, { parked: false, queued: false });
 }
 
@@ -504,7 +414,10 @@ function sleep(ms: number): Promise<void> {
 
 async function attach(r: Run): Promise<void> {
   const { client, log } = r.deps;
-  r.t.started();
+  r.t.started(() => client.stop(r.runId).then(() => true, (error: unknown) => {
+    log?.warn(`yorozu: hermes stop failed ${r.runId}: ${tagOf(error)}`);
+    return false;
+  }));
   const abort = new AbortController();
   const cap = timer(CAP_MS, CAP);
   r.cap = cap;
@@ -628,6 +541,10 @@ async function delegate(deps: HermesDeps, message: Message, retryAttempt: number
   };
 
   await t.handing();
+  if (fencedNow(convId)) {
+    t.done();
+    return;
+  }
   let created;
   try {
     created = await client.createRun({ key, body });
@@ -682,12 +599,12 @@ export async function hermesTurn(raw: HermesDeps, message: Message, retryAttempt
 async function optIn(deps: HermesDeps, message: Message): Promise<void> {
   const { convId, messageId } = message;
   const opts = { user: true, ledger: true };
-  if (deps.state.routedToHermes(convId)) return notice(deps, message, ALREADY, opts);
+  if (deps.state.routedToHermes(convId)) return notice(deps, message, ALREADY, { ...opts, backend: "hermes" });
   const { agentId, sessionKey } = threadSession(deps.turn, convId);
   if ((await liveSessionId(agentId, sessionKey)) === undefined) return notice(deps, message, SEND_FIRST, opts);
   await deps.state.setRoute(convId, messageId);
   deps.log?.info(`yorozu: hermes route set ${convId}`);
-  await notice(deps, message, OPTED_IN, opts);
+  await notice(deps, message, OPTED_IN, { ...opts, backend: "hermes" });
 }
 
 async function resetRoute(raw: HermesDeps, message: Message): Promise<void> {

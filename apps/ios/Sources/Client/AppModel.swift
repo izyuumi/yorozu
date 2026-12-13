@@ -17,7 +17,8 @@ final class AppModel {
     private var outageMemory = OutageMemory()
     var outage: RelayConnection.State? { outageMemory.outage }
     private(set) var stalled: Set<String> = []
-    private(set) var loadingOlder: Set<String> = []
+    private var olderRequests: [String: Int] = [:]
+    var loadingOlder: Set<String> { Set(olderRequests.keys) }
     private(set) var catchingUp: Set<String> = []
     var pairingEntry = PairingEntry()
     var pendingPairing: QrPayload? {
@@ -56,21 +57,26 @@ final class AppModel {
 
     @ObservationIgnored private var connection: (any ClientTransport)?
     @ObservationIgnored private var listener: Task<Void, Never>?
+    @ObservationIgnored private var transportEffects: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private(set) var typingTimers: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private(set) var stallTimers: [String: Task<Void, Never>] = [:]
-    @ObservationIgnored private var heldSince: [String: ContinuousClock.Instant] = [:]
+    private var typingDeadlines: [String: ContinuousClock.Instant] = [:]
     @ObservationIgnored private let cache: ConversationCache
     @ObservationIgnored private let storage: any PairingStorage
     @ObservationIgnored private let migration: PairingMigration.State
     @ObservationIgnored private let makeTransport: Transport
     @ObservationIgnored private let pendingShares: () -> [(share: ShareInbox.Share, folder: URL)]
     @ObservationIgnored private let authorizeNotifications: NotificationAuthorizer
+    @ObservationIgnored private let removeDelivered: @MainActor (String, Int64?) -> Void
     @ObservationIgnored private var queue = RequestQueue() {
         didSet {
-            if loadingOlder != queue.loadingOlder { loadingOlder = queue.loadingOlder }
+            if olderRequests != queue.olderRequests { olderRequests = queue.olderRequests }
             if catchingUp != queue.catchingUp { catchingUp = queue.catchingUp }
         }
     }
+    @ObservationIgnored private var historyRepairEnabled = false
+    @ObservationIgnored private var historyRepairs: [String: HistoryRequest] = [:]
+    @ObservationIgnored private var historyRepaired: Set<String> = []
     @ObservationIgnored private var inFlightTimer: Task<Void, Never>?
     @ObservationIgnored private var unplacedReads: [String: ReadCursor] = [:]
     @ObservationIgnored private var badge: Int?
@@ -134,7 +140,8 @@ final class AppModel {
         shares: @escaping () -> [(share: ShareInbox.Share, folder: URL)] = { ShareInbox.pending() },
         notifications: @escaping NotificationAuthorizer = {
             _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
-        }, defaults: UserDefaults = .standard, dateNow: @escaping @MainActor () -> Date = { Date() }) {
+        }, removeDelivered: @escaping @MainActor (String, Int64?) -> Void = Notices.removeDelivered(convId:readUpTo:),
+        defaults: UserDefaults = .standard, dateNow: @escaping @MainActor () -> Date = { Date() }) {
         self.storage = storage
         signIn = SignInHealth(defaults: defaults)
         self.dateNow = dateNow
@@ -144,6 +151,7 @@ final class AppModel {
         makeTransport = transport
         pendingShares = shares
         authorizeNotifications = notifications
+        self.removeDelivered = removeDelivered
         transfers.send = { [weak self] event in
             guard let self, !self.isDemo, let connection = self.connection else { return false }
             return await connection.send(event)
@@ -491,7 +499,7 @@ final class AppModel {
         for timer in typingTimers.values { timer.cancel() }
         typingTimers = [:]
         typing = []
-        heldSince = [:]
+        typingDeadlines = [:]
         for timer in stallTimers.values { timer.cancel() }
         stallTimers = [:]
         stalled = []
@@ -502,6 +510,7 @@ final class AppModel {
         inFlightTimer?.cancel()
         inFlightTimer = nil
         queue = RequestQueue()
+        clearHistoryRepair()
         unplacedReads = [:]
         transfers.sessionLost()
         finishCronWait()
@@ -532,7 +541,8 @@ final class AppModel {
         let local = PeerInfo(app: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0",
             name: DeviceModel.name, capabilities: [Attachment.capability, Devices.capability, ReplyTo.capability, Reaction.capability,
                 Attachment.resumeCapability, Direct.capability, UnversionedWire.capability, Presentation.capability,
-                AuthHealth.capability, AuthHealth.loginCapability, ErrorInfo.reasonCapability, ErrorInfo.sessionReportCapability])
+                AuthHealth.capability, AuthHealth.loginCapability, ErrorInfo.reasonCapability, ErrorInfo.sessionReportCapability, HistoryRequest.repairCapability],
+            minPluginVersion: PeerInfo.requiredPluginVersion)
         let connection: any ClientTransport
         do {
             connection = try makeTransport(pairing, local)
@@ -593,6 +603,7 @@ final class AppModel {
 
     private func disconnect() {
         connectionGeneration += 1
+        clearHistoryRepair()
         listener?.cancel()
         listener = nil
         if let connection { Task { await connection.stop() } }
@@ -620,6 +631,7 @@ final class AppModel {
 
     func prewarm() {
         lifecycle.becomeInactive()
+        expireTyping()
         guard !isDemo else { return }
         guard let connection else { return connect() }
         outageMemory.appRuns()
@@ -652,12 +664,13 @@ final class AppModel {
         return visit
     }
 
-    func suspend(visit: SceneLifecycle.Visit) {
-        guard lifecycle.suspend(visit: visit) else { return }
+    @discardableResult
+    func suspend(visit: SceneLifecycle.Visit) -> Task<Void, Never>? {
+        guard lifecycle.suspend(visit: visit) else { return nil }
         updateForeground()
         publishWidgets()
-        guard !isDemo, let connection else { return }
-        Task {
+        guard !isDemo, let connection else { return nil }
+        return Task {
             try? await Task.sleep(for: .milliseconds(500))
             guard lifecycle.stillSuspended(visit: visit) else { return }
             outageMemory.appStops()
@@ -670,6 +683,7 @@ final class AppModel {
         updateForeground()
         publishWidgets()
         guard active else { return }
+        expireTyping(answered: true)
         refreshSignIn()
         if signInWaiting, let id = hostSignInId { open(id) }
     }
@@ -678,7 +692,7 @@ final class AppModel {
         if convId == nil, let leaving, visible != leaving { return }
         visible = convId
         updateForeground()
-        if !isDemo, let convId { Notices.removeDelivered(convId: convId) }
+        if !isDemo, let convId { removeDelivered(convId, nil) }
     }
 
     func setOnScreen(_ convId: String, _ shown: Bool) {
@@ -765,9 +779,9 @@ final class AppModel {
             Self.connectionLog.info("state \(String(describing: new), privacy: .public)")
             state = new
             if new != .ready {
+                clearHistoryRepair()
                 transfers.sessionLost()
                 signIn.sessionLost()
-                for convId in typing { holdTyping(convId) }
             }
             refreshSignIn()
             outageMemory.apply(new)
@@ -798,7 +812,7 @@ final class AppModel {
             signIn.sessionLost()
             refreshSignIn()
             sessionsOpened += 1
-            for convId in typing { setTyping(convId, true) }
+            expireTyping()
             transfers.resumable = host.capabilities.contains(Attachment.resumeCapability)
             if !paired { updatePairing { $0.paired = true; $0.pairedAt = Date(); $0.pairing.secret = nil } }
             requestNotifications()
@@ -808,6 +822,9 @@ final class AppModel {
             if !isDemo { transfers.resumeDownloads() }
             if active { transmit(.foreground(Foreground(convId: foreground, active: true))) }
             startSync()
+            clearHistoryRepair()
+            historyRepairEnabled = host.capabilities.contains(HistoryRequest.repairCapability)
+            for id in onScreen { if let conversation = conversations[id] { repairHistory(conversation) } }
             for conversation in conversations.values where conversation.readPending == true {
                 if let cursor = conversation.read { transmit(.readCursor(cursor)) }
             }
@@ -992,7 +1009,8 @@ final class AppModel {
             setTyping(t.convId, t.active)
         case .reply(let reply):
             let hostSignIn = reply.convId == hostSignInId
-            if !hostSignIn, !inView(reply.convId), conversations[reply.convId]?.items.contains(where: { $0.id == reply.messageId }) != true {
+            guard hostSignIn || conversations[reply.convId]?.items.contains(where: { $0.id == reply.messageId }) != true else { return }
+            if !hostSignIn, !inView(reply.convId) {
                 let title = noticeTitle(reply.convId, hint: "")
                 let text = reply.text.isEmpty ? (reply.attachments?.first.map { "📎 \($0.name)" } ?? "") : reply.text
                 if active {
@@ -1010,7 +1028,7 @@ final class AppModel {
                     ChatItem.SignInCode(url: $0.url, code: $0.code, expiresAt: receivedAt + Int64($0.expiresIn) * 1000)
                 }), to: reply.convId)
             if hostSignIn, reply.signIn != nil { scheduleSignInExpiry() }
-            progressed(reply.convId)
+            hideTyping(reply.convId)
             if hostSignIn, signInTitlePending {
                 signInTitlePending = false
                 if conversations[reply.convId]?.title?.isEmpty != false { rename(reply.convId, to: SignInHealth.conversationTitle) }
@@ -1020,13 +1038,22 @@ final class AppModel {
         case .uploadAck, .uploadState, .chunk:
             transfers.receive(event)
         case .tool(let tool):
+            let items = conversations[tool.convId]?.items ?? []
+            let stored = items.first { $0.id == "tools:\(tool.messageId)" }?.tools?.first { $0.id == tool.callId }?.status
+            let started = items.lastIndex { $0.kind == .user && $0.status == .read }
+            let earlier = items.firstIndex { $0.id == tool.messageId }.flatMap { turn in started.map { turn < $0 } } == true
             self.tool(tool)
-            progressed(tool.convId)
+            if stored ?? .running == .running, stored != tool.status, !earlier { progressed(tool.convId) }
         case .readCursor(let cursor):
             receive(cursor)
         case .error(let error) where error.attachmentId != nil:
             transfers.receive(event)
         case .error(let error):
+            if let requestId = error.requestId {
+                if let id = historyRepairs.first(where: { $0.value.requestId == requestId })?.key,
+                    error.convId == nil || error.convId == id { historyRepairs[id] = nil }
+                return
+            }
             if ["internal", "bad_request", "unsupported"].contains(error.code),
                 error.messageId.map({ queue.fail(messageId: $0) }) ?? queue.fail() { settle() }
             guard let convId = error.convId, WireEvent.isId(convId), let messageId = error.messageId else { return }
@@ -1067,7 +1094,17 @@ final class AppModel {
                 if conversation.rev != summary.rev { enqueue(catchUp(conversation)) }
             }
         case .history(let page):
-            if queue.finish(answering: event) { settle() }
+            if let requestId = page.requestId {
+                receiveHistoryRepair(page, requestId: requestId)
+                return
+            }
+            let request = queue.inFlight
+            if queue.finish(answering: event) {
+                if case .historyRequest(let historyRequest) = request, historyRequest.before != nil {
+                    queue.loadedOlder(page.convId)
+                }
+                settle()
+            }
             history(page)
         case .cronList(let list):
             guard list.jobs != nil || list.error != nil else { return }
@@ -1098,17 +1135,63 @@ final class AppModel {
     func open(_ convId: String) {
         guard WireEvent.isId(convId), let conversation = conversations[convId] else { return }
         enqueue(catchUp(conversation), first: true)
+        repairHistory(conversation)
+    }
+
+    func olderHistoryTrigger(_ convId: String) -> Int? {
+        olderRequests[convId] ?? conversations[convId]?.olderHistoryCursor
     }
 
     func loadOlder(_ convId: String) {
-        guard let conversation = conversations[convId], conversation.complete != true, !loadingOlder.contains(convId) else { return }
-        guard let oldest = conversation.oldestSeq else { return enqueue(catchUp(conversation), first: true) }
-        queue.loadOlder(convId, before: oldest)
+        guard let conversation = conversations[convId], conversation.complete != true, olderRequests[convId] == nil else { return }
+        guard let cursor = conversation.olderHistoryCursor else { return enqueue(catchUp(conversation), first: true) }
+        queue.loadOlder(convId, before: cursor)
         pump()
     }
 
     private func catchUp(_ conversation: Conversation) -> WireEvent {
         .historyRequest(HistoryRequest(convId: conversation.id, after: conversation.newestSeq))
+    }
+
+    private func clearHistoryRepair() {
+        historyRepairEnabled = false
+        historyRepairs.removeAll()
+        historyRepaired.removeAll()
+    }
+
+    private func repairHistory(_ conversation: Conversation) {
+        let id = conversation.id
+        guard !isDemo, state == .ready, let connection, historyRepairEnabled,
+            !historyRepaired.contains(id), historyRepairs[id] == nil,
+            let newest = conversation.newestSeq, newest < Int.max else { return }
+        var uuid = UUID().uuid
+        let requestId = withUnsafeBytes(of: &uuid) { Data($0) }.base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        let request = HistoryRequest(convId: id, before: newest + 1, requestId: requestId)
+        historyRepairs[id] = request
+        scheduleTransportEffect { [weak self] in
+            guard self?.historyRepairs[id] == request else { return }
+            if await connection.send(.historyRequest(request)) {
+                Task { [weak self] in
+                    try? await Task.sleep(for: Self.requestTimeout)
+                    if let self, self.historyRepairs[id] == request { self.historyRepairs[id] = nil }
+                }
+            } else if let self, self.historyRepairs[id] == request {
+                self.historyRepairs[id] = nil
+            }
+        }
+    }
+
+    private func receiveHistoryRepair(_ page: History, requestId: String) {
+        let id = page.convId
+        guard let request = historyRepairs[id], request.requestId == requestId, page.after == nil,
+            let before = page.before, request.before == before,
+            var conversation = conversations[id], let oldest = conversation.oldestSeq else { return }
+        historyRepairs[id] = nil
+        historyRepaired.insert(id)
+        let held = conversation.items.count
+        conversation.insertMissing(page.items.filter { $0.seq >= oldest && $0.seq < before }.map(ChatItem.init))
+        if conversation.items.count > held { store(conversation) }
     }
 
     private func startSync() {
@@ -1136,7 +1219,7 @@ final class AppModel {
             guard !Task.isCancelled, let self, self.queue.fail(request) else { return }
             self.settle()
         }
-        Task {
+        scheduleTransportEffect { [self] in
             let sent = await connection.send(request)
             if !sent, queue.fail(request) { inFlightTimer?.cancel() }
         }
@@ -1205,14 +1288,30 @@ final class AppModel {
         let now = self.now()
         var conversation = conversations[page.convId] ?? Conversation(id: page.convId, createdAt: now, updatedAt: 0,
             read: unplacedReads.removeValue(forKey: page.convId))
+        let answers = { (items: [ChatItem]) in items.filter { $0.kind == .agent }.count }
+        let answered = answers(conversation.items)
         conversation.merge(page.items.map(ChatItem.init))
+        if page.before == nil, answers(conversation.items) > answered, conversation.answered { hideTyping(page.convId) }
         let seqs = page.items.map(\.seq)
-        if let low = seqs.min(), page.after == nil { conversation.oldestSeq = min(conversation.oldestSeq ?? low, low) }
-        if let high = seqs.max(), page.before == nil { conversation.newestSeq = max(conversation.newestSeq ?? high, high) }
-        if page.before != nil || page.after == nil {
-            conversation.complete = !page.more
-            queue.loadedOlder(page.convId)
+        let low = seqs.min(), high = seqs.max()
+        if page.after == nil {
+            let cursor = conversation.olderHistoryCursor
+            conversation.historyBefore = cursor
+            if let before = page.before {
+                if before == cursor, conversation.complete != true {
+                    conversation.historyBefore = low ?? before
+                    conversation.complete = !page.more
+                }
+            } else if cursor == nil || low.map({ $0 > (conversation.newestSeq ?? .min) }) == true {
+                conversation.historyBefore = low
+                conversation.complete = !page.more
+            } else if let cursor, let low, let high, low <= cursor, cursor <= high {
+                conversation.historyBefore = low
+                if !page.more { conversation.complete = true }
+            }
+            if let low { conversation.oldestSeq = min(conversation.oldestSeq ?? low, low) }
         }
+        if let high, page.before == nil { conversation.newestSeq = max(conversation.newestSeq ?? high, high) }
         if page.before == nil {
             if page.after != nil && page.more {
                 enqueue(.historyRequest(HistoryRequest(convId: page.convId, after: conversation.newestSeq)), first: true)
@@ -1291,7 +1390,7 @@ final class AppModel {
         guard var conversation, let index = conversation.items.firstIndex(where: { $0.id == id }) else { return }
         var calls = conversation.items[index].tools ?? []
         if let call = calls.firstIndex(where: { $0.id == tool.callId }) {
-            calls[call].status = tool.status
+            if calls[call].status == .running { calls[call].status = tool.status }
             calls[call].name = tool.name
         } else {
             calls.append(ToolCall(id: tool.callId, name: tool.name, status: tool.status))
@@ -1349,7 +1448,7 @@ final class AppModel {
     var awaitingReply: [String] {
         let since = now() - awaitingWindow
         return conversations.values.filter { conversation in
-            if typing.contains(conversation.id) { return true }
+            if hostWorking(conversation.id) { return true }
             guard let last = conversation.items.last(where: { $0.kind != .tools }), last.kind == .user, last.rejected == nil else { return false }
             return (last.status ?? .queued) >= .sending && last.ts >= since
         }.map(\.id)
@@ -1408,7 +1507,7 @@ final class AppModel {
     private func patch(_ patch: ConvPatch, local: @escaping (inout Conversation) -> Void) {
         guard let connection, WireEvent.isId(patch.convId) else { return }
         let generation = connectionGeneration
-        Task {
+        scheduleTransportEffect { [self] in
             guard await connection.send(.convPatch(patch)), generation == connectionGeneration else { return }
             if patch.deleted == true { return forget(patch.convId) }
             guard var conversation = conversations[patch.convId] else { return }
@@ -1432,6 +1531,8 @@ final class AppModel {
 
     private func forget(_ convId: String) {
         drafts.remove(convId)
+        historyRepairs[convId] = nil
+        historyRepaired.remove(convId)
         guard let gone = conversations.removeValue(forKey: convId) else { return }
         deleted = convId
         chatReadingAnchors[convId] = nil
@@ -1473,11 +1574,11 @@ final class AppModel {
         conversation.readPending = true
         store(conversation)
         transmit(.readCursor(cursor))
-        if !isDemo, !cursor.unread { Notices.removeDelivered(convId: cursor.convId, readUpTo: cursor.ts) }
+        if !isDemo, !cursor.unread { removeDelivered(cursor.convId, cursor.ts) }
     }
 
     private func receive(_ cursor: ReadCursor) {
-        if !isDemo, !cursor.unread { Notices.removeDelivered(convId: cursor.convId, readUpTo: cursor.ts) }
+        if !isDemo, !cursor.unread { removeDelivered(cursor.convId, cursor.ts) }
         guard var conversation = conversations[cursor.convId] else {
             unplacedReads[cursor.convId] = cursor
             return
@@ -1494,6 +1595,18 @@ final class AppModel {
         }
         guard conversation != conversations[cursor.convId] else { return }
         store(conversation)
+    }
+
+    private func scheduleTransportEffect(_ effect: @escaping @MainActor () async -> Void) {
+        let id = UUID()
+        transportEffects[id] = Task { [weak self] in
+            await effect()
+            self?.transportEffects[id] = nil
+        }
+    }
+
+    func waitForTransportEffects() async {
+        while let pending = transportEffects.values.first { await pending.value }
     }
 
     private func transmit(_ event: WireEvent) {
@@ -1517,27 +1630,32 @@ final class AppModel {
         #endif
     }
 
+    private func typingLeft(_ convId: String) -> Duration? { typingDeadlines[convId].map { $0 - clock() } }
+
+    func hostWorking(_ convId: String) -> Bool { typingLeft(convId).map { $0 > .zero } ?? false }
+
     private func setTyping(_ convId: String, _ active: Bool) {
-        typingTimers[convId]?.cancel()
-        typingTimers[convId] = nil
         guard active else {
-            typing.remove(convId)
-            heldSince[convId] = nil
-            stallTimers.removeValue(forKey: convId)?.cancel()
-            stalled.remove(convId)
-            return
+            typingDeadlines[convId] = nil
+            return hideTyping(convId)
         }
         typing.insert(convId)
-        heldSince[convId] = nil
+        typingDeadlines[convId] = clock() + typingTimeout
         if stallTimers[convId] == nil { progressed(convId) }
         armTypingTimer(convId)
     }
 
+    private func hideTyping(_ convId: String) {
+        typingTimers.removeValue(forKey: convId)?.cancel()
+        typing.remove(convId)
+        stallTimers.removeValue(forKey: convId)?.cancel()
+        stalled.remove(convId)
+    }
+
     private func armTypingTimer(_ convId: String) {
         typingTimers[convId]?.cancel()
-        let timeout = typingTimeout
         typingTimers[convId] = Task { [weak self] in
-            try? await Task.sleep(for: timeout)
+            if let left = self?.typingLeft(convId) { try? await Task.sleep(for: left) }
             guard !Task.isCancelled else { return }
             self?.typingTimerFired(convId)
         }
@@ -1545,19 +1663,14 @@ final class AppModel {
 
     func typingTimerFired(_ convId: String) {
         guard typing.contains(convId) else { return }
-        if state != .ready, clock() - holdTyping(convId) < .milliseconds(awaitingWindow) {
-            armTypingTimer(convId)
-        } else {
-            setTyping(convId, false)
-        }
+        if hostWorking(convId) { armTypingTimer(convId) } else { setTyping(convId, false) }
     }
 
-    @discardableResult
-    private func holdTyping(_ convId: String) -> ContinuousClock.Instant {
-        if let since = heldSince[convId] { return since }
-        let since = clock()
-        heldSince[convId] = since
-        return since
+    private func expireTyping(answered: Bool = false) {
+        let now = clock()
+        for (convId, deadline) in typingDeadlines {
+            if deadline <= now { setTyping(convId, false) } else if answered, conversations[convId]?.answered == true { hideTyping(convId) }
+        }
     }
 
     private func progressed(_ convId: String) {

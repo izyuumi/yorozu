@@ -7,6 +7,7 @@ struct Conversation: Codable, Identifiable, Equatable {
     var updatedAt: Int64
     var items: [ChatItem] = []
     var oldestSeq: Int?
+    var historyBefore: Int?
     var newestSeq: Int?
     var complete: Bool?
     var rev: Int?
@@ -15,6 +16,17 @@ struct Conversation: Codable, Identifiable, Equatable {
     var title: String?
     var archived: Bool?
     var pinnedAt: Int64?
+
+    var olderHistoryCursor: Int? { historyBefore ?? oldestSeq }
+
+    var transcript: [ChatItem] { items.filter { $0.kind != .tools } }
+
+    var answered: Bool { items.last { $0.kind == .user || $0.kind == .agent }?.kind == .agent }
+
+    var turnSteps: Int {
+        let start = items.lastIndex { $0.kind == .user }.map { $0 + 1 } ?? items.startIndex
+        return items[start...].filter { $0.kind == .tools }.reduce(0) { $0 + ($1.tools?.count ?? 0) }
+    }
 
     var readUpTo: Int64 {
         guard let read else { return .min }
@@ -64,6 +76,21 @@ struct Conversation: Codable, Identifiable, Equatable {
         let text = items.last { $0.kind == .user || $0.kind == .agent }?.summary ?? ""
         let plain = try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
         return plain.map { String($0.characters) } ?? text
+    }
+
+    mutating func insertMissing(_ page: [ChatItem]) {
+        let places = Dictionary(page.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
+        for (place, item) in page.enumerated() {
+            guard let seq = item.seq, !items.contains(where: { $0.id == item.id }) else { continue }
+            func follows(_ other: ChatItem) -> Bool? {
+                guard let its = other.seq ?? places[other.id].flatMap({ page[$0].seq }) else { return nil }
+                if its != seq { return its > seq }
+                return places[other.id].map { $0 > place }
+            }
+            let lower = items.lastIndex { $0.seq != nil && follows($0) == false }.map { $0 + 1 } ?? 0
+            let at = items[lower...].firstIndex { follows($0) ?? ($0.seq == nil && $0.ts > item.ts) } ?? items.endIndex
+            items.insert(item, at: at)
+        }
     }
 
     mutating func merge(_ incoming: [ChatItem]) {

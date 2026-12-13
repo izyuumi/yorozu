@@ -1,0 +1,97 @@
+{
+  "version": 2,
+  "id": "reply-with-attachment",
+  "title": "Reply with an attachment",
+  "proves": "The reply exposes the file identity, name, media type and byte count.",
+  "optionalSteps": [],
+  "start": {
+    "clockMs": 1800000000000,
+    "convId": "00000000-0000-4000-8000-00000000c001",
+    "peerInfo": {
+      "kind": "peer_info",
+      "data": {
+        "protocolMin": 3,
+        "protocolMax": 3,
+        "app": "0.1.0",
+        "name": "test-host",
+        "capabilities": [
+          "attachments",
+          "devices",
+          "invite",
+          "replies",
+          "reactions",
+          "resume",
+          "unversioned-wire",
+          "presentation",
+          "failure-reasons",
+          "session-report",
+          "pq-kex-1",
+          "pq-push-1"
+        ]
+      }
+    }
+  },
+  "steps": [
+    {
+      "op": "wire",
+      "event": {
+        "kind": "conv_update",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "title": "Reports"
+        }
+      }
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "reply",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "messageId": "00000000-0000-4000-8000-0000000000b1",
+          "text": "See attached.",
+          "ts": 1800000000001,
+          "attachments": [
+            {
+              "id": "00000000-0000-4000-8000-0000000000f1",
+              "name": "report.txt",
+              "mime": "text/plain",
+              "size": 42
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "end": {
+    "state": {
+      "typing": false,
+      "stalled": false,
+      "conversations": [
+        {
+          "id": "00000000-0000-4000-8000-00000000c001",
+          "title": "Reports",
+          "archived": false,
+          "deleted": false
+        }
+      ],
+      "transcript": [
+        {
+          "kind": "agent",
+          "id": "00000000-0000-4000-8000-0000000000b1",
+          "text": "See attached.",
+          "reactions": {},
+          "attachments": [
+            {
+              "id": "00000000-0000-4000-8000-0000000000f1",
+              "name": "report.txt",
+              "mime": "text/plain",
+              "size": 42
+            }
+          ]
+        }
+      ]
+    },
+    "thenAdvanceMs": 900000
+  }
+}

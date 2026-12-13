@@ -34,20 +34,10 @@ import YorozuWire
         }
     }
 
-    private func patchSent(_ transport: ScriptedTransport) async -> Bool {
-        for _ in 0..<100 {
-            if await !patches(transport).isEmpty { return true }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        return false
-    }
-
-    private func pause() async { try? await Task.sleep(for: .milliseconds(100)) }
-
     @Test func deleteOnAnActiveChatIsRefused() async throws {
         let (model, transport) = try await ready()
         #expect(model.delete(active) == false)
-        await pause()
+        await model.waitForTransportEffects()
         #expect(await patches(transport).isEmpty)
         #expect(model.conversations[active] != nil)
     }
@@ -55,24 +45,22 @@ import YorozuWire
     @Test func deleteOnAnUnknownChatIsRefused() async throws {
         let (model, transport) = try await ready()
         #expect(model.delete(WireEvent.newId()) == false)
-        await pause()
+        await model.waitForTransportEffects()
         #expect(await patches(transport).isEmpty)
     }
 
     @Test func deleteOnAnArchivedChatSendsOnePatchAndForgetsIt() async throws {
         let (model, transport) = try await ready()
         #expect(model.delete(archived) == true)
-        #expect(await patchSent(transport))
-        let gone = await harness.settled { model.conversations[archived] == nil }
-        #expect(gone)
+        await model.waitForTransportEffects()
+        #expect(model.conversations[archived] == nil)
         #expect(await patches(transport) == [ConvPatch(convId: archived, deleted: true)])
     }
 
     @Test func deleteOnAnArchivedChatKeepsItWhenTheSendFails() async throws {
         let (model, transport) = try await ready(sendResult: false)
         #expect(model.delete(archived) == true)
-        #expect(await patchSent(transport))
-        await pause()
+        await model.waitForTransportEffects()
         #expect(await patches(transport) == [ConvPatch(convId: archived, deleted: true)])
         #expect(model.conversations[archived] != nil)
     }
@@ -83,7 +71,7 @@ import YorozuWire
         let applied = await harness.settled { model.conversations[archived] != nil && model.conversations[archived]?.archived != true }
         try #require(applied)
         #expect(model.delete(archived) == false)
-        await pause()
+        await model.waitForTransportEffects()
         #expect(await patches(transport).isEmpty)
         #expect(model.conversations[archived] != nil)
     }

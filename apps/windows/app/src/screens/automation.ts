@@ -1,4 +1,5 @@
 import type { CronJob, Crons } from "../api";
+import type { Translator } from "../i18n/core";
 
 export const MESSAGE_LIMIT = 60_000;
 
@@ -15,19 +16,25 @@ export function outgoing(text: string, job?: CronJob): { message: string; empty:
 }
 
 const steps: [Intl.RelativeTimeFormatUnit, number][] = [["year", 31_536_000_000], ["month", 2_592_000_000], ["week", 604_800_000], ["day", 86_400_000], ["hour", 3_600_000], ["minute", 60_000], ["second", 1000]];
-export function relative(ms: number, now: number): string {
+export function relative(ms: number, now: number, locale?: string): string {
   const delta = ms - now;
   const [unit, size] = steps.find(([, size]) => Math.abs(delta) >= size) ?? steps[steps.length - 1];
-  return new Intl.RelativeTimeFormat(undefined, { numeric: "auto" }).format(Math.round(delta / size), unit);
+  return new Intl.RelativeTimeFormat(locale, { numeric: "auto" }).format(Math.round(delta / size), unit);
 }
 
-export function runCaption(job: CronJob, now: number): string | undefined {
-  if (!job.enabled) return "Disabled";
-  return job.nextRunAt === null ? undefined : `Next run ${relative(job.nextRunAt, now)}`;
+export function runCaption(job: CronJob, now: number, t?: Translator, locale?: string): string | undefined {
+  if (!job.enabled) return t ? t("Disabled") : "Disabled";
+  if (job.nextRunAt === null) return undefined;
+  const rel = relative(job.nextRunAt, now, locale);
+  return t ? t("Next run %@", rel) : `Next run ${rel}`;
 }
 
-export function cronsNotice(crons: Crons, ready: boolean): { error?: string; loading: boolean } {
-  const error = crons.error === null ? undefined : crons.error ? `Couldn’t read the automations: ${crons.error}` : "Couldn’t read the automations.";
+export function cronsNotice(crons: Crons, ready: boolean, t?: Translator): { error?: string; loading: boolean } {
+  const error = crons.error === null
+    ? undefined
+    : crons.error
+      ? (t ? t("Couldn’t read the automations: %@", crons.error) : `Couldn’t read the automations: ${crons.error}`)
+      : (t ? t("Couldn’t read the automations.") : "Couldn’t read the automations.");
   return { error, loading: crons.jobs === null && crons.error === null && ready };
 }
 

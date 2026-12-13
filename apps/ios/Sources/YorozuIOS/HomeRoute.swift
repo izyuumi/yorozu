@@ -7,6 +7,8 @@ struct HomeRoute: Equatable {
     var selection: String?
     var columns = LaunchColumns.initial
 
+    var ownsSidebarToggle: Bool { section == .crons || selection != nil }
+
     mutating func openRequested(_ convId: String) {
         open(convId)
         columns = LaunchColumns.afterRequestedOpen(columns)

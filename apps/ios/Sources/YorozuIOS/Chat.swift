@@ -4,6 +4,7 @@ import YorozuWire
 
 struct ChatView: View {
     enum Focus { case only, focused, unfocused }
+    private enum Opening { case cached, cold }
 
     let model: AppModel
     let convId: String
@@ -18,7 +19,7 @@ struct ChatView: View {
     @State private var position = ScrollPosition(edge: .bottom)
     @State private var atBottom = true
     @State private var following = true
-    @State private var opening = false
+    @State private var opening: Opening?
     @State private var restoringAnchor = false
     @State private var phase: ScrollPhase = .idle
     @State private var edge: ChatScrollEdge?
@@ -37,10 +38,11 @@ struct ChatView: View {
     }
 
     private var catchingUp: Bool { model.state == .ready && model.catchingUp.contains(convId) }
+    private var isOpening: Bool { opening != nil }
 
     var body: some View {
         let conversation = model.conversations[convId]
-        let items = conversation?.items ?? []
+        let items = conversation?.transcript ?? []
         let typing = model.typing.contains(convId)
         let latestReply = typing ? nil : items.last(where: { $0.kind == .agent })?.id
         ScrollView {
@@ -49,7 +51,7 @@ struct ChatView: View {
                     ProgressView()
                         .frame(maxWidth: .infinity)
                         .opacity(model.loadingOlder.contains(convId) ? 1 : 0)
-                        .task(id: conversation.oldestSeq) { model.loadOlder(convId) }
+                        .task(id: model.olderHistoryTrigger(convId)) { model.loadOlder(convId) }
                 }
                 ForEach(items) { item in
                     ItemRow(model: model, item: item, latest: item.id == latestReply, quote: quote(of: item, in: items),
@@ -96,25 +98,25 @@ struct ChatView: View {
             phase = new
             if new == .interacting {
                 following = false
-                opening = false
+                opening = nil
                 restoringAnchor = false
             }
             scheduleSettle()
         }
         .defaultScrollAnchor(.bottom, for: .initialOffset)
-        .opacity(opening ? 0 : 1)
-        .allowsHitTesting(!opening)
-        .onChange(of: catchingUp) { if opening { scheduleSettle() } }
-        .task(id: opening) {
-            guard opening else { return }
+        .opacity(isOpening ? 0 : 1)
+        .allowsHitTesting(!isOpening)
+        .onChange(of: catchingUp) { if opening == .cold { scheduleSettle() } }
+        .task(id: isOpening) {
+            guard isOpening else { return }
             openSnaps = 0
             guard (try? await Task.sleep(for: ChatScrollEdge.openingLimit)) != nil else { return }
-            opening = false
+            opening = nil
         }
         .onChange(of: items.last?.id) { old, _ in
             if old == nil, restoreReadingAnchor(in: items) { return }
             guard !restoringAnchor else { return }
-            if old == nil { opening = true }
+            if old == nil { opening = .cold }
             if old == nil || following { scrollToEnd() }
         }
         .task(id: model.state == .ready) { model.open(convId) }
@@ -134,8 +136,10 @@ struct ChatView: View {
             model.setOnScreen(convId, true)
             if focus != .unfocused { model.setVisible(convId) }
             if draft.isEmpty { draft = model.drafts.text(for: convId) }
-            if !items.isEmpty, !restoreReadingAnchor(in: items) {
-                opening = true
+            if items.isEmpty {
+                opening = nil
+            } else if !restoreReadingAnchor(in: items) {
+                opening = .cached
                 scheduleSettle()
             }
         }
@@ -143,7 +147,7 @@ struct ChatView: View {
         .onDisappear {
             model.setOnScreen(convId, false)
             model.setVisible(nil, leaving: convId)
-            if model.paired, !restoringAnchor {
+            if model.paired, !restoringAnchor, opening != .cached {
                 let anchor = atBottom ? nil : position.viewID(type: String.self)
                 model.chatReadingAnchors[convId] = anchor.flatMap { candidate in
                     items.contains { $0.id == candidate } ? candidate : nil
@@ -156,13 +160,13 @@ struct ChatView: View {
         .onChange(of: scenePhase) { readIfActive() }
         .overlay(alignment: .bottom) {
             ZStack {
-                if !atBottom && !opening {
+                if !atBottom && !isOpening {
                     JumpToLatestButton { withAnimation { scrollToEnd() } }
                         .padding(.bottom, LayoutMetrics.inner)
                         .transition(.opacity)
                 }
             }
-            .animation(.easeOut(duration: 0.15), value: atBottom && !opening)
+            .animation(.easeOut(duration: 0.15), value: atBottom && !isOpening)
         }
         .overlay {
             if items.isEmpty && !typing {
@@ -312,7 +316,7 @@ extension ChatView {
 
     private func restoreReadingAnchor(in items: [ChatItem]) -> Bool {
         guard let anchor = model.chatReadingAnchors[convId], items.contains(where: { $0.id == anchor }) else { return false }
-        opening = false
+        opening = nil
         following = false
         restoringAnchor = true
         position.scrollTo(id: anchor, anchor: .top)
@@ -325,8 +329,8 @@ extension ChatView {
             restoringAnchor = false
             return
         }
-        if opening {
-            switch edge.openStep(snaps: openSnaps, catchingUp: catchingUp) {
+        if let opening {
+            switch edge.openStep(snaps: openSnaps, catchingUp: catchingUp, hasCachedTranscript: opening == .cached) {
             case .snap:
                 openSnaps += 1
                 scrollToEnd()
@@ -335,7 +339,7 @@ extension ChatView {
                 break
             case .reveal:
                 openSnaps = 0
-                opening = false
+                self.opening = nil
             }
         } else if edge.needsSettle(following: following) {
             scrollToEnd()
@@ -344,7 +348,7 @@ extension ChatView {
 
     private func scheduleSettle() {
         settling?.cancel()
-        let quiet = ChatScrollEdge.quietPeriod(opening: opening)
+        let quiet = ChatScrollEdge.quietPeriod(opening: isOpening)
         settling = Task {
             try? await Task.sleep(for: quiet)
             if !Task.isCancelled { settle() }
@@ -400,7 +404,7 @@ struct ItemRow: View {
             case .user: user
             case .agent: agent
             case .error: error
-            case .tools: ToolsRow(calls: item.tools ?? [])
+            case .tools: EmptyView()
             case .reset: reset
             }
         }
@@ -632,55 +636,6 @@ private struct ReplyActions: View {
         Image(systemName: name)
             .frame(width: iconWidth, height: controlTarget)
             .contentShape(Rectangle())
-    }
-}
-
-private struct ToolsRow: View {
-    let calls: [ToolCall]
-
-    var body: some View {
-        DisclosureGroup {
-            VStack(alignment: .leading, spacing: LayoutMetrics.tight) {
-                ForEach(calls) { call in
-                    Label {
-                        Text(call.name).textStyle(.footnote, monospaced: true)
-                    } icon: {
-                        icon(call.status)
-                    }
-                    .accessibilityValue(word(call.status))
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        } label: {
-            Label {
-                Text("\(calls.count) tool calls")
-            } icon: {
-                if calls.contains(where: { $0.status == .running }) {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Image(systemName: "wrench.and.screwdriver")
-                }
-            }
-            .textStyle(.footnote)
-        }
-        .foregroundStyle(.secondary)
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    @ViewBuilder private func icon(_ status: Tool.Status) -> some View {
-        switch status {
-        case .running: ProgressView().controlSize(.mini)
-        case .done: Image(systemName: "checkmark.circle")
-        case .failed: Image(systemName: "xmark.circle").foregroundStyle(YorozuPalette.warning)
-        }
-    }
-
-    private func word(_ status: Tool.Status) -> String {
-        switch status {
-        case .running: String(localized: "Running")
-        case .done: String(localized: "Done")
-        case .failed: String(localized: "Failed")
-        }
     }
 }
 

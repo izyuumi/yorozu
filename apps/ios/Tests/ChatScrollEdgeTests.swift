@@ -57,15 +57,30 @@ import Testing
         #expect(edge(4990).openStep(snaps: snaps, catchingUp: false) == .reveal)
     }
 
-    @Test func openingWaitsForTheHistoryCatchUpBeforeRevealing() {
+    @Test func coldOpeningWaitsForTheHistoryCatchUpBeforeRevealing() {
         #expect(edge(5000).openStep(snaps: 1, catchingUp: true) == .wait)
         #expect(edge(4990).openStep(snaps: 2, catchingUp: true) == .wait)
+    }
+
+    @Test func cachedOpeningRevealsAfterSettlingEvenWithCatchUpPending() {
+        #expect(edge(5000).openStep(snaps: 0, catchingUp: true, hasCachedTranscript: true) == .snap)
+        #expect(edge(5000).openStep(snaps: 1, catchingUp: true, hasCachedTranscript: true) == .reveal)
+    }
+
+    @Test func cachedOpeningCorrectsGeometryAfterFreshRowsArrive() {
+        let taller = ChatScrollEdge(offset: 5000, maxOffset: 5300, minOffset: -100)
+        #expect(taller.openStep(snaps: 1, catchingUp: true, hasCachedTranscript: true) == .snap)
+        #expect(taller.needsSettle(following: true))
+        #expect(!taller.needsSettle(following: false))
+        let atRest = ChatScrollEdge(offset: 5300, maxOffset: 5300, minOffset: -100)
+        #expect(atRest.openStep(snaps: 2, catchingUp: true, hasCachedTranscript: true) == .reveal)
     }
 
     @Test func openingWithShortContentRevealsUnlessCatchingUp() {
         let short = ChatScrollEdge(offset: -100, maxOffset: -500, minOffset: -100)
         #expect(short.openStep(snaps: 0, catchingUp: false) == .reveal)
         #expect(short.openStep(snaps: 0, catchingUp: true) == .wait)
+        #expect(short.openStep(snaps: 0, catchingUp: true, hasCachedTranscript: true) == .reveal)
     }
 
     @Test func openingSettlesSoonerThanARestingList() {

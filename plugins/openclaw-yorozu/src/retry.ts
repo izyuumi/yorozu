@@ -35,6 +35,7 @@ export function runParked(
   signal: AbortSignal,
   run: (message: Message, attempt: number) => Promise<void> | void,
   discard: (message: Message) => void = () => {},
+  prepare?: (message: Message) => Promise<boolean>,
 ): void {
   let busy = false;
   const tick = async () => {
@@ -48,9 +49,11 @@ export function runParked(
         const { message } = value;
         await exclusive(message.convId, async () => {
           const state = await settle(message.convId);
-          if (state === "pending" || (await store().delete(message.messageId)) === false) return;
+          if (state === "pending") return;
+          const current = state === "live" && (!prepare || await prepare(message));
+          if ((await store().delete(message.messageId)) === false) return;
           if (state === "deleted") return discard(message);
-          if (isSignIn(message.text)) return;
+          if (!current || isSignIn(message.text)) return;
           if (signal.aborted) return store().register(message.messageId, value);
           await run(message, value.attempt);
         });

@@ -285,7 +285,7 @@ test("a card of a conversation without a session is sent, not stored, and logged
   assert.equal(rows("presentation-index").has(convId), false);
 });
 
-test("the store keeps 10,000 cards and drops the oldest; eviction keeps transcript text but loses a card-only turn-keyed bubble", async () => {
+test("the store keeps 10,000 cards and drops the oldest; eviction leaves both transcript text and card-only fallback text", async () => {
   assert.deepEqual(CARDS, { namespace: "presentations", maxEntries: 10_000, overflowPolicy: "evict-oldest" });
   assert.deepEqual(CARD_INDEX, { namespace: "presentation-index", maxEntries: 10_000, overflowPolicy: "evict-oldest" });
   const convs = [conversation(10), conversation(11), conversation(12)];
@@ -311,7 +311,8 @@ test("the store keeps 10,000 cards and drops the oldest; eviction keeps transcri
     host.cap = undefined;
   }
   assert.equal(rows("presentations").has(turnCardKey(only.sessionId, userId, live!.messageId)), false);
-  assert.deepEqual((await page(only.convId)).map((item) => item.kind), ["user", "tools"]);
+  const { presentation: _presentation, ...fallback } = asItems([live!], 1)[0]!;
+  assert.deepEqual((await page(only.convId)).at(-1), fallback);
 });
 
 test("card store: put and get by key, listed per conversation, forgotten together", async () => {
@@ -767,7 +768,7 @@ test("a separate card-only payload never takes text reply A's transcript id or c
   }
 });
 
-test("failed or hung card lookups lose card-only turn-keyed bubbles; history warns once, delete retains the session", async (t) => {
+test("failed or hung card lookups preserve card-only text; history warns once, failed delete retains the session", async (t) => {
   const { answerRequest } = await import("../src/history.ts");
   const { convId, key } = conversation(53);
   await turn(convId, [{ text, presentation: card() }]);
@@ -779,7 +780,11 @@ test("failed or hung card lookups lose card-only turn-keyed bubbles; history war
   warnings.length = 0;
   try {
     for (const mode of ["reject", "hang", "cards-hang"]) {
-      host.lookup = mode;
+      host.lookup = async (namespace: string) => {
+        if (namespace !== "presentations" && namespace !== "presentation-index") return;
+        if (mode === "reject") throw new Error("store down");
+        if (mode === "hang" || namespace === "presentations") await new Promise(() => {});
+      };
       warnings.length = 0;
       const history = answerRequest({} as never, "main", { kind: "history", data: { convId } }, log);
       await stored();
@@ -796,7 +801,8 @@ test("failed or hung card lookups lose card-only turn-keyed bubbles; history war
       const missing = historyPage({} as never, "main", { convId: only.convId }, log);
       await stored();
       t.mock.timers.tick(CARD_WAIT_MS);
-      assert.deepEqual((await missing).items.map((item) => item.kind), ["user", "tools"]);
+      const { presentation: _presentation, ...fallback } = asItems([live!], 1)[0]!;
+      assert.deepEqual((await missing).items.at(-1), fallback);
       assert.deepEqual(warnings, [warning]);
     }
     const sessionId = host.sessions.get(sessionKey(convId))!.sessionId;
@@ -834,6 +840,26 @@ test("failed or hung card lookups lose card-only turn-keyed bubbles; history war
     host.lookup = undefined;
   }
   assert.equal(await applyPatch("main", { convId, deleted: true }), undefined);
+});
+
+test("a card-only send keeps text when the card write fails and erases it with the session", async () => {
+  const { convId, sessionId } = conversation(539);
+  host.transcripts.get(sessionId)![1].message.content = [{ type: "toolCall", id: "send-card", name: "message" }];
+  host.register = async (namespace: string) => {
+    if (namespace === "presentations") throw new Error("card store write failed");
+  };
+  try {
+    const [live] = await turn(convId, [{ presentation: card() }]);
+    const key = turnCardKey(sessionId, userId, live!.messageId);
+    assert.equal(rows("presentations").has(key), false);
+    const { presentation: _presentation, ...fallback } = asItems([live!], 1)[0]!;
+    assert.deepEqual((await page(convId)).at(-1), fallback);
+    assert.equal(await applyPatch("main", { convId, deleted: true }), undefined);
+    assert.equal(rows("presentation-text").has(key), false);
+    assert.equal(rows("presentation-text-index").has(convId), false);
+  } finally {
+    host.register = undefined;
+  }
 });
 
 test("a stored card counts toward PAGE_BYTES when selecting history groups", async () => {

@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.18.0
+
+### Features
+
+- **plugin:** journal conversation generations and enable client-initiated erase (#947)
+- **plugin:** native queue and steer input modes (v1) (#866)
+- **plugin:** update the host plugin when the app reconnects needing a newer one (#833)
+- **plugin:** publish the host plugin as an installable package (#834)
+- **ios:** hide tool-call rows and keep typing up for the running turn (#910)
+- keep unsent composer text on the device per conversation (#814)
+- encrypt push previews with a key sent over a pq1 session (#810)
+- **wire:** Swift clients use the hybrid post-quantum handshake (#809)
+- **sync:** Windows and browser clients use the hybrid post-quantum handshake (#808)
+- **plugin:** answer the hybrid X25519 + ML-KEM-768 handshake (#807)
+
+### Fixes
+
+- **ios:** recover skipped history after reconnect (#1004)
+- **ios:** keep active typing on replayed replies (#1003)
+- fence Live Activity token replay by generation (#996)
+- deliver queued Live Activity endings to the original token (#995)
+- retain replaced Live Activity endings for reconnect (#994)
+- discover Yorozu hosts over IPv6 Bonjour (#993)
+- **ios:** focus composer when attached to a window (#990)
+- **ios:** preserve line breaks in chat bubbles (#986)
+- **verify:** handle interrupts until up output drains (#970)
+- **verify:** roll back ownership if draft cleanup fails (#969)
+- **plugin:** bound history reads and sequence session announcements (#964)
+- **history:** keep card-only reply text when cards are unavailable (#963)
+- **sync:** recover missed replies on reconnect (#959)
+- **plugin:** deferred messages no longer end the live run's typing, activity or ledger state (#837)
+- **ios:** put the Automations sidebar toggle on the same side as in chat (#819)
+- **plugin:** anchor message-tool replies of a steered turn at their own tool result (#821)
+- **ios:** drive the typing indicator from host frames only (#916)
+- **ios:** open a chat with no gap above the composer and no late jump (#815)
+- **relay:** flush pending vitest console rpc before teardown (#813)
+- **ci:** attest the Mac beta before attaching the Windows installer (#806)
+- **relay:** close test websockets before vitest teardown (#800)
+
 ## 0.17.0
 
 ### Features

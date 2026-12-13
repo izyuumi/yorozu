@@ -1,4 +1,4 @@
-use crate::frame::unb64;
+use crate::{direct::DirectHints, frame::unb64};
 use url::Url;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Link {
@@ -8,6 +8,7 @@ pub struct Link {
     pub token: String,
     pub secret: String,
     pub pq: bool,
+    pub hints: Option<Box<DirectHints>>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LinkError {
@@ -109,6 +110,10 @@ impl Link {
             token,
             secret,
             pq: get("pq").as_deref() == Some("1"),
+            hints: DirectHints::from_query_pairs(
+                pairs.iter().map(|(k, v)| (k.as_ref(), v.as_ref())),
+            )
+            .map(Box::new),
         })
     }
     pub fn fingerprint(&self) -> String {

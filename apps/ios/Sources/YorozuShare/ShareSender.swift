@@ -30,7 +30,8 @@ enum ShareSender {
     @MainActor
     static func send(_ message: Message, file: File?, pairing: Pairing, progress: (Double) -> Void) async throws {
         let local = PeerInfo(app: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0",
-            name: DeviceModel.name, capabilities: [Attachment.capability, Attachment.resumeCapability, UnversionedWire.capability])
+            name: DeviceModel.name, capabilities: [Attachment.capability, Attachment.resumeCapability, UnversionedWire.capability],
+            minPluginVersion: PeerInfo.requiredPluginVersion)
         let connection = try RelayConnection(pairing: pairing.pairing, identity: pairing.identity,
             relayKnows: pairing.relayKnows, local: local, unversionedWire: pairing.unversionedWire == true)
         let (steps, feed) = AsyncStream<Step>.makeStream()

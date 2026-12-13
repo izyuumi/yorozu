@@ -42,7 +42,7 @@ export default {
     setupTitle: '직접 설정하기',
     stepsIntro: 'Yorozu 플러그인이 설치된 <a href="https://docs.openclaw.ai/install">OpenClaw</a>가 실행 중이어야 합니다. 에이전트에 연결하려면 Gateway 컴퓨터를 깨어 있고 온라인 상태로 유지하세요.',
     steps: [
-      ['플러그인 설치하기', 'OpenClaw Gateway(OpenClaw 2026.9.8 이상)에 Yorozu 채널 플러그인을 설치하세요. 필요한 명령과 설정은 <a href="https://github.com/izyuumi/yorozu/blob/main/docs/setup.md">설정 가이드</a>(영어)에 있습니다.'],
+      ['플러그인 설치하기', 'OpenClaw Gateway(OpenClaw 2026.10.5 이상)에 Yorozu 채널 플러그인을 설치하세요. 필요한 명령과 설정은 <a href="https://github.com/izyuumi/yorozu/blob/main/docs/setup.md">설정 가이드</a>(영어)에 있습니다.'],
       ['페어링 코드 만들기', 'Gateway를 실행하는 컴퓨터에서 <code>openclaw yorozu pair</code>를 실행하세요. 한 번만 사용할 수 있고 10분 후 만료되는 QR 코드와 링크가 표시됩니다.'],
       ['기기 페어링하기', '카메라 또는 Yorozu에서 QR 코드를 스캔하거나 링크를 붙여 넣으세요. 지문이 명령이 표시한 것과 같은지 확인하세요. Yorozu 계정은 필요 없습니다. 나중에 Mac을 추가하려면 Mac에 표시된 코드를 페어링된 iPhone 또는 iPad로 스캔하세요.'],
     ],

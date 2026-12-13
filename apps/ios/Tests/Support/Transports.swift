@@ -13,24 +13,51 @@ actor IdleTransport: ClientTransport {
 }
 
 actor ScriptedTransport: ClientTransport {
+    private let trackConsumption: Bool
+    private var emitted = 0
+    private var pulls = 0
     private var continuation: AsyncStream<RelayConnection.Update>.Continuation?
     private var waiting: [RelayConnection.Update] = []
     private(set) var sent: [WireEvent] = []
     private(set) var sendResult = false
     private(set) var stops = 0
 
+    init(trackConsumption: Bool = false) { self.trackConsumption = trackConsumption }
+
+    func finishUpdates() { continuation?.finish() }
+
     func setSendResult(_ result: Bool) { sendResult = result }
 
     func emit(_ update: RelayConnection.Update) {
+        emitted += 1
         if let continuation { continuation.yield(update) } else { waiting.append(update) }
     }
+
+    func emitAndWait(_ update: RelayConnection.Update) async -> Bool {
+        precondition(trackConsumption)
+        emit(update)
+        let sequence = emitted
+        let deadline = ContinuousClock.now + .seconds(5)
+        while pulls <= sequence {
+            guard !Task.isCancelled, ContinuousClock.now < deadline else { return false }
+            await Task.yield()
+        }
+        return true
+    }
+
+    private func nextPull() { pulls += 1 }
 
     func updates() -> AsyncStream<RelayConnection.Update> {
         let (stream, continuation) = AsyncStream<RelayConnection.Update>.makeStream()
         for update in waiting { continuation.yield(update) }
         waiting = []
         self.continuation = continuation
-        return stream
+        guard trackConsumption else { return stream }
+        return AsyncStream(unfolding: {
+            await self.nextPull()
+            var iterator = stream.makeAsyncIterator()
+            return await iterator.next()
+        })
     }
 
     func start() {}

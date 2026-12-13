@@ -8,6 +8,7 @@ import { prepareToolPresentation } from "./src/presentation.js";
 import { beginPairing, modelCallEnded, unpairDevice } from "./src/relay.js";
 import { yorozuRuntime } from "./src/runtime.js";
 import { prefix } from "./src/sessions.js";
+import { setPluginUpdateRoot } from "./src/updates.js";
 
 export { yorozuRuntime };
 
@@ -45,6 +46,7 @@ export default defineChannelPluginEntry({
     );
   },
   registerFull(api) {
+    setPluginUpdateRoot(api.rootDir);
     api.on("before_tool_call", (event, ctx) => {
       if (event.toolName !== "message") return;
       const { params } = event;

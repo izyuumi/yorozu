@@ -76,10 +76,11 @@ struct HomeView: View {
             ConversationsView(model: model, selection: $route.selection, section: $route.section, showsCrons: true,
                 openBeside: { convId in withAnimation(reduceMotion ? nil : .snappy) { pair.openBeside(convId, selection: &route.selection) } }, side: side,
                 dragStarted: { dragging = true })
-                .toolbar(removing: route.section == .chats && route.selection != nil ? .sidebarToggle : nil)
+                .toolbar(removing: route.ownsSidebarToggle ? .sidebarToggle : nil)
         } detail: {
             if route.section == .crons {
                 CronsView(model: model, open: open)
+                    .modifier(SidebarToggleBar(columns: $route.columns, windowWidth: windowWidth))
             } else if route.selection != nil {
                 ChatPairView(model: model, selection: $route.selection, pair: $pair, columns: $route.columns, dragging: $dragging,
                     windowWidth: windowWidth)

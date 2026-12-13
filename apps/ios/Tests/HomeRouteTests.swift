@@ -36,4 +36,11 @@ import Testing
         route.open("c1")
         #expect(route == HomeRoute(section: .chats, selection: "c1", columns: .all))
     }
+
+    @Test func automationsAndOpenChatsReplaceTheSystemSidebarToggle() {
+        #expect(HomeRoute(section: .crons).ownsSidebarToggle)
+        #expect(HomeRoute(section: .crons, selection: "c1").ownsSidebarToggle)
+        #expect(HomeRoute(selection: "c1").ownsSidebarToggle)
+        #expect(!HomeRoute().ownsSidebarToggle)
+    }
 }

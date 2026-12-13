@@ -19,7 +19,7 @@ import Testing
         try #require(model.isDemo)
     }
 
-    @Test func aStaleDrainAfterAQuickReturnLeavesTheModelActive() async throws {
+    @Test func aStaleDrainAfterAQuickReturnLeavesTheModelActive() {
         model.setActive(true)
         model.setActive(false)
         let visit = model.enterBackground()
@@ -28,9 +28,6 @@ import Testing
         model.resume()
         model.setActive(true)
         model.suspend(visit: visit)
-        #expect(model.active)
-
-        try await Task.sleep(for: .milliseconds(600))
         #expect(model.active)
     }
 

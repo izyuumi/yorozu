@@ -9,7 +9,7 @@ type Legacy = {
   getSessionEntry(params: Read): SessionEntry | undefined;
   listSessionEntries(params: { agentId: string; readOnly: true }): Summary[];
   loadTranscriptEventsSync(params: Transcript): unknown[];
-  readTranscriptStatsSync(params: Transcript): { maxSeq: number };
+  readTranscriptStatsSync(params: Transcript): { maxSeq: number; sizeBytes: number };
   patchSessionEntry(params: Read & { preserveActivity: true; update: Change }): Promise<unknown>;
 };
 
@@ -29,7 +29,7 @@ export const sessionEntries = async (agentId: string): Promise<Summary[]> =>
 export const transcriptEvents = async (params: Transcript): Promise<unknown[]> =>
   modern.loadTranscriptEvents ? modern.loadTranscriptEvents(params) : legacy.loadTranscriptEventsSync(params);
 
-export const transcriptStats = async (params: Transcript): Promise<{ maxSeq: number }> =>
+export const transcriptStats = async (params: Transcript): Promise<{ maxSeq: number; sizeBytes: number }> =>
   modern.readTranscriptStatsAsync ? modern.readTranscriptStatsAsync(params) : legacy.readTranscriptStatsSync(params);
 
 export const patchEntry = async (params: Read & { change: Change }): Promise<void> => {

@@ -258,6 +258,21 @@ test("an activity token names a device key and a hex token, or neither token to 
   expect(parseActivityToken({ device: "short", token: "ab" })).toBeNull();
 });
 
+test("generation-enabled activity messages accept only complete target identities", () => {
+  const token = "ab".repeat(32);
+  const generation = 1_800_000_000_500;
+  const target = { token, generation };
+  const push = { device: DEVICE, event: "end", priority: 10, state: fixture };
+  expect(parseActivityToken({ device: DEVICE, ...target })).toEqual({ device: DEVICE, ...target });
+  expect(parseActivityToken({ device: DEVICE, generation })).toEqual({ device: DEVICE, generation });
+  expect(parseActivityPush({ ...push, target })).toEqual({ ...push, target });
+  expect(activityPayload(parseActivityPush({ ...push, target })!, generation)).toEqual(activityPayload(parseActivityPush(push)!, generation));
+  for (const bad of [null, {}, { generation }, { token }, { token: "xx", generation }, { token, generation: 1 }, { token, generation: String(generation) }]) {
+    expect(parseActivityPush({ ...push, target: bad })).toBeNull();
+  }
+  expect(parseActivityToken({ device: DEVICE, token, generation: 1 })).toBeNull();
+});
+
 test("an activity push uses the host timestamp when present and relay time when absent", () => {
   const push = { device: DEVICE, event: "update", priority: 5, state: fixture };
   const parsed = parseActivityPush(push)!;

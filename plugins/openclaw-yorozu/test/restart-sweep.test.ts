@@ -288,6 +288,20 @@ test("a handed follow-up that never started is requeued, and a second restart re
   assert.deepEqual(device.drain(), [interrupted]);
 });
 
+test("restart before a deferred follow-up starts sends no Interrupted report", {
+  todo: "PR 3 persists deferral so the sweep can distinguish an OpenClaw-held input from an ordinary handed record",
+}, async () => {
+  const first = await claimed();
+  await first.ledger.handing(messageId, convId);
+  first.ledger.dispatchReturned(messageId, "followup", false);
+  await first.ledger.idle();
+
+  const next = await restart("B", { seen: "found" });
+  const device = await next.connect(phone);
+  await device.send(capable);
+  assert.deepEqual(device.drain(), []);
+});
+
 async function startedThenRestart(options?: Parameters<typeof boot>[1]) {
   const first = await claimed();
   await first.ledger.handing(messageId, convId);

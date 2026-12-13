@@ -19,7 +19,22 @@ struct WireEventTolerantTests {
             {"kind":"peer_info","data":{"protocolMin":3,"protocolMax":3,"app":"yorozu","capabilities":["resume","someday"],"x":true}}
             """)
         guard case .peerInfo(let info) = peer else { Issue.record("not peer_info: \(peer)"); return }
+        #expect(info.minPluginVersion == nil)
         #expect(info.capabilities == ["resume", "someday"])
+    }
+
+    @Test func minimumPluginVersionOnTheWire() throws {
+        let minimum = PeerInfo.requiredPluginVersion
+        let number = #"(?:0|[1-9][0-9]*)"#
+        let pre = "(?:\(number)|[0-9]*[A-Za-z-][A-Za-z0-9-]*)"
+        let semver = try Regex(#"\#(number)\.\#(number)\.\#(number)(?:-\#(pre)(?:\.\#(pre))*)?(?:\+[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)?"#)
+        #expect(minimum.wholeMatch(of: semver) != nil)
+        let event = WireEvent.peerInfo(PeerInfo(app: "test", minPluginVersion: minimum))
+        let encoded = try JSONEncoder().encode(event)
+        #expect(try JSONDecoder().decode(WireEvent.self, from: encoded) == event)
+        #expect(try decode("""
+            {"kind":"peer_info","data":{"protocolMin":3,"protocolMax":3,"app":"test","capabilities":[],"min_plugin_version":"\(minimum)","future":42}}
+            """) == event)
     }
 
     @Test func failureReasonsAndUnknownErrorKeysDecode() throws {
@@ -52,6 +67,19 @@ struct WireEventTolerantTests {
         #expect(kind == "someday")
         #expect(data != nil)
         #expect(try decode(#"{"kind":"someday"}"#) == .unknown(kind: "someday", data: nil))
+    }
+
+    @Test func inputModeResponsesDecodeAsUnknown() throws {
+        let state = try decode("""
+            {"kind":"input_state","data":{"convId":"\(conv)","messageId":"\(msg)","mode":"queue","state":"queued"}}
+            """)
+        #expect(state == .unknown(kind: "input_state", data: .object([
+            "convId": .string(conv), "messageId": .string(msg), "mode": .string("queue"), "state": .string("queued")
+        ])))
+        let stop = try decode("""
+            {"kind":"input_stop","data":{"convId":"\(conv)","ok":true}}
+            """)
+        #expect(stop == .unknown(kind: "input_stop", data: .object(["convId": .string(conv), "ok": .bool(true)])))
     }
 
     @Test func unknownReactionAuthorReadsAsAbsent() throws {

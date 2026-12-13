@@ -45,6 +45,7 @@ import {
   safeReason,
   TOKEN_TTL_MS,
   type ActivityPush,
+  type ActivityToken,
   type Bucket,
   type Notify,
   type NotifyWindow,
@@ -135,8 +136,11 @@ type PushRecord = {
 const tokenPrefix = "t:";
 
 const activityPrefix = "activity:";
+const activityGenerationPrefix = "activity-gen:";
 
-type ActivityRecord = { token: string; sandbox?: boolean };
+type ActivityRecord = { token: string; sandbox?: boolean; generation?: number };
+type ActivityGeneration = { generation: number; ended?: boolean };
+type ActivityQueue = { count: number };
 
 const seenKey = "seen";
 
@@ -147,6 +151,7 @@ const vouchedKey = "vouched";
 export class Room implements DurableObject {
   private tail: Promise<unknown> = Promise.resolve();
   private activityTail: Promise<unknown> = Promise.resolve();
+  private activityQueues = new Map<string, ActivityQueue>();
   private keys = new Map<string, Promise<CryptoKey>>();
   private backgroundPending = new Set<string>();
 
@@ -449,11 +454,14 @@ export class Room implements DurableObject {
   private async forget(pubkeys: readonly string[]): Promise<void> {
     if (pubkeys.length === 0) return;
     const vouched = await this.vouched();
-    for (const key of pubkeys) vouched.delete(key);
+    for (const key of pubkeys) {
+      vouched.delete(key);
+      this.activityQueues.delete(key);
+    }
     await this.state.storage.put(vouchedKey, [...vouched]);
     await this.state.storage.delete(pubkeys.map((key) => devicePrefix + key));
     await this.state.storage.delete(pubkeys.map((key) => pushPrefix + key));
-    await this.state.storage.delete(pubkeys.map((key) => activityPrefix + key));
+    await this.state.storage.delete(pubkeys.flatMap((key) => [activityPrefix + key, activityGenerationPrefix + key]));
     const gone = new Set(pubkeys);
     for (const phone of this.sockets("phone")) {
       const key = (phone.deserializeAttachment() as Conn | null)?.key;
@@ -591,24 +599,49 @@ export class Room implements DurableObject {
     if (silent) await this.recordPush(key, record.deviceToken, silent, now);
   }
 
-  private async registerActivity(device: string, token: string | undefined): Promise<void> {
+  private async registerActivity({ device, token, generation }: ActivityToken): Promise<void> {
     const key = activityPrefix + device;
-    if (token === undefined) {
-      await this.state.storage.delete(key);
-      return;
-    }
-    const current = await this.state.storage.get<ActivityRecord>(key);
-    if (current?.token === token) return;
-    if ((await this.state.storage.get<number>(devicePrefix + device)) === undefined) return;
-    const sandbox = (await this.state.storage.get<PushRecord>(pushPrefix + device))?.sandbox;
-    await this.state.storage.put(key, { token, ...(sandbox ? { sandbox } : {}) } satisfies ActivityRecord);
+    const generationKey = activityGenerationPrefix + device;
+    await this.state.storage.transaction(async (storage) => {
+      if (generation !== undefined) {
+        if ((await storage.get<number>(devicePrefix + device)) === undefined) return;
+        const latest = await storage.get<ActivityGeneration>(generationKey);
+        if (latest && (generation < latest.generation || (generation === latest.generation && latest.ended))) return;
+        if (latest?.generation !== generation) await storage.put(generationKey, { generation });
+      }
+      if (token === undefined) {
+        this.activityQueues.delete(device);
+        await storage.delete(key);
+        return;
+      }
+      const current = await storage.get<ActivityRecord>(key);
+      if (current?.token === token && current.generation === generation) return;
+      if ((await storage.get<number>(devicePrefix + device)) === undefined) return;
+      const sandbox = (await storage.get<PushRecord>(pushPrefix + device))?.sandbox;
+      await storage.put(key, { token, ...(sandbox ? { sandbox } : {}), ...(generation !== undefined ? { generation } : {}) } satisfies ActivityRecord);
+    });
   }
 
-  private async pushActivity(push: ActivityPush, record: ActivityRecord, now: number): Promise<void> {
+  private async activityTarget(push: ActivityPush): Promise<ActivityRecord | undefined> {
+    const storage = this.state.storage;
+    const current = await storage.get<ActivityRecord>(activityPrefix + push.device);
+    if (!push.target) return current;
+    const { token, generation } = push.target;
+    if (current?.token === token && current.generation === generation) return current;
+    if (push.event !== "end" || current?.token === token || (await storage.get<number>(devicePrefix + push.device)) === undefined) return;
+    const latest = await storage.get<ActivityGeneration>(activityGenerationPrefix + push.device);
+    if (latest && generation >= latest.generation) return;
+    const sandbox = (await storage.get<PushRecord>(pushPrefix + push.device))?.sandbox;
+    return { token, generation, ...(sandbox ? { sandbox } : {}) };
+  }
+
+  private async pushActivity(push: ActivityPush, record: ActivityRecord, now: number, queue: ActivityQueue): Promise<void> {
     if (!apns.configured(this.env)) return;
     const key = activityPrefix + push.device;
     const current = await this.state.storage.get<ActivityRecord>(key);
-    if (current?.token !== record.token) return;
+    if (this.activityQueues.get(push.device) !== queue) return;
+    const matches = current?.token === record.token && current.generation === record.generation;
+    if (!matches && (push.event !== "end" || current?.token === record.token || (!current && !push.target))) return;
     const result = await this.push({
       token: record.token,
       payload: activityPayload(push, now),
@@ -620,18 +653,29 @@ export class Room implements DurableObject {
     const ok = result.code >= 200 && result.code < 300;
     const forgotten = await this.state.storage.transaction(async (storage) => {
       const current = await storage.get<ActivityRecord>(key);
-      if (current?.token !== record.token) return false;
+      if (this.activityQueues.get(push.device) !== queue || current?.token !== record.token || current.generation !== record.generation) return false;
       if (dead || (ok && push.event === "end")) {
         await storage.delete(key);
+        if (push.event === "end" && record.generation !== undefined) {
+          await storage.put(activityGenerationPrefix + push.device, { generation: record.generation, ended: true } satisfies ActivityGeneration);
+        }
         return dead;
       }
       if (ok && result.sandbox !== (current.sandbox ?? false)) {
-        await storage.put(key, { token: current.token, ...(result.sandbox ? { sandbox: true } : {}) } satisfies ActivityRecord);
+        await storage.put(key, {
+          token: current.token,
+          ...(current.generation !== undefined ? { generation: current.generation } : {}),
+          ...(result.sandbox ? { sandbox: true } : {}),
+        } satisfies ActivityRecord);
       }
       return false;
     });
-    const mac = forgotten ? this.mac() : null;
-    if (mac) send(mac, JSON.stringify({ type: "activityGone", device: push.device }));
+    const mac = forgotten && this.activityQueues.get(push.device) === queue ? this.mac() : null;
+    if (mac) send(mac, JSON.stringify({
+      type: "activityGone",
+      device: push.device,
+      ...(record.generation !== undefined ? { target: { token: record.token, generation: record.generation } } : {}),
+    }));
   }
 
   private async handle(ws: WebSocket, data: string | ArrayBuffer): Promise<void> {
@@ -682,7 +726,7 @@ export class Room implements DurableObject {
           roomId: id,
           phones: this.phoneCount(),
           pushProxy: true,
-          ...(apns.configured(this.env) ? { liveActivity: true, activityTimestamp: true } : {}),
+          ...(apns.configured(this.env) ? { liveActivity: true, activityTimestamp: true, activityGeneration: true } : {}),
         }));
         log("registered", { phones: this.sockets("phone").length });
         this.notifyOwner(true);
@@ -828,7 +872,7 @@ export class Room implements DurableObject {
         if (conn.role !== "mac") return this.drop(ws, CLOSE_PROTOCOL, "not registered");
         const registration = parseActivityToken(msg);
         if (!registration) return this.drop(ws, CLOSE_PROTOCOL, "bad activity token");
-        return await this.registerActivity(registration.device, registration.token);
+        return await this.registerActivity(registration);
       }
 
       case "activityPush": {
@@ -841,11 +885,17 @@ export class Room implements DurableObject {
           ws.send(JSON.stringify({ type: "state", state: "activity rate limit" }));
           return;
         }
-        const record = await this.state.storage.get<ActivityRecord>(activityPrefix + push.device);
+        const record = await this.activityTarget(push);
         if (!record) return;
+        const queue = this.activityQueues.get(push.device) ?? { count: 0 };
+        queue.count++;
+        this.activityQueues.set(push.device, queue);
         const pushed = this.activityTail
-          .then(() => this.pushActivity(push, record, now))
-          .catch((error: unknown) => log("error", { role: "mac", error: String(error) }));
+          .then(() => this.pushActivity(push, record, now, queue))
+          .catch((error: unknown) => log("error", { role: "mac", error: String(error) }))
+          .finally(() => {
+            if (--queue.count === 0 && this.activityQueues.get(push.device) === queue) this.activityQueues.delete(push.device);
+          });
         this.activityTail = pushed;
         this.state.waitUntil(pushed);
         return;

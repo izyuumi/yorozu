@@ -1,0 +1,59 @@
+.composer.has-leading { grid-template-columns: auto minmax(0,1fr) auto; }
+.composer button.attach-button { display: grid; place-items: center; min-width: var(--yorozu-target); min-height: var(--yorozu-target); padding: 0; border-radius: .9rem; color: var(--yorozu-subtle); background: transparent; border-color: transparent; }
+.composer button.attach-button:not(:disabled):hover { color: var(--yorozu-text); background: var(--yorozu-muted-fill); }
+
+.staged-strip { display: flex; flex-wrap: wrap; align-items: center; gap: var(--yorozu-inner); margin-bottom: .5rem; }
+.staged-chip { display: inline-flex; align-items: center; gap: .45rem; max-width: 100%; padding: .28rem .32rem .28rem .65rem; border: 1px solid var(--yorozu-border); border-radius: 999px; background: var(--yorozu-panel); font-size: .84rem; }
+.staged-chip.failed { border-color: var(--yorozu-accent); }
+.staged-chip > svg { flex: none; color: var(--yorozu-subtle); }
+.staged-chip.failed > svg { color: var(--yorozu-accent); }
+.staged-chip-copy { display: flex; align-items: baseline; gap: .4rem; min-width: 0; }
+.staged-chip-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; max-width: 15rem; font-weight: 550; }
+.staged-chip-meta { color: var(--yorozu-subtle); white-space: nowrap; font-size: .78rem; }
+.staged-chip.failed .staged-chip-meta { color: var(--yorozu-accent); white-space: normal; overflow-wrap: anywhere; }
+.staged-chip-remove { display: inline-grid; place-items: center; min-width: 24px; min-height: 24px; padding: 0; border-radius: 50%; border-color: transparent; background: transparent; color: var(--yorozu-subtle); font-size: 1rem; line-height: 1; }
+.staged-chip-remove:hover { background: var(--yorozu-muted-fill); color: var(--yorozu-text); }
+
+.staged-thumb { position: relative; display: flex; flex-direction: column; align-items: center; gap: var(--yorozu-hair); padding: .25rem; border: 1px solid var(--yorozu-border); border-radius: .75rem; background: var(--yorozu-panel); }
+.staged-thumb img { width: 56px; height: 56px; object-fit: cover; border-radius: .5rem; display: block; }
+.staged-thumb-size { font-size: .72rem; color: var(--yorozu-subtle); max-width: 64px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.staged-thumb .staged-chip-remove { position: absolute; top: 2px; right: 2px; width: 20px; height: 20px; min-width: 20px; min-height: 20px; background: rgba(0, 0, 0, .62); color: #fff; font-size: .85rem; }
+.staged-thumb .staged-chip-remove:hover { background: rgba(0, 0, 0, .82); color: #fff; }
+
+.staged-progress { width: 3.5rem; height: 4px; border-radius: 999px; background: var(--yorozu-muted-fill); overflow: hidden; flex: none; }
+.staged-progress-fill { height: 100%; background: var(--yorozu-accent); transition: width 120ms linear; }
+
+.composer-attach-error { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--yorozu-inner); margin: 0 0 .5rem; padding: .45rem .65rem; border: 1px solid var(--yorozu-border); border-radius: .75rem; background: var(--yorozu-panel); color: var(--yorozu-accent); font-size: .85rem; }
+.composer-attach-error p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.composer-attach-error button { min-width: 28px; min-height: 28px; padding: 0; border-color: transparent; background: transparent; color: inherit; flex: none; }
+
+.conversation { position: relative; }
+.drop-overlay { position: absolute; inset: .75rem; z-index: 4; display: grid; place-items: center; border: 2px dashed var(--yorozu-accent); border-radius: 1rem; background: color-mix(in srgb, var(--yorozu-page) 88%, transparent); pointer-events: none; }
+.drop-overlay-card { display: inline-flex; align-items: center; gap: .6rem; padding: .75rem 1.2rem; border-radius: .9rem; border: 1px solid var(--yorozu-border); background: var(--yorozu-panel); font-weight: 600; box-shadow: 0 4px 16px #0002; }
+
+.message-attachments { display: flex; flex-direction: column; gap: var(--yorozu-tight); margin-top: var(--yorozu-tight); }
+.message.user .message-attachments { align-items: flex-end; margin-top: 0; margin-bottom: var(--yorozu-tight); }
+.message.agent .message-attachments { align-items: flex-start; }
+
+.attachment-image-card { display: flex; flex-direction: column; gap: var(--yorozu-tight); max-width: min(100%, 24rem); }
+.attachment-image-button { display: block; padding: 0; border: 1px solid var(--yorozu-border); border-radius: .75rem; overflow: hidden; background: var(--yorozu-panel); min-height: 0; }
+.attachment-image-button img { display: block; max-width: 100%; max-height: 320px; object-fit: contain; }
+.attachment-actions-bar { display: flex; align-items: center; gap: var(--yorozu-tight); flex-wrap: wrap; }
+.message.user .attachment-actions-bar { justify-content: flex-end; }
+.attachment-action-btn { min-height: 28px; padding: .2rem .55rem; font-size: .78rem; border-radius: .5rem; background: var(--yorozu-page); color: var(--yorozu-text); }
+
+.attachment-file-row { display: flex; align-items: center; gap: var(--yorozu-inner); max-width: 100%; min-width: min(100%, 16rem); padding: .45rem .55rem; border: 1px solid var(--yorozu-border); border-radius: .75rem; background: var(--yorozu-panel); }
+.attachment-file-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--yorozu-inner); padding: .15rem; text-align: start; border: 0; background: transparent; min-height: 0; }
+.attachment-file-icon { flex: none; display: inline-grid; place-items: center; width: 28px; height: 28px; color: var(--yorozu-subtle); }
+.attachment-file-icon.failed { color: var(--yorozu-accent); }
+.attachment-file-copy { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.attachment-file-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: .9rem; font-weight: 550; }
+.attachment-file-detail { font-size: .78rem; color: var(--yorozu-subtle); overflow-wrap: anywhere; }
+.attachment-file-progress { margin-top: .25rem; width: 100%; height: 4px; border-radius: 999px; background: var(--yorozu-muted-fill); overflow: hidden; }
+.attachment-file-progress-fill { height: 100%; background: var(--yorozu-accent); transition: width 120ms linear; }
+.attachment-file-actions { display: flex; align-items: center; gap: var(--yorozu-tight); flex: none; }
+
+@media (forced-colors: active) {
+  .drop-overlay { border-color: Highlight; background: Canvas; }
+  .staged-progress-fill, .attachment-file-progress-fill { background: Highlight; }
+}

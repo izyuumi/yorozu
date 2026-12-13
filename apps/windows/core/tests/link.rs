@@ -1,4 +1,5 @@
 use yorozu_core::{
+    direct::{DirectHints, LanHint, TailscaleHint},
     frame::b64,
     link::{Link, LinkError},
 };
@@ -34,6 +35,48 @@ fn supported_forms_fingerprint_and_loopback() {
         );
     }
     assert!(Link::parse(&(text + "&port=no&lan=no&ts=no")).is_ok());
+}
+#[test]
+fn port_and_lan_hints_are_kept_and_optional() {
+    let hinted = link() + "&port=8738&lan=192.168.0.9/24,fd00::9/64,bad&ts=100.64.0.1";
+    let hints = Box::new(DirectHints::new(
+        8738,
+        vec![
+            LanHint {
+                address: "192.168.0.9".into(),
+                prefix: 24,
+            },
+            LanHint {
+                address: "fd00::9".into(),
+                prefix: 64,
+            },
+        ],
+        vec![TailscaleHint {
+            address: "100.64.0.1".into(),
+        }],
+        None,
+    ));
+    let parsed = Link::parse(&hinted).unwrap();
+    assert_eq!(parsed.hints, Some(hints.clone()));
+    assert_eq!(
+        Link::parse(&hinted.replace("yorozu://pair?", "https://yorozu.yumi.to/pair#"))
+            .unwrap()
+            .hints,
+        Some(hints)
+    );
+    assert_eq!(Link::parse(&link()).unwrap().hints, None);
+    assert_eq!(
+        Link::parse(&(link() + "&port=no&lan=no&ts=no"))
+            .unwrap()
+            .hints,
+        None
+    );
+    assert_eq!(
+        Link::parse(&(link() + "&lan=192.168.0.9/24"))
+            .unwrap()
+            .hints,
+        None
+    );
 }
 #[test]
 fn every_invalid_or_unusable_branch() {

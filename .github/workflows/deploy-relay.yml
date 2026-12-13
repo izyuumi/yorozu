@@ -2,7 +2,10 @@ name: Deploy relay
 on:
   push:
     branches: [main]
-    paths: ['apps/relay/**']
+    paths:
+      - 'apps/relay/**'
+      - '!apps/relay/src/**/*.test.ts'
+      - '!apps/relay/src/compat-fixtures/**'
   workflow_dispatch:
 
 concurrency:

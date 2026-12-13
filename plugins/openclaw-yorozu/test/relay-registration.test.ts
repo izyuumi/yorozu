@@ -69,6 +69,16 @@ test("LA-2i L1 [behaviour] registration remains usable during store retry", { sk
       const originalStart = ActivityWatch.prototype.start;
       ActivityWatch.prototype.start = function () { watch = this; return originalStart.call(this); };
       t.after(() => { ActivityWatch.prototype.start = originalStart; });
+      const enteredStop = Promise.withResolvers<void>();
+      if (mode === "stop") {
+        const originalStop = ActivityWatch.prototype.stop;
+        ActivityWatch.prototype.stop = function () {
+          const stopping = originalStop.call(this);
+          enteredStop.resolve();
+          return stopping;
+        };
+        t.after(() => { ActivityWatch.prototype.stop = originalStop; });
+      }
       let calls = 0;
       let inFlight = 0;
       let maxInFlight = 0;
@@ -166,7 +176,7 @@ test("LA-2i L1 [behaviour] registration remains usable during store retry", { sk
         assert.equal(fresh.filter((m) => m.type === "activityToken").length, 1, "only current registration replays");
       } else {
         controller.abort();
-        await delay(100);
+        await enteredStop.promise;
         const count = messages.length;
         unblock!();
         await running;

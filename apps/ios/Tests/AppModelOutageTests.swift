@@ -55,9 +55,7 @@ import YorozuWire
         model.setActive(false)
         model.resume()
         model.setActive(true)
-        model.suspend(visit: visit)
-
-        try await Task.sleep(for: .milliseconds(600))
+        await model.suspend(visit: visit)?.value
         #expect(await transport.stops == 0)
         #expect(model.active)
     }

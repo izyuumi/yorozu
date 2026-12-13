@@ -2,7 +2,7 @@
 
 The user creates, renames, archives and searches conversations from the conversation list, and the host keeps the same list (a second device or a relaunch sees it).
 
-Proof status: unproven. `conv-new`, `conv-rename`, `conv-archive`, and `conv-search` are for later PRs.
+The fake-host recipe passed in `run-LegPJm` through archived search and the host's archived-list check. See [expanded fake-host run](README.md#expanded-fake-host-run).
 
 ## Sub-features
 
@@ -17,12 +17,14 @@ Proof status: unproven. `conv-new`, `conv-rename`, `conv-archive`, and `conv-sea
 
 ## Driving it with bin/drive
 
+Fake host, paired: `bin/drive conversations`. The manual gateway steps follow.
+
 Preconditions:
 
 - Paired; `send-and-reply` done once so a conversation with known text exists.
 
 - **New.** Tap `conversations.new`. The composer opens. Send the known message as in `send-and-reply` so the new chat appears in the list.
-- **Rename.** Open the row's context menu with `bin/drive press '<row label from ui.json>'`, choose Rename, type into `conversations.rename.field`, confirm. The row shows the new title.
+- **Rename.** Open the row's context menu with `bin/drive press '<row label from ui.json>'` and choose Rename. In the Rename Conversation alert, select the field by `conversations.rename.field` or its Title placeholder. Replace the whole value, confirm Rename and check the new row title.
 - **Archive.** Context menu, Archive. The row leaves the list and appears under `conversations.archived`.
 - **Search.** Type `verify ping` into search. A `search.result.<id>` row appears for that message.
 - **Host side.** Run `bin/drive background` then `bin/drive relaunch`. Check that the renamed title and archived state come back from the host.

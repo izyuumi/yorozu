@@ -1,0 +1,172 @@
+{
+  "version": 1,
+  "id": "pending-send-survives-reconnect-history",
+  "title": "A pending send survives reconnect history",
+  "proves": "A reconnect page containing only earlier history preserves the pending user row until delivery and leaves it visible afterward.",
+  "optionalSteps": [],
+  "start": {
+    "clockMs": 1800000000000,
+    "convId": "00000000-0000-4000-8000-00000000c001",
+    "peerInfo": {
+      "kind": "peer_info",
+      "data": {
+        "protocolMin": 3,
+        "protocolMax": 3,
+        "app": "0.1.0",
+        "name": "test-host",
+        "capabilities": [
+          "attachments",
+          "devices",
+          "invite",
+          "replies",
+          "reactions",
+          "resume",
+          "unversioned-wire",
+          "presentation",
+          "failure-reasons",
+          "session-report",
+          "pq-kex-1",
+          "pq-push-1"
+        ]
+      }
+    }
+  },
+  "steps": [
+    {
+      "op": "wire",
+      "event": {
+        "kind": "reply",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "messageId": "00000000-0000-4000-8000-000000000001",
+          "text": "The report is ready.",
+          "ts": 1800000000000
+        }
+      }
+    },
+    {
+      "op": "advance",
+      "ms": 1000
+    },
+    {
+      "op": "send",
+      "message": {
+        "convId": "00000000-0000-4000-8000-00000000c001",
+        "messageId": "00000000-0000-4000-8000-000000000002",
+        "text": "Send the appendix."
+      }
+    },
+    {
+      "op": "disconnect"
+    },
+    {
+      "op": "connect",
+      "peerInfo": {
+        "kind": "peer_info",
+        "data": {
+          "protocolMin": 3,
+          "protocolMax": 3,
+          "app": "0.1.0",
+          "name": "test-host",
+          "capabilities": [
+            "attachments",
+            "devices",
+            "invite",
+            "replies",
+            "reactions",
+            "resume",
+            "unversioned-wire",
+            "presentation",
+            "failure-reasons",
+            "session-report",
+            "pq-kex-1",
+            "pq-push-1"
+          ]
+        }
+      }
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "conv_list",
+        "data": {
+          "conversations": [
+            {
+              "convId": "00000000-0000-4000-8000-00000000c001",
+              "updatedAt": 1800000000000,
+              "rev": 1
+            }
+          ]
+        }
+      }
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "history",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "items": [
+            {
+              "kind": "agent",
+              "id": "00000000-0000-4000-8000-000000000001",
+              "text": "The report is ready.",
+              "seq": 1,
+              "ts": 1800000000000
+            }
+          ],
+          "more": false,
+          "rev": 1
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "transcript": [
+          {
+            "kind": "agent",
+            "id": "00000000-0000-4000-8000-000000000001",
+            "text": "The report is ready."
+          },
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-000000000002",
+            "text": "Send the appendix."
+          }
+        ]
+      },
+      "why": "The newest page omits the unacknowledged send. It must stay visible after the older host row."
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "delivered",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "messageId": "00000000-0000-4000-8000-000000000002"
+        }
+      }
+    }
+  ],
+  "end": {
+    "state": {
+      "typing": false,
+      "stalled": false,
+      "transcript": [
+        {
+          "kind": "agent",
+          "id": "00000000-0000-4000-8000-000000000001",
+          "text": "The report is ready."
+        },
+        {
+          "kind": "user",
+          "id": "00000000-0000-4000-8000-000000000002",
+          "text": "Send the appendix."
+        }
+      ]
+    },
+    "thenAdvanceMs": 900000
+  }
+}

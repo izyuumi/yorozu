@@ -1,0 +1,181 @@
+{
+  "version": 2,
+  "id": "attachment-missing",
+  "title": "Host lacks an uploaded attachment",
+  "proves": "The message retains its attachment. The warning identifies the affected message, offers no resend, and the turn can still answer.",
+  "optionalSteps": [],
+  "start": {
+    "clockMs": 1800000000000,
+    "convId": "00000000-0000-4000-8000-00000000c001",
+    "peerInfo": {
+      "kind": "peer_info",
+      "data": {
+        "protocolMin": 3,
+        "protocolMax": 3,
+        "app": "0.1.0",
+        "name": "test-host",
+        "capabilities": [
+          "attachments",
+          "devices",
+          "invite",
+          "replies",
+          "reactions",
+          "resume",
+          "unversioned-wire",
+          "presentation",
+          "failure-reasons",
+          "session-report",
+          "pq-kex-1",
+          "pq-push-1"
+        ]
+      }
+    }
+  },
+  "steps": [
+    {
+      "op": "wire",
+      "event": {
+        "kind": "conv_update",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "title": "Reports"
+        }
+      }
+    },
+    {
+      "op": "send",
+      "message": {
+        "convId": "00000000-0000-4000-8000-00000000c001",
+        "messageId": "00000000-0000-4000-8000-0000000000a1",
+        "text": "Read the report.",
+        "attachments": [
+          {
+            "id": "00000000-0000-4000-8000-0000000000f1",
+            "name": "report.txt",
+            "mime": "text/plain",
+            "size": 42
+          }
+        ]
+      }
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "delivered",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "messageId": "00000000-0000-4000-8000-0000000000a1"
+        }
+      }
+    },
+    {
+      "op": "advance",
+      "ms": 1
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "error",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "messageId": "00000000-0000-4000-8000-0000000000a1",
+          "code": "attachment_missing",
+          "message": "not on the host, so the agent did not get them: report.txt"
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "transcript": [
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a1",
+            "text": "Read the report.",
+            "reactions": {},
+            "attachments": [
+              {
+                "id": "00000000-0000-4000-8000-0000000000f1",
+                "name": "report.txt",
+                "mime": "text/plain",
+                "size": 42
+              }
+            ]
+          },
+          {
+            "kind": "error",
+            "messageId": "00000000-0000-4000-8000-0000000000a1",
+            "errorCode": "attachment_missing",
+            "offersResend": false,
+            "reactions": {},
+            "attachments": []
+          }
+        ]
+      },
+      "why": "The missing-file warning belongs to the original message."
+    },
+    {
+      "op": "advance",
+      "ms": 1
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "reply",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "messageId": "00000000-0000-4000-8000-0000000000b1",
+          "text": "Please attach the report again.",
+          "ts": 1800000000002
+        }
+      }
+    }
+  ],
+  "end": {
+    "state": {
+      "typing": false,
+      "stalled": false,
+      "conversations": [
+        {
+          "id": "00000000-0000-4000-8000-00000000c001",
+          "title": "Reports",
+          "archived": false,
+          "deleted": false
+        }
+      ],
+      "transcript": [
+        {
+          "kind": "user",
+          "id": "00000000-0000-4000-8000-0000000000a1",
+          "text": "Read the report.",
+          "reactions": {},
+          "attachments": [
+            {
+              "id": "00000000-0000-4000-8000-0000000000f1",
+              "name": "report.txt",
+              "mime": "text/plain",
+              "size": 42
+            }
+          ]
+        },
+        {
+          "kind": "error",
+          "messageId": "00000000-0000-4000-8000-0000000000a1",
+          "errorCode": "attachment_missing",
+          "offersResend": false,
+          "reactions": {},
+          "attachments": []
+        },
+        {
+          "kind": "agent",
+          "id": "00000000-0000-4000-8000-0000000000b1",
+          "text": "Please attach the report again.",
+          "reactions": {},
+          "attachments": []
+        }
+      ]
+    },
+    "thenAdvanceMs": 900000
+  }
+}

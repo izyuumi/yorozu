@@ -1,17 +1,24 @@
-import { spawn, spawnSync, type SpawnSyncOptionsWithStringEncoding } from "node:child_process";
+import { spawn, spawnSync, type SpawnSyncOptionsWithStringEncoding, type StdioOptions } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
-  closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync,
+  appendFileSync, closeSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync,
   readdirSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
-import { tmpdir, userInfo } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { constants, tmpdir, userInfo } from "node:os";
+import { basename, isAbsolute, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { fixedReply, loopback, model } from "./services.ts";
+import { defaultTrace, fixedReply, loopback, model, turnPlan } from "./services.ts";
+import { type DriveStep as Step, reactionBothWays, readTrace, renameArchive, replaySteps, traceIds } from "./replay.ts";
 
 const root = realpathSync(resolve(import.meta.dirname, "../../../.."));
-const runner = join(root, ".claude/skills/verify-yorozu/runner");
+const runner = resolve(import.meta.dirname, "../runner");
+const fakeBuilds = join(root, ".build/verify-yorozu");
+const fakeOwner = join(fakeBuilds, "run.json");
+const lock = join(fakeBuilds, "lock");
+const fakeActions = new Set([
+  "pair-paste-code", "resend-after-reconnect", "offline-banner", "conversations", "pair", "turn", "relaunch", "tap", "press", "type", "wait", "absent", "background", "foreground", "fast-flips", "screenshot",
+]);
 const plugin = join(root, "plugins/openclaw-yorozu");
 const profile = "yorozu-verify";
 const state = join(userInfo().homedir, ".openclaw-yorozu-verify");
@@ -20,16 +27,21 @@ const owner = join(state, "verify-run.json");
 const port = 19422;
 const bundle = "to.yumi.yorozu.ios";
 const simulatorType = "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max";
-const base = join(realpathSync(tmpdir()), profile);
-const features = new Set(["pair-a-device", "send-and-reply", "resend-after-reconnect", "offline-banner", "conversations", "sign-in"]);
+const udidShape = /^[\da-f-]{36}$/i;
+export const limits = { boot: 180_000, simctl: 60_000, spawn: 300_000, openurl: 30_000 };
+const features = new Set([
+  "pair-a-device", "send-and-reply", "resend-after-reconnect", "offline-banner", "conversations", "sign-in",
+  "approval-cards", "follow-up-and-steer",
+]);
 const signInModel = "openai/gpt-6.1-sol";
 
-type Run = { id: string; root: string; starter: ProcessRecord };
+type Run = { id: string; root: string; starter: ProcessRecord; dir?: string };
+type Owned = { id: string; fake: boolean };
 type ProcessRecord = { pid: number; started: string };
-type Service = "relay" | "reply" | "gateway";
-type Endpoint = { port: number; pid: number };
+type Service = "relay" | "reply" | "gateway" | "host";
+type Endpoint = { port: number; pid: number; control?: number };
+type Finished = { status: number | null; signal?: NodeJS.Signals | null; error?: Error; stdout?: string; stderr?: string };
 type Device = { name: string; udid: string; state: string };
-type Step = { action: string; target?: string; text?: string; seconds?: number };
 type History = {
   sessionKey: string;
   messages: { role: string; content: unknown; __openclaw?: { transport?: { messageId?: string } } }[];
@@ -44,10 +56,77 @@ type VerificationConfig = {
 
 let run = "";
 let current: Run;
-let ownsProfile = false;
+let acquired: Owned | undefined;
+let released: Promise<void> | undefined;
+let releasing = false;
+let workDeadline = Infinity;
+let operationDeadline = Infinity;
+let commandTimeout: number | undefined;
+let ciInstallTimeout: number | undefined;
+let ci = false;
+let interrupt: NodeJS.Signals | undefined;
+const halts = new Set<() => void>();
+let fake = false;
+let simulatorPrefix = profile;
+let freshRoot: string | undefined;
 
 function requireThat(ok: unknown, message: string): asserts ok {
   if (!ok) throw new Error(message);
+}
+
+function diagnostic(error: unknown) {
+  return ci && error instanceof SyntaxError ? "Invalid JSON in verification data" : String(error);
+}
+
+function boundedWait(ms: number) {
+  const now = Date.now();
+  const left = workDeadline + (releasing ? 90_000 : 0) - now;
+  requireThat(left > 0, "CI time budget exhausted");
+  requireThat(operationDeadline > now, "Operation timed out");
+  return Math.min(ms, left, operationDeadline - now);
+}
+
+function seconds(name: string, most: number) {
+  const text = process.env[name];
+  if (text === undefined) return;
+  requireThat(/^[1-9]\d{0,5}$/.test(text) && Number(text) <= most,
+    name + " must be a whole number of seconds from 1 to " + most + ", not " + JSON.stringify(text) + ". Nothing was started");
+  return Number(text) * 1000;
+}
+
+export function readLimits() {
+  commandTimeout = seconds("VERIFY_YOROZU_COMMAND_TIMEOUT_S", 1800);
+  limits.spawn = seconds("VERIFY_YOROZU_SPAWN_TIMEOUT_S", 1800) ?? limits.spawn;
+  limits.boot = seconds("VERIFY_YOROZU_BOOT_TIMEOUT_S", 1800) ?? limits.boot;
+  const simctl = seconds("VERIFY_YOROZU_SIMCTL_TIMEOUT_S", 600);
+  if (!simctl) return;
+  limits.simctl = simctl;
+  limits.openurl = Math.max(limits.openurl, simctl);
+}
+
+function outputFile() {
+  const path = process.env.VERIFY_YOROZU_OUTPUT;
+  requireThat(path === undefined || isAbsolute(path), "VERIFY_YOROZU_OUTPUT must be an absolute file path. Nothing was started");
+  return path;
+}
+
+function createRoot() {
+  outputFile();
+  const wanted = process.env.VERIFY_YOROZU_ROOT;
+  if (wanted === undefined) return;
+  requireThat(isAbsolute(wanted) && !/[\0-\x1f\x7f]/.test(wanted),
+    "VERIFY_YOROZU_ROOT must be an absolute path without control characters. Nothing was started");
+  try {
+    mkdirSync(wanted, { mode: 0o700 });
+  } catch (error) {
+    throw new Error("VERIFY_YOROZU_ROOT must name a directory that does not exist yet; this command creates it. Creating "
+      + wanted + " failed (" + ((error as NodeJS.ErrnoException).code ?? String(error)) + "). Nothing was started");
+  }
+  freshRoot = realpathSync(wanted);
+}
+
+function defaultBase() {
+  return join(realpathSync(tmpdir()), profile);
 }
 
 function json<T>(path: string): T {
@@ -63,30 +142,146 @@ function file(name: string) {
   return join(run, name);
 }
 
+function buildDir(name: string) {
+  return fake ? join(fakeBuilds, name) : file(name);
+}
+
 function readLog(name: string) {
   const path = file(name);
   return existsSync(path) ? readFileSync(path) : Buffer.alloc(0);
 }
 
-function command(executable: string, args: string[], options: Partial<SpawnSyncOptionsWithStringEncoding> = {}) {
-  return spawnSync(executable, args, {
-    cwd: root, timeout: 60_000, encoding: "utf8", maxBuffer: 16 * 1024 * 1024, ...options,
-  });
+function commandLabel(executable: string, args: string[]) {
+  if (executable === "xcrun" && args[0] === "simctl") {
+    if (args[1] === "list" && ["devices", "runtimes"].includes(args[2])) return "xcrun simctl list " + args[2];
+    if (args[1] === "spawn" && ["AppleLanguages", "AppleLocale"].includes(args[6])) return "xcrun simctl spawn defaults write " + args[6];
+  }
+  if (executable === "xcrun") return "xcrun " + args.slice(0, 2).join(" ");
+  if (executable === "xcodebuild") {
+    const index = args.indexOf("-destination");
+    return [executable, args[0], index >= 0 && args[index + 1]].filter(Boolean).join(" ");
+  }
+  if (executable === "git") return "git rev-parse HEAD";
+  return basename(executable);
 }
 
-function checked(result: ReturnType<typeof command>, label: string) {
-  requireThat(result.status === 0, label + " failed: " + (result.error?.message ?? result.stderr?.trim() ?? result.signal ?? ("exit " + String(result.status))));
+function timing(label: string, timeout: number) {
+  const started = performance.now();
+  console.error(label + " (" + timeout / 1000 + " s)");
+  return (outcome: string) => console.error("finished " + label + " elapsed=" + Math.round(performance.now() - started) + "ms " + outcome);
+}
+
+async function timedOperation<T>(label: string, ms: number, operation: () => Promise<T>) {
+  const previous = operationDeadline;
+  const timeout = boundedWait(ms);
+  operationDeadline = Date.now() + timeout;
+  const finish = timing(label, timeout);
+  try {
+    const value = await operation();
+    finish("status=0");
+    return value;
+  } catch (error) {
+    finish("status=error");
+    throw error;
+  } finally {
+    operationDeadline = previous;
+  }
+}
+
+function outcome(result: Finished) {
+  return "status=" + (result.error ? ((result.error as NodeJS.ErrnoException).code ?? "error") : result.signal ?? result.status);
+}
+
+function command(executable: string, args: string[], options: Pick<SpawnSyncOptionsWithStringEncoding, "env"> = {}) {
+  const timeout = boundedWait(commandTimeout ?? 60_000);
+  const finish = timing(commandLabel(executable, args), timeout);
+  const result = spawnSync(executable, args, {
+    cwd: root, encoding: "utf8", maxBuffer: 16 * 1024 * 1024, ...options, timeout, killSignal: "SIGKILL",
+  });
+  finish(outcome(result));
+  return result;
+}
+
+function checked(result: Finished, label: string) {
+  if (result.status !== 0) {
+    const reason = result.error?.message || result.signal || ("exit " + String(result.status));
+    throw Object.assign(new Error(label + " failed: " + reason), { status: result.status });
+  }
   return result.stdout?.trim() ?? "";
+}
+
+function uninterrupted() {
+  boundedWait(Infinity);
+  requireThat(releasing || !interrupt, "Interrupted by " + interrupt);
+}
+
+async function pendingSignals() {
+  for (let turn = 0; turn < 2; turn++) await new Promise((resolve) => setImmediate(resolve));
+}
+
+async function checkpoint() {
+  await pendingSignals();
+  uninterrupted();
+}
+
+function running(executable: string, args: string[], options: { cwd?: string; env?: NodeJS.ProcessEnv; timeout?: number; stdio?: StdioOptions; input?: string } = {}) {
+  const { input, timeout: requested = commandTimeout ?? 60_000, ...rest } = options;
+  const timeout = boundedWait(requested);
+  return new Promise<Finished>((resolve, reject) => {
+    uninterrupted();
+    const finish = timing(commandLabel(executable, args), timeout);
+    const shielded = releasing;
+    const child = spawn(executable, args, { cwd: root, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"], ...rest, detached: true });
+    let error: Error | undefined;
+    if (input !== undefined) child.stdin!.once("error", failure => { error = failure; }).end(input);
+    let escalation: NodeJS.Timeout | undefined;
+    let stdout = "";
+    let stderr = "";
+    child.stdout?.setEncoding("utf8").on("data", (chunk) => stdout += chunk);
+    child.stderr?.setEncoding("utf8").on("data", (chunk) => stderr += chunk);
+    const group = (signal: NodeJS.Signals | 0) => {
+      try {
+        return process.kill(-child.pid!, signal);
+      } catch {
+        return false;
+      }
+    };
+    const halt = () => {
+      if (escalation) return;
+      group("SIGTERM");
+      escalation = setTimeout(group, 10_000, "SIGKILL");
+    };
+    const timer = setTimeout(() => {
+      error = Object.assign(new Error("timed out after " + timeout / 1000 + " s"), { code: "ETIMEDOUT" });
+      halt();
+    }, timeout);
+    if (!shielded) halts.add(halt);
+    child.once("error", (failure) => {
+      error = failure;
+    });
+    child.once("close", async (status, signal) => {
+      clearTimeout(timer);
+      if (escalation) {
+        for (const lost = Date.now() + 15_000; group(0) && Date.now() < lost;) await delay(50);
+        clearTimeout(escalation);
+        if (group(0)) error = new Error("its process group outlived SIGKILL");
+      }
+      finish(outcome({ status, signal, error }));
+      halts.delete(halt);
+      if (interrupt && !shielded) reject(new Error("Interrupted by " + interrupt));
+      else resolve({ status: error ? null : status, signal, error, stdout, stderr });
+    });
+  });
 }
 
 function exec(executable: string, ...args: string[]) {
   return checked(command(executable, args), executable + " " + args.slice(0, 2).join(" "));
 }
 
-function logged(name: string, executable: string, args: string[], options: Partial<SpawnSyncOptionsWithStringEncoding> = {}) {
+async function logged(name: string, executable: string, args: string[], options: Parameters<typeof running>[2] = {}) {
   const fd = openSync(file(name), "a");
   try {
-    checked(command(executable, args, { ...options, stdio: ["ignore", fd, fd] }), executable + " (see " + file(name) + ")");
+    checked(await running(executable, args, { ...options, stdio: ["ignore", fd, fd] }), executable + " (see " + file(name) + ")");
   } finally {
     closeSync(fd);
   }
@@ -110,23 +305,26 @@ function clayEnv() {
   };
 }
 
-function openclaw(...args: string[]) {
-  return checked(command("openclaw", ["--profile", profile, ...args], {
-    env: clayEnv(), cwd: run, timeout: 25_000,
+async function openclaw(...args: string[]) {
+  return checked(await running("openclaw", ["--profile", profile, ...args], {
+    env: clayEnv(), cwd: run,
   }), "openclaw " + args.slice(0, 2).join(" "));
 }
 
-function gatewayCall<T>(method: string, params: object = {}): T {
+async function gatewayCall<T>(method: string, params: object = {}): Promise<T> {
   assertGateway();
-  return JSON.parse(openclaw("gateway", "call", method, "--params", JSON.stringify(params), "--json", "--timeout", "5000"));
+  return JSON.parse(await openclaw("gateway", "call", method, "--params", JSON.stringify(params), "--json", "--timeout", "5000"));
 }
 
 function processStart(pid: number) {
   if (!Number.isSafeInteger(pid) || pid <= 1) return "";
-  const result = command("/bin/ps", ["-p", String(pid), "-o", "lstart=", "-o", "stat="]);
-  const line = checked(result.status === 1 && !result.stderr?.trim() ? { ...result, status: 0 } : result, "ps");
-  const match = line.match(/^(.*\S)\s+(\S+)$/);
-  return match && !match[2].startsWith("Z") ? match[1] : "";
+  const result = command("/bin/ps", ["-p", String(pid), "-o", "lstart=", "-o", "stat="], {
+    env: { TZ: "UTC", LC_ALL: "C" },
+  });
+  if (result.status === 1 && !result.error && !result.stderr?.trim()) return "";
+  const match = checked(result, "ps").match(/^(.*\S)\s+(\S+)$/);
+  requireThat(match, "ps returned no process identity");
+  return match[2].startsWith("Z") ? "" : match[1];
 }
 
 function processListing(pid: number) {
@@ -161,7 +359,7 @@ function start(name: Service, executable: string, args: string[], env: NodeJS.Pr
       requireThat(started, "Could not identify " + name + " process");
       save(file(name + ".process.json"), { pid: child.pid, started });
     } catch (error) {
-      child.kill("SIGTERM");
+      child.kill("SIGKILL");
       throw error;
     }
     child.unref();
@@ -173,27 +371,46 @@ function start(name: Service, executable: string, args: string[], env: NodeJS.Pr
 
 async function stop(name: Service) {
   const record = serviceRecord(name);
-  if (!record || !alive(record)) return;
-  const waitForExit = async (signal: NodeJS.Signals, ms: number) => {
-    if (alive(record)) {
+  if (!record) return;
+  try {
+    await timedOperation(name + " stop", commandTimeout ?? 60_000, async () => {
+      requireThat(Number.isSafeInteger(record.pid) && record.pid > 1 && record.started, "Incomplete process identity");
+      const signalOwned = (signal: NodeJS.Signals) => {
+        if (!alive(record)) return false;
+        try {
+          process.kill(record.pid, signal);
+          return true;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+          throw error;
+        }
+      };
+      const waitForExit = async () => {
+        while (true) {
+          await delay(boundedWait(100));
+          if (!alive(record)) return;
+        }
+      };
+      if (!signalOwned("SIGTERM")) return;
+      const grace = Math.min(10_000, Math.floor(boundedWait(Infinity) / 2));
       try {
-        process.kill(record.pid, signal);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+        await timedOperation(name + " TERM grace", grace, waitForExit);
+        return;
+      } catch {
       }
-    }
-    const deadline = Date.now() + ms;
-    while (alive(record) && Date.now() < deadline) await delay(100);
-  };
-  await waitForExit("SIGTERM", 10_000);
-  if (alive(record)) await waitForExit("SIGKILL", 3_000);
-  requireThat(!alive(record), "Could not stop recorded " + name + " pid " + record.pid);
+      if (signalOwned("SIGKILL")) await timedOperation(name + " KILL wait", 3_000, waitForExit);
+    });
+  } catch (error) {
+    throw new Error("Could not confirm stop of recorded " + name + " pid " + record.pid
+      + (ci ? "; leaving record for workflow fallback" : "; leaving record for bin/down") + ": " + diagnostic(error));
+  }
 }
 
-async function until(check: () => boolean, message: string, seconds = 30) {
+async function until(check: () => boolean | Promise<boolean>, message: string, seconds = 30) {
   const deadline = Date.now() + seconds * 1000;
   while (true) {
-    if (check()) return;
+    uninterrupted();
+    if (await check()) return;
     requireThat(Date.now() < deadline, message);
     await delay(250);
   }
@@ -216,22 +433,52 @@ function relayURL() {
   return "ws://" + loopback + ":" + json<Endpoint>(file("relay.json")).port;
 }
 
-async function startEndpoint(name: "relay" | "reply", preferred = 0) {
-  const receipt = file(name + ".json");
-  const ready = file(name + ".ready.json");
-  rmSync(ready, { force: true });
-  const recorded = start(name, process.execPath, [join(import.meta.dirname, "services.ts"), name, ready, String(preferred)], {
-    PATH: process.env.PATH, HOME: file("home"), TMPDIR: file("tmp"),
+async function startEndpoint(name: "relay" | "reply" | "host", preferred = 0) {
+  return timedOperation(name + " start", commandTimeout ?? 60_000, async () => {
+    const receipt = file(name + ".json");
+    const ready = file(name + ".ready.json");
+    rmSync(ready, { force: true });
+    const recorded = start(name, process.execPath, [join(import.meta.dirname, "services.ts"), name, ready, String(preferred)], {
+      PATH: process.env.PATH, HOME: file("home"), TMPDIR: file("tmp"),
+    });
+    await until(() => {
+      requireThat(alive(serviceRecord(name)!), name + " exited. See " + file(name + ".log"));
+      return existsSync(ready);
+    }, name + " never bound its port. See " + file(name + ".log"), Infinity);
+    const endpoint = json<Endpoint>(ready);
+    requireThat(endpoint.pid === recorded.pid && (!preferred || endpoint.port === preferred)
+      && ownsPort(serviceRecord(name), endpoint.port), name + " receipt does not match its listener");
+    renameSync(ready, receipt);
+    return endpoint;
   });
-  await until(() => {
-    requireThat(alive(serviceRecord(name)!), name + " exited. See " + file(name + ".log"));
-    return existsSync(ready);
-  }, name + " never bound its port. See " + file(name + ".log"));
-  const endpoint = json<Endpoint>(ready);
-  requireThat(endpoint.pid === recorded.pid && (!preferred || endpoint.port === preferred)
-    && ownsPort(serviceRecord(name), endpoint.port), name + " receipt does not match its listener");
-  renameSync(ready, receipt);
-  return endpoint;
+}
+
+function hostEndpoint() {
+  const endpoint = json<Endpoint>(file("host.json"));
+  const record = serviceRecord("host");
+  requireThat(record?.pid === endpoint.pid && endpoint.control && ownsPort(record, endpoint.port)
+    && ownsPort(record, endpoint.control), "The fake host is not the one this run started");
+  return { port: endpoint.port, control: endpoint.control, pid: endpoint.pid };
+}
+
+async function hostCall<T>(path: string, body: object = {}): Promise<T> {
+  const response = await fetch("http://" + loopback + ":" + hostEndpoint().control + path, {
+    method: "POST", body: JSON.stringify(body), signal: AbortSignal.timeout(boundedWait(10_000)),
+  });
+  const answer = await response.text();
+  requireThat(response.ok, "Fake host refused " + path + (ci ? " (HTTP " + response.status + ")" : ": " + answer));
+  return JSON.parse(answer) as T;
+}
+
+function hostEvents(log: string) {
+  return log.split("\n").filter((line) => line.startsWith("{")).map((line) => JSON.parse(line) as { ev: string; [key: string]: unknown });
+}
+
+async function hostPairCode() {
+  const { link, fingerprint } = await hostCall<{ link: string; fingerprint: string }>("/pair");
+  requireThat(new URL(link).searchParams.get("relay") === "ws://" + loopback + ":" + hostEndpoint().port,
+    "Pairing link does not point to this run's relay");
+  return { link, fingerprint };
 }
 
 function assertGateway() {
@@ -258,23 +505,25 @@ async function waitForGateway() {
   await until(() => {
     requireThat(alive(serviceRecord("gateway")!), "Gateway exited. See " + file("gateway.log"));
     return ownsPort(serviceRecord("gateway"), port) && registration();
-  }, "Gateway did not register at the local relay. See " + file("gateway.log"), 90);
+  }, "Gateway did not register at the local relay. See " + file("gateway.log"), (commandTimeout ?? 90_000) / 1000);
   assertGateway();
-  const status = JSON.parse(openclaw("channels", "status", "--json", "--timeout", "10000"));
+  const status = JSON.parse(await openclaw("channels", "status", "--json", "--timeout", "10000"));
   requireThat(status.channelAccounts?.yorozu?.some((account: { running: boolean }) => account.running),
     "channels status did not report Yorozu running");
 }
 
 async function startGateway() {
-  requireThat(listeners(port).length === 0, "Port 19422 is already in use");
-  isolatedGatewayConfig();
-  const relayOffset = readLog("relay.log").length;
-  const result = start("gateway", "openclaw", ["--profile", profile, "gateway", "run", "--port", String(port)], clayEnv());
-  save(file("registration.json"), {
-    gatewayOffset: result.offset,
-    relayOffset,
+  return timedOperation("gateway start", commandTimeout ?? 90_000, async () => {
+    requireThat(listeners(port).length === 0, "Port 19422 is already in use");
+    isolatedGatewayConfig();
+    const relayOffset = readLog("relay.log").length;
+    const result = start("gateway", "openclaw", ["--profile", profile, "gateway", "run", "--port", String(port)], clayEnv());
+    save(file("registration.json"), {
+      gatewayOffset: result.offset,
+      relayOffset,
+    });
+    await waitForGateway();
   });
-  await waitForGateway();
 }
 
 function initialConfig(reply: Endpoint) {
@@ -350,7 +599,7 @@ async function setSignInAuth(broken: boolean) {
   }
   const entry = realpathSync(exec("which", "openclaw"));
   const sdk = createRequire(entry).resolve("openclaw/plugin-sdk/provider-auth");
-  const result = command(process.execPath, ["--input-type=module", "-e", `
+  const result = await running(process.execPath, ["--input-type=module", "-e", `
 const { updateAuthProfileStoreWithLock } = await import(process.argv[1]);
 const profileId = "openai:yorozu-verify";
 const marker = (kind) => "openclaw-oauth-refresh-fence:v1:" + "0".repeat(32) + ":failed:" + kind + ":" + "0".repeat(64);
@@ -378,53 +627,107 @@ if (!store) process.exitCode = 1;
   await saveAndReload(config, /^agents\.defaults\.model\.fallbacks(?:\.|$)/);
 }
 
-function sim(...args: string[]) {
-  return exec("xcrun", "simctl", ...args);
+function simctl(args: string[], timeout = args[0] === "spawn" ? limits.spawn : limits.simctl) {
+  return running("xcrun", ["simctl", ...args], { timeout });
 }
 
-function devices(): Device[] {
-  const list = JSON.parse(sim("list", "devices", "-j")) as { devices: Record<string, Device[]> };
-  return Object.values(list.devices).flat();
+async function sim(...args: string[]) {
+  if (!ci && (args[0] === "install" || args[0] === "launch")) await bootStatus(args[1]);
+  return checked(await simctl(args, args[0] === "install" ? ciInstallTimeout : undefined), "xcrun simctl " + args[0]);
 }
 
-function runDevice() {
+async function devices(): Promise<Device[]> {
+  const output = await sim("list", "devices", "-j");
+  let groups: unknown;
+  try {
+    groups = (JSON.parse(output) as { devices?: unknown } | null)?.devices;
+  } catch {
+    groups = undefined;
+  }
+  requireThat(groups && typeof groups === "object" && !Array.isArray(groups) && Object.values(groups).every(Array.isArray),
+    "xcrun simctl list devices -j printed " + (output ? "no device inventory" : "nothing") + ", so no simulator was checked or deleted");
+  return Object.values(groups).flat() as Device[];
+}
+
+function simulatorName() {
+  const receipt = file("create-simulator.json");
+  const recorded = existsSync(receipt) ? json<{ name?: string }>(receipt).name : undefined;
+  return recorded ?? simulatorPrefix + "-" + current.id;
+}
+
+async function runDevice() {
   const receipt = file("simulator.json");
-  if (!existsSync(file("create-simulator.json"))) return;
-  const name = profile + "-" + current.id;
-  const candidates = devices().filter((device) => device.name === name);
-  requireThat(candidates.length <= 1, "Multiple simulators named " + name);
-  const device = candidates[0];
-  if (device && existsSync(receipt)) requireThat(device.udid === json<Device>(receipt).udid, "Simulator UDID changed");
-  return device;
+  if (!existsSync(receipt)) return;
+  const { udid } = json<Device>(receipt);
+  return (await devices()).find((device) => device.udid === udid);
 }
 
-function bootedDevice() {
-  const target = runDevice();
+async function createSimulator(name: string, runtime: string) {
+  const receipts = file("simulators");
+  mkdirSync(receipts, { recursive: true });
+  const receipt = join(receipts, String(readdirSync(receipts).length + 1));
+  const fd = openSync(receipt, "wx");
+  try {
+    checked(await running("xcrun", ["simctl", "create", name, simulatorType, runtime], {
+      timeout: limits.simctl, stdio: ["ignore", fd, "pipe"],
+    }), "xcrun simctl create");
+  } finally {
+    closeSync(fd);
+  }
+  const udid = readFileSync(receipt, "utf8").trim();
+  requireThat(udidShape.test(udid), "simctl create did not return a UDID");
+  return udid;
+}
+
+function recordedSimulators() {
+  const receipts = file("simulators");
+  const created = existsSync(receipts)
+    ? readdirSync(receipts).map((name) => readFileSync(join(receipts, name), "utf8").trim())
+    : [];
+  if (existsSync(file("simulator.json"))) created.push(json<Device>(file("simulator.json")).udid);
+  return {
+    udids: [...new Set(created.filter((text) => udidShape.test(text)))],
+    unrecorded: created.some((text) => !udidShape.test(text)) || (!created.length && existsSync(file("create-simulator.json"))),
+  };
+}
+
+async function bootedDevice() {
+  const target = await runDevice();
   requireThat(target?.state === "Booted" && existsSync(file("simulator.json")), "Recorded simulator is not booted");
   return target;
 }
 
-function bootSimulator() {
+async function bootStatus(udid: string) {
+  checked(await simctl(["bootstatus", udid, "-b"], limits.boot), "simulator bootstatus");
+}
+
+async function prepareSimulator() {
   type Runtime = { platform: string; version: string; identifier: string; supportedDeviceTypes: { identifier: string }[] };
-  const { runtimes } = JSON.parse(sim("list", "runtimes", "available", "-j")) as { runtimes: Runtime[] };
+  const { runtimes } = JSON.parse(await sim("list", "runtimes", "available", "-j")) as { runtimes: Runtime[] };
   const runtime = runtimes.filter((entry) => entry.platform === "iOS"
     && entry.supportedDeviceTypes?.some((device) => device.identifier === simulatorType))
     .sort((a, b) => b.version.localeCompare(a.version, "en", { numeric: true }))[0];
   requireThat(runtime, "No installed iOS simulator runtime supports iPhone 17 Pro Max");
-  const name = profile + "-" + current.id;
-  requireThat(!devices().some((device) => device.name === name), "Simulator name already exists");
+  const name = simulatorName();
+  requireThat(!(await devices()).some((device) => device.name === name), "Simulator name already exists");
   save(file("create-simulator.json"), { name });
-  const udid = sim("create", name, simulatorType, runtime.identifier);
-  requireThat(/^[\da-f-]{36}$/i.test(udid), "simctl create did not return a UDID");
+  const udid = await createSimulator(name, runtime.identifier);
   save(file("simulator.json"), { name, udid });
-  sim("boot", udid);
-  checked(command("xcrun", ["simctl", "bootstatus", udid, "-b"], { timeout: 180_000 }), "simulator bootstatus");
-  sim("spawn", udid, "defaults", "write", "-g", "AppleLanguages", "-array", "en-US");
-  sim("spawn", udid, "defaults", "write", "-g", "AppleLocale", "-string", "en_US");
-  sim("shutdown", udid);
-  sim("boot", udid);
-  checked(command("xcrun", ["simctl", "bootstatus", udid, "-b"], { timeout: 180_000 }), "simulator bootstatus");
   return udid;
+}
+
+async function bootSimulator(udid: string) {
+  await sim("boot", udid);
+  await bootStatus(udid);
+  if (ci) return;
+  await sim("spawn", udid, "defaults", "write", "-g", "AppleLanguages", "-array", "en-US");
+  await sim("spawn", udid, "defaults", "write", "-g", "AppleLocale", "-string", "en_US");
+  console.error("Restarting fresh simulator to apply device-wide en-US language and en_US locale for system prompts");
+  await timedOperation("simulator locale restart", 2 * limits.simctl + limits.boot, async () => {
+    await sim("shutdown", udid);
+    await sim("boot", udid);
+    await bootStatus(udid);
+  });
 }
 
 function hash(path: string) {
@@ -440,101 +743,262 @@ function appBuild(path: string) {
   };
 }
 
-function head() {
-  return exec("git", "rev-parse", "HEAD");
+function commitSHA(value: string, source: string) {
+  requireThat(/^[0-9a-f]{40}$/i.test(value), source + " must be a full 40-digit hexadecimal commit SHA");
+  return value.toLowerCase();
+}
+
+function workflowSHA({ VERIFY_SHA, GITHUB_SHA }: NodeJS.ProcessEnv) {
+  const explicit = VERIFY_SHA === undefined ? undefined : commitSHA(VERIFY_SHA, "VERIFY_SHA");
+  const github = GITHUB_SHA === undefined ? undefined : commitSHA(GITHUB_SHA, "GITHUB_SHA");
+  requireThat(!explicit || !github || explicit === github, "VERIFY_SHA and GITHUB_SHA disagree");
+  return explicit ?? github;
+}
+
+export function head(env: NodeJS.ProcessEnv = ci ? process.env : {}) {
+  return workflowSHA(env) ?? commitSHA(exec("git", "rev-parse", "HEAD"), "git HEAD");
 }
 
 function appPath() {
-  return file("app-build/Build/Products/Debug-iphonesimulator/Yorozu.app");
+  return buildDir("app-build/Build/Products/Debug-iphonesimulator/Yorozu.app");
 }
 
-function launch(udid: string) {
-  sim("launch", udid, bundle, "-AppleLanguages", "(en)", "-AppleLocale", "en_US");
+async function launch(udid: string) {
+  await sim("launch", udid, bundle, "-AppleLanguages", "(en)", "-AppleLocale", "en_US");
 }
 
-function deleteSimulator() {
-  const device = runDevice();
-  if (!device) return;
-  if (device.state !== "Shutdown") command("xcrun", ["simctl", "shutdown", device.udid]);
-  sim("delete", device.udid);
+async function deleteSimulators() {
+  const { udids, unrecorded } = recordedSimulators();
+  if (!udids.length && !unrecorded) return;
+  const refusals: string[] = [];
+  for (const device of (await devices()).filter(({ udid }) => udids.includes(udid))) {
+    if (device.state !== "Shutdown") await simctl(["shutdown", device.udid]);
+    const removal = await simctl(["delete", device.udid]);
+    if (removal.status !== 0) refusals.push(removal.error?.message || removal.signal || "exit " + String(removal.status));
+  }
+  const after = await devices();
+  const left = after.filter(({ udid }) => udids.includes(udid)).map(({ udid }) => udid);
+  requireThat(!left.length, "Could not delete this run's simulator " + left.join(", ") + ": " + refusals.join("; "));
+  if (!unrecorded) return;
+  const name = simulatorName();
+  const strays = after.filter((device) => device.name === name).map(({ udid }) => udid);
+  requireThat(!strays.length, "A simulator create of this run ended without a recorded UDID, and " + strays.join(", ")
+    + " carries this run's simulator name " + name + ". Not deleted, because this run has no record of it."
+    + " If it is this run's, delete it by that UDID and run bin/down again");
 }
 
-function build(udid: string) {
+async function install(udid: string, builtHead: string) {
+  requireThat(head() === builtHead, "HEAD changed during the simulator build");
+  await sim("install", udid, appPath());
+  save(file("app.json"), { head: builtHead, ...appBuild(appPath()) });
+}
+
+async function build(udid: string) {
   const builtHead = head();
   const env = { ...process.env, TUIST_VOICE_INPUT: "0" };
   delete (env as NodeJS.ProcessEnv).SDKROOT;
   const signing = ["CODE_SIGN_IDENTITY=-", "CODE_SIGN_STYLE=Manual", "DEVELOPMENT_TEAM="];
-  const destination = ["-destination", "platform=iOS Simulator,id=" + udid];
-  logged("build.log", "tuist", ["generate", "--no-open", "--path", "apps/ios"], { env, timeout: 300_000 });
-  logged("build.log", "xcodebuild", [
+  const destination = ["-destination", ci ? "generic/platform=iOS Simulator" : "platform=iOS Simulator,id=" + udid];
+  const tuistTimeout = ci ? 480_000 : 300_000;
+  await logged("build.log", "tuist", ["generate", "--no-open", "--path", "apps/ios"], { env, timeout: tuistTimeout });
+  await logged("build.log", "xcodebuild", [
     "build", "-workspace", "apps/ios/Yorozu.xcworkspace", "-scheme", "YorozuIOS", "-configuration", "Debug",
-    "-destination", "generic/platform=iOS Simulator", "-derivedDataPath", file("app-build"),
-    "-clonedSourcePackagesDirPath", file("packages"), "-skipPackagePluginValidation", "-quiet", ...signing,
+    "-destination", "generic/platform=iOS Simulator", "-derivedDataPath", buildDir("app-build"),
+    "-clonedSourcePackagesDirPath", buildDir("packages"), "-skipPackagePluginValidation", "-quiet", ...signing,
   ], { env, timeout: 1_200_000 });
-  requireThat(head() === builtHead, "HEAD changed during the simulator build");
-  sim("install", udid, appPath());
-  save(file("app.json"), { head: builtHead, ...appBuild(appPath()) });
-  logged("build.log", "tuist", ["generate", "--no-open", "--path", runner], { env, timeout: 300_000 });
-  logged("build.log", "xcodebuild", [
+  if (!ci) await install(udid, builtHead);
+  const products = buildDir("runner-build/Build/Products");
+  if (existsSync(products)) {
+    for (const name of readdirSync(products)) if (name.endsWith(".xctestrun")) rmSync(join(products, name));
+  }
+  await logged("build.log", "tuist", ["generate", "--no-open", "--path", runner], { env, timeout: tuistTimeout });
+  await logged("build.log", "xcodebuild", [
     "build-for-testing", "-workspace", join(runner, "VerifyYorozu.xcworkspace"), "-scheme", "VerifyYorozu", "-configuration", "Debug",
-    ...destination, "-derivedDataPath", file("runner-build"), "-parallel-testing-enabled", "NO", "-quiet", ...signing,
+    ...destination, "-derivedDataPath", buildDir("runner-build"), "-parallel-testing-enabled", "NO", "-quiet", ...signing,
   ], { env, timeout: 600_000 });
+  return builtHead;
+}
+
+function ownerOf(fakeRun: boolean) {
+  const path = fakeRun ? fakeOwner : owner;
+  return existsSync(path) ? json<Run>(path) : undefined;
+}
+
+function gatewayRunHere() {
+  return existsSync(state) && (ownerOf(false)?.root ?? root) === root;
+}
+
+function publish(path: string, record: Run) {
+  const draft = path + "." + record.id;
+  let published = false;
+  try {
+    writeFileSync(draft, JSON.stringify(record), { flag: "wx" });
+    linkSync(draft, path);
+    published = true;
+  } finally {
+    try {
+      rmSync(draft, { force: true });
+    } catch (error) {
+      if (published) rmSync(path, { force: true });
+      throw error;
+    }
+  }
+}
+
+async function locked<T>(body: () => T) {
+  mkdirSync(fakeBuilds, { recursive: true });
+  const name = process.pid + "-" + randomBytes(6).toString("hex");
+  const offer = lock + "-" + name;
+  mkdirSync(offer);
+  try {
+    const self = { pid: process.pid, started: processStart(process.pid) };
+    requireThat(self.started, "Could not identify this process for the worktree lock");
+    save(join(offer, name), self);
+    for (const deadline = Date.now() + 30_000; ; await delay(50)) {
+      uninterrupted();
+      try {
+        renameSync(offer, lock);
+        break;
+      } catch (error) {
+        if (!["ENOTEMPTY", "EEXIST"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+      }
+      for (const holder of readdirSync(lock)) {
+        const path = join(lock, holder);
+        let holding = true;
+        try {
+          holding = alive(json<ProcessRecord>(path));
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
+        if (!holding) rmSync(path, { force: true });
+      }
+      requireThat(Date.now() < deadline, "Another verify-yorozu command holds this worktree's lock (" + lock + ")");
+    }
+    try {
+      return body();
+    } finally {
+      rmSync(join(lock, name), { force: true });
+    }
+  } finally {
+    rmSync(offer, { recursive: true, force: true });
+  }
 }
 
 function prepareRun() {
-  requireThat(process.versions.node.split(".")[0] === "26", "Node 26 is required");
-  requireThat(!existsSync(state), "Verification profile already exists. Use its worktree and bin/down");
-  requireThat(listeners(port).length === 0, "Port 19422 is already in use");
+  const [major, minor] = process.versions.node.split(".").map(Number);
+  requireThat(major === 26 || (fake && major === 24 && minor >= 2), "Node 26 is required (a fake-host run also takes Node 24.2 or later 24)");
+  requireThat(!existsSync(fakeOwner), "This worktree already has a fake-host run. Nothing was started; leave that run to its owner");
+  requireThat(!fake || !gatewayRunHere(), "This worktree already has a gateway run. Nothing was started; leave that run to its owner");
+  if (!fake) {
+    requireThat(!existsSync(state), "Verification profile already exists. Use its worktree and bin/down");
+    requireThat(listeners(port).length === 0, "Port 19422 is already in use");
+  }
   createRequire(join(root, "apps/relay/package.json")).resolve("ws");
-  mkdirSync(base, { recursive: true, mode: 0o700 });
+  const base = freshRoot ? join(freshRoot, profile) : defaultBase();
+  mkdirSync(base, { recursive: !freshRoot, mode: 0o700 });
   const dir = lstatSync(base);
   requireThat(dir.isDirectory() && dir.uid === process.getuid?.() && !(dir.mode & 0o077), "Run base must be a private directory");
   run = mkdtempSync(join(base, "run-"));
-  current = { id: basename(run), root, starter: { pid: process.pid, started: processStart(process.pid) } };
+  current = { id: basename(run), root, starter: { pid: process.pid, started: processStart(process.pid) }, dir: run };
   requireThat(current.starter.started, "Could not identify bin/up process");
   mkdirSync(file("evidence"));
-  mkdirSync(state, { mode: 0o700 });
-  try {
-    writeFileSync(owner, JSON.stringify(current), { flag: "wx" });
-  } catch (error) {
-    rmSync(owner, { force: true });
-    rmdirSync(state);
-    throw error;
+  if (fake) {
+    mkdirSync(fakeBuilds, { recursive: true });
+    publish(fakeOwner, current);
+    try {
+      requireThat(!gatewayRunHere(), "A gateway run started in this worktree at the same time. Nothing was started");
+    } catch (error) {
+      rmSync(fakeOwner);
+      throw error;
+    }
+  } else {
+    mkdirSync(state, { mode: 0o700 });
+    try {
+      publish(owner, current);
+      requireThat(!existsSync(fakeOwner), "A fake-host run started in this worktree at the same time. Nothing was started");
+    } catch (error) {
+      rmSync(owner, { force: true });
+      rmdirSync(state);
+      throw error;
+    }
   }
-  ownsProfile = true;
+  acquired = { id: current.id, fake };
   console.log("run id=" + current.id + "\nRUN=" + run);
+  const report = outputFile();
+  if (report) appendFileSync(report, "run_id=" + current.id + "\nrun=" + run + "\nevidence=" + file("evidence") + "\n");
   for (const dir of ["home", "tmp", "workspace"]) mkdirSync(file(dir));
 }
 
 async function up() {
-  prepareRun();
-  await startEndpoint("relay");
-  const reply = await startEndpoint("reply");
-  save(configPath, initialConfig(reply));
-  logged("setup.log", "openclaw", ["--profile", profile, "plugins", "install", "--link", plugin, "--force", "--accept-capabilities"],
-    { env: clayEnv(), cwd: run, timeout: 300_000 });
-  openclaw("config", "set", "channels.yorozu", JSON.stringify({ enabled: true, relayUrl: relayURL(), direct: { enabled: false } }), "--strict-json");
-  await startGateway();
-  const udid = bootSimulator();
-  build(udid);
-  launch(udid);
-  runUI(udid, [{ action: "ready" }], file("evidence"), "ready");
+  const driveLimit = ci ? seconds("VERIFY_YOROZU_CI_DRIVE_TIMEOUT_S", 1800) : undefined;
+  await locked(prepareRun);
+  await checkpoint();
+  if (fake) {
+    await startEndpoint("host");
+  } else {
+    await startEndpoint("relay");
+    const reply = await startEndpoint("reply");
+    save(configPath, initialConfig(reply));
+    await logged("setup.log", "openclaw", ["--profile", profile, "plugins", "install", "--link", plugin, "--force", "--accept-capabilities"],
+      { env: clayEnv(), cwd: run, timeout: 300_000 });
+    await openclaw("config", "set", "channels.yorozu", JSON.stringify({ enabled: true, relayUrl: relayURL(), direct: { enabled: false } }), "--strict-json");
+    await startGateway();
+  }
+  const udid = await prepareSimulator();
+  if (ci) {
+    const builtHead = await build(udid);
+    await bootSimulator(udid);
+    if (driveLimit) workDeadline = Math.min(workDeadline, Date.now() + driveLimit);
+    await install(udid, builtHead);
+  } else {
+    await bootSimulator(udid);
+    await build(udid);
+  }
+  await launch(udid);
+  await runUI(udid, [{ action: "ready" }], file("evidence"), "ready");
   save(file("ready.json"), { udid });
   console.log("Ready. Evidence: " + file("evidence"));
 }
 
-function loadRun() {
-  requireThat(existsSync(state), "No active verification profile. Run bin/up");
-  requireThat(lstatSync(state).isDirectory() && realpathSync(state) === state, "Verification profile is not a regular directory");
-  current = json<Run>(owner);
+function loadRun(want = acquired) {
+  fake = want ? want.fake : existsSync(fakeOwner);
+  if (!fake) {
+    requireThat(existsSync(state), "No active verification profile. Run bin/up");
+    requireThat(lstatSync(state).isDirectory() && realpathSync(state) === state, "Verification profile is not a regular directory");
+  }
+  const record = ownerOf(fake);
+  requireThat(record, "No active verification run. Run bin/up");
+  current = record;
   requireThat(current.root === root && /^run-[a-zA-Z0-9]{6}$/.test(current.id), "Verification profile belongs to another worktree or run");
-  run = join(base, current.id);
-  requireThat(realpathSync(run) === run, "Run directory moved");
+  requireThat(!want || current.id === want.id, "Run " + want?.id + " no longer owns this worktree's verification record");
+  run = current.dir ?? join(defaultBase(), current.id);
+  requireThat(basename(run) === current.id && realpathSync(run) === run, "Run directory moved");
 }
 
-function doctor() {
+async function doctor() {
   loadRun();
-  const checks: [string, () => boolean][] = [
+  type Check = [string, () => boolean | Promise<boolean>];
+  const simulatorCheck: Check = ["booted simulator and installed app built from current HEAD", async () => {
+    const device = await bootedDevice();
+    const built = json<{ head: string; executable: string; info: string }>(file("app.json"));
+    const installed = appBuild(await sim("get_app_container", device.udid, bundle, "app"));
+    return built.head === head() && built.executable === installed.executable && built.info === installed.info;
+  }];
+  const checks: Check[] = fake ? [
+    ["fake host pid owns its loopback relay and control ports", () => {
+      const { port: relayPort } = hostEndpoint();
+      return command("/usr/bin/nc", ["-z", "-w", "2", loopback, String(relayPort)]).status === 0;
+    }],
+    ["fake host is registered at its own loopback relay and no gateway belongs to this run", () => {
+      const { port: relayPort, pid } = hostEndpoint();
+      const sockets = command("/usr/sbin/lsof", ["-nP", "-a", "-p", String(pid), "-iTCP", "-sTCP:ESTABLISHED", "-Fn"]);
+      const log = readLog("host.log").toString();
+      return (sockets.stdout ?? "").split("\n").some((line) => line.endsWith("->" + loopback + ":" + relayPort))
+        && hostEvents(log).some(({ ev }) => ev === "listening") && !log.includes("relay.yumi.to")
+        && !serviceRecord("gateway") && !serviceRecord("relay");
+    }],
+    simulatorCheck,
+  ] : [
     ["recorded relay pid and port", () => {
       const relay = json<Endpoint>(file("relay.json"));
       const record = serviceRecord("relay");
@@ -556,22 +1020,17 @@ function doctor() {
       const config = json<{ channels?: { yorozu?: { relayUrl?: string } } }>(configPath);
       return config.channels?.yorozu?.relayUrl === relayURL() && registration();
     }],
-    ["booted simulator and installed app built from current HEAD", () => {
-      const device = bootedDevice();
-      const built = json<{ head: string; executable: string; info: string }>(file("app.json"));
-      const installed = appBuild(sim("get_app_container", device.udid, bundle, "app"));
-      return built.head === head() && built.executable === installed.executable && built.info === installed.info;
-    }],
+    simulatorCheck,
   ];
   for (const [label, condition] of checks) {
     try {
-      if (!condition()) {
+      if (!(await condition())) {
         console.log("FAIL " + label);
         process.exitCode = 1;
         return;
       }
     } catch (error) {
-      console.log("FAIL " + label + " (" + String(error).replace(/\s+/g, " ") + ")");
+      console.log("FAIL " + label + " (" + diagnostic(error).replace(/\s+/g, " ") + ")");
       process.exitCode = 1;
       return;
     }
@@ -580,48 +1039,20 @@ function doctor() {
 }
 
 
-function openURLOnceTestingStarts(udid: string, link: string) {
-  const log = file("runner.log");
-  const readyPath = file("ui-ready");
-  rmSync(readyPath, { force: true });
-  const child = spawn(process.execPath, ["--input-type=module", "-e", `
-import { appendFileSync, existsSync } from "node:fs";
-import { spawnSync } from "node:child_process";
-const log = process.env.YOROZU_VERIFY_LOG;
-const readyPath = process.env.YOROZU_VERIFY_UI_READY;
-const udid = process.env.YOROZU_VERIFY_UDID;
-const link = process.env.YOROZU_VERIFY_LINK;
-const deadline = Date.now() + 120_000;
-function ready() {
-  return Boolean(readyPath && existsSync(readyPath));
-}
-function open() {
-  const result = spawnSync("xcrun", ["simctl", "openurl", udid, link], { encoding: "utf8" });
-  appendFileSync(log, "\\nopenurl status=" + (result.status ?? result.error) + "\\n");
-  process.exit(result.status === 0 ? 0 : 1);
-}
-function tick() {
-  if (ready()) { setTimeout(open, 500); return; }
-  if (Date.now() > deadline) {
-    appendFileSync(log, "\\nopenurl timeout\\n");
-    process.exit(2);
+async function openURLOnceTestingStarts(udid: string, link: string, over: () => boolean) {
+  const note = (line: string) => appendFileSync(file("runner.log"), "\n" + line + "\n");
+  const ready = file("ui-ready");
+  rmSync(ready, { force: true });
+  for (const deadline = Date.now() + 120_000; !existsSync(ready); await delay(200)) {
+    if (over() || interrupt || Date.now() >= Math.min(deadline, workDeadline)) return note("openurl skipped");
   }
-}
-setInterval(tick, 200);
-tick();
-`], {
-    env: {
-      ...process.env,
-      YOROZU_VERIFY_LOG: log,
-      YOROZU_VERIFY_UI_READY: readyPath,
-      YOROZU_VERIFY_UDID: udid,
-      YOROZU_VERIFY_LINK: link,
-    },
-    detached: true,
-    stdio: "ignore",
-  });
-  child.unref();
-  return child;
+  await delay(500);
+  try {
+    const result = await simctl(["openurl", udid, link], limits.openurl);
+    note("openurl status=" + (result.error?.message ?? result.status));
+  } catch (error) {
+    note("openurl " + String(error));
+  }
 }
 
 type TestTarget = {
@@ -644,11 +1075,11 @@ function testTargets(config: Record<string, unknown>): TestTarget[] {
     .filter((target): target is TestTarget => !!target && typeof target === "object");
 }
 
-function runUI(udid: string, steps: Step[], evidence: string, prefix: string, openURL?: string) {
-  const products = file("runner-build/Build/Products");
-  const template = readdirSync(products).find((name) => name.endsWith(".xctestrun") && name !== "Drive.xctestrun");
-  requireThat(template, "Missing XCUITest run configuration");
-  const config = JSON.parse(exec("plutil", "-convert", "json", "-o", "-", join(products, template)));
+async function runUI(udid: string, steps: Step[], evidence: string, prefix: string, openURL?: string) {
+  const products = buildDir("runner-build/Build/Products");
+  const templates = readdirSync(products).filter((name) => name.endsWith(".xctestrun") && name !== "Drive.xctestrun");
+  requireThat(templates.length === 1, "Expected the one XCUITest run configuration this run's build produced");
+  const config = JSON.parse(exec("plutil", "-convert", "json", "-o", "-", join(products, templates[0])));
   const targets = testTargets(config);
   requireThat(targets.length === 1, "Expected one XCUITest target in the run configuration");
   const variables = { YOROZU_VERIFY_STEPS: JSON.stringify(steps), YOROZU_VERIFY_UI_READY: file("ui-ready") };
@@ -658,24 +1089,27 @@ function runUI(udid: string, steps: Step[], evidence: string, prefix: string, op
   save(testRun, config);
   exec("plutil", "-convert", "xml1", testRun);
 
-  const opener = openURL ? openURLOnceTestingStarts(udid, openURL) : undefined;
+  let tested = false;
+  const opener = openURL ? openURLOnceTestingStarts(udid, openURL, () => tested) : undefined;
   const temp = mkdtempSync(file("xcresult-"));
   const result = join(temp, "Drive.xcresult");
   const exported = join(temp, "attachments");
   const screenshots: Attachment[] = [];
   let clipboardCode: string | undefined;
   let testError: unknown;
+  let driveFailure: string | undefined;
   try {
     try {
-      logged("runner.log", "xcodebuild", [
+      await logged("runner.log", "xcodebuild", [
         "test-without-building", "-xctestrun", testRun, "-destination", "platform=iOS Simulator,id=" + udid,
         "-parallel-testing-enabled", "NO", "-resultBundlePath", result, "-quiet",
-      ], { timeout: 240_000 });
+      ], { timeout: 300_000 });
     } catch (error) {
       testError = error;
     }
+    let reactionIndex = 0;
     if (existsSync(result)) {
-      const exportResult = command("xcrun", ["xcresulttool", "export", "attachments", "--path", result, "--output-path", exported]);
+      const exportResult = await running("xcrun", ["xcresulttool", "export", "attachments", "--path", result, "--output-path", exported]);
       if (exportResult.status !== 0 && testError) throw testError;
       checked(exportResult, "xcresulttool export");
       const results = json<{ attachments: Attachment[] }[]>(join(exported, "manifest.json"));
@@ -683,35 +1117,45 @@ function runUI(udid: string, steps: Step[], evidence: string, prefix: string, op
       for (const attachment of results.flatMap((entry) => entry.attachments)) {
         const source = join(exported, attachment.exportedFileName);
         const label = attachment.suggestedHumanReadableName.split(/[_\.]/)[0];
-        if (label === "ui") {
+        if (label === "drive-failure" && steps.some(({ action }) =>
+          ["host-step", "offline-banner", "resend-after-reconnect", "conversations"].includes(action))) {
+          driveFailure = readFileSync(source, "utf8");
+        } else if (label === "ui") {
           copyFileSync(source, join(evidence, prefix + "-ui.json"));
           copyFileSync(source, join(evidence, "ui.json"));
+        } else if (label === "reaction-ui") {
+          const name = prefix + "-" + String(++reactionIndex).padStart(2, "0") + "-reaction-ui.json";
+          copyFileSync(source, join(evidence, name));
         } else if (label === "clipboard-code" && steps.some(({ action }) => action === "clipboard-code")) {
           clipboardCode = readFileSync(source, "utf8");
-        } else if (["screen", "pairing-prompt", "delivered", "typing"].includes(label)) {
+        } else if (["screen", "pairing-prompt", "delivered", "typing", "reply", "typing-gone", "quiet"].includes(label)) {
           const name = prefix + "-" + String(++index).padStart(2, "0") + "-" + label + ".png";
           copyFileSync(source, join(evidence, name));
           screenshots.push({ ...attachment, exportedFileName: name });
         }
       }
     }
+    if (testError && driveFailure && screenshots.length) throw new Error(driveFailure);
     if (testError) throw testError;
     requireThat(screenshots.length > 0 && existsSync(join(evidence, prefix + "-ui.json")), "XCUITest did not export drive evidence");
+    requireThat(reactionIndex === steps.filter(({ action }) => action === "trace-reaction-state").length,
+      "XCUITest did not export every reaction checkpoint tree");
     return { screenshots, clipboardCode };
   } finally {
-    if (opener?.pid) {
-      try { process.kill(opener.pid, "SIGTERM"); } catch {}
-    }
+    tested = true;
+    await opener;
     rmSync(temp, { recursive: true, force: true });
   }
 }
 
-function transcript(): History[] {
-  const { sessions } = gatewayCall<{ sessions: { key: string }[] }>("sessions.list", { limit: 100 });
-  return sessions.filter(({ key }) => /:yorozu:.*:thread:/.test(key)).map(({ key }) => {
-    const { messages } = gatewayCall<History>("chat.history", { sessionKey: key, limit: 100 });
-    return { sessionKey: key, messages };
-  });
+async function transcript() {
+  const { sessions } = await gatewayCall<{ sessions: { key: string }[] }>("sessions.list", { limit: 100 });
+  const history: History[] = [];
+  for (const { key } of sessions.filter(({ key }) => /:yorozu:.*:thread:/.test(key))) {
+    const { messages } = await gatewayCall<History>("chat.history", { sessionKey: key, limit: 100 });
+    history.push({ sessionKey: key, messages });
+  }
+  return history;
 }
 
 function hasText(content: unknown, text: string): boolean {
@@ -742,9 +1186,9 @@ function sendProof(text: string, history: History[], gateway: string, allLogs: s
   return { messageId, sessionKey: turns[0].sessionKey };
 }
 
-function pairCode() {
+async function pairCode() {
   assertGateway();
-  const output = openclaw("yorozu", "pair");
+  const output = await openclaw("yorozu", "pair");
   const link = output.match(/\bopen:\s+(yorozu:\/\/pair\?\S+)/)?.[1];
   const fingerprint = output.match(/Host fingerprint: ([\dA-F]{4}(?: [\dA-F]{4}){3})/)?.[1];
   requireThat(link && fingerprint && !output.includes("this code pairs only over the direct path"), "Missing relay pairing link or fingerprint");
@@ -754,18 +1198,24 @@ function pairCode() {
 }
 
 async function drive([action, ...args]: string[]) {
+  const subaction = args[0];
+  const dropAgentReaction = action === "turn" && subaction === reactionBothWays && args.length === 2 && args[1] === "--drop-agent-reaction";
+  if (action === "turn" && args.includes("--drop-agent-reaction")) {
+    requireThat(dropAgentReaction, "Usage: drive turn " + reactionBothWays + " --drop-agent-reaction");
+  }
   if (action === "owner" || action === "auth") {
     requireThat((process.env.OPENCLAW_STATE_DIR ?? state) === state,
       "Sign-in drive requires the isolated verification state directory");
   }
   loadRun();
   requireThat(existsSync(file("ready.json")), "Run is not ready");
-  let { udid } = bootedDevice();
-  const subaction = args[0];
+  let { udid } = await bootedDevice();
   const name = action === "relay" || action === "gateway" ? action + "-" + subaction : action;
+  requireThat(!fake || fakeActions.has(action), "drive " + action + " needs the isolated gateway; a fake-host run cannot do it");
   const feature = process.env.YOROZU_VERIFY_FEATURE ?? ({
+    "pair-paste-code": "pair-a-device", "resend-after-reconnect": "resend-after-reconnect", "offline-banner": "offline-banner",
     pair: "pair-a-device", "pair-code": "pair-a-device", devices: "pair-a-device", "fresh-device": "pair-a-device",
-    send: subaction === "--queued" ? "resend-after-reconnect" : "send-and-reply",
+    send: subaction === "--queued" ? "resend-after-reconnect" : "send-and-reply", turn: "send-and-reply",
     relay: "offline-banner", background: "offline-banner", foreground: "offline-banner",
     "fast-flips": "offline-banner", gateway: "resend-after-reconnect",
     owner: "sign-in", auth: "sign-in", "clipboard-matches": "sign-in",
@@ -776,46 +1226,57 @@ async function drive([action, ...args]: string[]) {
   mkdirSync(evidence, { recursive: true });
   const index = readdirSync(evidence).filter((name) => /^\d+-.*-action\.json$/.test(name)).length + 1;
   const prefix = String(index).padStart(2, "0") + "-" + name;
-  const gatewayOffset = readLog("gateway.log").length;
-  const gatewayExcerpt = () => readLog("gateway.log").subarray(gatewayOffset).toString();
+  const hostLog = fake ? "host.log" : "gateway.log";
+  const gatewayOffset = readLog(hostLog).length;
+  const gatewayExcerpt = () => readLog(hostLog).subarray(gatewayOffset).toString();
   const actionFile = join(evidence, prefix + "-action.json");
   const details: Record<string, unknown> = { action, args, feature, udid };
   let steps: Step[] = [{ action: "observe" }];
+  let openURL: string | undefined;
+  let handout = {};
 
   try {
     switch (action) {
+      case "pair-paste-code":
       case "pair":
       case "pair-code": {
         requireThat(args.length === 0, "Usage: drive " + action);
-        const code = pairCode();
-        save(join(evidence, prefix + "-code.json"), code);
-        if (action === "pair") {
-          details.openURL = code.link;
+        requireThat(action !== "pair-paste-code" || fake, "Paste recipe needs the fake host");
+        const code = fake ? await hostPairCode() : await pairCode();
+        const saved = { ...code, link: "[pairing link redacted]" };
+        save(join(evidence, prefix + "-code.json"), saved);
+        if (action === "pair-paste-code") {
+          checked(await running("xcrun", ["simctl", "pbcopy", udid], { input: code.link, timeout: limits.simctl }), "simctl pbcopy");
+          steps = [{ action, target: loopback, text: code.fingerprint }];
+        } else if (action === "pair") {
+          openURL = code.link;
           steps = [{ action, target: loopback, text: code.fingerprint }];
         } else {
-          Object.assign(details, code);
+          Object.assign(details, saved);
+          handout = code;
         }
         break;
       }
       case "devices":
         requireThat(args.length === 0, "Usage: drive devices");
         assertGateway();
-        details.devices = openclaw("yorozu", "devices");
+        details.devices = await openclaw("yorozu", "devices");
         break;
       case "fresh-device":
         requireThat(args.length === 0, "Usage: drive fresh-device");
-        deleteSimulator();
+        await deleteSimulators();
         rmSync(file("simulator.json"), { force: true });
-        udid = bootSimulator();
-        sim("install", udid, appPath());
-        launch(udid);
+        udid = await prepareSimulator();
+        await bootSimulator(udid);
+        await sim("install", udid, appPath());
+        await launch(udid);
         details.udid = udid;
         steps = [{ action: "ready" }];
         break;
       case "relaunch":
         requireThat(args.length === 0, "Usage: drive relaunch");
-        sim("terminate", udid, bundle);
-        launch(udid);
+        await sim("terminate", udid, bundle);
+        await launch(udid);
         steps = [{ action: "wait", target: "conversations.new", seconds: 30 }];
         break;
       case "send": {
@@ -824,6 +1285,41 @@ async function drive([action, ...args]: string[]) {
         if (queued) requireThat(!ownsPort(serviceRecord("relay"), json<Endpoint>(file("relay.json")).port), "Stop the relay before queueing a message");
         const text = args.at(-1)!;
         steps = [{ action: queued ? "queue" : "send", text, target: fixedReply }];
+        break;
+      }
+      case "offline-banner":
+      case "conversations":
+      case "resend-after-reconnect": {
+        requireThat(fake && !args.length, "Recipe requires the fake host and no arguments");
+        const target = "http://" + loopback + ":" + hostEndpoint().control;
+        if (action === "conversations") await hostCall("/turn", { trace: "plain-turn-host-stop" });
+        if (action === "resend-after-reconnect") await hostCall("/resend");
+        const text = action === "conversations" ? "Verify archive search " + index : undefined;
+        steps = [{ action, target, text: action === "resend-after-reconnect" ? fixedReply : text, index }];
+        break;
+      }
+      case "turn": {
+        const dropRenameConfirmation = subaction === renameArchive && args[1] === "--drop-rename-confirmation";
+        requireThat(fake && (args.length <= 1 || (args.length === 2 && dropRenameConfirmation) || dropAgentReaction),
+          "Usage: drive turn [trace id] in a fake-host run. Use --drop-rename-confirmation with " + renameArchive +
+          " or --drop-agent-reaction with " + reactionBothWays);
+        const trace = subaction ?? defaultTrace;
+        if (subaction) {
+          const fixture = readTrace(trace);
+          const { title, retiredTitle } = await hostCall<{ title: string; retiredTitle?: string }>("/replay", {
+            trace, dropReply: ci && trace === process.env.VERIFY_YOROZU_DROP_REPLY, dropRenameConfirmation, dropAgentReaction,
+          });
+          const target = "http://" + loopback + ":" + hostEndpoint().control;
+          details.trace = trace;
+          steps = replaySteps(fixture, title, target);
+          if (retiredTitle !== undefined) steps.unshift({ action: "trace-retired", target: retiredTitle });
+          break;
+        }
+        const plan = turnPlan(trace);
+        requireThat(plan.holdSeconds <= 60, "Trace " + trace + " stays quiet longer than one drive can watch");
+        await hostCall("/turn", { trace });
+        Object.assign(details, { trace, text: plan.text, reply: plan.reply, holdSeconds: plan.holdSeconds });
+        steps = [{ action: "turn", text: plan.text, target: plan.reply, seconds: plan.holdSeconds }];
         break;
       }
       case "tap":
@@ -880,18 +1376,18 @@ async function drive([action, ...args]: string[]) {
       case "screenshot":
         requireThat(args.length === 1 && /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(subaction), "Usage: drive screenshot <name>");
         details.screenshot = file("evidence/" + subaction + ".png");
-        sim("io", udid, "screenshot", String(details.screenshot));
+        await sim("io", udid, "screenshot", String(details.screenshot));
         copyFileSync(String(details.screenshot), join(evidence, prefix + "-" + subaction + ".png"));
         break;
       default:
         throw new Error("Unknown drive action " + action);
     }
 
-    const ui = runUI(udid, steps, evidence, prefix, typeof details.openURL === "string" ? details.openURL : undefined);
+    const ui = await runUI(udid, steps, evidence, prefix, openURL);
     details.screenshots = ui.screenshots.map(({ exportedFileName }) => exportedFileName);
     if (action === "clipboard-matches") {
       requireThat(ui.clipboardCode && /^[A-Z0-9][A-Z0-9-]{3,15}$/.test(ui.clipboardCode), "Expected a sign-in code on screen");
-      const paste = command("xcrun", ["simctl", "pbpaste", udid]);
+      const paste = await simctl(["pbpaste", udid]);
       requireThat(paste.status === 0, "Could not read the simulator clipboard");
       const match = paste.stdout === ui.clipboardCode;
       save(actionFile, { ok: match, ...details });
@@ -899,10 +1395,66 @@ async function drive([action, ...args]: string[]) {
       if (!match) process.exitCode = 1;
       return;
     }
+    if (fake) {
+      const events = () => hostEvents(gatewayExcerpt());
+      if (action === "pair" || action === "pair-paste-code") {
+        await until(() => events().some(({ ev, line }) => ev === "hub" && String(line).includes("peer_info received")),
+          "Fake host did not open the paired session");
+        requireThat(events().some(({ ev, line }) => ev === "hub" && String(line).includes("session open over relay (1 device)")),
+          "Expected exactly one device on the fake host");
+      }
+      if (action === "offline-banner") {
+        const log = events();
+        const down = log.findIndex(event => event.ev === "relay-down");
+        const up = log.findIndex(event => event.ev === "relay-up");
+        requireThat(down >= 0 && up > down && log[down].port === log[up].port &&
+          log.slice(up + 1).some(event => event.ev === "hub" && String(event.line).includes("peer_info received")),
+          "Expected a new paired session after restoring the relay on its original port");
+      }
+      if (action === "conversations") {
+        const row = await hostCall<{ convId?: string; title?: string; archived?: boolean }>("/conversation", { text: steps[0].text });
+        requireThat(row.convId && row.title === "Archived verification " + index && row.archived, "Missing renamed and archived host conversation");
+        const log = events();
+        const archive = log.findIndex(event => event.ev === "archive" && event.convId === row.convId);
+        const reopened = log.findIndex((event, i) => i > archive && event.ev === "hub" && String(event.line).includes("peer_info received"));
+        requireThat(archive >= 0 && reopened > archive && log.slice(reopened + 1).some(event =>
+          event.ev === "archived-list" && event.convId === row.convId && event.title === row.title),
+          "Simulator did not fetch the archived conversation from the host");
+        details.conversation = row;
+      }
+      if (action === "resend-after-reconnect") {
+        const receipts = events().filter(row => row.ev === "receipt");
+        const messages = events().filter(row => row.ev === "message");
+        requireThat(messages.length === 1 && messages[0].text === "Verify resend" && receipts.length === 2 && receipts.every(row => row.messageId === messages[0].messageId)
+          && events().filter(row => row.ev === "resend-reply" && row.sessions === 1).length === 1,
+          "Expected one execution, two receipts for the same message and one delivered reply");
+      }
+      if (action === "turn" && subaction) {
+        Object.assign(details, await hostCall("/finish"));
+      } else if (action === "turn") {
+        await until(() => events().some(({ ev }) => ev === "turn-done" || ev === "turn-failed"), "Fake host did not finish the trace");
+        const messages = events().filter(({ ev }) => ev === "message");
+        const wire = events().filter(({ ev }) => ev === "wire");
+        requireThat(messages.length === 1 && messages[0].text === details.text && messages[0].trace === details.trace
+          && events().some(({ ev }) => ev === "turn-done"), "Expected the fake host to take the message once and finish the trace");
+        requireThat(wire.every(({ sessions }) => sessions === 1), "A host event did not reach exactly one session");
+        const shots = ui.screenshots.map(({ exportedFileName }) => exportedFileName.replace(/^.*?-\d\d-/, ""));
+        requireThat(["delivered.png", "typing.png", "reply.png", "typing-gone.png", "quiet.png"].every((name) => shots.includes(name)),
+          "XCUITest did not capture every stage of the turn");
+        Object.assign(details, {
+          messageId: messages[0].messageId, convId: messages[0].convId,
+          hostSent: wire.map(({ kind, active, status }) => [kind, active ?? status].filter((part) => part !== undefined).join(" ")),
+        });
+      }
+      const result = { ok: true, evidence, ...details };
+      save(actionFile, result);
+      console.log(JSON.stringify(ci ? { ok: true, action } : result));
+      return;
+    }
     if (action === "pair") {
       let devices: { devices: unknown[] } = { devices: [] };
-      await until(() => {
-        devices = gatewayCall<typeof devices>("yorozu.devices.list");
+      await until(async () => {
+        devices = await gatewayCall<typeof devices>("yorozu.devices.list");
         return devices.devices.length > 0;
       }, "Gateway did not record the paired device");
       save(join(evidence, prefix + "-devices.json"), devices);
@@ -910,7 +1462,7 @@ async function drive([action, ...args]: string[]) {
       requireThat(/\[(?:yorozu)\] session open over relay/.test(gatewayExcerpt()) || gatewayExcerpt().includes("yorozu: session open over relay"), "Gateway did not log the paired relay session");
     }
 
-    const history = transcript();
+    const history = await transcript();
     save(join(evidence, prefix + "-transcript.json"), history);
     save(join(evidence, "transcript.json"), history);
     if (action === "send" && subaction !== "--queued") {
@@ -918,27 +1470,29 @@ async function drive([action, ...args]: string[]) {
     }
     const result = { ok: true, evidence, ...details };
     save(actionFile, result);
-    console.log(JSON.stringify(result));
+    console.log(JSON.stringify({ ...result, ...handout }));
   } catch (error) {
-    save(actionFile, { ok: false, ...details, error: String(error) });
+    save(actionFile, { ok: false, ...details, error: diagnostic(error) });
     throw error;
   } finally {
     const excerpt = gatewayExcerpt();
-    writeFileSync(join(evidence, prefix + "-gateway.log"), excerpt);
-    writeFileSync(join(evidence, "gateway.log"), excerpt);
-    writeFileSync(join(evidence, "relay.log"), readLog("relay.log"));
+    writeFileSync(join(evidence, prefix + "-" + hostLog), excerpt);
+    writeFileSync(join(evidence, hostLog), excerpt);
+    if (!fake) writeFileSync(join(evidence, "relay.log"), readLog("relay.log"));
   }
 }
 
-async function down() {
-  if (!existsSync(state)) {
+async function down(want?: Owned) {
+  if (!want && !existsSync(fakeOwner) && !existsSync(state)) {
     console.log("No active verification profile");
     return;
   }
-  loadRun();
-  requireThat(!alive(current.starter), "Wait for bin/up to finish before running bin/down");
+  releasing = true;
+  loadRun(want);
+  const held = { id: current.id, fake };
+  requireThat(current.starter.pid === process.pid || !alive(current.starter), "Wait for bin/up to finish before running bin/down");
   const failures: unknown[] = [];
-  for (const name of ["gateway", "relay", "reply"] as const) {
+  for (const name of ["gateway", "relay", "reply", "host"] as const) {
     try {
       await stop(name);
     } catch (error) {
@@ -946,45 +1500,135 @@ async function down() {
     }
   }
   try {
-    deleteSimulator();
+    await deleteSimulators();
   } catch (error) {
     failures.push(error);
   }
   console.log("Evidence: " + file("evidence"));
-  if (failures.length) throw new Error(failures.map(String).join("\n"));
-  loadRun();
-  rmSync(state, { recursive: true });
+  if (failures.length) throw new Error(failures.map(diagnostic).join("\n"));
+  await locked(() => {
+    if (ownerOf(held.fake)?.id !== held.id) {
+      console.log("Run " + held.id + " was already released. Nothing removed.");
+      return;
+    }
+    loadRun(held);
+    rmSync(fake ? fakeOwner : state, { recursive: true });
+  });
+}
+
+function release() {
+  return released ??= (async () => {
+    if (!acquired) return;
+    try {
+      await down(acquired);
+      console.error("Released run " + acquired.id + ". Logs: " + run);
+    } catch (error) {
+      console.error("Cleanup of run " + acquired.id + " failed: " + diagnostic(error));
+      process.exitCode = 1;
+    }
+  })();
 }
 
 if (import.meta.main) {
   process.umask(0o077);
   const [action, ...args] = process.argv.slice(2);
+  let finishOutputWait: (() => void) | undefined;
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+    process.on(signal, () => {
+      interrupt ??= signal;
+      finishOutputWait?.();
+      if (!releasing) for (const halt of halts) halt();
+    });
+  }
   try {
+    readLimits();
+    ci = action === "ci";
+    if (ci) {
+      ciInstallTimeout = seconds("VERIFY_YOROZU_CI_INSTALL_TIMEOUT_S", 600);
+      workDeadline = Date.now() + (seconds("VERIFY_YOROZU_CI_WORK_TIMEOUT_S", 3600) ?? Infinity);
+      workflowSHA(process.env);
+    }
     switch (action) {
       case "up":
-        requireThat(!args.length, "Usage: bin/up");
-        process.once("SIGINT", () => process.exit(130));
-        process.once("SIGTERM", () => process.exit(143));
+      case "ci":
+        fake = action === "ci" || args[0] === "--fake-host";
+        if (args[0] === "--fake-host") args.shift();
+        let allTraces = ci && args[0] === "--all-traces";
+        if (allTraces) args.shift();
+        if (args[0] === "--simulator-prefix") simulatorPrefix = args.splice(0, 2)[1] ?? "";
+        if (ci && !allTraces && args[0] === "--all-traces") {
+          args.shift();
+          allTraces = true;
+        }
+        requireThat(!args.length && /^[a-z][a-z0-9-]*$/.test(simulatorPrefix),
+          "Usage: bin/up [--fake-host] [--simulator-prefix <lowercase letters, digits, hyphens>], or bin/ci [--all-traces] [--simulator-prefix <prefix>]");
+        const traces = allTraces ? traceIds() : undefined;
+        if (traces) {
+          console.log(`Skipped ${traces.skipped.length} v2 traces (https://github.com/izyuumi/yorozu/issues/955): ${traces.skipped.join(", ")}`);
+          console.log("Skipping fast-flips: XCUITest transition latency over 1s");
+        }
+        if (process.env.VERIFY_YOROZU_DROP_REPLY !== undefined) {
+          const trace = process.env.VERIFY_YOROZU_DROP_REPLY;
+          requireThat(traces?.runnable.includes(trace) && readTrace(trace).steps.some(step => step.event?.kind === "reply"),
+            "VERIFY_YOROZU_DROP_REPLY requires ci --all-traces and a trace with a wire reply");
+        }
+        createRoot();
         await up();
+        if (action === "ci") {
+          await checkpoint();
+          await doctor();
+          requireThat(!process.exitCode, "bin/doctor failed");
+          await checkpoint();
+          if (traces) {
+            await drive(["pair-paste-code"]);
+            for (const trace of traces.runnable) {
+              console.log("drive turn " + trace);
+              await drive(["turn", trace]);
+            }
+            for (const recipe of ["offline-banner", "resend-after-reconnect", "conversations"]) await drive([recipe]);
+          } else {
+            await drive(["pair"]);
+            await drive(["turn"]);
+          }
+        }
         break;
       case "doctor":
         requireThat(!args.length, "Usage: bin/doctor");
-        doctor();
+        await doctor();
         break;
       case "drive":
         await drive(args);
         break;
-      case "down":
-        requireThat(!args.length, "Usage: bin/down");
-        await down();
+      case "down": {
+        requireThat(!args.length || (args.length === 1 && /^run-[a-zA-Z0-9]{6}$/.test(args[0])), "Usage: bin/down [run id]");
+        const mode = args.length ? [true, false].find((fakeRun) => ownerOf(fakeRun)?.id === args[0]) : undefined;
+        if (args.length && mode === undefined) {
+          console.log("Run " + args[0] + " is not this worktree's active run. Nothing stopped.");
+          break;
+        }
+        await down(mode === undefined ? undefined : { id: args[0], fake: mode });
         break;
+      }
       default:
-        throw new Error("Use bin/up, bin/doctor, bin/drive or bin/down");
+        throw new Error("Use bin/up, bin/ci, bin/doctor, bin/drive or bin/down");
     }
+    await checkpoint();
   } catch (error) {
     if (action === "drive" && args[0] !== "clipboard-matches") console.log(JSON.stringify({ ok: false, error: String(error) }));
-    else console.error(String(error));
-    if (action === "up" && ownsProfile) console.error("Run bin/down to clean up any resources started by this run.");
-    process.exitCode = 1;
+    else console.error(diagnostic(error));
+    process.exitCode = (action === "ci" && (error as { status?: number }).status) || 1;
+  }
+  if (action === "ci" || (action === "up" && process.exitCode)) await release();
+  if (action === "up" && !interrupt && process.stdout.writableLength > 0) {
+    await new Promise<void>((resolve) => {
+      finishOutputWait = resolve;
+      process.stdout.write("", () => resolve());
+    });
+    finishOutputWait = undefined;
+  }
+  await pendingSignals();
+  if (interrupt) {
+    await release();
+    process.exit(128 + constants.signals[interrupt]);
   }
 }

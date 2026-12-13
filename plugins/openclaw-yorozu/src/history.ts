@@ -7,6 +7,7 @@ import { attachmentAt, attachmentsOf } from "./attachments.js";
 import { cardKey, errorTag, mediaCards, turnCards, type StoredCard } from "./cards.js";
 import { redactLoginCompletion, rewriteLoginHeading } from "./signin.js";
 import {
+  answering,
   isId,
   type Attachment,
   type ConvList,
@@ -19,10 +20,12 @@ import {
   type ToolStatus,
 } from "./envelope.js";
 import { deletedNow, deletesLoaded, exclusive, gone, settle } from "./deleted.js";
-import { cardKeys, storedCard } from "./presentations.js";
+import { cardKeys, cardTextKeys, storedCard, storedCardText } from "./presentations.js";
+import type { GenerationHost } from "./generation-host.js";
 import { reactionsOf } from "./reactions.js";
 import { replyOf } from "./replies.js";
-import { sessionEntries, sessionEntry, transcriptEvents } from "./session-store.js";
+import { sessionEntries, sessionEntry, transcriptEvents, transcriptStats, type SessionEntry } from "./session-store.js";
+import type { Materialized } from "./generation.js";
 import { prefix, titleOf } from "./sessions.js";
 
 const CHANNEL_ID = "yorozu";
@@ -31,6 +34,7 @@ const PAGE_ITEMS = 60;
 const PAGE_BYTES = 192 * 1024;
 const ITEM_CHARS = 60_000;
 const LIST_MAX = 2000;
+const LIST_READS = 8;
 const CACHE_MAX = 8;
 const MEDIA_MIRROR_WINDOW_MS = 30_000;
 type TranscriptReply = { eventId: string; seq: number; ts: number; chunks: number; text: string; key: string; deliveryMirror: boolean };
@@ -40,6 +44,7 @@ const MESSAGE_RESULT_SLACK_MS = 1_000;
 type ReplyChunks = NonNullable<StoredCard["reply"]>;
 type MessageCall = { seq: number; ts: number; turn?: string; resultSeq?: number; resultTs?: number };
 type Built = {
+  rawSequences: number[];
   items: HistoryItem[];
   cards: Map<string, string>;
   turns: Map<number, string>;
@@ -55,6 +60,8 @@ export async function answerRequest(
   request: Event,
   log?: ChannelGatewayContext["log"],
   reply?: (events: Event[]) => void,
+  generations?: GenerationHost,
+  versioned = false,
 ): Promise<Event | Event[] | undefined> {
   const out = (...events: Event[]): Event | Event[] => {
     if (!reply) return events.length === 1 ? events[0]! : events;
@@ -63,6 +70,7 @@ export async function answerRequest(
   };
   try {
     if (request.kind === "conv_list") {
+      if (versioned && generations) return out(await generations.read(cfg, request));
       const { conversations } = await listConversations(agent);
       return out({ kind: "conv_list", data: { conversations: conversations.filter(({ convId }) => !deletedNow(convId)) } });
     }
@@ -70,54 +78,91 @@ export async function answerRequest(
       const { convId } = request.data;
       return await exclusive(convId, async () => {
         const state = await settle(convId);
+        if (state !== "pending" && versioned && generations) return out(await generations.read(cfg, request));
         if (state === "deleted") return out({ kind: "history", data: emptyPage(request.data) }, gone(convId));
-        if (state === "pending") return out({ kind: "error", data: { code: "internal", message: "the conversation is being deleted; try again", convId } });
-        return out({ kind: "history", data: await historyPage(cfg, agent, request.data, log) });
+        if (state === "pending") return out({ kind: "error", data: { code: "internal", message: "the conversation is being deleted; try again", convId, ...answering(request) } });
+        const page = () => historyPage(cfg, agent, request.data, log);
+        return out({ kind: "history", data: await (generations ? generations.serial(page) : page()) });
       });
     }
   } catch (error) {
     log?.warn(`yorozu: ${request.kind} failed: ${String(error)}`);
     const convId = request.kind === "history" ? request.data.convId : undefined;
-    return { kind: "error", data: { code: "internal", message: String(error).slice(0, 500), ...(convId ? { convId } : {}) } };
+    return { kind: "error", data: { code: "internal", message: String(error).slice(0, 500), ...(convId ? { convId } : {}), ...answering(request) } };
   }
   return undefined;
 }
 
-export async function listConversations(agent: string): Promise<ConvList> {
+export async function materializedConversation(agent: string, convId: string, entry?: SessionEntry,
+  cached?: { sessionId?: string; sizeBytes?: number; row: { rev?: number; updatedAt?: number } }): Promise<Materialized | undefined> {
+  const sessionKey = prefix(agent) + convId;
+  entry ??= await sessionEntry({ agentId: agent, sessionKey });
+  if (!entry?.sessionId) return undefined;
+  const { sessionId } = entry;
+  const { maxSeq: rev, sizeBytes } = await transcriptStats({ agentId: agent, sessionKey, sessionId });
+  const title = titleOf(entry);
+  const cachedTime = cached?.sessionId === sessionId && cached.sizeBytes === sizeBytes && cached.row.rev === rev
+    ? cached.row.updatedAt : undefined;
+  const updatedAt = cachedTime ?? await lastMessageTime(agent, sessionKey, sessionId) ?? entry.updatedAt ?? 0;
+  return { sessionId, sizeBytes, summary: { convId, updatedAt, rev, ...(title && { title }),
+    ...(entry.archivedAt !== undefined && { archived: true }), ...(entry.pinnedAt !== undefined && { pinnedAt: entry.pinnedAt }) } };
+}
+
+export async function materializedConversations(agent: string) {
+  const rows: Materialized[] = [];
   const start = prefix(agent);
-  const conversations: ConvSummary[] = [];
-  await deletesLoaded();
   for (const { sessionKey, entry } of await sessionEntries(agent)) {
     const convId = sessionKey.startsWith(start) ? sessionKey.slice(start.length) : "";
     if (!isId(convId) || !entry.sessionId || deletedNow(convId)) continue;
-    const title = titleOf(entry);
-    const rev = await revOf(agent, sessionKey, entry.sessionId);
-    const sessionId = entry.sessionId;
-    conversations.push({
-      convId,
-      updatedAt: await messageTime(convId, rev, () => lastMessageTime(agent, sessionKey, sessionId), entry.updatedAt ?? 0),
-      rev,
-      ...(title ? { title } : {}),
-      ...(entry.archivedAt !== undefined ? { archived: true as const } : {}),
-      ...(entry.pinnedAt !== undefined ? { pinnedAt: entry.pinnedAt } : {}),
-    });
+    const item = await materializedConversation(agent, convId, entry);
+    if (item) rows.push(item);
   }
-  conversations.sort((a, b) => b.updatedAt - a.updatedAt);
-  return { conversations: conversations.slice(0, LIST_MAX) };
+  return rows.filter(({ summary }) => !deletedNow(summary.convId));
 }
 
-const emptyPage = ({ convId, before, after }: HistoryRequest): History =>
-  ({ convId, items: [], more: false, rev: 0, ...(before !== undefined ? { before } : {}), ...(after !== undefined ? { after } : {}) });
+export async function listConversations(agent: string): Promise<ConvList> {
+  const start = prefix(agent);
+  await deletesLoaded();
+  const entries = (await sessionEntries(agent)).flatMap(({ sessionKey, entry }) => {
+    const convId = sessionKey.startsWith(start) ? sessionKey.slice(start.length) : "";
+    return isId(convId) && entry.sessionId && !deletedNow(convId) ? [{ convId, sessionKey, entry, sessionId: entry.sessionId }] : [];
+  });
+  const conversations = new Array<ConvSummary>(entries.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(LIST_READS, entries.length) }, async () => {
+    while (next < entries.length) {
+      const i = next++;
+      const { convId, sessionKey, entry, sessionId } = entries[i]!;
+      const title = titleOf(entry);
+      const rev = await revOf(agent, sessionKey, sessionId);
+      conversations[i] = {
+        convId,
+        updatedAt: await messageTime(convId, rev, () => lastMessageTime(agent, sessionKey, sessionId), entry.updatedAt ?? 0),
+        rev,
+        ...(title ? { title } : {}),
+        ...(entry.archivedAt !== undefined ? { archived: true as const } : {}),
+        ...(entry.pinnedAt !== undefined && { pinnedAt: entry.pinnedAt }),
+      };
+    }
+  }));
+  conversations.sort((a, b) => b.updatedAt - a.updatedAt);
+  return { conversations: conversations.filter(({ convId }) => !deletedNow(convId)).slice(0, LIST_MAX) };
+}
+
+const emptyPage = ({ convId, before, after, requestId }: HistoryRequest): History =>
+  ({ convId, items: [], more: false, rev: 0, ...(before !== undefined ? { before } : {}), ...(after !== undefined ? { after } : {}), ...(requestId !== undefined ? { requestId } : {}) });
 
 export async function historyPage(
   cfg: OpenClawConfig,
   agent: string,
   request: HistoryRequest,
   log?: ChannelGatewayContext["log"],
+  generationSnapshot = false,
 ): Promise<History> {
   const { convId, before, after } = request;
   const empty = emptyPage(request);
-  const built = await itemsOf(cfg, agent, convId);
+  if (generationSnapshot && deletedNow(convId)) return empty;
+  const built = await itemsOf(cfg, agent, convId, generationSnapshot);
   if (!built) return empty;
   const { rev } = built;
   const picked: HistoryItem[][] = [];
@@ -135,8 +180,19 @@ export async function historyPage(
       return undefined;
     }
   };
-  const listed = built.cards.size || built.turns.size || built.messageCalls.length ? ((await read(() => cardKeys(convId))) ?? []) : [];
+  let textStoreDown = false;
+  const readText = async <T>(get: () => Promise<T>): Promise<T | undefined> => {
+    if (textStoreDown) return undefined;
+    try { return await get(); }
+    catch { textStoreDown = true; return undefined; }
+  };
+  const [listed = [], textKeys = []] = await Promise.all([
+    built.cards.size || built.turns.size || built.messageCalls.length ? read(() => cardKeys(convId)) : undefined,
+    built.turns.size ? readText(() => cardTextKeys(convId)) : undefined,
+  ]);
   const has = new Set(listed);
+  const hasText = new Set(textKeys);
+  const turnKeys = [...new Set([...listed, ...textKeys])];
   const replace = new Map<string, HistoryItem[]>();
   const anchorOf = (ts: number, turn?: string): number | undefined => {
     let found: MessageCall | undefined;
@@ -182,11 +238,13 @@ export async function historyPage(
     const replaceMirror = (mirrored: TranscriptReply, restored: HistoryItem[]) => {
       for (let k = 0; k < mirrored.chunks; k++) replace.set(chunkId(built.sessionId, mirrored.eventId, k), k === 0 ? restored : []);
     };
-    const records: ({ card: StoredCard; chunks: ReplyChunks; ts: number } | undefined)[] = [];
-    for (const key of listed.filter((key) => key.startsWith(prefix))) {
-      const card = await read(() => storedCard(key));
+    const records: ({ card: StoredCard; chunks: ReplyChunks; ts: number; textOnly: boolean } | undefined)[] = [];
+    for (const key of (turnEnd === undefined ? listed : turnKeys).filter((key) => key.startsWith(prefix))) {
+      const rich = has.has(key) ? await read(() => storedCard(key)) : undefined;
+      const textOnly = !rich && hasText.has(key);
+      const card = rich ?? (textOnly ? await readText(() => storedCardText(key)) : undefined);
       const chunks = chunksOf(card?.reply);
-      records.push(card && chunks ? { card, chunks, ts: chunks.at(-1)!.ts } : undefined);
+      records.push(card && chunks ? { card, chunks, ts: chunks.at(-1)!.ts, textOnly } : undefined);
     }
     const mirrorTexts = (reply: TranscriptReply) => new Set([textKey(reply.text), textKey(reply.text.replace(ATTACHMENT_FAILURE_LINE, ""))]);
     const mediaMirrors = new Map<string, TranscriptReply[]>();
@@ -267,9 +325,9 @@ export async function historyPage(
         continue;
       }
       const text = typeof card.mirrorText === "string" ? card.mirrorText : chunks.map((chunk) => chunk.text).join("");
-      const matching = card.presentation || typeof card.mirrorText !== "string"
+      const matching = !record.textOnly && (card.presentation || typeof card.mirrorText !== "string")
         ? findMirror(replies.filter((reply) => sameText(reply.text, text))) : undefined;
-      const seq = matching?.seq ?? anchorOf(ts, prefix) ?? turnEnd;
+      const seq = matching?.seq ?? anchorOf(ts) ?? anchorOf(ts, prefix) ?? turnEnd;
       const restored = restoreItems(card, chunks, seq);
       if (matching) replaceMirror(matching, restored);
       else extra.push({ seq, items: restored });
@@ -282,7 +340,7 @@ export async function historyPage(
     restored.push(...await restoreCards(mediaPrefix, built.deliveryMirrors));
   }
   for (const [turnEnd, turn] of built.turns) {
-    if (listed.some((key) => key.startsWith(turn))) restored.push(...await restoreCards(turn, built.replies.get(turn) ?? [], turnEnd));
+    if (turnKeys.some((key) => key.startsWith(turn))) restored.push(...await restoreCards(turn, built.replies.get(turn) ?? [], turnEnd));
   }
   const groups: HistoryItem[][] = [];
   for (const raw of built.items) {
@@ -294,7 +352,7 @@ export async function historyPage(
     if (last && last[0]!.seq === item.seq) last.push(item);
     else groups.push([item]);
   }
-  for (const { seq, items } of restored.sort((a, b) => a.seq - b.seq)) {
+  for (const { seq, items } of restored.sort((a, b) => a.seq - b.seq || (a.items[0]?.ts ?? 0) - (b.items[0]?.ts ?? 0))) {
     const at = groups.findIndex((group) => group[0]!.seq >= seq);
     if (at < 0) groups.push([...items]);
     else if (groups[at]![0]!.seq === seq) groups[at]!.push(...items);
@@ -317,12 +375,29 @@ export async function historyPage(
     bytes += size;
     return group;
   };
+  let lowestScannedSeq: number | undefined;
   if (after !== undefined) {
     for (const bare of groups) {
       if (bare[0]!.seq <= after) continue;
       const group = await take(bare);
       if (!group) { more = true; break; }
       picked.push(group);
+    }
+  } else if (generationSnapshot) {
+    const bySequence = new Map(groups.map(group => [group[0]!.seq, group]));
+    let scanned = 0;
+    for (let i = built.rawSequences.length - 1; i >= 0; i--) {
+      const seq = built.rawSequences[i]!;
+      if (before !== undefined && seq >= before) continue;
+      if (scanned === PAGE_ITEMS) { more = true; break; }
+      const bare = bySequence.get(seq);
+      if (bare) {
+        const group = await take(bare);
+        if (!group) { more = true; break; }
+        picked.unshift(group);
+      }
+      lowestScannedSeq = seq;
+      scanned++;
     }
   } else {
     for (let i = groups.length - 1; i >= 0; i--) {
@@ -338,7 +413,7 @@ export async function historyPage(
     const { presentation: _, ...plain } = item;
     return plain;
   });
-  return { ...empty, items: page, more, rev };
+  return { ...empty, items: page, more, rev, ...(lowestScannedSeq !== undefined && { lowestScannedSeq }) };
 }
 
 async function transcriptScope(agent: string, convId: string) {
@@ -347,13 +422,13 @@ async function transcriptScope(agent: string, convId: string) {
   return sessionId ? { agentId: agent, sessionKey, sessionId } : undefined;
 }
 
-async function itemsOf(cfg: OpenClawConfig, agent: string, convId: string) {
+async function itemsOf(cfg: OpenClawConfig, agent: string, convId: string, snapshot = false) {
   const scope = await transcriptScope(agent, convId);
   if (!scope) return undefined;
   const { sessionKey, sessionId } = scope;
-  const rev = await revOf(agent, sessionKey, sessionId);
+  const rev = snapshot ? (await transcriptStats(scope)).maxSeq : await revOf(agent, sessionKey, sessionId);
   let built = cache.get(sessionKey);
-  if (!built || built.sessionId !== sessionId || built.rev !== rev) {
+  if (snapshot || !built || built.sessionId !== sessionId || built.rev !== rev) {
     const events = await transcriptEvents(scope);
     built = { sessionId, rev, ...buildItems(cfg, sessionId, events) };
     cache.delete(sessionKey);
@@ -565,10 +640,12 @@ function buildItems(cfg: OpenClawConfig, sessionId: string, events: unknown[]): 
     endTurn();
     turn = undefined;
   };
+  const rawSequences: number[] = [];
   events.forEach((raw, index) => {
     const event = obj(raw);
+    const seq = Number.isSafeInteger(event?.seq) ? (event!.seq as number) : index;
+    rawSequences.push(seq);
     if (!event) return;
-    const seq = Number.isSafeInteger(event.seq) ? (event.seq as number) : index;
     const eventId = typeof event.id === "string" ? event.id : `${seq}`;
     if (event.type === "reset") {
       closeRun();
@@ -644,5 +721,5 @@ function buildItems(cfg: OpenClawConfig, sessionId: string, events: unknown[]): 
   });
   endTurn();
   const turns = new Map([...turnEnds].map(([user, seq]) => [seq, turnCards(sessionId, user)]));
-  return { items, cards, turns, replies, deliveryMirrors, messageCalls };
+  return { rawSequences, items, cards, turns, replies, deliveryMirrors, messageCalls };
 }

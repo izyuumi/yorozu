@@ -1,0 +1,306 @@
+{
+  "version": 1,
+  "id": "relaunch-answered-cache",
+  "title": "App relaunched with the answer already in its cache",
+  "proves": "A trailing keepalive has raised typing after the reply when the app quits. On relaunch the cached conversation is answered, so typing starts off, and the sync does not raise it.",
+  "optionalSteps": [],
+  "start": {
+    "clockMs": 1800000000000,
+    "convId": "00000000-0000-4000-8000-00000000c001",
+    "peerInfo": {
+      "kind": "peer_info",
+      "data": {
+        "protocolMin": 3,
+        "protocolMax": 3,
+        "app": "0.1.0",
+        "name": "test-host",
+        "capabilities": [
+          "attachments",
+          "devices",
+          "invite",
+          "replies",
+          "reactions",
+          "resume",
+          "unversioned-wire",
+          "presentation",
+          "failure-reasons",
+          "session-report",
+          "pq-kex-1",
+          "pq-push-1"
+        ]
+      }
+    }
+  },
+  "steps": [
+    {
+      "op": "send",
+      "message": {
+        "convId": "00000000-0000-4000-8000-00000000c001",
+        "messageId": "00000000-0000-4000-8000-0000000000a1",
+        "text": "Please check the report."
+      }
+    },
+    {
+      "op": "advance",
+      "ms": 50
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "delivered",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "messageId": "00000000-0000-4000-8000-0000000000a1"
+        }
+      }
+    },
+    {
+      "op": "advance",
+      "ms": 200
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "run_started",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "messageId": "00000000-0000-4000-8000-0000000000a1"
+        }
+      }
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "typing",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "active": true
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "typing": true,
+        "transcript": [
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a1",
+            "text": "Please check the report."
+          }
+        ]
+      },
+      "why": "The host started the run and said typing."
+    },
+    {
+      "op": "advance",
+      "ms": 3000
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "reply",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "messageId": "00000000-0000-4000-8000-0000000000b1",
+          "text": "The report looks complete.",
+          "ts": 1800000003250
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "typing": false,
+        "transcript": [
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a1",
+            "text": "Please check the report."
+          },
+          {
+            "kind": "agent",
+            "id": "00000000-0000-4000-8000-0000000000b1",
+            "text": "The report looks complete."
+          }
+        ]
+      },
+      "why": "A visible reply clears typing at once, before any typing false."
+    },
+    {
+      "op": "advance",
+      "ms": 5000
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "typing",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "active": true
+        }
+      },
+      "note": "trailing keepalive, 8 s after the host's first typing; the typing false that should follow is dropped"
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "typing": true,
+        "transcript": [
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a1",
+            "text": "Please check the report."
+          },
+          {
+            "kind": "agent",
+            "id": "00000000-0000-4000-8000-0000000000b1",
+            "text": "The report looks complete."
+          }
+        ]
+      },
+      "why": "A typing true after a reply raises typing again."
+    },
+    {
+      "op": "advance",
+      "ms": 1000
+    },
+    {
+      "op": "relaunch"
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "typing": false,
+        "transcript": [
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a1",
+            "text": "Please check the report."
+          },
+          {
+            "kind": "agent",
+            "id": "00000000-0000-4000-8000-0000000000b1",
+            "text": "The report looks complete."
+          }
+        ]
+      },
+      "why": "The cached conversation ends with the answer: typing starts off, although the host's last typing is 1 s old."
+    },
+    {
+      "op": "advance",
+      "ms": 2000
+    },
+    {
+      "op": "connect",
+      "peerInfo": {
+        "kind": "peer_info",
+        "data": {
+          "protocolMin": 3,
+          "protocolMax": 3,
+          "app": "0.1.0",
+          "name": "test-host",
+          "capabilities": [
+            "attachments",
+            "devices",
+            "invite",
+            "replies",
+            "reactions",
+            "resume",
+            "unversioned-wire",
+            "presentation",
+            "failure-reasons",
+            "session-report",
+            "pq-kex-1",
+            "pq-push-1"
+          ]
+        }
+      }
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "conv_list",
+        "data": {
+          "conversations": [
+            {
+              "convId": "00000000-0000-4000-8000-00000000c001",
+              "updatedAt": 1800000003250,
+              "rev": 2
+            }
+          ]
+        }
+      }
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "history",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "items": [
+            {
+              "kind": "user",
+              "id": "00000000-0000-4000-8000-0000000000a1",
+              "seq": 1,
+              "ts": 1800000000000,
+              "text": "Please check the report."
+            },
+            {
+              "kind": "agent",
+              "id": "00000000-0000-4000-8000-0000000000b1",
+              "seq": 2,
+              "ts": 1800000003250,
+              "text": "The report looks complete."
+            }
+          ],
+          "more": false,
+          "rev": 2
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "typing": false,
+        "transcript": [
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a1",
+            "text": "Please check the report."
+          },
+          {
+            "kind": "agent",
+            "id": "00000000-0000-4000-8000-0000000000b1",
+            "text": "The report looks complete."
+          }
+        ]
+      },
+      "why": "The page brings nothing new; a new session and a page never raise typing."
+    }
+  ],
+  "end": {
+    "state": {
+      "typing": false,
+      "stalled": false,
+      "transcript": [
+        {
+          "kind": "user",
+          "id": "00000000-0000-4000-8000-0000000000a1",
+          "text": "Please check the report."
+        },
+        {
+          "kind": "agent",
+          "id": "00000000-0000-4000-8000-0000000000b1",
+          "text": "The report looks complete."
+        }
+      ]
+    },
+    "thenAdvanceMs": 900000
+  }
+}

@@ -1,6 +1,6 @@
 # Vendored code
 
-The host plugin ships as a source archive without `node_modules` (`.github/workflows/release-host.yml`), so the ML-KEM-768 code for the post-quantum handshake (`docs/designs/pq-hybrid-kex.md`) lives here instead of in an npm dependency.
+The host plugin ships as a package without `node_modules` (`scripts/build-package.mjs`, `.github/workflows/release-host.yml`), so the ML-KEM-768 code for the post-quantum handshake (`docs/designs/pq-hybrid-kex.md`) lives here instead of in an npm dependency.
 
 | Folder | Package | Version | Files |
 | --- | --- | --- | --- |

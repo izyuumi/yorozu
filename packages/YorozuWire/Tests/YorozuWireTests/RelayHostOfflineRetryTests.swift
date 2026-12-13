@@ -14,20 +14,26 @@ struct RelayHostOfflineRetryTests {
     }
 
     private func assertHostOfflineRetry(relayKnows: Bool) async throws {
-        try await withRelay(relayKnows: relayKnows) { server, updates, identity, pairing in
-            let backoffs = (1...2).map(retryBackoff)
-            let cycleSlack = Duration.seconds(5)
-            try await eventually(within: backoffs.reduce(.zero, +) + cycleSlack * (backoffs.count + 1)) {
-                await updates.entries.last?.state == .hostOffline
+        let sleeps = Sleeps()
+        try await withRelay(relayKnows: relayKnows, sleep: sleeps.controlled) { server, updates, identity, pairing in
+            let delays = (1...2).map(RelayConnection.retryDelay(attempt:))
+            #expect(delays == [.seconds(1), .seconds(2)])
+            for (index, delay) in delays.enumerated() {
+                try await awaitFixture { await sleeps.asked.count > index }
+                try #require(await sleeps.asked == Array(delays.prefix(index + 1)))
+                let beforeRetry = await server.snapshot()
+                #expect(beforeRetry.dials == index + 1)
+                #expect(beforeRetry.joins.count == index + 1)
+                #expect(await !updates.entries.contains { if case .relayJoined = $0.update { true } else { false } })
+                await sleeps.release(delay)
             }
+            try await awaitFixture { await updates.entries.last?.state == .hostOffline }
             let snapshot = await server.snapshot()
             #expect(snapshot.errors.isEmpty, "Server errors: \(snapshot.errors)")
-            #expect(snapshot.dials.count == 3)
+            #expect(snapshot.dials == 3)
             #expect(snapshot.joins.count == 3)
             #expect(snapshot.joins.map(\.accepted) == [false, false, true])
-            guard snapshot.dials.count == 3, snapshot.joins.count == 3 else { return }
-            #expect(snapshot.dials[1] - snapshot.dials[0] >= backoffs[0] - .milliseconds(100))
-            #expect(snapshot.dials[2] - snapshot.dials[1] >= backoffs[1] - .milliseconds(100))
+            guard snapshot.dials == 3, snapshot.joins.count == 3 else { return }
             #expect(Set(snapshot.joins.map(\.nonce)).count == 3)
             let publicKey = try Curve25519.Signing.PublicKey(rawRepresentation: identity.signingPublicKey)
             for join in snapshot.joins {
@@ -42,20 +48,24 @@ struct RelayHostOfflineRetryTests {
             #expect(!entries.contains { $0.isPairingTerminal })
             let joined = entries.filter { if case .relayJoined = $0.update { true } else { false } }
             #expect(joined.count == (relayKnows ? 0 : 1))
-            if let event = joined.first {
-                #expect(event.at >= snapshot.joins[2].at)
+            if let index = entries.firstIndex(where: { if case .relayJoined = $0.update { true } else { false } }) {
+                #expect(entries[..<index].allSatisfy { $0.state != .hostOffline })
             }
             #expect(entries.last?.state == .hostOffline)
         }
     }
 
+    @Test func relayRetryBackoffDoublesAndCapsAtThirtySeconds() {
+        #expect((1...8).map(RelayConnection.retryDelay(attempt:)) == [1, 2, 4, 8, 16, 30, 30, 30].map { .seconds($0) })
+    }
+
     @Test func revokedIsTerminalWithoutRedial() async throws {
         try await withRelay(relayKnows: false, refusals: .max, reason: "revoked") { server, updates, _, _ in
-            try await eventually { await updates.entries.last?.state == .unpaired }
+            try await awaitFixture { await updates.entries.last?.state == .unpaired }
             try await Task.sleep(for: .milliseconds(2_500))
             let snapshot = await server.snapshot()
             #expect(snapshot.errors.isEmpty, "Server errors: \(snapshot.errors)")
-            #expect(snapshot.dials.count == 1)
+            #expect(snapshot.dials == 1)
             #expect(snapshot.joins.count == 1)
             #expect(snapshot.joins.first?.accepted == false)
             let entries = await updates.entries
@@ -65,12 +75,8 @@ struct RelayHostOfflineRetryTests {
     }
 }
 
-private func retryBackoff(attempt: Int) -> Duration {
-    .seconds(min(30, 1 << min(attempt - 1, 5)))
-}
-
-private func eventually(within limit: Duration = .seconds(6), _ condition: () async throws -> Bool) async throws {
-    let deadline = ContinuousClock.now + limit
+func awaitFixture(_ condition: () async throws -> Bool) async throws {
+    let deadline = ContinuousClock.now + .seconds(6)
     while !(try await condition()) {
         guard ContinuousClock.now < deadline else { throw RetryHarnessError.timedOut }
         try await Task.sleep(for: .milliseconds(10))
@@ -85,7 +91,6 @@ private enum RetryHarnessError: Error {
 private actor RetryUpdates {
     struct Entry: Sendable {
         let update: RelayConnection.Update
-        let at: ContinuousClock.Instant
 
         var state: RelayConnection.State? {
             if case .state(let state) = update { state } else { nil }
@@ -102,12 +107,13 @@ private actor RetryUpdates {
     private(set) var entries: [Entry] = []
 
     func record(_ update: RelayConnection.Update) {
-        entries.append(Entry(update: update, at: .now))
+        entries.append(Entry(update: update))
     }
 }
 
 private func withRelay(
     relayKnows: Bool, refusals: Int = 2, reason: String = "host offline",
+    sleep: @escaping RacingConnection.Sleep = { try await Task.sleep(for: $0) },
     check: (RetryRelayServer, RetryUpdates, PhoneIdentity, QrPayload) async throws -> Void
 ) async throws {
     let signing = try Curve25519.Signing.PrivateKey(rawRepresentation: Data(repeating: 2, count: 32))
@@ -125,7 +131,7 @@ private func withRelay(
     do {
         let url = try await server.url()
         connection = RelayConnection(path: .relay, dial: url, pairing: pairing, identity: identity,
-            relayKnows: relayKnows, local: PeerInfo(app: "test"), urlSession: session)
+            relayKnows: relayKnows, local: PeerInfo(app: "test"), urlSession: session, retrySleep: sleep)
     } catch {
         session.invalidateAndCancel()
         await server.stop()
@@ -159,13 +165,12 @@ private final class RetryRelayServer: @unchecked Sendable {
         let message: [String: String]
         let nonce: String
         let accepted: Bool
-        let at: ContinuousClock.Instant
     }
 
     struct Snapshot: Sendable {
         var port: UInt16?
         var errors: [String] = []
-        var dials: [ContinuousClock.Instant] = []
+        var dials = 0
         var joins: [Join] = []
     }
 
@@ -205,7 +210,7 @@ private final class RetryRelayServer: @unchecked Sendable {
     }
 
     func url() async throws -> URL {
-        try await eventually {
+        try await awaitFixture {
             let state = await self.snapshot()
             if let error = state.errors.first { throw RetryHarnessError.listener(error) }
             return state.port != nil
@@ -230,7 +235,7 @@ private final class RetryRelayServer: @unchecked Sendable {
     }
 
     private func accept(_ connection: NWConnection) {
-        recorded.dials.append(.now)
+        recorded.dials += 1
         connections.append(connection)
         let nonce = UUID().uuidString
         connection.stateUpdateHandler = { [weak self, weak connection] state in
@@ -268,7 +273,7 @@ private final class RetryRelayServer: @unchecked Sendable {
                 let message = try JSONDecoder().decode([String: String].self, from: data)
                 if message["type"] == "join" {
                     let accepted = recorded.joins.count >= refusals
-                    recorded.joins.append(Join(message: message, nonce: nonce, accepted: accepted, at: .now))
+                    recorded.joins.append(Join(message: message, nonce: nonce, accepted: accepted))
                     if !accepted {
                         let close = NWProtocolWebSocket.Metadata(opcode: .close)
                         close.closeCode = .privateCode(4011)

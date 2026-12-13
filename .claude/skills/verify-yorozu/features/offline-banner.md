@@ -2,7 +2,7 @@
 
 When the relay or host becomes unreachable while the app is in use, the app shows the offline banner; it clears when the session is back. Sending the app to the background and back must not show the banner by itself (#741).
 
-Proof status: unproven. `banner-outage`, `banner-clears`, `banner-no-false`, and relay down/up are for later PRs.
+The standalone fake-host recipe passed in `run-LegPJm`, including ordinary background/foreground recovery and the final host-session check. See [expanded fake-host run](README.md#expanded-fake-host-run).
 
 ## Sub-features
 
@@ -16,6 +16,8 @@ Proof status: unproven. `banner-outage`, `banner-clears`, `banner-no-false`, and
 
 ## Driving it with bin/drive
 
+Fake host, paired: `bin/drive offline-banner`. The manual gateway steps follow.
+
 Preconditions:
 
 - Paired; conversation list on screen; session ready.
@@ -23,7 +25,7 @@ Preconditions:
 - **Outage.** `bin/drive relay down`, then `bin/drive wait "Can’t reach the relay. Retrying…" 30`. The screenshot and `ui.json` show the banner.
 - **Recovery.** `bin/drive relay up`, then `bin/drive absent "Can’t reach the relay. Retrying…" 30`. The banner disappears once the app reconnects.
 - **No false banner.** With the relay up: `bin/drive background`, wait 2 s (past the 500 ms suspend delay), `bin/drive foreground`. No banner at any screenshot.
-- **Quick flips.** Run `bin/drive fast-flips` to repeat background/foreground twice within one second. The runner checks the timing and that no banner appears. The formal model (`verify-yorozu-outage-memory`) found an order where two quick stops make one later stop count as an outage; report a banner here as that finding.
+- **Quick flips (standalone advisory).** Run `bin/drive fast-flips` to repeat background/foreground twice within one second. The runner checks the timing and that no banner appears. The formal model (`verify-yorozu-outage-memory`) found an order where two quick stops make one later stop count as an outage; report a banner here as that finding.
 
 ## Gotchas
 

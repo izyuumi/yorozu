@@ -1,0 +1,244 @@
+{
+  "version": 1,
+  "id": "overlapping-history-fills-earlier-gap",
+  "title": "An overlapping newest page fills an earlier gap",
+  "proves": "Given a page that restores a missing reply below the highest visible sequence, the client inserts it between the two existing rows exactly once.",
+  "optionalSteps": [],
+  "start": {
+    "clockMs": 1800000000000,
+    "convId": "00000000-0000-4000-8000-00000000c001",
+    "peerInfo": {
+      "kind": "peer_info",
+      "data": {
+        "protocolMin": 3,
+        "protocolMax": 3,
+        "app": "0.1.0",
+        "name": "test-host",
+        "capabilities": [
+          "attachments",
+          "devices",
+          "invite",
+          "replies",
+          "reactions",
+          "resume",
+          "unversioned-wire",
+          "presentation",
+          "failure-reasons",
+          "session-report",
+          "pq-kex-1",
+          "pq-push-1"
+        ]
+      }
+    }
+  },
+  "steps": [
+    {
+      "op": "disconnect"
+    },
+    {
+      "op": "connect",
+      "peerInfo": {
+        "kind": "peer_info",
+        "data": {
+          "protocolMin": 3,
+          "protocolMax": 3,
+          "app": "0.1.0",
+          "name": "test-host",
+          "capabilities": [
+            "attachments",
+            "devices",
+            "invite",
+            "replies",
+            "reactions",
+            "resume",
+            "unversioned-wire",
+            "presentation",
+            "failure-reasons",
+            "session-report",
+            "pq-kex-1",
+            "pq-push-1"
+          ]
+        }
+      }
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "conv_list",
+        "data": {
+          "conversations": [
+            {
+              "convId": "00000000-0000-4000-8000-00000000c001",
+              "updatedAt": 1800000000000,
+              "rev": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "history",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "items": [
+            {
+              "kind": "user",
+              "id": "00000000-0000-4000-8000-000000000001",
+              "text": "Check the report.",
+              "seq": 1,
+              "ts": 1799999997000
+            },
+            {
+              "kind": "user",
+              "id": "00000000-0000-4000-8000-000000000003",
+              "text": "Check the appendix too.",
+              "seq": 3,
+              "ts": 1799999999000
+            }
+          ],
+          "more": false,
+          "rev": 3
+        }
+      }
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "transcript": [
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-000000000001",
+            "text": "Check the report."
+          },
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-000000000003",
+            "text": "Check the appendix too."
+          }
+        ]
+      },
+      "why": "Both surrounding rows are visible before the missing reply arrives."
+    },
+    {
+      "op": "disconnect"
+    },
+    {
+      "op": "advance",
+      "ms": 1000
+    },
+    {
+      "op": "connect",
+      "peerInfo": {
+        "kind": "peer_info",
+        "data": {
+          "protocolMin": 3,
+          "protocolMax": 3,
+          "app": "0.1.0",
+          "name": "test-host",
+          "capabilities": [
+            "attachments",
+            "devices",
+            "invite",
+            "replies",
+            "reactions",
+            "resume",
+            "unversioned-wire",
+            "presentation",
+            "failure-reasons",
+            "session-report",
+            "pq-kex-1",
+            "pq-push-1"
+          ]
+        }
+      }
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "conv_list",
+        "data": {
+          "conversations": [
+            {
+              "convId": "00000000-0000-4000-8000-00000000c001",
+              "updatedAt": 1800000000000,
+              "rev": 4
+            }
+          ]
+        }
+      }
+    },
+    {
+      "op": "wire",
+      "event": {
+        "kind": "history",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "items": [
+            {
+              "kind": "user",
+              "id": "00000000-0000-4000-8000-000000000001",
+              "text": "Check the report.",
+              "seq": 1,
+              "ts": 1799999997000
+            },
+            {
+              "kind": "agent",
+              "id": "00000000-0000-4000-8000-000000000002",
+              "text": "The totals match.",
+              "seq": 2,
+              "ts": 1799999998000
+            },
+            {
+              "kind": "user",
+              "id": "00000000-0000-4000-8000-000000000003",
+              "text": "Check the appendix too.",
+              "seq": 3,
+              "ts": 1799999999000
+            },
+            {
+              "kind": "agent",
+              "id": "00000000-0000-4000-8000-000000000004",
+              "text": "The appendix matches too.",
+              "seq": 4,
+              "ts": 1800000001000
+            }
+          ],
+          "more": false,
+          "rev": 4
+        }
+      }
+    }
+  ],
+  "end": {
+    "state": {
+      "typing": false,
+      "stalled": false,
+      "transcript": [
+        {
+          "kind": "user",
+          "id": "00000000-0000-4000-8000-000000000001",
+          "text": "Check the report."
+        },
+        {
+          "kind": "agent",
+          "id": "00000000-0000-4000-8000-000000000002",
+          "text": "The totals match."
+        },
+        {
+          "kind": "user",
+          "id": "00000000-0000-4000-8000-000000000003",
+          "text": "Check the appendix too."
+        },
+        {
+          "kind": "agent",
+          "id": "00000000-0000-4000-8000-000000000004",
+          "text": "The appendix matches too."
+        }
+      ]
+    },
+    "thenAdvanceMs": 900000
+  }
+}

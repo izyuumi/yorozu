@@ -1,0 +1,11 @@
+.settings-window { display: flex; flex-direction: column; min-height: 100%; background: var(--yorozu-panel); }
+.settings-tabs { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--yorozu-tight); padding: var(--yorozu-inner); border-bottom: 1px solid var(--yorozu-border); background: var(--yorozu-page); }
+.settings-tabs button { display: grid; justify-items: center; gap: 2px; border-color: transparent; background: transparent; }
+.settings-tab-icon { font-size: 1.3rem; line-height: 1; }
+.settings-tabs button[aria-selected="true"] { background: var(--yorozu-muted-fill); }
+.settings-panel { flex: 1; padding: var(--yorozu-section); }
+.settings-panel p { margin: 0; }
+.settings-about { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--yorozu-section); }
+.settings-about img { width: 128px; max-width: 100%; height: auto; }
+.settings-about > div { display: grid; gap: var(--yorozu-inner); }
+.settings-about h2 { margin: 0; font-size: 1.2rem; }

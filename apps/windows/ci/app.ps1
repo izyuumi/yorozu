@@ -39,6 +39,7 @@ Write-Host '== 1. UI'
 Push-Location app
 Invoke-Native { pnpm install --frozen-lockfile }
 Invoke-Native { pnpm build }
+Invoke-Native { pnpm test }
 Pop-Location
 
 Write-Host '== 2. tests'

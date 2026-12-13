@@ -3,7 +3,8 @@ import YorozuWire
 struct RequestQueue: Equatable {
     private(set) var pending: [WireEvent] = []
     private(set) var inFlight: WireEvent?
-    private(set) var loadingOlder: Set<String> = []
+    private(set) var olderRequests: [String: Int] = [:]
+    var loadingOlder: Set<String> { Set(olderRequests.keys) }
 
     var catchingUp: Set<String> {
         var ids = Set<String>()
@@ -20,7 +21,7 @@ struct RequestQueue: Equatable {
     }
 
     mutating func loadOlder(_ convId: String, before: Int) {
-        loadingOlder.insert(convId)
+        olderRequests[convId] = before
         enqueue(.historyRequest(HistoryRequest(convId: convId, before: before)), first: true)
     }
 
@@ -51,7 +52,7 @@ struct RequestQueue: Equatable {
     mutating func fail(_ request: WireEvent? = nil) -> Bool {
         guard let failed = inFlight, request == nil || request == failed else { return false }
         inFlight = nil
-        if case .historyRequest(let history) = failed { loadingOlder.remove(history.convId) }
+        if case .historyRequest(let history) = failed, history.before != nil { loadedOlder(history.convId) }
         return true
     }
 
@@ -63,7 +64,7 @@ struct RequestQueue: Equatable {
     }
 
     mutating func loadedOlder(_ convId: String) {
-        loadingOlder.remove(convId)
+        olderRequests.removeValue(forKey: convId)
     }
 
     mutating func restart() {
