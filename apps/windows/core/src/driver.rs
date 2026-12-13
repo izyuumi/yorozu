@@ -2394,7 +2394,14 @@ impl Driver {
                     newest,
                     opened,
                     replied,
+                    recovered,
                 } => {
+                    for message_id in recovered {
+                        self.outbox_event(outbox::Event::Recovered(crate::events::MessageRef {
+                            conv_id: conv_id.clone(),
+                            message_id,
+                        }));
+                    }
                     if replied {
                         self.liveness
                             .on_typing(&conv_id, false, self.platform.now_ms());

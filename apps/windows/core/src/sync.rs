@@ -104,6 +104,7 @@ pub enum Effect {
         newest: bool,
         opened: bool,
         replied: bool,
+        recovered: Vec<String>,
     },
     Reacted {
         conv_id: String,
@@ -426,6 +427,7 @@ impl Machine {
                             newest,
                             opened: false,
                             replied: false,
+                            recovered: Vec::new(),
                         });
                     }
                     if let Some(o) = self.open.as_mut().filter(|_| merge) {
@@ -506,6 +508,15 @@ impl Machine {
                             newest,
                             opened,
                             replied,
+                            recovered: items
+                                .iter()
+                                .filter(|item| {
+                                    item.kind == "user"
+                                        && item.seq.is_some()
+                                        && outbox.failed(&conv_id, &item.id)
+                                })
+                                .map(|item| item.id.clone())
+                                .collect(),
                         });
                     }
                     let owed = self.owed.iter().filter(|d| d.conv_id == conv_id);

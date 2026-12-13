@@ -72,6 +72,7 @@ pub enum Event {
     },
     Accepted(String),
     Delivered(MessageRef),
+    Recovered(MessageRef),
     Read(MessageRef),
     Error(ChatError),
     Retry {
@@ -207,6 +208,13 @@ impl Machine {
                             if row.message.conv_id == r.conv_id
                                 && row.message.message_id == r.message_id
                                 && row.mark.pending() =>
+                        {
+                            row.mark = Mark::Delivered
+                        }
+                        Event::Recovered(r)
+                            if row.message.conv_id == r.conv_id
+                                && row.message.message_id == r.message_id
+                                && matches!(row.mark, Mark::Failed(_)) =>
                         {
                             row.mark = Mark::Delivered
                         }
