@@ -29,6 +29,7 @@ export function Conversation({ conversation: c, canReact, transfers, attachments
   const { t } = useI18n();
   const seekFrom = useRef<string | undefined>(undefined);
   const scroll = useRef<HTMLDivElement>(null);
+  const dropSurface = useRef<HTMLElement>(null);
   const opened = useRef(false);
   const previous = useRef<{ first?: string; last?: string; height: number; bottom: boolean; offset: number }>({ height: 0, bottom: true, offset: 0 });
   const [loading, setLoading] = useState(false);
@@ -49,13 +50,17 @@ export function Conversation({ conversation: c, canReact, transfers, attachments
         setDragging(false);
         return;
       }
+      const scale = window.devicePixelRatio;
+      const hit = event.x == null || event.y == null ? null
+        : document.elementFromPoint(event.x / scale, event.y / scale);
+      const overChat = hit !== null && dropSurface.current?.contains(hit);
       if (event.type === "enter" || event.type === "over") {
-        setDragging(true);
+        setDragging(!!overChat);
       } else if (event.type === "leave") {
         setDragging(false);
       } else if (event.type === "drop") {
         setDragging(false);
-        if (!event.dropId) return;
+        if (!overChat || !event.dropId) return;
         const remaining = Math.max(0, MAX_ATTACHMENTS - (memory.attachments?.length ?? 0));
         if (remaining === 0) {
           updateComposerDraft(memory, { attachmentError: formatTooMany(MAX_ATTACHMENTS, t) });
@@ -124,7 +129,7 @@ export function Conversation({ conversation: c, canReact, transfers, attachments
     if (step === "scroll-done" || step === "done") reached?.();
     else if (step === "load") { seekFrom.current = first; loadEarlier(); }
   }, [target, c.items, c.olderMore, c.fresh, loading]);
-  return <section className="conversation" aria-label={c.title} data-awaiting={c.awaiting ? "true" : undefined}>
+  return <section ref={dropSurface} className="conversation" aria-label={c.title} data-awaiting={c.awaiting ? "true" : undefined}>
     {dragging && <AttachmentDropOverlay />}
     <ChatHeader title={c.title || t("New conversation")} status={status} actions={actions} navigation={navigation} />
     {c.stalled && <div className="status-banner" role="status">
