@@ -1,6 +1,6 @@
 import type { Attachment, CronJob, StageBatchResult, StagedAttachment, TransferView } from "../api";
-import type { Translator } from "../i18n/core";
-import { automationMessage, MESSAGE_LIMIT } from "../screens/automation.ts";
+import { createTranslator, type Translator } from "../i18n/core.ts";
+import { outgoing } from "../screens/automation.ts";
 
 export const MAX_ATTACHMENTS = 32;
 export const DEFAULT_MAX_BYTES = 128 * 1024 * 1024;
@@ -16,25 +16,15 @@ export type AttachmentLabels = {
   clickToDownload: string;
   tryAgain: string;
   notSent: string;
-  formatTooLarge?: (name: string, size: number, limit: number) => string;
-  formatTooMany?: (limit: number) => string;
-  formatNotSent?: (reason: string) => string;
-  formatTransferring?: (size: string) => string;
-  formatTransferringProgress?: (size: string, pct: number) => string;
+  formatTooLarge: (name: string, size: number, limit: number) => string;
+  formatTooMany: (limit: number) => string;
+  formatNotSent: (reason: string) => string;
+  formatTransferring: (size: string) => string;
+  formatTransferringProgress: (size: string, pct: number) => string;
 };
 
-export const defaultLabels: AttachmentLabels = {
-  tooLong: "This message is too long. The limit is 60,000 characters.",
-  attachmentsUnsupported: "Attachments are not supported by this host.",
-  tooManyAttachments: `A message can carry up to ${MAX_ATTACHMENTS} attachments.`,
-  pastedImage: "Pasted image",
-  transferring: "Transferring…",
-  queued: "Queued",
-  paused: "Paused",
-  clickToDownload: "Click to download",
-  tryAgain: "Click to try again.",
-  notSent: "Not sent",
-};
+const english = createTranslator("en");
+export const defaultLabels = attachmentLabels(english);
 
 export function attachmentLabels(t: Translator): AttachmentLabels {
   return {
@@ -72,22 +62,18 @@ function formatUnit(value: number): string {
   return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
 }
 
-export function formatTooLarge(name: string, size: number, limit: number, t?: Translator): string {
+export function formatTooLarge(name: string, size: number, limit: number, t: Translator = english): string {
   const sizeText = formatBytes(size);
   const limitText = formatBytes(limit);
-  return t
-    ? t("“%@” is %@. Yorozu sends files up to %@.", name, sizeText, limitText)
-    : `“${name}” is ${sizeText}. Yorozu sends files up to ${limitText}.`;
+  return t("“%@” is %@. Yorozu sends files up to %@.", name, sizeText, limitText);
 }
 
-export function formatTooMany(limit = MAX_ATTACHMENTS, t?: Translator): string {
-  return t
-    ? t("A message can carry up to %lld attachments.", limit)
-    : `A message can carry up to ${limit} attachments.`;
+export function formatTooMany(limit = MAX_ATTACHMENTS, t: Translator = english): string {
+  return t("A message can carry up to %lld attachments.", limit);
 }
 
-export function formatUnreadable(name: string, t?: Translator): string {
-  return t ? t("Couldn’t read “%@”.", name) : `Couldn’t read “${name}”.`;
+export function formatUnreadable(name: string, t: Translator = english): string {
+  return t("Couldn’t read “%@”.", name);
 }
 
 export function isImageMime(mime: string): boolean {
@@ -189,12 +175,11 @@ export function composerAttachmentState(
   labels: AttachmentLabels = defaultLabels,
   maxCount = MAX_ATTACHMENTS,
 ): ComposerAttachmentState {
-  const message = automationMessage(text, automation);
-  const tooLong = message.length > MESSAGE_LIMIT;
+  const { message, empty: textEmpty, tooLong } = outgoing(text, automation);
   const unsupported = attachments.length > 0 && !attachmentsAvailable;
   const tooMany = attachments.length > maxCount;
   const oversized = attachments.filter(item => item.size > maxBytes);
-  const empty = !message.trim() && attachments.length === 0;
+  const empty = textEmpty && attachments.length === 0;
 
   let limitMessage: string | undefined;
   if (tooLong) {
@@ -202,14 +187,10 @@ export function composerAttachmentState(
   } else if (unsupported) {
     limitMessage = labels.attachmentsUnsupported;
   } else if (tooMany) {
-    limitMessage = labels.formatTooMany
-      ? labels.formatTooMany(maxCount)
-      : maxCount === MAX_ATTACHMENTS ? labels.tooManyAttachments : formatTooMany(maxCount);
+    limitMessage = labels.formatTooMany(maxCount);
   } else if (oversized.length > 0) {
     const first = oversized[0];
-    limitMessage = labels.formatTooLarge
-      ? labels.formatTooLarge(first.name, first.size, maxBytes)
-      : formatTooLarge(first.name, first.size, maxBytes);
+    limitMessage = labels.formatTooLarge(first.name, first.size, maxBytes);
   }
 
   return {
@@ -249,17 +230,15 @@ export function uploadChipStatus(
     case "transferring": {
       const pct = formatPercent(transfer.progress);
       return pct > 0
-        ? (labels.formatTransferringProgress ? labels.formatTransferringProgress(size, pct) : `${size} · ${labels.transferring} ${pct}%`)
-        : (labels.formatTransferring ? labels.formatTransferring(size) : `${size} · ${labels.transferring}`);
+        ? labels.formatTransferringProgress(size, pct)
+        : labels.formatTransferring(size);
     }
     case "paused": {
       const pct = formatPercent(transfer.progress);
       return pct > 0 ? `${size} · ${labels.paused} ${pct}%` : `${size} · ${labels.paused}`;
     }
     case "failed":
-      return labels.formatNotSent
-        ? labels.formatNotSent(transfer.status.reason)
-        : `${labels.notSent}: ${transfer.status.reason}`;
+      return labels.formatNotSent(transfer.status.reason);
     case "completed":
       return size;
   }
@@ -298,8 +277,8 @@ export function attachmentDisplayState(
         return {
           kind: "transferring",
           detail: pct > 0
-            ? (labels.formatTransferringProgress ? labels.formatTransferringProgress(size, pct) : `${size} · ${labels.transferring} ${pct}%`)
-            : (labels.formatTransferring ? labels.formatTransferring(size) : `${size} · ${labels.transferring}`),
+            ? labels.formatTransferringProgress(size, pct)
+            : labels.formatTransferring(size),
           progress: transfer.progress,
           canOpen: false,
           canDownload: false,
