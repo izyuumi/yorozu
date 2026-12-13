@@ -12,7 +12,7 @@ use std::{
 use tauri::{
     AppHandle, DragDropEvent, Emitter, Manager, State, WebviewWindow, Window, WindowEvent,
 };
-use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_dialog::{DialogExt, FilePath};
 use tauri_plugin_opener::OpenerExt;
 use yorozu_core::{
     driver::Command,
@@ -828,21 +828,42 @@ pub async fn pick_attachments(
         .pick_files(move |files| {
             let _ = tx.send(files);
         });
-    let Some(picked) = rx.await.ok().flatten() else {
-        return Ok(StageBatchResult::default());
-    };
-    let paths: Vec<PathBuf> = picked
-        .into_iter()
-        .filter_map(|p| p.into_path().ok())
-        .collect();
+    let picked = rx.await;
     let app_handle = app.clone();
     let _ = bridge;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app_handle.state::<AttachmentBridge>();
-        state.stage_paths(paths, limit, remaining)
+        stage_dialog_selection(&state, picked, limit, remaining)
     })
     .await
-    .map_err(|_| i18n::t("Couldn’t read selected files.").to_owned())
+    .map_err(|_| i18n::t("Couldn’t read selected files.").to_owned())?
+}
+
+fn stage_dialog_selection(
+    bridge: &AttachmentBridge,
+    picked: Result<Option<Vec<FilePath>>, tokio::sync::oneshot::error::RecvError>,
+    limit: u64,
+    remaining: usize,
+) -> Result<StageBatchResult, String> {
+    let Some(picked) = picked.map_err(|_| i18n::t("Couldn’t read selected files.").to_owned())?
+    else {
+        return Ok(StageBatchResult::default());
+    };
+    let mut paths = Vec::with_capacity(picked.len());
+    let mut unreadable = false;
+    for file in picked {
+        match file.into_path() {
+            Ok(path) => paths.push(path),
+            Err(_) => unreadable = true,
+        }
+    }
+    let mut result = bridge.stage_paths(paths, limit, remaining);
+    if unreadable {
+        result
+            .errors
+            .push(i18n::t("Couldn’t read selected files.").to_owned());
+    }
+    Ok(result)
 }
 
 #[tauri::command]
@@ -1167,6 +1188,36 @@ mod tests {
         fs::write(&dest, b"original").unwrap();
         assert!(copy_to_destination(&dir.0, &dest).is_err());
         assert_eq!(fs::read(dest).unwrap(), b"original");
+    }
+
+    #[tokio::test]
+    async fn picker_distinguishes_cancellation_from_a_missing_callback() {
+        let dir = TempDir::new("picker-callback");
+        let bridge = AttachmentBridge::new(dir.0.clone());
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tx.send(None).unwrap();
+        assert_eq!(
+            stage_dialog_selection(&bridge, rx.await, 100, 5).unwrap(),
+            StageBatchResult::default()
+        );
+
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        drop(tx);
+        assert!(stage_dialog_selection(&bridge, rx.await, 100, 5).is_err());
+    }
+
+    #[test]
+    fn picker_reports_an_invalid_selection_without_losing_a_valid_file() {
+        let dir = TempDir::new("picker-invalid");
+        let bridge = AttachmentBridge::new(dir.0.clone());
+        let file = dir.0.join("note.txt");
+        fs::write(&file, b"hello").unwrap();
+        let invalid = FilePath::Url("https://example.invalid/not-a-file".parse().unwrap());
+        let picked = Ok(Some(vec![invalid, FilePath::Path(file)]));
+        let result = stage_dialog_selection(&bridge, picked, 100, 5).unwrap();
+        assert_eq!(result.staged.len(), 1);
+        assert_eq!(result.staged[0].name, "note.txt");
+        assert_eq!(result.errors.len(), 1);
     }
 
     #[test]
