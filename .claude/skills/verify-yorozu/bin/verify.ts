@@ -9,7 +9,7 @@ import { constants, tmpdir, userInfo } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { defaultTrace, fixedReply, loopback, model, turnPlan } from "./services.ts";
-import { type DriveStep as Step, reactionBothWays, readTrace, renameArchive, replaySteps, traceIds } from "./replay.ts";
+import { type DriveStep as Step, reactionBothWays, readTrace, renameArchive, replaySteps, replyWithAttachment, traceIds } from "./replay.ts";
 
 const root = realpathSync(resolve(import.meta.dirname, "../../../.."));
 const runner = resolve(import.meta.dirname, "../runner");
@@ -1075,6 +1075,71 @@ function testTargets(config: Record<string, unknown>): TestTarget[] {
     .filter((target): target is TestTarget => !!target && typeof target === "object");
 }
 
+function attachmentEvidence(step: Step, trees: unknown[], screenshots: number) {
+  requireThat(trees.length === 1 && screenshots === 1, "XCUITest did not export one attachment checkpoint tree and screenshot");
+  const proof = trees[0] as { tree?: { role?: string; children?: unknown[] }; missing?: string } | undefined;
+  const expected = step.dropReplyAttachment ? "Missing attachment " + step.fileName : undefined;
+  requireThat(proof?.tree?.role === "scrollView" && Array.isArray(proof.tree.children) && proof.tree.children.length > 0
+    && proof.missing === expected, "Invalid attachment checkpoint evidence");
+  return proof.missing;
+}
+
+export function collectDriveEvidence(exported: string | undefined, steps: Step[], evidence: string, prefix: string, testError?: unknown) {
+  const screenshots: Attachment[] = [];
+  let clipboardCode: string | undefined;
+  let driveFailure: string | undefined;
+  const attachmentStep = steps.find(({ action }) => action === "trace-attachment-state");
+  let attachmentTestFailed = false;
+  const attachmentTrees: unknown[] = [];
+  let attachmentScreens = 0;
+  let reactionIndex = 0;
+  if (exported) {
+    const results = json<{ attachments: Attachment[] }[]>(join(exported, "manifest.json"));
+    let index = 0;
+    for (const attachment of results.flatMap((entry) => entry.attachments)) {
+      const source = join(exported, attachment.exportedFileName);
+      const label = attachment.suggestedHumanReadableName.split(/[_\.]/)[0];
+      if (label === "drive-failure" && attachmentStep?.dropReplyAttachment) {
+        attachmentTestFailed = true;
+      } else if (label === "drive-failure" && steps.some(({ action }) =>
+        ["host-step", "offline-banner", "resend-after-reconnect", "conversations"].includes(action))) {
+        driveFailure = readFileSync(source, "utf8");
+      } else if (label === "ui") {
+        copyFileSync(source, join(evidence, prefix + "-ui.json"));
+        copyFileSync(source, join(evidence, "ui.json"));
+      } else if (label === "reaction-ui") {
+        const name = prefix + "-" + String(++reactionIndex).padStart(2, "0") + "-reaction-ui.json";
+        copyFileSync(source, join(evidence, name));
+      } else if (label === "attachment-ui" && attachmentStep) {
+        attachmentTrees.push(json<unknown>(source));
+        copyFileSync(source, join(evidence, prefix + "-attachment-ui.json"));
+      } else if (label === "attachment-screen" && attachmentStep) {
+        const png = readFileSync(source);
+        requireThat(png.length > 8 && png.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex")),
+          "Invalid attachment checkpoint screenshot");
+        attachmentScreens++;
+        const name = prefix + "-" + String(++index).padStart(2, "0") + "-attachment-screen.png";
+        writeFileSync(join(evidence, name), png);
+        screenshots.push({ ...attachment, exportedFileName: name });
+      } else if (label === "clipboard-code" && steps.some(({ action }) => action === "clipboard-code")) {
+        clipboardCode = readFileSync(source, "utf8");
+      } else if (["screen", "pairing-prompt", "delivered", "typing", "reply", "typing-gone", "quiet"].includes(label)) {
+        const name = prefix + "-" + String(++index).padStart(2, "0") + "-" + label + ".png";
+        copyFileSync(source, join(evidence, name));
+        screenshots.push({ ...attachment, exportedFileName: name });
+      }
+    }
+  }
+  if (testError && driveFailure && screenshots.length) throw new Error(driveFailure);
+  if (testError) throw testError;
+  requireThat(!attachmentTestFailed, "XCUITest reported a failure during the attachment control");
+  requireThat(screenshots.length > 0 && existsSync(join(evidence, prefix + "-ui.json")), "XCUITest did not export drive evidence");
+  requireThat(reactionIndex === steps.filter(({ action }) => action === "trace-reaction-state").length,
+    "XCUITest did not export every reaction checkpoint tree");
+  const missingAttachment = attachmentStep && attachmentEvidence(attachmentStep, attachmentTrees, attachmentScreens);
+  return { screenshots, clipboardCode, missingAttachment };
+}
+
 async function runUI(udid: string, steps: Step[], evidence: string, prefix: string, openURL?: string) {
   const products = buildDir("runner-build/Build/Products");
   const templates = readdirSync(products).filter((name) => name.endsWith(".xctestrun") && name !== "Drive.xctestrun");
@@ -1094,10 +1159,7 @@ async function runUI(udid: string, steps: Step[], evidence: string, prefix: stri
   const temp = mkdtempSync(file("xcresult-"));
   const result = join(temp, "Drive.xcresult");
   const exported = join(temp, "attachments");
-  const screenshots: Attachment[] = [];
-  let clipboardCode: string | undefined;
   let testError: unknown;
-  let driveFailure: string | undefined;
   try {
     try {
       await logged("runner.log", "xcodebuild", [
@@ -1107,40 +1169,13 @@ async function runUI(udid: string, steps: Step[], evidence: string, prefix: stri
     } catch (error) {
       testError = error;
     }
-    let reactionIndex = 0;
-    if (existsSync(result)) {
+    const hasResult = existsSync(result);
+    if (hasResult) {
       const exportResult = await running("xcrun", ["xcresulttool", "export", "attachments", "--path", result, "--output-path", exported]);
       if (exportResult.status !== 0 && testError) throw testError;
       checked(exportResult, "xcresulttool export");
-      const results = json<{ attachments: Attachment[] }[]>(join(exported, "manifest.json"));
-      let index = 0;
-      for (const attachment of results.flatMap((entry) => entry.attachments)) {
-        const source = join(exported, attachment.exportedFileName);
-        const label = attachment.suggestedHumanReadableName.split(/[_\.]/)[0];
-        if (label === "drive-failure" && steps.some(({ action }) =>
-          ["host-step", "offline-banner", "resend-after-reconnect", "conversations"].includes(action))) {
-          driveFailure = readFileSync(source, "utf8");
-        } else if (label === "ui") {
-          copyFileSync(source, join(evidence, prefix + "-ui.json"));
-          copyFileSync(source, join(evidence, "ui.json"));
-        } else if (label === "reaction-ui") {
-          const name = prefix + "-" + String(++reactionIndex).padStart(2, "0") + "-reaction-ui.json";
-          copyFileSync(source, join(evidence, name));
-        } else if (label === "clipboard-code" && steps.some(({ action }) => action === "clipboard-code")) {
-          clipboardCode = readFileSync(source, "utf8");
-        } else if (["screen", "pairing-prompt", "delivered", "typing", "reply", "typing-gone", "quiet"].includes(label)) {
-          const name = prefix + "-" + String(++index).padStart(2, "0") + "-" + label + ".png";
-          copyFileSync(source, join(evidence, name));
-          screenshots.push({ ...attachment, exportedFileName: name });
-        }
-      }
     }
-    if (testError && driveFailure && screenshots.length) throw new Error(driveFailure);
-    if (testError) throw testError;
-    requireThat(screenshots.length > 0 && existsSync(join(evidence, prefix + "-ui.json")), "XCUITest did not export drive evidence");
-    requireThat(reactionIndex === steps.filter(({ action }) => action === "trace-reaction-state").length,
-      "XCUITest did not export every reaction checkpoint tree");
-    return { screenshots, clipboardCode };
+    return collectDriveEvidence(hasResult ? exported : undefined, steps, evidence, prefix, testError);
   } finally {
     tested = true;
     await opener;
@@ -1202,6 +1237,11 @@ async function drive([action, ...args]: string[]) {
   const dropAgentReaction = action === "turn" && subaction === reactionBothWays && args.length === 2 && args[1] === "--drop-agent-reaction";
   if (action === "turn" && args.includes("--drop-agent-reaction")) {
     requireThat(dropAgentReaction, "Usage: drive turn " + reactionBothWays + " --drop-agent-reaction");
+  }
+  const dropReplyAttachment = action === "turn" && subaction === replyWithAttachment &&
+    args.length === 2 && args[1] === "--drop-reply-attachment";
+  if (args.includes("--drop-reply-attachment")) {
+    requireThat(dropReplyAttachment, "Usage: drive turn " + replyWithAttachment + " --drop-reply-attachment");
   }
   if (action === "owner" || action === "auth") {
     requireThat((process.env.OPENCLAW_STATE_DIR ?? state) === state,
@@ -1300,18 +1340,18 @@ async function drive([action, ...args]: string[]) {
       }
       case "turn": {
         const dropRenameConfirmation = subaction === renameArchive && args[1] === "--drop-rename-confirmation";
-        requireThat(fake && (args.length <= 1 || (args.length === 2 && dropRenameConfirmation) || dropAgentReaction),
+        requireThat(fake && (args.length <= 1 || (args.length === 2 && dropRenameConfirmation) || dropAgentReaction || dropReplyAttachment),
           "Usage: drive turn [trace id] in a fake-host run. Use --drop-rename-confirmation with " + renameArchive +
-          " or --drop-agent-reaction with " + reactionBothWays);
+          ", --drop-agent-reaction with " + reactionBothWays + " or --drop-reply-attachment with " + replyWithAttachment);
         const trace = subaction ?? defaultTrace;
         if (subaction) {
           const fixture = readTrace(trace);
           const { title, retiredTitle } = await hostCall<{ title: string; retiredTitle?: string }>("/replay", {
-            trace, dropReply: ci && trace === process.env.VERIFY_YOROZU_DROP_REPLY, dropRenameConfirmation, dropAgentReaction,
+            trace, dropReply: ci && trace === process.env.VERIFY_YOROZU_DROP_REPLY, dropRenameConfirmation, dropAgentReaction, dropReplyAttachment,
           });
           const target = "http://" + loopback + ":" + hostEndpoint().control;
           details.trace = trace;
-          steps = replaySteps(fixture, title, target);
+          steps = replaySteps(fixture, title, target, dropReplyAttachment);
           if (retiredTitle !== undefined) steps.unshift({ action: "trace-retired", target: retiredTitle });
           break;
         }
@@ -1431,6 +1471,7 @@ async function drive([action, ...args]: string[]) {
       }
       if (action === "turn" && subaction) {
         Object.assign(details, await hostCall("/finish"));
+        if (ui.missingAttachment) throw new Error(ui.missingAttachment);
       } else if (action === "turn") {
         await until(() => events().some(({ ev }) => ev === "turn-done" || ev === "turn-failed"), "Fake host did not finish the trace");
         const messages = events().filter(({ ev }) => ev === "message");
@@ -1569,7 +1610,8 @@ if (import.meta.main) {
         }
         if (process.env.VERIFY_YOROZU_DROP_REPLY !== undefined) {
           const trace = process.env.VERIFY_YOROZU_DROP_REPLY;
-          requireThat(traces?.runnable.includes(trace) && readTrace(trace).steps.some(step => step.event?.kind === "reply"),
+          requireThat(traces?.runnable.includes(trace) && trace !== replyWithAttachment &&
+            readTrace(trace).steps.some(step => step.event?.kind === "reply"),
             "VERIFY_YOROZU_DROP_REPLY requires ci --all-traces and a trace with a wire reply");
         }
         createRoot();

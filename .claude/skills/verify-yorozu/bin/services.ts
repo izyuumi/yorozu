@@ -6,7 +6,7 @@ import { Server } from "node:net";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 
-import { reactionBothWays, readTrace, replay } from "./replay.ts";
+import { reactionBothWays, readTrace, replay, replyWithAttachment } from "./replay.ts";
 import type { HubOptions } from "../../../../plugins/openclaw-yorozu/src/hub.ts";
 import type { Message, PeerInfo, Reply } from "../../../../plugins/openclaw-yorozu/src/envelope.ts";
 
@@ -109,7 +109,7 @@ async function host(): Promise<{ port: number; control: number }> {
   const line = (text: string) => say({ ev: "hub", line: text });
   options.log = { info: line, warn: line };
   let active: ReturnType<typeof replay> | undefined;
-  let completedReaction: ReturnType<typeof replay> | undefined;
+  let completedReports: ReturnType<typeof replay> | undefined;
   const dispatch = options.dispatch;
   const archived = new Set<string>();
   options.dispatch = async request => {
@@ -143,7 +143,8 @@ async function host(): Promise<{ port: number; control: number }> {
         return { ...answer, data: { ...answer.data, conversations } };
       })) });
     }
-    return dispatch(active?.history(request) ?? request);
+    const historyReplay = active ?? (completedReports?.id === replyWithAttachment ? completedReports : undefined);
+    return dispatch(historyReplay?.history(request) ?? request);
   };
   let resend = false;
   let pending: { message: Message; reply: Reply } | undefined;
@@ -222,13 +223,18 @@ async function host(): Promise<{ port: number; control: number }> {
         answer = { link: await fake.link(), fingerprint: fingerprint(Buffer.from(info.hostKey, "base64url")) };
         say({ ev: "pair-link" });
       } else if (request.method === "POST" && request.url === "/replay") {
+        if (active) throw new Error("Unfinished replay " + active.id + "; start a fresh fake-host run to retry");
+        const { trace, dropReply, dropRenameConfirmation, dropAgentReaction, dropReplyAttachment } = JSON.parse(body);
+        if (dropReplyAttachment === true && (completedReports || fake.store.size)) {
+          throw new Error("--drop-reply-attachment requires a fresh paired fake-host run");
+        }
         original ??= installReceipts();
-        const { trace, dropReply, dropRenameConfirmation, dropAgentReaction } = JSON.parse(body);
         const next = replay(fake, readTrace(trace), original, dropReply === true, peer, archived, dropRenameConfirmation === true,
-          dropAgentReaction === true);
-        const retiredTitle = completedReaction?.retireReaction();
-        if (completedReaction) say({ ev: "reaction-retired", convId: completedReaction.convId, title: retiredTitle });
-        completedReaction = undefined;
+          dropAgentReaction === true, dropReplyAttachment === true);
+        const retiredTitle = completedReports?.retire();
+        if (completedReports) say({ ev: completedReports.id === reactionBothWays ? "reaction-retired" : "attachment-retired",
+          convId: completedReports.convId, title: retiredTitle });
+        completedReports = undefined;
         active = next;
         answer = { title: active.title, retiredTitle };
       } else if (request.method === "POST" && request.url === "/open" && active) {
@@ -248,7 +254,7 @@ async function host(): Promise<{ port: number; control: number }> {
         try {
           const outcome = active.finish();
           if (outcome) say({ ev: "trace-done", trace: active.id, convId: active.convId, ...outcome });
-          if (active.id === reactionBothWays) completedReaction = active;
+          if (active.id === reactionBothWays || active.id === replyWithAttachment) completedReports = active;
           answer = outcome ?? {};
         } catch (error) {
           say({ ev: "finish-failed", trace: active.id, convId: active.convId, error: String(error) });
