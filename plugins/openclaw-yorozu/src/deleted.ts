@@ -6,7 +6,7 @@ import { yorozuRuntime } from "./runtime.js";
 type Mark = { agent: string; at: number; done?: true };
 type Warn = ((line: string) => void) | undefined;
 export type Life = "live" | "pending" | "deleted";
-export type Finisher = { purge: (agent: string, convId: string) => Promise<unknown>; gone: (convId: string) => void };
+export type Finisher = { purge: (agent: string, convId: string) => Promise<unknown>; gone: (agent: string, convId: string) => void | Promise<void> };
 
 const store = () =>
   yorozuRuntime.getRuntime().state.openKeyedStore<Mark>({ namespace: "deleted", retention: "retained" });
@@ -77,7 +77,7 @@ export async function settle(convId: string): Promise<Life> {
     warn?.(`yorozu: conversation deletion not finished: ${String(error)}`);
     return "pending";
   }
-  handler.gone(convId);
+  await handler.gone(mark.agent, convId);
   return "deleted";
 }
 

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { registerHooks } from "node:module";
-import { beforeEach, test } from "node:test";
+import { after, beforeEach, test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import type { Event, Message, ReadCursor } from "../src/envelope.ts";
 import type { HubOptions } from "../src/hub.ts";
@@ -48,8 +48,13 @@ const { yorozuPlugin } = await import("../src/channel.ts");
 const plugin = yorozuPlugin as unknown as { base: { gateway: { startAccount(ctx: unknown): Promise<void> } } };
 const account = { accountId: "default", agent: "main", relayUrl: "wss://relay.invalid", directPort: null, directBonjour: false };
 const started = new AbortController();
-await plugin.base.gateway.startAccount({ account, abortSignal: started.signal, cfg: {}, log, setStatus() {} });
-started.abort();
+store.holdRelay = true;
+const running = plugin.base.gateway.startAccount({ account, abortSignal: started.signal, cfg: {}, log, setStatus() {} });
+while (!store.relay) await Promise.race([running, setImmediate()]);
+after(async () => {
+  started.abort();
+  await running;
+});
 const relay = store.relay as RelayHostOptions;
 
 const settle = async () => {
@@ -62,13 +67,15 @@ const gate = () => {
   const opened = new Promise<void>((resolve) => { open = resolve; });
   return { opened, open };
 };
+const deletedUpdates = () => (store.sent as Event[]).filter((event) => event.kind === "conv_update" && event.data.deleted)
+  .map(({ data }) => gone(data.convId));
 const refusal = (convId: string, messageId: string): Event[] => [
   { kind: "error", data: { code: "bad_request", message: "this conversation was deleted", messageId } },
   gone(convId),
 ];
-const request = async (event: Event) => {
+const request = async (event: Event, versioned = false) => {
   const replies: Event[] = [];
-  const answer = await relay.onRequest!(event, (events) => replies.push(...events));
+  const answer = await relay.onRequest!(event, (events) => replies.push(...events), versioned);
   return [...replies, ...(Array.isArray(answer) ? answer : answer ? [answer] : [])];
 };
 const remove = (convId: string) => request({ kind: "conv_patch", data: { convId, deleted: true } });
@@ -99,7 +106,8 @@ async function connected(claim: HubOptions["claim"] = relay.claim) {
   const claims: string[] = [];
   const h = hubHost({
     admit,
-    onMessage: relay.onMessage,
+    bind: relay.bind,
+    onMessage: store.relayMessage,
     claim: (message, deviceKey) => {
       claims.push(message.messageId);
       return claim!(message, deviceKey);
@@ -166,8 +174,7 @@ test("a delete arriving during the first record waits for the record and the dis
   assert.equal(store.sessions.has(sessionKey(convId)), false);
   replied.open();
   await settle();
-  const after = store.sent.slice((store.sent as Event[]).findIndex((event) => event.kind === "conv_update"));
-  assert.deepEqual(after, [gone(convId)]);
+  assert.deepEqual(deletedUpdates(), [gone(convId)]);
   assert.equal((store.sent as Event[]).some((event) => event.kind === "reply"), false);
   assert.equal(store.sessions.has(sessionKey(convId)), false);
   store.calls = [];
@@ -259,7 +266,7 @@ test("a delete during outbound staging stops the reply, its card and its notific
   await turn;
   await settle();
   const sent = store.sent as Event[];
-  assert.deepEqual(sent.slice(sent.findIndex((event) => event.kind === "conv_update" && event.data.deleted === true)), [gone(convId)]);
+  assert.deepEqual(deletedUpdates(), [gone(convId)]);
   assert.equal(sent.some((event) => event.kind === "reply"), false);
   assert.deepEqual(store.notifications, []);
   assert.equal(store.sessions.has(sessionKey(convId)), false);
@@ -285,7 +292,7 @@ test("routed messages waiting in the Hermes queue are dropped at the executor on
   await Promise.all([first, second]);
   await settle();
   assert.deepEqual(dispatched(), []);
-  assert.deepEqual(store.sent, [gone(convId)]);
+  assert.deepEqual(deletedUpdates(), [gone(convId)]);
   assert.equal(liveTurn(convId), undefined);
   assert.equal(store.sessions.has(sessionKey(convId)), false);
 });
@@ -293,21 +300,21 @@ test("routed messages waiting in the Hermes queue are dropped at the executor on
 test("a session the Gateway removes is remembered as deleted even after a restart cleared the announcement cache, and a reappearing row is retired", async () => {
   assert.equal(await life(seeded), "live");
   store.sessions.delete(sessionKey(seeded));
-  store.sessionChanges({ agentId: "main", sessionKey: sessionKey(seeded) });
+  store.sessionChange({ agentId: "main", sessionKey: sessionKey(seeded) });
   await settle();
   assert.equal(await life(seeded), "deleted");
-  assert.deepEqual(store.sent, [gone(seeded)]);
+  assert.deepEqual(deletedUpdates(), [gone(seeded)]);
   const { device } = await connected();
   await device.send({ kind: "message", data: { convId: seeded, messageId: uuid(601), text: "stale" } });
   assert.deepEqual(device.drain(), refusal(seeded, uuid(601)));
   store.sent.length = 0;
   store.sessions.set(sessionKey(seeded), { sessionId: "reappeared", label: "Back" });
-  store.sessionChanges({ agentId: "main", sessionKey: sessionKey(seeded) });
+  store.sessionChange({ agentId: "main", sessionKey: sessionKey(seeded) });
   await settle();
   assert.equal(store.sessions.has(sessionKey(seeded)), false);
-  assert.deepEqual(store.sent, [gone(seeded)]);
+  assert.deepEqual(deletedUpdates(), [gone(seeded)]);
   const fresh = uuid(602);
-  store.sessionChanges({ agentId: "main", sessionKey: sessionKey(fresh) });
+  store.sessionChange({ agentId: "main", sessionKey: sessionKey(fresh) });
   await settle();
   assert.equal(await life(fresh), "live");
 });
@@ -361,7 +368,7 @@ test("a history page being built when a delete arrives goes out before the delet
     await lookup.opened;
   };
   const order: string[] = [];
-  const paging = relay.onRequest!({ kind: "history", data: { convId } }, (events) => order.push(...events.map((event) => event.kind)));
+  const paging = relay.onRequest!({ kind: "history", data: { convId } }, (events) => order.push(...events.map((event) => event.kind)), false);
   await settle();
   const deleting = remove(convId).then(() => order.push(...(store.sent as Event[]).map((event) => event.kind)));
   await settle();
@@ -398,7 +405,7 @@ test("rename, archive and pin of a deleted conversation answer deleted without s
   assert.deepEqual(store.sent, []);
   assert.deepEqual(await remove(convId), []);
   assert.deepEqual(await remove(convId), []);
-  assert.deepEqual(store.sent, [gone(convId), gone(convId)]);
+  assert.deepEqual(deletedUpdates(), [gone(convId), gone(convId)]);
 });
 
 test("a delete that fails before the session is removed stays pending: devices get retriable errors, never deleted, and a restart finishes it", async () => {
@@ -418,13 +425,24 @@ test("a delete that fails before the session is removed stays pending: devices g
   const [history] = await request({ kind: "history", data: { convId } });
   assert.equal(history?.kind, "error");
   assert.equal((await listConversations("main")).conversations.some((row) => row.convId === convId), true);
+  const [pendingHistory] = await request({ kind: "history", data: { convId, requestId: uuid(132) } }, true);
+  assert.equal(pendingHistory?.kind, "error");
+  assert.equal(pendingHistory.data.requestId, uuid(132));
+  const [catalog] = await request({ kind: "conv_list", data: {} }, true);
+  assert.equal(catalog?.kind, "conv_list");
+  assert.ok(catalog.data.conversations.some((row) => row.convId === convId));
   assert.deepEqual(store.sent.filter((event: Event) => event.kind === "conv_update"), []);
   assert.equal((rows("deleted").get(convId) as { done?: true }).done, undefined);
   store.lookup = undefined;
   await resumeDeletes(log);
   assert.equal(await life(convId), "deleted");
   assert.equal(store.sessions.has(sessionKey(convId)), false);
-  assert.deepEqual(store.sent.slice(-1), [gone(convId)]);
+  assert.deepEqual(deletedUpdates(), [gone(convId)]);
+  const [erased] = await request({ kind: "history", data: { convId, requestId: uuid(133) } }, true);
+  assert.equal(erased?.kind, "history");
+  assert.equal(erased.data.requestId, uuid(133));
+  assert.equal(erased.data.state, "erased");
+  assert.deepEqual(erased.data.items, []);
 });
 
 test("a delete that fails after the session is removed stays pending until a repeated delete finishes the cleanup", async () => {

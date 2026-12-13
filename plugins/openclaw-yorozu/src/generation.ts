@@ -56,7 +56,7 @@ export class GenerationJournal {
   private closed = false;
   private failed = false;
 
-  constructor(dir: string, materialized: Materialized[]) {
+  constructor(dir: string, materialized: Materialized[], skip?: (convId: string) => boolean) {
     this.pendingFile = path.join(dir, "pending.json");
     this.sidecar = path.join(dir, "writer.json");
     const file = path.join(dir, "journal.jsonl");
@@ -105,7 +105,7 @@ export class GenerationJournal {
             row: { ...snapshot, generation: next(record.row.generation) } });
         }
       }
-      this.reconcile(materialized);
+      this.reconcile(materialized, skip);
       fsyncSync(this.fd);
       this.initializing = false;
       const pending = optionalFile(this.pendingFile);
@@ -210,10 +210,10 @@ export class GenerationJournal {
 
   observed(convId: string) { return this.current.get(convId); }
 
-  reconcile(materialized: Materialized[]) {
+  reconcile(materialized: Materialized[], skip: (convId: string) => boolean = () => false) {
     const present = new Set(materialized.map(item => item.summary.convId));
-    for (const id of this.current.keys()) if (!present.has(id)) this.observe(id, undefined);
-    for (const item of materialized) this.observe(item.summary.convId, item);
+    for (const id of this.current.keys()) if (!present.has(id) && !skip(id)) this.observe(id, undefined);
+    for (const item of materialized) if (!skip(item.summary.convId)) this.observe(item.summary.convId, item);
   }
 
   state(convId: string) { return this.current.get(convId)?.row; }
