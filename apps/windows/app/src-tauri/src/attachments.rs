@@ -1119,6 +1119,19 @@ pub async fn open_attachment(
     Ok(false)
 }
 
+fn save_dialog_destination(
+    picked: Result<Option<FilePath>, tokio::sync::oneshot::error::RecvError>,
+) -> Result<Option<PathBuf>, String> {
+    let failure = |_| i18n::t("Couldn’t save attachment.").to_owned();
+    picked
+        .map_err(failure)?
+        .map(|dest| {
+            dest.into_path()
+                .map_err(|_| i18n::t("Couldn’t save attachment.").to_owned())
+        })
+        .transpose()
+}
+
 #[tauri::command]
 pub async fn save_attachment_as(
     app: AppHandle,
@@ -1149,7 +1162,7 @@ pub async fn save_attachment_as(
         .save_file(move |dest| {
             let _ = tx.send(dest);
         });
-    let Some(dest) = rx.await.ok().flatten().and_then(|p| p.into_path().ok()) else {
+    let Some(dest) = save_dialog_destination(rx.await)? else {
         return Ok(SaveResult::Cancelled);
     };
 
@@ -1311,6 +1324,32 @@ mod tests {
         assert_eq!(result.staged.len(), 1);
         assert_eq!(result.staged[0].name, "note.txt");
         assert_eq!(result.errors.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn save_dialog_treats_only_explicit_cancellation_as_cancelled() {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tx.send(None).unwrap();
+        assert_eq!(save_dialog_destination(rx.await).unwrap(), None);
+
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let path = PathBuf::from("attachment.txt");
+        tx.send(Some(FilePath::Path(path.clone()))).unwrap();
+        assert_eq!(save_dialog_destination(rx.await).unwrap(), Some(path));
+
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        drop(tx);
+        let lost_callback = save_dialog_destination(rx.await);
+        let not_a_file = FilePath::Url("https://example.invalid/not-a-file".parse().unwrap());
+        let invalid_selection = save_dialog_destination(Ok(Some(not_a_file)));
+        assert!(
+            lost_callback.is_err(),
+            "lost callback reported cancellation"
+        );
+        assert!(
+            invalid_selection.is_err(),
+            "invalid destination reported cancellation"
+        );
     }
 
     #[test]
