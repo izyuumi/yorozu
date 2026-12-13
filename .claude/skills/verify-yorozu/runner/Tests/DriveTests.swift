@@ -13,6 +13,9 @@ private struct Step: Decodable {
     var stalled: Bool?
     var archived: Bool?
     var chips: [String]?
+    var fileName: String?
+    var fileLabel: String?
+    var dropReplyAttachment: Bool?
 }
 
 final class DriveTests: XCTestCase {
@@ -141,7 +144,7 @@ final class DriveTests: XCTestCase {
         case "trace-retired":
             try list(app)
             let title = try XCTUnwrap(step.target)
-            try expect(exactRow(title, in: app).waitForNonExistence(timeout: 10), "Retired reaction conversation still listed: " + title)
+            try expect(exactRow(title, in: app).waitForNonExistence(timeout: 10), "Retired trace conversation still listed: " + title)
         case "trace-react":
             let reply = try XCTUnwrap(step.target)
             let transcript = try reactionTranscript(reply, in: app)
@@ -203,6 +206,8 @@ final class DriveTests: XCTestCase {
                            "Typing returned during the quiet period")
             }
             try await played
+        case "trace-attachment-state":
+            try attachmentState(step, in: app)
         case "trace-state", "trace-reaction-state":
             if step.afterAdvance != true, let last = step.labels?.last { try wait(last, in: app, seconds: 5) }
             for (selector, expected) in [("The agent is typing", step.typing), ("The agent hasn’t responded in 5 minutes.", step.stalled)] {
@@ -334,6 +339,39 @@ final class DriveTests: XCTestCase {
         default:
             throw DriveError(detail: "Unknown drive action \(step.action)")
         }
+    }
+
+    @MainActor
+    private func attachmentState(_ step: Step, in app: XCUIApplication) throws {
+        let title = try XCTUnwrap(step.target)
+        let reply = try XCTUnwrap(step.text)
+        let fileName = try XCTUnwrap(step.fileName)
+        let fileLabel = try XCTUnwrap(step.fileLabel)
+        try expect(app.navigationBars[title].waitForExistence(timeout: 5), "Missing attachment conversation " + title)
+        let text = NSPredicate(format: "label == %@", reply)
+        try expect(app.staticTexts.matching(text).firstMatch.waitForExistence(timeout: 5), "Missing reply " + reply)
+        try dismissTip(in: app, seconds: 2)
+        try expect(!app.otherElements["TipView"].exists, "TipKit popover obscures attachment checkpoint")
+        try expect(app.state == .runningForeground && !app.alerts.firstMatch.exists, "Attachment conversation is obscured")
+
+        func node(_ snapshot: any XCUIElementSnapshot) -> AttachmentAXNode {
+            let role: AttachmentAXNode.Role = switch snapshot.elementType {
+            case .scrollView: .scrollView
+            case .staticText: .text
+            case .button: .button
+            case .image: .image
+            case .other, .group, .cell: .container
+            default: .unexpected
+            }
+            return AttachmentAXNode(role: role, label: snapshot.label, frame: snapshot.frame, identifier: snapshot.identifier,
+                                    enabled: snapshot.isEnabled, children: snapshot.children.map(node))
+        }
+        let checkpoint = try attachmentTranscript(in: node(app.snapshot()), reply: reply, fileName: fileName, fileLabel: fileLabel)
+        let expected = step.dropReplyAttachment == true ? "Missing attachment " + fileName : nil
+        try expect(checkpoint.missing == expected, checkpoint.missing ?? "Unexpected attachment " + fileName)
+        let data = try JSONEncoder().encode(checkpoint)
+        attach(XCTAttachment(data: data, uniformTypeIdentifier: "public.json"), named: "attachment-ui")
+        attach(XCTAttachment(screenshot: XCUIScreen.main.screenshot()), named: "attachment-screen")
     }
 
     @MainActor

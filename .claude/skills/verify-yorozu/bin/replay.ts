@@ -10,11 +10,11 @@ import type { ConvPatch, Event, Message, PeerInfo, Reaction, Reactions } from ".
 const directory = join(import.meta.dirname, "../../../../testdata/chat-turn");
 export const renameArchive = "rename-archive-round-trip";
 export const reactionBothWays = "reaction-both-ways";
-const v2Runnable = [renameArchive, reactionBothWays];
+export const replyWithAttachment = "reply-with-attachment";
+const v2Runnable = [renameArchive, reactionBothWays, replyWithAttachment];
 
 const v2Skips = [
   "attachment-missing", "delete-survives-stale-list-and-reply",
-  "reply-with-attachment",
 ];
 
 export function traceIds(dir = directory) {
@@ -56,7 +56,7 @@ export function readTrace(id: string) {
   return trace;
 }
 
-export type DriveStep = { action: string; target?: string; text?: string; seconds?: number; index?: number; afterAdvance?: boolean; labels?: string[]; resendButtons?: number; typing?: boolean; stalled?: boolean; archived?: boolean; chips?: string[] };
+export type DriveStep = { action: string; target?: string; text?: string; seconds?: number; index?: number; afterAdvance?: boolean; labels?: string[]; resendButtons?: number; typing?: boolean; stalled?: boolean; archived?: boolean; chips?: string[]; fileName?: string; fileLabel?: string; dropReplyAttachment?: boolean };
 
 function conversation(state: State, id: string, end = false, trace = renameArchive) {
   const unsupported = "Unsupported screen expectation in " + trace;
@@ -140,7 +140,51 @@ function reactionSteps(fixture: ReturnType<typeof readTrace>, title: string, tar
   return steps;
 }
 
-export function replaySteps(fixture: ReturnType<typeof readTrace>, title: string, target: string) {
+function attachmentFixture(fixture: ReturnType<typeof readTrace>) {
+  const convId = fixture.start.convId;
+  const state = fixture.end.state;
+  const row = state.transcript?.[0];
+  assert(row?.kind === "agent", "Expected an agent attachment transcript");
+  const file = row.attachments?.[0] as { id?: string } | undefined;
+  const ids = [convId, row.id, file?.id];
+  assert(ids.every(id => typeof id === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id))
+    && new Set(ids).size === 3, "Expected distinct fixture conversation, message and attachment UUIDs");
+  const clockMs = 1800000000000;
+  const title = "Reports";
+  const text = "See attached.";
+  const ts = clockMs + 1;
+  const attachment = { id: file!.id!, name: "report.txt", mime: "text/plain", size: 42 };
+  const transcript = [{ kind: "agent" as const, id: row.id!, text, reactions: {}, attachments: [attachment] }];
+  assert.deepEqual(fixture, {
+    version: 2, id: replyWithAttachment, title: "Reply with an attachment",
+    proves: "The reply exposes the file identity, name, media type and byte count.", optionalSteps: [],
+    start: { convId, clockMs, peerInfo: { kind: "peer_info", data: {
+      protocolMin: 3, protocolMax: 3, app: "0.1.0", name: "test-host",
+      capabilities: ["attachments", "devices", "invite", "replies", "reactions", "resume", "unversioned-wire",
+        "presentation", "failure-reasons", "session-report", "pq-kex-1", "pq-push-1"],
+    } } },
+    steps: [
+      { op: "wire", event: { kind: "conv_update", data: { convId, title } } },
+      { op: "wire", event: { kind: "reply", data: { convId, messageId: row.id, text, ts, attachments: [attachment] } } },
+    ],
+    end: { state: { typing: false, stalled: false, conversations: [{ id: convId, title, archived: false, deleted: false }],
+      transcript }, thenAdvanceMs: 900000 },
+  }, "Unsupported reply-with-attachment fixture");
+  return { title, ts, row: transcript[0] };
+}
+
+export function replaySteps(fixture: ReturnType<typeof readTrace>, title: string, target: string, dropReplyAttachment = false): DriveStep[] {
+  assert(!dropReplyAttachment || fixture.id === replyWithAttachment, "--drop-reply-attachment requires " + replyWithAttachment);
+  if (fixture.id === replyWithAttachment) {
+    const expected = attachmentFixture(fixture);
+    const [file] = expected.row.attachments;
+    return [
+      { action: "open-trace", text: title, target },
+      ...fixture.steps.map((_, index) => ({ action: "host-step", index, target })),
+      { action: "trace-attachment-state", target: expected.title, text: expected.row.text,
+        fileName: file.name, fileLabel: `${file.name}, ${file.size} bytes · Tap to download`, dropReplyAttachment },
+    ];
+  }
   if (fixture.id === reactionBothWays) return reactionSteps(fixture, title, target);
   if (fixture.version === 2) return conversationSteps(fixture, title, target);
   const failures = new Map<string, string>();
@@ -198,13 +242,26 @@ async function until(check: () => boolean, reason: string) {
 }
 
 export function replay(fake: Awaited<ReturnType<typeof fakeHost>>, trace: ReturnType<typeof readTrace>, broadcast: typeof fake.broadcast,
-  dropReply: boolean, peer: Partial<PeerInfo>, archived = new Set<string>(), dropRenameConfirmation = false, dropAgentReaction = false) {
+  dropReply: boolean, peer: Partial<PeerInfo>, archived = new Set<string>(), dropRenameConfirmation = false, dropAgentReaction = false,
+  dropReplyAttachment = false) {
   const id = trace.id;
   const reactions = id === reactionBothWays;
   assert(!dropAgentReaction || reactions, "--drop-agent-reaction requires " + reactionBothWays);
+  assert(!dropReplyAttachment || id === replyWithAttachment, "--drop-reply-attachment requires " + replyWithAttachment);
+  const attachment = id === replyWithAttachment ? attachmentFixture(trace) : undefined;
+  assert(!attachment || !dropReply, "Attachment replay requires delivering the reply");
   const convId = randomUUID();
   const title = "Replay " + id;
   const ids = new Map<string, string>([[trace.start.convId, convId]]);
+  const mappedAttachment = attachment && {
+    messageId: randomUUID(),
+    file: { ...attachment.row.attachments[0], id: randomUUID() },
+  };
+  if (attachment && mappedAttachment) {
+    ids.set(attachment.row.id, mappedAttachment.messageId);
+    ids.set(attachment.row.attachments[0].id, mappedAttachment.file.id);
+    assert.equal(new Set([...ids.keys(), ...ids.values()]).size, 6, "Overlapping attachment replay UUIDs");
+  }
   const messages: Message[] = [];
   const receipts = new Set<string>();
   const queries: Request[] = [];
@@ -218,6 +275,11 @@ export function replay(fake: Awaited<ReturnType<typeof fakeHost>>, trace: Return
   let origin = 0;
   let epochOffset = 0;
   const live = () => [...fake.hub.served.values()].filter(entry => entry.phase === "live").length;
+  const attachmentSession = () => {
+    const sessions = [...fake.hub.served.values()].filter(entry => entry.phase === "live");
+    assert(sessions.length === 1 && !sessions[0].browser && sessions[0].peer.capabilities.includes("attachments"),
+      "Expected exactly one live native session supporting attachments");
+  };
   const conversationState = (state: State, checkpoint: string) => {
     const row = fake.store.get(convId);
     const actual = { id: convId, title: row?.title, archived: archived.has(convId), deleted: !row };
@@ -234,29 +296,44 @@ export function replay(fake: Awaited<ReturnType<typeof fakeHost>>, trace: Return
     assert.deepEqual(transcript, [{ ...expected, id: ids.get(expected.id) }], "Host reaction mismatch at " + checkpoint);
     return transcript;
   };
-  let completedReactionTitle: string | undefined;
+  let completedTitle: string | undefined;
+  let historyRowsWithheld = 0;
   return {
     id, title, messages, convId, receipts,
-    retireReaction() {
-      assert(completedReactionTitle !== undefined, "Expected a completed reaction proof before retiring its conversation");
+    retire() {
+      assert(completedTitle !== undefined, "Expected a completed trace proof before retiring its conversation");
       fake.update({ convId, deleted: true });
-      return completedReactionTitle;
+      return completedTitle;
     },
     patch(data: ConvPatch) {
-      if (id !== renameArchive) return false;
+      if (id !== renameArchive && !attachment) return false;
       patches.push(data);
       return true;
     },
     react(data: Reaction) {
-      if (!reactions) return false;
+      if (!reactions && !attachment) return false;
       commands.push(data);
       return true;
     },
     history(request: Request): Request {
-      if (!dropAgentReaction || request.event.kind !== "history" || request.event.data.convId !== convId) return request;
+      if (!(dropAgentReaction || (mappedAttachment && (completedTitle === undefined || dropReplyAttachment))) ||
+        request.event.kind !== "history" || request.event.data.convId !== convId) return request;
       return { ...request, reply: events => request.reply(events.map(event => {
-        if (!droppedMessageId || event.kind !== "history" || event.data.convId !== convId || !("items" in event.data)) return event;
-        return { ...event, data: { ...event.data, items: event.data.items.map(item => {
+        if ((!mappedAttachment && !droppedMessageId) || event.kind !== "history" ||
+          event.data.convId !== convId || !("items" in event.data)) return event;
+        let { items } = event.data;
+        // /finish follows successful export and validation of the attachment display checkpoint.
+        if (mappedAttachment && completedTitle === undefined) {
+          items = items.filter(item => item.id !== mappedAttachment.messageId);
+          historyRowsWithheld += event.data.items.length - items.length;
+        }
+        return { ...event, data: { ...event.data, items: items.map(item => {
+          if (dropReplyAttachment && mappedAttachment && item.kind === "agent" && item.id === mappedAttachment.messageId) {
+            const { attachments, ...rest } = item;
+            if (!attachments?.some(file => file.id === mappedAttachment.file.id)) return item;
+            const files = attachments.filter(file => file.id !== mappedAttachment.file.id);
+            return files.length ? { ...rest, attachments: files } : rest;
+          }
           if (item.id !== droppedMessageId || !("reactions" in item)) return item;
           return { ...item, reactions: { user: item.reactions?.user } };
         }) } };
@@ -329,7 +406,7 @@ export function replay(fake: Awaited<ReturnType<typeof fakeHost>>, trace: Return
           break;
         case "wire": {
           if (trace.version === 2) assert.deepEqual(patches, [], "Unexpected extra conv_patch before step " + i);
-          if (reactions) assert.deepEqual(commands, [], "Unexpected extra reaction before step " + i);
+          if (reactions || attachment) assert.deepEqual(commands, [], "Unexpected extra reaction before step " + i);
           const event = JSON.parse(JSON.stringify(step.event).replace(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g,
             value => ids.get(value) ?? ids.set(value, randomUUID()).get(value)!), (key, value) =>
               ["ts", "updatedAt"].includes(key) && typeof value === "number" ? value + epochOffset : value) as Event;
@@ -345,7 +422,24 @@ export function replay(fake: Awaited<ReturnType<typeof fakeHost>>, trace: Return
               index++;
               return { op: "drop-reply", messageId: event.data.messageId };
             }
-            if (reactions && event.kind === "reply") {
+            if (attachment && mappedAttachment && event.kind === "reply") {
+              attachmentSession();
+              const expected = { convId, messageId: mappedAttachment.messageId, text: attachment.row.text,
+                ts: attachment.ts + epochOffset, attachments: [mappedAttachment.file] };
+              assert.deepEqual(event, { kind: "reply", data: expected }, "Unexpected mapped attachment reply");
+              const row = fake.store.get(convId);
+              assert(row && row.items.length === 0, "Unexpected attachment trace transcript before reply");
+              const { messageId, text, ts, attachments } = event.data;
+              row.items.push({ kind: "agent", id: messageId, seq: 1, text, ts, reactions: {}, attachments });
+              row.updatedAt = ts;
+              const delivered = dropReplyAttachment ? { convId: event.data.convId, messageId, text, ts } : event.data;
+              const { attachments: omitted, ...withoutAttachment } = expected;
+              assert.deepEqual(delivered, dropReplyAttachment ? withoutAttachment : expected, "Unexpected delivered attachment reply");
+              const sessions = broadcast([{ kind: "reply", data: delivered }]);
+              assert.equal(sessions, 1, "Expected exactly one simulator session");
+              observed = { reply: delivered, sessions, ...(dropReplyAttachment ?
+                { op: "drop-reply-attachment", omittedAttachment: omitted[0] } : {}) };
+            } else if (reactions && event.kind === "reply") {
               const { messageId, text, ts, attachments } = event.data;
               const row = fake.store.get(convId);
               assert(event.data.convId === convId && row && row.items.length === 0, "Unexpected reaction trace reply");
@@ -377,6 +471,13 @@ export function replay(fake: Awaited<ReturnType<typeof fakeHost>>, trace: Return
               assert.equal(sessions, 1, "Expected exactly one simulator session");
               observed = { reaction: event.data, sessions };
             } else if (trace.version === 2 && event.kind === "conv_update") {
+              if (attachment) {
+                attachmentSession();
+                assert.deepEqual(event, { kind: "conv_update", data: { convId, title: attachment.title } },
+                  "Unexpected mapped attachment conversation update");
+                assert(![...fake.store].some(([otherId, row]) => otherId !== convId && row.title === attachment.title),
+                  "Another attachment trace conversation has title " + attachment.title);
+              }
               const row = fake.store.get(convId);
               assert(event.data.convId === convId && row, "Update for missing trace conversation");
               row.title = event.data.title;
@@ -423,8 +524,20 @@ export function replay(fake: Awaited<ReturnType<typeof fakeHost>>, trace: Return
         assert.deepEqual(commands, [], "Unexpected extra simulator reaction");
         const conversation = conversationState(trace.end.state, "end");
         const transcript = reactionState(trace.end.state, "end");
-        completedReactionTitle = conversation.title;
+        completedTitle = conversation.title;
         return { conversation, transcript };
+      }
+      if (attachment && mappedAttachment) {
+        assert.deepEqual(patches, [], "Unexpected extra simulator conv_patch");
+        assert.deepEqual(commands, [], "Unexpected extra simulator reaction");
+        const conversation = conversationState(trace.end.state, "end");
+        const row = fake.store.get(convId)!;
+        const ts = attachment.ts + epochOffset;
+        assert.equal(row.updatedAt, ts, "Host attachment timestamp mismatch");
+        assert.deepEqual(row.items, [{ ...attachment.row, id: mappedAttachment.messageId, seq: 1, ts,
+          attachments: [mappedAttachment.file] }], "Host attachment transcript mismatch");
+        completedTitle = conversation.title;
+        return { conversation, transcript: row.items, historyRowsWithheld };
       }
       if (trace.version === 2) {
         assert.deepEqual(patches, [], "Unexpected extra simulator conv_patch");

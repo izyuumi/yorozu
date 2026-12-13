@@ -4,7 +4,7 @@ import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { head } from "../bin/verify.ts";
+import { collectDriveEvidence, head } from "../bin/verify.ts";
 
 function temp(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "verify-ci-"));
@@ -177,18 +177,91 @@ test("all-traces is CI-only and a negative run must name a trace carrying a repl
   for (const args of [["--all-traces"], ["--simulator-prefix", "suite", "--all-traces"]]) {
     const result = invoke("ci", args, "final-reply-typing-stop-dropped");
     assert.equal(result.status, 1);
-    assert.match(result.stdout, /Skipped 3 v2 traces .*issues\/955\): attachment-missing, delete-survives-stale-list-and-reply, reply-with-attachment/);
+    assert.match(result.stdout, /Skipped 2 v2 traces .*issues\/955\): attachment-missing, delete-survives-stale-list-and-reply/);
     assert.match(result.stdout, /Skipping fast-flips: XCUITest transition latency over 1s/);
     assert.match(result.stderr, /root|EEXIST/i);
     assert.doesNotMatch(result.stderr, /Usage:/);
   }
-  for (const trace of ["missing-trace", "attachment-missing", "overlapping-history-fills-earlier-gap", "rename-archive-round-trip"]) {
+  for (const trace of ["missing-trace", "attachment-missing", "overlapping-history-fills-earlier-gap", "rename-archive-round-trip", "reply-with-attachment"]) {
     assert.match(invoke("ci", ["--all-traces"], trace).stderr, /trace with a wire reply/);
   }
   assert.match(invoke("ci", [], "plain-turn-host-stop").stderr, /requires ci --all-traces/);
   assert.match(invoke("ci", ["--all-traces", "--all-traces"]).stderr, /Usage:/);
   assert.match(invoke("up", ["--all-traces"]).stderr, /Usage:/);
   assert.deepEqual(readdirSync(existing), []);
+});
+
+test("drop-reply-attachment accepts only the exact attachment turn syntax", () => {
+  for (const args of [["turn"], ["turn", "attachment-missing"], ["turn", "reaction-both-ways"],
+    ["turn", "reply-with-attachment", "--drop-agent-reaction"], ["tap"]]) {
+    const result = spawnSync(process.execPath, [
+      join(import.meta.dirname, "../bin/verify.ts"), "drive", ...args, "--drop-reply-attachment",
+    ], { encoding: "utf8" });
+    assert.equal(result.status, 1);
+    assert.match(result.stdout, /Usage: drive turn .* --drop-(reply-attachment|agent-reaction)/);
+  }
+});
+
+function exportedDrive(t: TestContext) {
+  const dir = temp(t);
+  const evidence = join(dir, "evidence");
+  mkdirSync(evidence);
+  const manifest = (files: Record<string, string | Buffer>) => {
+    for (const [name, data] of Object.entries(files)) writeFileSync(join(dir, name), data);
+    writeFileSync(join(dir, "manifest.json"), JSON.stringify([{ attachments: Object.keys(files).map((name) => ({
+      exportedFileName: name, suggestedHumanReadableName: name,
+    })) }]));
+  };
+  return { dir, evidence, manifest };
+}
+
+test("vanilla smoke keeps its five ordered screenshots and ignores attachment-only artifacts", t => {
+  const { dir, evidence, manifest } = exportedDrive(t);
+  const stages = ["delivered", "typing", "reply", "typing-gone", "quiet"];
+  manifest({ "ui.json": '{"tree":"vanilla"}', "attachment-ui.json": "garbage", "attachment-screen.png": "garbage",
+    "drive-failure.txt": "synthetic attachment failure", ...Object.fromEntries(stages.map(label => [label + ".png", label])) });
+  const steps = [{ action: "turn" }];
+  const result = collectDriveEvidence(dir, steps, evidence, "01-turn");
+  assert.deepEqual(result.screenshots.map(item => item.exportedFileName), stages.map((stage, i) => `01-turn-0${i + 1}-${stage}.png`));
+  assert.equal(result.missingAttachment, undefined);
+  assert.equal(readFileSync(join(evidence, "ui.json"), "utf8"), '{"tree":"vanilla"}');
+  assert.ok(!existsSync(join(evidence, "01-turn-attachment-ui.json")));
+  const original = new Error("xcodebuild failed");
+  assert.throws(() => collectDriveEvidence(dir, steps, evidence, "01-turn", original), error => error === original);
+});
+
+test("only exact missing-file evidence with one checkpoint tree and screenshot qualifies", t => {
+  const { dir, evidence, manifest } = exportedDrive(t);
+  const step = { action: "trace-attachment-state", fileName: "report.txt", dropReplyAttachment: true };
+  const steps = [{ action: "host-step" }, step];
+  const tree = { role: "scrollView", children: [{ role: "text", label: "See attached." }] };
+  const proof = { tree, missing: "Missing attachment report.txt" };
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8i8AAAAASUVORK5CYII=", "base64");
+  const artifacts = { "ui.json": "{}", "attachment-ui.json": JSON.stringify(proof), "attachment-screen.png": png };
+  const collect = (error?: Error) => collectDriveEvidence(dir, steps, evidence, "01-turn", error);
+  manifest(artifacts);
+  assert.equal(collect().missingAttachment, "Missing attachment report.txt");
+  assert.ok(existsSync(join(evidence, "01-turn-attachment-ui.json")));
+  assert.ok(existsSync(join(evidence, "01-turn-01-attachment-screen.png")));
+  manifest({ ...artifacts, "drive-failure.txt": proof.missing });
+  assert.throws(() => collect(), /reported a failure/);
+  for (const error of [new Error("setup failed"), new Error("Missing reply See attached."), new Error("XCUITest failed")]) {
+    assert.throws(() => collect(error), actual => actual === error);
+  }
+  for (const missing of [undefined, "Missing reply See attached.", "Missing attachment report.txt\n", "Missing attachment other.txt"]) {
+    manifest({ ...artifacts, "attachment-ui.json": JSON.stringify({ tree, missing }) });
+    assert.throws(() => collect(), /Invalid attachment checkpoint evidence/);
+  }
+  manifest({ "ui.json": "{}", "screen.png": png });
+  assert.throws(() => collect(), /did not export one attachment/);
+  manifest({ ...artifacts, "attachment-screen_duplicate.png": png });
+  assert.throws(() => collect(), /did not export one attachment/);
+  manifest({ ...artifacts, "attachment-screen.png": "bad PNG" });
+  assert.throws(() => collect(), /Invalid attachment checkpoint screenshot/);
+  manifest({ ...artifacts, "attachment-ui.json": '{"tree":{"role":"scrollView","children":[]}}' });
+  assert.throws(() => collect(), /Invalid attachment checkpoint evidence/);
+  manifest({ ...artifacts, "attachment-ui.json": JSON.stringify({ tree }) });
+  assert.equal(collectDriveEvidence(dir, [{ ...step, dropReplyAttachment: false }], evidence, "02-turn").missingAttachment, undefined);
 });
 
 test("drop-agent-reaction is rejected on every other turn before loading a run", () => {

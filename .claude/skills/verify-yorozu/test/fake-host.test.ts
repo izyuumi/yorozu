@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 import { test } from "node:test";
 import { defaultTrace, turnPlan } from "../bin/services.ts";
 
-import { reactionBothWays, readTrace, renameArchive, replay, replaySteps, traceIds } from "../bin/replay.ts";
+import { reactionBothWays, readTrace, renameArchive, replay, replaySteps, replyWithAttachment, traceIds } from "../bin/replay.ts";
 import type { ConvPatch, Event, Reaction } from "../../../../plugins/openclaw-yorozu/src/envelope.ts";
 import type { Request } from "../../../../plugins/openclaw-yorozu/src/hub.ts";
 
@@ -62,14 +62,13 @@ test("one run can drop its reply while a concurrent replay delivers its own", as
   assert.deepEqual(dropped, []);
 });
 
-test("20 v1 and two named v2 traces are runnable, with three named v2 skips", () => {
+test("23 traces are runnable, with two named v2 skips", () => {
   const { runnable, skipped } = traceIds();
   assert.deepEqual(skipped, [
     "attachment-missing", "delete-survives-stale-list-and-reply",
-    "reply-with-attachment",
   ]);
   assert.equal(runnable.filter(id => readTrace(id).version === 1).length, 20);
-  assert.deepEqual(runnable.filter(id => readTrace(id).version === 2), [reactionBothWays, renameArchive]);
+  assert.deepEqual(runnable.filter(id => readTrace(id).version === 2), [reactionBothWays, renameArchive, replyWithAttachment]);
   assert.deepEqual(runnable, traces.filter(id => !skipped.includes(id)).sort());
   for (const id of runnable) replaySteps(readTrace(id), id, "http://127.0.0.1");
   for (const id of skipped) assert.throws(() => readTrace(id), /Invalid trace/);
@@ -82,6 +81,7 @@ test("trace discovery rejects unknown versions, unlisted v2 and stale skips", t 
   for (const id of traceIds().skipped) write(id, 2);
   write(renameArchive, 2);
   write(reactionBothWays, 2);
+  write(replyWithAttachment, 2);
   write("new-trace", 3);
   assert.throws(() => traceIds(dir), /Unknown trace version 3 for new-trace/);
   write("new-trace", 2);
@@ -307,21 +307,39 @@ test("the mapped user command unlocks the echo and the agent reaction occupies a
   assert.throws(() => run.finish(), /Unexpected extra simulator reaction/);
 });
 
-test("retiring a completed reaction replay keeps the next Reports row exclusive to rename", async () => {
+test("reaction then rename then attachment keep Reports exclusive to each replay", async () => {
   const { run, wire, store, command, capture } = await reactionReplay();
-  assert.throws(() => run.retireReaction(), /Expected a completed reaction proof/);
+  assert.throws(() => run.retire(), /Expected a completed trace proof/);
   store.set("unrelated", { title: "Other", updatedAt: 0, items: [] });
   capture(command);
   for (const index of [3, 4, 5, 6]) await run.step(index);
   assert.equal(run.finish()?.conversation.title, "Reports");
   assert.equal(store.get(run.convId)?.title, "Reports");
-  assert.equal(run.retireReaction(), "Reports");
+  assert.equal(run.retire(), "Reports");
   assert.deepEqual(wire.at(-1), { kind: "conv_update", data: { convId: run.convId, deleted: true } });
 
   const { run: rename } = conversationReplay(undefined, false, store);
   await rename.step(0);
   assert.deepEqual([...store.keys()], ["unrelated", rename.convId]);
   assert.deepEqual([...store].filter(([, row]) => row.title === "Reports").map(([id]) => id), [rename.convId]);
+  rename.patch({ convId: rename.convId, title: "Reports for May" });
+  await rename.step(1);
+  await rename.step(2);
+  await rename.step(3);
+  rename.patch({ convId: rename.convId, archived: true });
+  await rename.step(4);
+  await rename.step(5);
+  await rename.step(6);
+  rename.patch({ convId: rename.convId, archived: false });
+  await rename.step(7);
+  await rename.step(8);
+  assert.equal(rename.finish()?.conversation.title, "May Reports");
+  const next = attachmentReplay({ store });
+  await next.run.step(0);
+  await next.run.step(1);
+  assert.equal(next.run.finish()?.conversation.title, "Reports");
+  assert.deepEqual([...store].filter(([, row]) => row.title === "Reports").map(([id]) => id), [next.run.convId]);
+  assert.equal(store.get(rename.convId)?.title, "May Reports");
 });
 
 test("missing, mismapped or extra reaction commands fail at the echo boundary", async t => {
@@ -431,4 +449,197 @@ test("UI reaction expectations come from fixture checkpoints and follow the host
     action: "trace-reaction-state", index: undefined, target: "Reports", text: "Ready.",
     chips: ["You reacted 👍", "Agent reacted 🎉"], typing: false, stalled: false,
   });
+});
+
+function attachmentReplay({
+  trace = readTrace(replyWithAttachment), store = new Map() as Parameters<typeof replay>[0]["store"],
+  drop = false, sessions = 1, browser = false, capabilities = ["attachments", "replies", "reactions"],
+} = {}) {
+  const wire: Event[] = [];
+  const served = new Map([["device", { phase: "live", peer: { capabilities }, ...(browser ? { browser: true } : {}) }]]);
+  const update = (data: Parameters<Parameters<typeof replay>[0]["update"]>[0]) => {
+    assert.equal(data.deleted, true);
+    store.delete(data.convId);
+    wire.push({ kind: "conv_update", data });
+  };
+  const run = replay({ store, hub: { served }, update } as unknown as Parameters<typeof replay>[0], trace, events => {
+    wire.push(...structuredClone(events));
+    return sessions;
+  }, false, {}, undefined, false, false, drop);
+  store.set(run.convId, { title: run.title, updatedAt: 0, items: [] });
+  return { run, store, wire, trace };
+}
+
+test("attachment fixture rejects extra fields, rows, errors and metadata drift", () => {
+  const mutations: Array<(fixture: ReturnType<typeof readTrace>) => void> = [
+    fixture => Object.assign(fixture.steps[1].event!.data, { extra: 1 }),
+    fixture => fixture.end.state.transcript!.push({ kind: "error", messageId: fixture.start.convId }),
+    fixture => Object.assign(fixture.end.state.transcript![0], { reactions: { user: "👍" } }),
+    fixture => Object.assign(fixture.steps[1].event!.data, { text: "report.txt" }),
+    fixture => Object.assign(fixture.steps[1].event!.data, { attachments: [] }),
+    ...[{ name: "wrong.txt" }, { mime: "image/png" }, { size: 43 }, { id: "invalid" }, { extra: true }].map(change =>
+      (fixture: ReturnType<typeof readTrace>) => {
+        const event = fixture.steps[1].event!;
+        const row = fixture.end.state.transcript![0];
+        assert(event.kind === "reply" && row.kind === "agent");
+        Object.assign(event.data.attachments![0], change);
+        Object.assign(row.attachments![0] as object, change);
+      }),
+  ];
+  for (const mutate of mutations) {
+    const trace = readTrace(replyWithAttachment);
+    mutate(trace);
+    assert.throws(() => attachmentReplay({ trace }), /Unsupported reply-with-attachment fixture|Expected distinct fixture/);
+  }
+  const trace = readTrace(replyWithAttachment);
+  const row = trace.end.state.transcript![0];
+  assert(row.kind === "agent");
+  Object.assign(row.attachments![0] as object, { id: row.id });
+  assert.throws(() => attachmentReplay({ trace }), /Expected distinct fixture/);
+});
+
+test("wire reply and canonical host item have exact, independently mapped IDs and metadata", async () => {
+  const { run, store, wire, trace } = attachmentReplay();
+  await run.step(0);
+  await run.step(1);
+  const reply = wire[1];
+  assert(reply.kind === "reply");
+  const file = reply.data.attachments![0];
+  const { convId } = run;
+  const { messageId, ts } = reply.data;
+  assert.deepEqual(wire, [
+    { kind: "conv_update", data: { convId, title: "Reports" } },
+    { kind: "reply", data: { convId, messageId, ts, text: "See attached.", attachments: [
+      { id: file.id, name: "report.txt", mime: "text/plain", size: 42 },
+    ] } },
+  ]);
+  const original = trace.steps[1].event!;
+  assert(original.kind === "reply");
+  assert.equal(new Set([convId, messageId, file.id, trace.start.convId, original.data.messageId, original.data.attachments![0].id]).size, 6);
+  assert.deepEqual(run.finish(), {
+    conversation: { id: convId, title: "Reports", archived: false, deleted: false },
+    transcript: [{ kind: "agent", id: messageId, seq: 1, text: "See attached.", ts, reactions: {}, attachments: [file] }],
+    historyRowsWithheld: 0,
+  });
+  const [item] = store.get(convId)!.items;
+  Object.assign(item, { extra: true });
+  assert.throws(() => run.finish(), /Host attachment transcript mismatch/);
+});
+
+test("attachment delivery requires one capable native session and checks mapped wire fields at send", async () => {
+  for (const options of [{ browser: true }, { capabilities: [] }, { sessions: 0 }, { sessions: 2 }]) {
+    await assert.rejects(attachmentReplay(options).run.step(0), /exactly one/);
+  }
+  const { run, trace, wire } = attachmentReplay();
+  await run.step(0);
+  const event = trace.steps[1].event!;
+  assert(event.kind === "reply");
+  event.data.attachments![0].size++;
+  await assert.rejects(run.step(1), /Unexpected mapped attachment reply/);
+  assert.equal(wire.length, 1);
+});
+
+test("positive attachment history withholds the mapped reply until successful finish", async () => {
+  const { run, store } = attachmentReplay();
+  await run.step(0);
+  await run.step(1);
+  const { convId } = run;
+  const [item] = store.get(convId)!.items;
+  const neighbor = { ...item, id: crypto.randomUUID(), seq: 2 };
+  const page = { kind: "history" as const, data: { convId, items: [item, neighbor], more: false, rev: 2 } };
+  const foreign = { ...page, data: { ...page.data, convId: crypto.randomUUID() } };
+  const events: Event[] = [];
+  const request: Request = {
+    deviceKey: "device", generation: false, event: { kind: "history", data: { convId } },
+    refuse: () => assert.fail("History was refused"),
+    reply: answers => events.push(...answers),
+  };
+  const checkGate = () => {
+    run.history(request).reply([page, foreign]);
+    assert.deepEqual(events.splice(0), [{ ...page, data: { ...page.data, items: [neighbor] } }, foreign]);
+  };
+  checkGate();
+  const { updatedAt } = store.get(convId)!;
+  store.get(convId)!.updatedAt = 0;
+  assert.throws(() => run.finish(), /Host attachment timestamp mismatch/);
+  checkGate();
+  store.get(convId)!.updatedAt = updatedAt;
+  assert.equal(run.finish()?.historyRowsWithheld, 2);
+  assert.equal(run.history(request), request);
+  run.history(request).reply([page]);
+  assert.deepEqual(events, [page]);
+  assert.deepEqual(store.get(convId)!.items, [item]);
+});
+
+test("attachment drop keeps the host file and suppresses it in matching history after finish", async () => {
+  const { run, store, wire } = attachmentReplay({ drop: true });
+  await run.step(0);
+  const outcome = await run.step(1);
+  assert.equal(outcome.op, "drop-reply-attachment");
+  assert("sessions" in outcome && "omittedAttachment" in outcome);
+  assert.equal(outcome.sessions, 1);
+  const { convId } = run;
+  const items = store.get(convId)!.items;
+  const item = items[0];
+  assert(item.kind === "agent");
+  const { attachments, ...withoutFile } = item;
+  assert.deepEqual(wire[1], { kind: "reply", data: { convId, messageId: item.id, ts: item.ts, text: "See attached." } });
+  assert.deepEqual(outcome.omittedAttachment, attachments![0]);
+  const otherFile = { id: crypto.randomUUID(), name: "other.txt", mime: "text/plain", size: 7 };
+  const otherItem = { ...item, id: crypto.randomUUID() };
+  const otherConvId = crypto.randomUUID();
+  const history = { kind: "history" as const, data: { convId, items: [
+    { ...item, attachments: [...attachments!, otherFile] }, otherItem,
+  ], more: false, before: 3, requestId: "synthetic", rev: 2 } };
+  const foreign = { ...history, data: { ...history.data, convId: otherConvId } };
+  const page = { ...history, data: { ...history.data, items } };
+  const request: Request = {
+    deviceKey: "device", generation: false, event: { kind: "history", data: { convId, before: 3 } },
+    refuse: () => assert.fail("History was refused"),
+    reply: events => assert.deepEqual(events, [
+      { ...history, data: { ...history.data, items: [{ ...withoutFile, attachments: [otherFile] }, otherItem] } },
+      foreign, { ...page, data: { ...page.data, items: [withoutFile] } },
+    ]),
+  };
+  run.history({ ...request, reply: events => assert.deepEqual(events, [
+    { ...history, data: { ...history.data, items: [otherItem] } }, foreign,
+    { ...page, data: { ...page.data, items: [] } },
+  ]) }).reply([history, foreign, page]);
+  assert.equal(run.finish()?.historyRowsWithheld, 2);
+  run.history(request).reply([history, foreign, page]);
+  assert.deepEqual(run.finish()?.transcript, [{ ...withoutFile, attachments }]);
+  assert.equal(run.history({ ...request, event: { kind: "history", data: { convId: otherConvId } } }).reply, request.reply);
+  const normal = attachmentReplay().run;
+  assert.equal(normal.history(request), request);
+  assert.throws(() => replaySteps(readTrace(renameArchive), "", "", true), /--drop-reply-attachment requires/);
+  assert.throws(() => attachmentReplay({ trace: readTrace(renameArchive), drop: true }), /--drop-reply-attachment requires/);
+});
+
+test("consecutive attachment replays retire only the completed mapped Reports conversation", async () => {
+  const first = attachmentReplay();
+  const { run, store, wire } = first;
+  store.set("other", { title: "May Reports", updatedAt: 0, items: [] });
+  await run.step(0);
+  await run.step(1);
+  assert.throws(() => run.retire(), /Expected a completed trace proof/);
+  run.finish();
+  assert.equal(run.retire(), "Reports");
+  assert.deepEqual(wire.at(-1), { kind: "conv_update", data: { convId: run.convId, deleted: true } });
+  const second = attachmentReplay({ store });
+  await second.run.step(0);
+  await second.run.step(1);
+  assert.equal(second.run.finish()?.conversation.title, "Reports");
+  assert.notEqual(second.run.convId, run.convId);
+  assert.deepEqual([...store.keys()], ["other", second.run.convId]);
+  assert.deepEqual(replaySteps(first.trace, run.title, "http://127.0.0.1", true).at(-1), {
+    action: "trace-attachment-state", target: "Reports", text: "See attached.",
+    fileName: "report.txt", fileLabel: "report.txt, 42 bytes · Tap to download", dropReplyAttachment: true,
+  });
+});
+
+test("an existing Reports row blocks attachment replay before the mapped update is sent", async () => {
+  const { run, store, wire } = attachmentReplay();
+  store.set(crypto.randomUUID(), { title: "Reports", updatedAt: 0, items: [] });
+  await assert.rejects(run.step(0), /Another attachment trace conversation has title Reports/);
+  assert.deepEqual(wire, []);
 });
