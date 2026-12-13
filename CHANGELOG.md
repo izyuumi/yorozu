@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.18.1
+
+### Fixes
+
+- **ios:** reveal cached chats before history catch-up (#1010)
+
 ## 0.18.0
 
 ### Features
