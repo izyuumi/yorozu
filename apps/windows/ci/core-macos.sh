@@ -2,6 +2,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+echo "== signed-bundle verification fixtures"
+bash ci/macos-signed-check.test.sh
+
 cargo fmt --all --check
 cargo clippy -p yorozu-core --all-targets -- -D warnings
 cargo clippy -p yorozu-core --all-targets --features insecure-plaintext-store -- -D warnings
