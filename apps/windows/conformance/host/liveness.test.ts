@@ -791,6 +791,9 @@ test("duplicate Interrupted error arriving after Resend spares the running resen
   await p.wait(e => e.ev === "mark" && e.messageId === derived && e.mark === "read", beforeResend);
   await snapshot(p, s => s.open?.typing === true && s.open.awaiting === true);
 
+  const markerConvId = randomUUID();
+  const markerTs = Date.now();
+  const beforeDuplicate = p.events.length;
   host.broadcast([{
     kind: "error",
     data: {
@@ -800,8 +803,11 @@ test("duplicate Interrupted error arriving after Resend spares the running resen
       messageId,
       reason: "interrupted",
     },
+  }, {
+    kind: "read_cursor",
+    data: { convId: markerConvId, messageId: randomUUID(), ts: markerTs, unread: false },
   }]);
-  await new Promise(resolve => setTimeout(resolve, 200));
+  await p.wait(e => e.ev === "read" && e.convId === markerConvId && e.readUpTo === markerTs, beforeDuplicate);
 
   const afterDup = await snapshot(p, s => s.open?.convId === convId);
   assert.equal(afterDup.open.typing, true);
@@ -812,7 +818,7 @@ test("duplicate Interrupted error arriving after Resend spares the running resen
   assert.equal(errorRows[0].failure.resent, true);
 });
 
-test("every overTheWire scenario in the shared liveness fixtures is covered", async () => {
+test("overTheWire fixture IDs match the host-test scenario IDs", async () => {
   const fixtureFiles = [
     "../../core/tests/fixtures/liveness/restart-scenarios.json",
     "../../core/tests/fixtures/liveness/formal-f1-f2.json",
