@@ -61,7 +61,7 @@ export function Message({
     {item.presentation && <Card card={item.presentation} />}
     {item.kind === "agent" && attachmentsEl}
     <ReactionChips reactions={item.reactions} onReact={react} pending={item.reactionPending} />
-    {react && item.text && <div className={`message-actions${(item.kind === "agent" && latest) || reacting ? " shown" : ""}`}>
+    {react && (item.text || attachmentsEl) && <div className={`message-actions${(item.kind === "agent" && latest) || reacting ? " shown" : ""}`}>
       <button ref={trigger} type="button" className="icon-button" title={reactLabel} aria-label={reactLabel} aria-haspopup="menu" aria-expanded={reacting} onMouseDown={e => e.preventDefault()} onClick={() => dispatch({ type: "toggle" })}>☺︎</button>
       {menu}
     </div>}
