@@ -94,6 +94,7 @@ On iPhone and iPad each downloaded voice model is an Apple-hosted, on-demand ass
 | `VoiceWhisperTurbo` | Whisper Large v3 Turbo (Core ML) | 739,798,664 bytes in `whisper-large-v3-turbo/`, plus its `LICENSE.txt` |
 | `VoiceWhisperSmall` | Whisper Small (Core ML) | 489,357,480 bytes in `whisper-small/`, plus its `LICENSE.txt` |
 | `VoiceNemotron` | Nemotron 3.5 ASR Streaming 0.6B (Core ML) | 615,434,988 bytes in `nemotron-3.5-asr/`, plus its `LICENSE.txt` (OpenMDW-1.1 requires the license with the weights) |
+| `VoiceCohereNano` | Cohere Transcribe 2 Nano (Core ML q8) | 529,794,507 bytes in `cohere-transcribe-2-nano/`, plus its `LICENSE.txt` |
 
 `scripts/voice_asset_pack.sh <pack ID> <dir>` downloads the pinned files, checks their sizes and SHA-256 and writes `<dir>/<pack ID>/<pack ID>.aar`. Upload it with `altool` and the same App Store Connect API key the scripts use (`ASC_KEY_ID`, `ASC_ISSUER_ID`), without an Apple ID login, then submit it for review in App Store Connect with a build:
 
