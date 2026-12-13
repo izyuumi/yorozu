@@ -791,8 +791,6 @@ test("duplicate Interrupted error arriving after Resend spares the running resen
   await p.wait(e => e.ev === "mark" && e.messageId === derived && e.mark === "read", beforeResend);
   await snapshot(p, s => s.open?.typing === true && s.open.awaiting === true);
 
-  // A cursor for an unrelated conversation is observable without altering the
-  // active turn. It follows the duplicate error in the same ordered relay batch.
   const markerConvId = randomUUID();
   const markerTs = Date.now();
   const beforeDuplicate = p.events.length;
