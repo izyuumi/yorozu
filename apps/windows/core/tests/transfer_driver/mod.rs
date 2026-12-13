@@ -529,6 +529,69 @@ fn has_user_item(driver: &Driver, conv_id: &str, message_id: &str) -> bool {
 }
 
 #[tokio::test]
+async fn remote_erase_cancels_attachment_uploads_and_prevents_journal_replay() {
+    let dir = TempDir::new("erase-attachment-journal");
+    let (_, mut driver) = paired_driver(&dir.0);
+    let (mut rx, mut host) = open_session(&mut driver, attachment_host());
+    fail_captioned(&mut driver, &mut rx, &mut host, CONV_A);
+    let survivor = fail_captioned(&mut driver, &mut rx, &mut host, CONV_B);
+    for (conv_id, id) in [(CONV_A, RETRY_ID), (CONV_B, RETRY_ID)] {
+        driver.transfer_event(transfer::Event::SendFiles {
+            conv_id: conv_id.into(),
+            message_id: id.into(),
+            text: "caption".into(),
+            files: vec![notes_file()],
+        });
+    }
+    let erased_upload = upload_id(&drain(&mut rx, &mut host));
+    send_from_host(
+        &mut driver,
+        &mut host,
+        &Envelope::ConvUpdate(Conversation {
+            conv_id: CONV_A.into(),
+            updated_at: 0,
+            title: None,
+            archived: false,
+            deleted: true,
+        }),
+    );
+    send_from_host(
+        &mut driver,
+        &mut host,
+        &Envelope::UploadAck(UploadAck {
+            attachment_id: erased_upload,
+            index: 0,
+            done: true,
+        }),
+    );
+    assert!(
+        outbox_row(&driver, CONV_A, RETRY_ID).is_none(),
+        "late upload ACK queued an erased chat message"
+    );
+    let sent = finish_captioned_upload_in(&mut driver, &mut rx, &mut host, CONV_B);
+    assert_eq!(sent.message_id, RETRY_ID);
+    assert!(!driver
+        .outbox
+        .rows
+        .iter()
+        .any(|r| r.message.conv_id == CONV_A));
+    drop(driver);
+
+    let (_, mut restarted) = new_driver(&dir.0);
+    restarted.launch();
+    assert_failed_caption(&restarted, CONV_B, &survivor);
+    assert!(!restarted
+        .outbox
+        .rows
+        .iter()
+        .any(|r| r.message.conv_id == CONV_A));
+    let (mut rx, mut host, mut envelopes) = open_session_seen(&mut restarted, attachment_host());
+    envelopes.extend(drain(&mut rx, &mut host));
+    assert_eq!(sent_message(&envelopes, RETRY_ID).conv_id, CONV_B);
+    assert!(!envelopes.iter().any(|e| matches!(e, Envelope::Upload(_))));
+}
+
+#[tokio::test]
 async fn retrying_one_conversation_clears_its_saved_error_but_not_another_with_the_same_id() {
     let dir = TempDir::new("retry-shared");
     let (_, mut driver) = paired_driver(&dir.0);

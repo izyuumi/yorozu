@@ -2371,6 +2371,7 @@ impl Driver {
                     self.unread.remove(&conv_id);
                     self.outgoing.cancel(&conv_id);
                     self.direct.cancel(&conv_id);
+                    self.transfer_event(transfer::Event::EraseConversation(conv_id.clone()));
                     if self.liveness.forget_conversation(&conv_id) {
                         self.persist_liveness();
                     }
