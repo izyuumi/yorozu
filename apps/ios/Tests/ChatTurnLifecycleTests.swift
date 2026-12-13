@@ -262,17 +262,30 @@ import YorozuWire
         #expect(rows(model).map(\.id) == [messageId])
     }
 
-    @Test func aRunningToolDoesNotHoldTypingPastThirtySecondsWithoutAKeepalive() async throws {
+    @Test(arguments: [false, true])
+    func aRunningToolDoesNotHoldTypingPastThirtySecondsWithoutAKeepalive(fromUnloadedEarlierTurn: Bool) async throws {
         let (model, transport) = try await running()
+        try #require(model.conversations[convId]?.items.map(\.id) == [messageId])
+        let transcript = rows(model)
         try await tool(transport, model, "a", .running)
         pass(29)
         model.typingTimerFired(convId)
         #expect(shown(model))
-        try await tool(transport, model, "b", .running)
+
+        let toolMessageId = fromUnloadedEarlierTurn ? WireEvent.newId() : messageId
+        let call = ToolCall(id: "b", name: "search", status: .running)
+        await transport.emit(.event(.tool(Tool(convId: convId, messageId: toolMessageId, callId: call.id, name: call.name, status: call.status))))
+        try #require(await harness.settled {
+            model.conversations[convId]?.items.contains {
+                $0.id == "tools:\(toolMessageId)" && $0.kind == .tools && $0.tools?.contains(call) == true
+            } == true
+        })
+        #expect(rows(model) == transcript)
+        #expect(shown(model))
         pass(1)
         model.typingTimerFired(convId)
         #expect(ended(model))
-        #expect(calls(model).map(\.status) == [.running, .running])
+        #expect(calls(model).map(\.status) == (fromUnloadedEarlierTurn ? [.running] : [.running, .running]))
     }
 
     @Test func keepalivesCarryTypingThroughALongToolStretch() async throws {
