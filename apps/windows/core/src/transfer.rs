@@ -889,6 +889,8 @@ pub enum TransferStatus {
 #[serde(rename_all = "camelCase")]
 pub struct TransferView {
     pub attachment_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conv_id: Option<String>,
     pub name: String,
     pub mime: String,
     pub size: u64,
@@ -1174,6 +1176,7 @@ impl Machine {
         let total = chunk_count(attachment.size);
         let view = TransferView {
             attachment_id: attachment.id.clone(),
+            conv_id: None,
             name: attachment.name.clone(),
             mime: attachment.mime.clone(),
             size: attachment.size,
@@ -1502,6 +1505,7 @@ impl Machine {
             let total = chunk_count(attachment.size);
             self.upsert_view(TransferView {
                 attachment_id: attachment.id.clone(),
+                conv_id: Some(message.conv_id.clone()),
                 name: attachment.name.clone(),
                 mime: attachment.mime.clone(),
                 size: attachment.size,
@@ -1549,6 +1553,7 @@ impl Machine {
             let total = chunk_count(attachment.size);
             self.upsert_view(TransferView {
                 attachment_id: attachment.id.clone(),
+                conv_id: None,
                 name: attachment.name,
                 mime: attachment.mime,
                 size: attachment.size,
@@ -1577,6 +1582,7 @@ impl Machine {
         let total = chunk_count(attachment.size);
         self.upsert_view(TransferView {
             attachment_id: attachment.id.clone(),
+            conv_id: None,
             name: attachment.name.clone(),
             mime: attachment.mime.clone(),
             size: attachment.size,

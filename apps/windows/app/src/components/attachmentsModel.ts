@@ -227,10 +227,11 @@ export function composerAttachmentState(
 export function activeUploadTransfers(
   transfers: TransferView[] | undefined,
   dismissedIds: ReadonlySet<string>,
+  convId: string,
 ): TransferView[] {
   if (!transfers?.length) return [];
   return transfers.filter(item => {
-    if (item.direction !== "upload") return false;
+    if (item.direction !== "upload" || item.convId !== convId) return false;
     if (item.status.state === "completed") return false;
     if (item.status.state === "failed" && dismissedIds.has(item.attachmentId)) return false;
     return true;

@@ -23,7 +23,7 @@ export type Attachment = { id: string; name: string; mime: string; size: number 
 export type TransferDirection = "upload" | "download";
 export type TransferStatus = { state: "queued" | "transferring" | "paused" | "completed" } | { state: "failed"; reason: string };
 export type TransferView = {
-  attachmentId: string; name: string; mime: string; size: number; direction: TransferDirection; status: TransferStatus;
+  attachmentId: string; name: string; mime: string; size: number; direction: TransferDirection; convId?: string; status: TransferStatus;
   doneChunks: number; totalChunks: number; progress: number; localPath?: string;
 };
 export type StagedAttachment = { id: string; name: string; mime: string; size: number; isImage: boolean; previewUrl?: string };

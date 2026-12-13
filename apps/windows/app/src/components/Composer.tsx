@@ -70,7 +70,7 @@ export function Composer({
     attachmentsAvailable,
     labels,
   );
-  const uploads = activeUploadTransfers(transfers, dismissedUploads);
+  const uploads = activeUploadTransfers(transfers, dismissedUploads, convId);
 
   const applyBatch = (result: StageBatchResult) => applyAttachmentBatch(memory, result, mediaMaxBytes, t, discardStagedAttachment);
 
