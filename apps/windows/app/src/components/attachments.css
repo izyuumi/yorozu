@@ -21,7 +21,7 @@
 .staged-thumb .staged-chip-remove:hover { background: rgba(0, 0, 0, .82); color: #fff; }
 
 .staged-progress { width: 3.5rem; height: 4px; border-radius: 999px; background: var(--yorozu-muted-fill); overflow: hidden; flex: none; }
-.staged-progress-fill { height: 100%; background: var(--yorozu-accent); transition: width 120ms linear; }
+.staged-progress-fill { display: block; height: 100%; background: var(--yorozu-accent); transition: width 120ms linear; }
 
 .composer-attach-error { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--yorozu-inner); margin: 0 0 .5rem; padding: .45rem .65rem; border: 1px solid var(--yorozu-border); border-radius: .75rem; background: var(--yorozu-panel); color: var(--yorozu-accent); font-size: .85rem; }
 .composer-attach-error p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -50,7 +50,7 @@
 .attachment-file-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: .9rem; font-weight: 550; }
 .attachment-file-detail { font-size: .78rem; color: var(--yorozu-subtle); overflow-wrap: anywhere; }
 .attachment-file-progress { margin-top: .25rem; width: 100%; height: 4px; border-radius: 999px; background: var(--yorozu-muted-fill); overflow: hidden; }
-.attachment-file-progress-fill { height: 100%; background: var(--yorozu-accent); transition: width 120ms linear; }
+.attachment-file-progress-fill { display: block; height: 100%; background: var(--yorozu-accent); transition: width 120ms linear; }
 .attachment-file-actions { display: flex; align-items: center; gap: var(--yorozu-tight); flex: none; }
 
 @media (forced-colors: active) {
