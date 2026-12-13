@@ -85,12 +85,14 @@ struct StagedEntry {
     size: u64,
 }
 
+type PendingSaves = HashMap<String, Vec<(uuid::Uuid, PathBuf)>>;
+
 pub struct AttachmentBridge {
     data_dir: PathBuf,
     locale: Locale,
     staged: Mutex<HashMap<String, StagedEntry>>,
     pending_drop: Mutex<Option<(String, Vec<PathBuf>)>>,
-    pending_saves: Mutex<HashMap<String, PathBuf>>,
+    pending_saves: Mutex<PendingSaves>,
 }
 
 impl AttachmentBridge {
@@ -133,14 +135,30 @@ impl AttachmentBridge {
         }
     }
 
-    pub fn queue_save(&self, attachment_id: String, dest: PathBuf) {
+    fn queue_save(&self, attachment_id: String, dest: PathBuf) -> uuid::Uuid {
+        let request = uuid::Uuid::new_v4();
         let mut guard = self.pending_saves.lock().unwrap_or_else(|e| e.into_inner());
-        guard.insert(attachment_id, dest);
+        guard
+            .entry(attachment_id)
+            .or_default()
+            .push((request, dest));
+        request
     }
 
-    pub fn take_pending_save(&self, attachment_id: &str) -> Option<PathBuf> {
+    fn take_pending_save(&self, attachment_id: &str) -> Vec<(uuid::Uuid, PathBuf)> {
         let mut guard = self.pending_saves.lock().unwrap_or_else(|e| e.into_inner());
-        guard.remove(attachment_id)
+        guard.remove(attachment_id).unwrap_or_default()
+    }
+
+    fn remove_save(&self, attachment_id: &str, request: uuid::Uuid) -> Option<PathBuf> {
+        let mut guard = self.pending_saves.lock().unwrap_or_else(|e| e.into_inner());
+        let saves = guard.get_mut(attachment_id)?;
+        let index = saves.iter().position(|(id, _)| *id == request)?;
+        let (_, dest) = saves.remove(index);
+        if saves.is_empty() {
+            guard.remove(attachment_id);
+        }
+        Some(dest)
     }
 
     pub fn clear_all(&self) {
@@ -666,6 +684,18 @@ pub fn copy_to_destination(src: &Path, dest: &Path) -> io::Result<()> {
     Ok(())
 }
 
+fn copy_completed_saves(
+    src: &Path,
+    saves: Vec<(uuid::Uuid, PathBuf)>,
+    mut report_error: impl FnMut(io::Error),
+) {
+    for (_, dest) in saves {
+        if let Err(err) = copy_to_destination(src, &dest) {
+            report_error(err);
+        }
+    }
+}
+
 fn create_private_dir(path: &Path) -> io::Result<()> {
     fs::create_dir_all(path)?;
     #[cfg(unix)]
@@ -773,9 +803,10 @@ pub fn handle_chat_notification(app: &AppHandle, value: &Value) {
             let Some(src_str) = value.get("path").and_then(Value::as_str) else {
                 return;
             };
-            let Some(dest) = bridge.take_pending_save(attachment_id) else {
+            let saves = bridge.take_pending_save(attachment_id);
+            if saves.is_empty() {
                 return;
-            };
+            }
             let src = PathBuf::from(src_str);
             if !is_attachment_file_inside(bridge.data_dir(), attachment_id, &src) {
                 notice::show(app, i18n::t("Couldn’t save attachment."));
@@ -783,13 +814,13 @@ pub fn handle_chat_notification(app: &AppHandle, value: &Value) {
             }
             let app = app.clone();
             tauri::async_runtime::spawn_blocking(move || {
-                if let Err(err) = copy_to_destination(&src, &dest) {
+                copy_completed_saves(&src, saves, |err| {
                     let detail = err.to_string();
                     notice::show(
                         &app,
                         &i18n::t_fmt("Couldn’t save attachment: %@", &[Arg::from(&detail)]),
                     );
-                }
+                });
             });
         }
         "transfer_failed" => {
@@ -1091,9 +1122,9 @@ pub async fn save_attachment_as(
         return Ok(SaveResult::Cancelled);
     };
 
-    bridge.queue_save(attachment.id.clone(), dest);
+    let request = bridge.queue_save(attachment.id.clone(), dest);
     if let Some(local) = local_attachment_path(bridge.data_dir(), &attachment) {
-        if let Some(target) = bridge.take_pending_save(&attachment.id) {
+        if let Some(target) = bridge.remove_save(&attachment.id, request) {
             tauri::async_runtime::spawn_blocking(move || copy_to_destination(&local, &target))
                 .await
                 .map_err(|_| i18n::t("Couldn’t save attachment.").to_owned())?
@@ -1103,13 +1134,15 @@ pub async fn save_attachment_as(
                 })?;
             return Ok(SaveResult::Saved);
         }
+        return Ok(SaveResult::Downloading);
     }
-    let handle = core
+    let requested = core
         .0
         .as_ref()
-        .ok_or_else(|| i18n::t("connection driver unavailable").to_owned())?;
-    if let Err(err) = handle.command(Command::FetchAttachment(attachment.clone())) {
-        let _ = bridge.take_pending_save(&attachment.id);
+        .ok_or_else(|| i18n::t("connection driver unavailable").to_owned())
+        .and_then(|handle| handle.command(Command::FetchAttachment(attachment.clone())));
+    if let Err(err) = requested {
+        let _ = bridge.remove_save(&attachment.id, request);
         return Err(err);
     }
     Ok(SaveResult::Downloading)
@@ -1118,6 +1151,35 @@ pub async fn save_attachment_as(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saves_both_selected_destinations_when_download_finishes() {
+        let dir = TempDir::new("multiple-save-destinations");
+        let bridge = AttachmentBridge::new(dir.0.clone());
+        let source = dir.0.join("download");
+        let first = dir.0.join("first");
+        let second = dir.0.join("second");
+        fs::write(&source, b"downloaded file").unwrap();
+        bridge.queue_save("attachment".into(), first.clone());
+        let mut failures = 0;
+        let invalid = dir.0.join("missing").join("third");
+        let cancelled = dir.0.join("cancelled");
+        bridge.queue_save("attachment".into(), invalid);
+        bridge.queue_save("attachment".into(), second.clone());
+        let request = bridge.queue_save("attachment".into(), cancelled.clone());
+        assert_eq!(
+            bridge.remove_save("attachment", request),
+            Some(cancelled.clone())
+        );
+        copy_completed_saves(&source, bridge.take_pending_save("attachment"), |_| {
+            failures += 1;
+        });
+        assert_eq!(failures, 1);
+        assert!(!cancelled.exists());
+        assert!(bridge.take_pending_save("attachment").is_empty());
+        assert_eq!(fs::read(first).unwrap(), b"downloaded file");
+        assert_eq!(fs::read(second).unwrap(), b"downloaded file");
+    }
 
     struct TempDir(PathBuf);
     impl TempDir {
