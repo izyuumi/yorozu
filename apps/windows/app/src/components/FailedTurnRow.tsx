@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { command, type Item } from "../api";
 import { useI18n } from "../i18n";
 
@@ -16,35 +16,48 @@ function ResendIcon() {
   </svg>;
 }
 
+function CopyCommand({ text }: { text: string }) {
+  const { t } = useI18n();
+  const [state, setState] = useState<"idle" | "pending" | "copied" | "failed">("idle");
+  useEffect(() => {
+    if (state !== "copied") return;
+    const timer = setTimeout(() => setState("idle"), 2000);
+    return () => clearTimeout(timer);
+  }, [state]);
+  const copy = async () => {
+    setState("pending");
+    try {
+      await navigator.clipboard.writeText(text);
+      setState("copied");
+    } catch {
+      setState("failed");
+    }
+  };
+  return <>
+    <div className="failed-command">
+      <code>{text}</code>
+      <button type="button" className="failed-action" disabled={state === "pending"} onClick={copy}>
+        {state === "copied" ? t("Copied") : t("Copy")}
+      </button>
+    </div>
+    {state === "failed" && <span role="alert">{t("Couldn’t copy. Select the command and copy it yourself.")}</span>}
+  </>;
+}
+
 export function FailedTurnRow({ item, convId, act }: { item: Item; convId: string; act: (task: Promise<void>) => void }) {
   const { t } = useI18n();
-  const [copied, setCopied] = useState(false);
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => () => clearTimeout(timer.current), []);
   const failure = item.failure;
   if (failure?.resent) {
     return <li className="failed-row resent" data-message-anchor={item.id}>
       <ResendIcon /><span>{t("Resent")}</span>
     </li>;
   }
-  const copyCommand = (text: string) => {
-    void navigator.clipboard?.writeText(text).then(() => {
-      setCopied(true);
-      clearTimeout(timer.current);
-      timer.current = setTimeout(() => setCopied(false), 2000);
-    }).catch(() => {});
-  };
   return <li className="failed-row" data-message-anchor={item.id} data-reason={failure?.reason}>
     <div className="failed-label" role="status">
       <WarningIcon />
       <span className="failed-text">{item.text}</span>
     </div>
-    {failure?.command && <div className="failed-command">
-      <code>{failure.command}</code>
-      <button type="button" className="failed-action" onClick={() => copyCommand(failure.command!)}>
-        {copied ? t("Copied") : t("Copy")}
-      </button>
-    </div>}
+    {failure?.command && <CopyCommand key={failure.command} text={failure.command} />}
     {failure?.rawMessage && <details className="failed-details">
       <summary>{t("Details")}</summary>
       <pre>{failure.rawMessage}</pre>
