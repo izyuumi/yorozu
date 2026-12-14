@@ -34,8 +34,9 @@ impl Queue {
     pub fn send(&self, value: Value) {
         self.write(value, None, None);
     }
-    pub(crate) fn send_settled(&self, value: Value, settle: Settle) {
-        self.write(value, None, Some(settle));
+    pub(crate) fn send_settled(&mut self, conv_id: &str, value: Value, settle: Settle) {
+        let cancelled = self.tokens.entry(conv_id.to_owned()).or_default().clone();
+        self.write(value, Some(cancelled), Some(settle));
     }
     pub fn try_send(&self, value: Value) -> bool {
         self.write(value, None, None)

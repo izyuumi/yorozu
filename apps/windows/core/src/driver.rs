@@ -2282,13 +2282,16 @@ impl Driver {
         };
         self.reaction_seq += 1;
         let id = self.reaction_seq;
-        self.reactions_pending.push((id, conv_id, message_id));
+        self.reactions_pending
+            .push((id, conv_id.clone(), message_id));
         let settle = Settle {
             id,
             tx: self.handle.tx.clone(),
             done: false,
         };
-        self.queue(value, Some(settle));
+        if value.to_string().len() <= 1_048_576 {
+            self.outgoing.send_settled(&conv_id, value, settle);
+        }
     }
     fn reaction_settled(&mut self, id: u64, sent: bool) {
         self.reactions_pending.retain(|(seq, ..)| *seq != id);
@@ -2607,14 +2610,8 @@ impl Driver {
         }
     }
     fn send(&self, value: Value) {
-        self.queue(value, None);
-    }
-    fn queue(&self, value: Value, settle: Option<Settle>) {
         if value.to_string().len() <= 1_048_576 {
-            match settle {
-                Some(settle) => self.outgoing.send_settled(value, settle),
-                None => self.outgoing.send(value),
-            }
+            self.outgoing.send(value);
         }
     }
     fn send_for(&mut self, conv_id: &str, envelope: &Envelope) {
@@ -3306,7 +3303,7 @@ mod reaction_tests {
     use super::*;
     use crate::{
         link::Link,
-        model::Item,
+        model::{Conversation, Item},
         platform::SystemPlatform,
         reactions::{By, Reaction, NOT_SENT},
     };
@@ -3330,7 +3327,7 @@ mod reaction_tests {
     fn open() -> (Handle, Driver, Writer) {
         let (handle, mut driver) = Driver::new(
             Arc::new(SystemPlatform {
-                dir: std::env::temp_dir(),
+                dir: std::env::temp_dir().join(format!("yorozu-reaction-{}", uuid::Uuid::new_v4())),
             }),
             Box::new(NoStore),
             Options::default(),
@@ -3396,6 +3393,42 @@ mod reaction_tests {
 
     fn pending(handle: &Handle) -> bool {
         handle.snapshot().open.unwrap().items[0].reaction_pending
+    }
+
+    #[tokio::test]
+    async fn deleting_one_chat_cancels_its_buffered_reaction_only() {
+        let (handle, mut driver, mut rx) = open();
+        pick(&mut driver, "👍");
+        let erased = driver.reaction_seq;
+        driver.sync_event(sync::Event::Open(Some(OTHER.into())));
+        let open = driver.chat.open.as_mut().unwrap();
+        open.items = vec![Item::live("agent", MSG, "hello", 2)];
+        open.fresh = false;
+        driver.react(OTHER.into(), MSG.into(), "❤️".into());
+        let surviving = driver.reaction_seq;
+        assert_ne!(erased, surviving);
+        driver.sync_event(sync::Event::Live(Envelope::ConvUpdate(Conversation {
+            conv_id: CONV.into(),
+            rev: None,
+            updated_at: 0,
+            title: None,
+            archived: false,
+            deleted: true,
+        })));
+
+        let write = take(&mut rx);
+        assert_eq!(write.id, surviving);
+        assert!(rx.try_recv_settled().is_none());
+        settle(&mut driver);
+        assert_eq!(notices(&handle), 1);
+        assert_eq!(handle.snapshot().notice.unwrap().text, NOT_SENT);
+        assert!(pending(&handle));
+
+        write.finish(true);
+        settle(&mut driver);
+        assert!(!pending(&handle));
+        assert!(driver.reactions_pending.is_empty());
+        assert_eq!(notices(&handle), 1);
     }
 
     #[tokio::test]
