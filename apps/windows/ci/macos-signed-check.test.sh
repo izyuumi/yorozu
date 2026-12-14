@@ -137,6 +137,9 @@ case "$*" in
     ;;
   *"--entitlements"*)
     echo "Executable=/tmp/Yorozu.app/Contents/MacOS/yorozu" >&2
+    if [ -n "${FAKE_ENT_ARGS:-}" ]; then
+      printf '%s\n' "$*" >"$FAKE_ENT_ARGS"
+    fi
     if [ "${FAKE_ENT_FAIL:-0}" = "1" ]; then
       echo "failed to read entitlements" >&2
       exit 1
@@ -176,8 +179,21 @@ expect_signed() {
   fi
 }
 
-FAKE_DVV_OUT="$valid_dvv" FAKE_ENT_FILE="$entitlements_file" \
+FAKE_DVV_OUT="$valid_dvv" FAKE_ENT_FILE="$entitlements_file" FAKE_ENT_ARGS="$tmp/args" \
   expect_signed 0 "valid Developer ID signature and checked-in entitlements pass" "$tmp/good.app"
+if [ "$(cat "$tmp/args")" = "-d --entitlements - --xml $tmp/good.app" ]; then
+  ok "requests XML entitlements on stdout"
+else
+  fail "expected codesign -d --entitlements - --xml"
+fi
+
+FAKE_DVV_OUT="${valid_dvv//$'\n'/$'\r\n'}"$'\r' FAKE_ENT_FILE="$entitlements_file" \
+  expect_signed 0 "accepts CRLF signature output" "$tmp/good.app"
+
+for duplicate in AN5KM8QGEF ZZZZZZZZZZ ''; do
+  FAKE_DVV_OUT="$valid_dvv"$'\n'"TeamIdentifier=$duplicate" FAKE_ENT_FILE="$entitlements_file" \
+    expect_signed 1 "rejects a second TeamIdentifier=$duplicate" "$tmp/good.app"
+done
 
 no_team_dvv="${valid_dvv%$'\nTeamIdentifier=AN5KM8QGEF'}"
 
@@ -227,6 +243,30 @@ expect_err 'hardened runtime' "reports missing hardened runtime"
 FAKE_VERIFY_FAIL=1 FAKE_DVV_OUT="$valid_dvv" FAKE_ENT_FILE="$entitlements_file" \
   expect_signed 1 "rejects failed codesign --verify" "$tmp/good.app"
 expect_err 'codesign --verify failed' "reports codesign --verify failure"
+
+FAKE_DVV_OUT="$valid_dvv" FAKE_ENT_FAIL=1 \
+  expect_signed 1 "rejects failed entitlement extraction" "$tmp/good.app"
+expect_err 'codesign --entitlements failed' "reports entitlement extraction failure"
+
+FAKE_DVV_OUT="$valid_dvv" FAKE_ENT_FILE=/dev/null \
+  expect_signed 1 "rejects empty codesign output" "$tmp/good.app"
+
+audio='<key>com.apple.security.device.audio-input</key>'
+network='<key>com.apple.security.network.client</key>'
+check_entitlements() {
+  printf '<plist version="1.0"><dict>%s</dict></plist>\n' "$3" >"$tmp/ent.plist"
+  FAKE_DVV_OUT="$valid_dvv" FAKE_ENT_FILE="$tmp/ent.plist" \
+    expect_signed "$1" "$2" "$tmp/good.app"
+}
+check_entitlements 0 "allows either key order" "$network<true/>$audio<true/>"
+check_entitlements 1 "rejects an empty dictionary" ""
+check_entitlements 1 "rejects missing audio input" "$network<true/>"
+check_entitlements 1 "rejects missing network client" "$audio<true/>"
+check_entitlements 1 "rejects false audio input" "$audio<false/>$network<true/>"
+check_entitlements 1 "rejects false network client" "$audio<true/>$network<false/>"
+check_entitlements 1 "rejects a string true" "$audio<string>true</string>$network<true/>"
+check_entitlements 1 "rejects an integer one" "$audio<true/>$network<integer>1</integer>"
+check_entitlements 1 "rejects an extra key" "$audio<true/>$network<true/><key>extra</key><false/>"
 
 cat >"$tmp/ent-keychain.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
