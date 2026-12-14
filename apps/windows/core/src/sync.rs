@@ -29,7 +29,7 @@ pub struct Machine {
     unread_scanned: HashMap<String, u64>,
     arrival: u64,
     revision: u64,
-    cards: Vec<(String, Item)>,
+    unconfirmed_cards: VecDeque<(String, String)>,
     retries: usize,
     retry_at: Option<u64>,
     owed: Vec<Owed>,
@@ -69,6 +69,7 @@ const ERASE_UNCONFIRMED: &str = "The host didn’t confirm the conversation was 
 const RENAME_WINDOW: u64 = 5_000;
 const RETRY_DELAYS: [u64; 3] = [1_000, 5_000, 15_000];
 const REQUEST_WINDOW: u64 = 30_000;
+const MAX_UNCONFIRMED_CARDS: usize = 64;
 struct Flight {
     request: Request,
     request_id: Option<String>,
@@ -252,8 +253,7 @@ impl Machine {
                         }
                     }
                     for item in self.stash.remove(&o.conv_id).unwrap_or_default() {
-                        o.items.retain(|i| !i.same_key(&item));
-                        o.items.push(item);
+                        put_item(&mut o.items, item, false);
                     }
                 }
                 self.queue.retain(|r| {
@@ -537,6 +537,10 @@ impl Machine {
                                     || (i.kind == "user"
                                         && (outbox.pending(&conv_id, Some(&i.id))
                                             || outbox.failed(&conv_id, &i.id)))
+                                    || (!missing
+                                        && self.unconfirmed_cards.iter().any(|(c, id)| {
+                                            c == &conv_id && id == &i.id && has_card(i)
+                                        }))
                                     || (i.arrival > mark && !items.iter().any(|p| p.same_key(i)))
                             });
                         }
@@ -578,13 +582,18 @@ impl Machine {
                         }
                         let more = o.older_more;
                         for item in &items {
-                            o.items.retain(|i| !i.same_key(item));
                             let mut item = item.clone();
                             if item.kind != "agent" {
                                 item.presentation = None;
                             }
-                            o.items.push(item);
+                            put_item(&mut o.items, item, true);
                         }
+                        self.unconfirmed_cards.retain(|(c, id)| {
+                            c != &conv_id
+                                || o.items
+                                    .iter()
+                                    .any(|i| i.id == *id && i.seq.is_none() && has_card(i))
+                        });
                         effects.push(Effect::Page {
                             conv_id: conv_id.clone(),
                             items: items.len(),
@@ -729,13 +738,16 @@ impl Machine {
                 Envelope::Reply(r) => {
                     let open = self.open.as_ref().is_some_and(|o| o.conv_id == r.conv_id);
                     let listed = self.list.iter().any(|c| c.conv_id == r.conv_id);
+                    let item = reply_item(&r);
                     if !open && (!listed || self.stash.contains_key(&r.conv_id)) {
                         self.arrival += 1;
-                        let mut item = Item::live("agent", &r.message_id, &r.text, r.ts);
+                        let mut item = item.clone();
                         item.arrival = self.arrival;
-                        let stash = self.stash.entry(r.conv_id.clone()).or_default();
-                        stash.retain(|i| !i.same_key(&item));
-                        stash.push(item);
+                        put_item(
+                            self.stash.entry(r.conv_id.clone()).or_default(),
+                            item,
+                            false,
+                        );
                     }
                     if let Some(c) = self.list.iter_mut().find(|c| c.conv_id == r.conv_id) {
                         c.updated_at = c.updated_at.max(r.ts);
@@ -749,17 +761,8 @@ impl Machine {
                             deleted: false,
                         });
                     }
-                    let mut item = Item::live("agent", &r.message_id, &r.text, r.ts);
-                    item.attachments = r.attachments.unwrap_or_default();
-                    item.presentation = r.presentation;
-                    if item.presentation.is_some() {
-                        self.arrival += 1;
-                        item.arrival = self.arrival;
-                        self.cards
-                            .retain(|(c, i)| *c != r.conv_id || !i.same_key(&item));
-                        self.cards.push((r.conv_id.clone(), item.clone()));
-                    }
                     self.add(&r.conv_id, item);
+                    self.track_unconfirmed_card(r.conv_id, r.message_id);
                 }
                 Envelope::RunStarted(r) => {
                     if self.open.as_ref().is_some_and(|o| {
@@ -812,23 +815,6 @@ impl Machine {
             },
         }
         if let Some(o) = &mut self.open {
-            for (_, card) in self.cards.iter().filter(|(c, _)| *c == o.conv_id) {
-                if o.items
-                    .iter()
-                    .any(|i| i.same_key(card) && i.presentation == card.presentation)
-                {
-                    continue;
-                }
-                if let Some(i) = o
-                    .items
-                    .iter_mut()
-                    .find(|i| i.same_key(card) && i.presentation.is_none())
-                {
-                    i.presentation.clone_from(&card.presentation);
-                } else {
-                    o.items.push(card.clone());
-                }
-            }
             o.items
                 .sort_by_key(|i| (i.seq.is_none(), i.seq.unwrap_or(0), i.arrival));
         }
@@ -995,6 +981,7 @@ impl Machine {
     fn close(&mut self, conv_id: &str, effects: &mut Vec<Effect>) {
         if self.open.as_ref().is_some_and(|o| o.conv_id == conv_id) {
             self.open = None;
+            self.unconfirmed_cards.retain(|(c, _)| c != conv_id);
             effects.push(Effect::Notice(REMOVED));
         }
     }
@@ -1011,11 +998,11 @@ impl Machine {
         }
         self.stash.remove(conv_id);
         self.seen.remove(conv_id);
+        self.unconfirmed_cards.retain(|(c, _)| c != conv_id);
         self.floors.remove(conv_id);
         self.hosted.remove(conv_id);
         self.forget_unread_scan(conv_id);
         self.renames.retain(|r| r.0 != conv_id);
-        self.cards.retain(|(id, _)| id != conv_id);
         self.owed.retain(|d| d.conv_id != conv_id);
         self.queue.retain(|r| {
             !matches!(r, Request::History { conv_id: id, .. } | Request::Rename { conv_id: id, .. } | Request::Erase(id) if id == conv_id)
@@ -1107,6 +1094,33 @@ impl Machine {
             self.list.push(conv);
         }
     }
+    fn track_unconfirmed_card(&mut self, conv_id: String, id: String) {
+        if !self
+            .items(&conv_id)
+            .iter()
+            .any(|i| i.id == id && i.seq.is_none() && has_card(i))
+        {
+            return;
+        }
+        self.unconfirmed_cards
+            .retain(|(c, old)| c != &conv_id || old != &id);
+        self.unconfirmed_cards.push_back((conv_id, id));
+        if self.unconfirmed_cards.len() <= MAX_UNCONFIRMED_CARDS {
+            return;
+        }
+        let Some((conv_id, id)) = self.unconfirmed_cards.pop_front() else {
+            return;
+        };
+        if let Some(o) = self.open.as_mut().filter(|o| o.conv_id == conv_id) {
+            expire_unconfirmed_card(&mut o.items, &id);
+        }
+        if let Some(items) = self.seen.get_mut(&conv_id) {
+            expire_unconfirmed_card(items, &id);
+        }
+        if let Some(items) = self.stash.get_mut(&conv_id) {
+            expire_unconfirmed_card(items, &id);
+        }
+    }
     fn add(&mut self, conv_id: &str, mut item: Item) {
         let items = match self.open.as_mut().filter(|o| o.conv_id == conv_id) {
             Some(o) => &mut o.items,
@@ -1117,7 +1131,151 @@ impl Machine {
         };
         self.arrival += 1;
         item.arrival = self.arrival;
-        items.retain(|i| !i.same_key(&item));
-        items.push(item);
+        put_item(items, item, false);
     }
+}
+
+fn reply_item(reply: &crate::events::Reply) -> Item {
+    let mut item = Item::live("agent", &reply.message_id, &reply.text, reply.ts);
+    item.attachments = reply.attachments.clone().unwrap_or_default();
+    item.presentation = reply.presentation.clone();
+    item
+}
+
+fn has_card(item: &Item) -> bool {
+    item.kind == "agent" && item.presentation.as_ref().is_some_and(|p| p.renders())
+}
+
+fn expire_unconfirmed_card(items: &mut [Item], id: &str) {
+    if let Some(item) = items
+        .iter_mut()
+        .find(|i| i.id == id && i.seq.is_none() && has_card(i))
+    {
+        if let Some(card) = item.presentation.take() {
+            if item.text.is_empty() {
+                item.text = card.fallback_text();
+            }
+        }
+    }
+}
+
+fn put_item(items: &mut Vec<Item>, mut incoming: Item, history: bool) {
+    if let Some(index) = items.iter().position(|old| old.same_key(&incoming)) {
+        let old = items.remove(index);
+        if has_card(&old) || has_card(&incoming) {
+            merge_card_row(&mut incoming, old, history);
+        }
+    }
+    items.push(incoming);
+}
+
+fn merge_card_row(incoming: &mut Item, old: Item, history: bool) {
+    let had_card = has_card(incoming);
+    if !history {
+        incoming.seq = incoming.seq.or(old.seq);
+    }
+    match (incoming.presentation.as_mut(), old.presentation) {
+        (Some(new), Some(prior))
+            if !history && old.seq.is_none() && had_card && prior.renders() && *new != prior =>
+        {
+            let was_fallback = new.is_fallback(&incoming.text);
+            let mut combined = new.clone();
+            combined.title = combined.title.or_else(|| prior.title.clone());
+            combined.tone = combined.tone.or(prior.tone);
+            combined.blocks = prior.blocks;
+            if let Some(title) = prior
+                .title
+                .filter(|t| Some(t) != new.title.as_ref() && new.title.is_some())
+            {
+                combined
+                    .blocks
+                    .insert(0, crate::presentation::Block::Context { text: title });
+            }
+            for block in &new.blocks {
+                if !combined.blocks.contains(block) {
+                    combined.blocks.push(block.clone());
+                }
+            }
+            if serde_json::to_vec(&combined)
+                .is_ok_and(|bytes| bytes.len() <= crate::presentation::MAX_BYTES)
+            {
+                *new = combined;
+                if was_fallback {
+                    incoming.text = new.fallback_text();
+                }
+            }
+        }
+        (_, Some(prior)) if !had_card => incoming.presentation = Some(prior),
+        _ => {}
+    }
+    for attachment in old.attachments {
+        if incoming.attachments.len() >= crate::transfer::MAX_PER_MESSAGE {
+            break;
+        }
+        if !incoming.attachments.iter().any(|a| a.id == attachment.id) {
+            incoming.attachments.push(attachment);
+        }
+    }
+    trim_redundant_notices(incoming);
+    let allowance = crate::transfer::MAX_PER_MESSAGE.saturating_sub(
+        incoming
+            .text
+            .rsplit("\n\n")
+            .take_while(|line| legacy_attachment_name(line).is_some())
+            .count(),
+    );
+    let notices = old
+        .text
+        .rsplit("\n\n")
+        .map_while(|line| legacy_attachment_name(line).map(|name| (line, name)))
+        .take(allowance)
+        .collect::<Vec<_>>();
+    for (notice, name) in notices.into_iter().rev() {
+        if !incoming.attachments.iter().any(|a| a.name == name)
+            && !incoming.text.split("\n\n").any(|line| line == notice)
+        {
+            if !incoming.text.is_empty() {
+                incoming.text.push_str("\n\n");
+            }
+            incoming.text.push_str(notice);
+        }
+    }
+}
+
+fn trim_redundant_notices(item: &mut Item) {
+    if item.attachments.is_empty() {
+        return;
+    }
+    let trailing = item
+        .text
+        .rsplit("\n\n")
+        .map_while(|line| legacy_attachment_name(line).map(|name| (line, name)))
+        .take(crate::transfer::MAX_PER_MESSAGE)
+        .collect::<Vec<_>>();
+    if !trailing
+        .iter()
+        .any(|(_, name)| item.attachments.iter().any(|a| a.name == *name))
+    {
+        return;
+    }
+    let suffix_bytes = trailing
+        .iter()
+        .map(|(line, _)| line.len() + 2)
+        .sum::<usize>();
+    let mut kept = item.text[..item.text.len().saturating_sub(suffix_bytes)].to_owned();
+    for (line, name) in trailing.into_iter().rev() {
+        if !item.attachments.iter().any(|a| a.name == name) {
+            if !kept.is_empty() {
+                kept.push_str("\n\n");
+            }
+            kept.push_str(line);
+        }
+    }
+    item.text = kept;
+}
+
+fn legacy_attachment_name(line: &str) -> Option<&str> {
+    line.strip_prefix("(Attachment: ")?
+        .strip_suffix("; update Yorozu to open it.)")
+        .filter(|name| !name.is_empty() && !name.contains('\n'))
 }
