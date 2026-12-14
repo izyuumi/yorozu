@@ -1,4 +1,6 @@
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::io::Write;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Conversation {
@@ -66,19 +68,28 @@ impl Attachment {
 fn opt_attachments<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Vec<Attachment>, D::Error> {
-    let values = Option::<Vec<serde_json::Value>>::deserialize(deserializer)?.unwrap_or_default();
+    Ok(decode_attachments(Value::deserialize(deserializer)?).unwrap_or_default())
+}
+pub(crate) fn decode_attachments(value: Value) -> Option<Vec<Attachment>> {
+    let Value::Array(values) = value else {
+        return None;
+    };
     let total = values.len();
     let list: Vec<Attachment> = values
         .into_iter()
+        .filter(Value::is_object)
         .filter_map(|v| serde_json::from_value(v).ok())
+        .filter(crate::transfer::valid_attachment)
+        .take(crate::transfer::MAX_PER_MESSAGE)
         .collect();
-    log_dropped_attachments(total - list.len());
-    Ok(list)
-}
-pub(crate) fn log_dropped_attachments(count: usize) {
+    let count = total - list.len();
     if count > 0 {
-        eprintln!("yorozu: dropped {count} malformed history attachment(s)");
+        let _ = writeln!(
+            std::io::stderr(),
+            "yorozu: dropped {count} invalid or excess attachment(s)"
+        );
     }
+    Some(list)
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

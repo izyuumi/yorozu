@@ -8,8 +8,17 @@ pub struct PeerInfo {
     pub app: String,
     pub name: Option<String>,
     pub capabilities: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "media_limit"
+    )]
     pub media_max_bytes: Option<u64>,
+}
+fn media_limit<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    Ok(serde_json::Value::deserialize(d)?
+        .as_u64()
+        .filter(|n| *n <= crate::frame::MAX_COUNTER))
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErrorInfo {
@@ -156,9 +165,6 @@ impl Envelope {
                     data.get(*key)
                         .is_some_and(|v| !v.is_string() && !v.is_null())
                 })
-                || data
-                    .get("mediaMaxBytes")
-                    .is_some_and(|v| v.as_u64().is_none_or(|n| n > crate::frame::MAX_COUNTER))
             {
                 return None;
             }
@@ -211,23 +217,21 @@ impl Envelope {
             {
                 return None;
             }
-            let d = object.get("data")?.clone();
+            let mut d = object.get("data")?.clone();
             match kind {
                 "message" => {
-                    let message: Message = serde_json::from_value(d).ok()?;
-                    message
-                        .attachments
-                        .as_deref()
-                        .is_none_or(crate::transfer::valid_attachments)
-                        .then_some(Self::Message(message))
+                    let attachments = take_attachments(&mut d);
+                    Some(Self::Message(Message {
+                        attachments,
+                        ..serde_json::from_value(d).ok()?
+                    }))
                 }
                 "reply" => {
-                    let reply: Reply = serde_json::from_value(d).ok()?;
-                    reply
-                        .attachments
-                        .as_deref()
-                        .is_none_or(crate::transfer::valid_attachments)
-                        .then_some(Self::Reply(reply))
+                    let attachments = take_attachments(&mut d);
+                    Some(Self::Reply(Reply {
+                        attachments,
+                        ..serde_json::from_value(d).ok()?
+                    }))
                 }
                 "delivered" => serde_json::from_value(d).ok().map(Self::Delivered),
                 "run_started" => serde_json::from_value(d).ok().map(Self::RunStarted),
@@ -291,7 +295,6 @@ mod tests {
             ("protocolMax", json!(3.5)),
             ("name", json!(null)),
             ("capabilities", json!([1])),
-            ("mediaMaxBytes", json!(-1)),
         ] {
             let mut bad_peer = value.clone();
             bad_peer["data"][key] = bad;
@@ -313,6 +316,34 @@ mod tests {
             PeerInfo::client("").name.as_deref(),
             Some(crate::platform::DEFAULT_NAME)
         );
+    }
+
+    #[test]
+    fn peer_info_ignores_only_an_unusable_media_limit() {
+        let peer = PeerInfo::client("test");
+        let mut value = serde_json::to_value(Envelope::PeerInfo(peer.clone())).unwrap();
+        for limit in [
+            json!(1.5),
+            json!(-1),
+            json!(null),
+            json!("100"),
+            json!(crate::frame::MAX_COUNTER + 1),
+        ] {
+            value["data"]["mediaMaxBytes"] = limit;
+            assert_eq!(
+                Envelope::from_value(&value),
+                Some(Envelope::PeerInfo(peer.clone()))
+            );
+        }
+        for limit in [0, crate::frame::MAX_COUNTER] {
+            value["data"]["mediaMaxBytes"] = json!(limit);
+            let mut expected = peer.clone();
+            expected.media_max_bytes = Some(limit);
+            assert_eq!(
+                Envelope::from_value(&value),
+                Some(Envelope::PeerInfo(expected))
+            );
+        }
     }
 }
 
@@ -408,6 +439,9 @@ fn conversations<'de, D: serde::Deserializer<'de>>(
             .collect(),
     ))
 }
+fn take_attachments(data: &mut serde_json::Value) -> Option<Vec<crate::model::Attachment>> {
+    crate::model::decode_attachments(data.as_object_mut()?.remove("attachments")?)
+}
 fn history_items<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<Option<Vec<crate::model::Item>>, D::Error> {
@@ -426,10 +460,6 @@ fn history_items<'de, D: serde::Deserializer<'de>>(
                 {
                     return None;
                 }
-                let before = item.attachments.len();
-                item.attachments.retain(crate::transfer::valid_attachment);
-                item.attachments.truncate(crate::transfer::MAX_PER_MESSAGE);
-                crate::model::log_dropped_attachments(before - item.attachments.len());
                 item.tools.retain(crate::model::ToolCall::known);
                 Some(item)
             })

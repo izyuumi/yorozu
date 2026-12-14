@@ -346,11 +346,12 @@ fn wire_round_trip_and_invalid_frames_match_swift_and_plugin() {
     let too_many: Vec<Value> = (0..=MAX_PER_MESSAGE)
         .map(|_| json!({"id":FILE_ID,"name":"a.txt","mime":"text/plain","size":1}))
         .collect();
-    let bad_reply = json!({"kind":"reply","data":{"convId":CONV_ID,"messageId":MSG_ID,"text":"","ts":1,"attachments":too_many}});
-    assert_eq!(
-        Envelope::decode(&serde_json::to_vec(&bad_reply).unwrap()),
-        None
-    );
+    let reply = json!({"kind":"reply","data":{"convId":CONV_ID,"messageId":MSG_ID,"text":"","ts":1,"attachments":too_many}});
+    let Some(Envelope::Reply(reply)) = Envelope::decode(&serde_json::to_vec(&reply).unwrap())
+    else {
+        panic!("expected attachment-only reply");
+    };
+    assert_eq!(reply.attachments.unwrap().len(), MAX_PER_MESSAGE);
 
     let history_with_null_and_bad = json!({"kind":"history","data":{"convId":CONV_ID,"more":false,"items":[
         {"kind":"agent","id":MSG_ID,"seq":1,"ts":1,"text":"ok","attachments":null},
