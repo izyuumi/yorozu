@@ -92,6 +92,8 @@ fn case_folds_fully_and_matches_whole_characters() {
     assert_eq!(marked("ﬀ", "FF"), vec!["ﬀ"]);
     assert_eq!(marked("ſ", "s"), vec!["ſ"]);
     assert_eq!(marked("Meet at the Straße", "STRASSE"), vec!["Straße"]);
+    assert!(marked("ı", "i").is_empty());
+    assert_eq!(marked("ı i", "i"), vec!["i"]);
     assert!(marked("ß", "s").is_empty());
     assert_eq!(marked("ßs", "s"), vec!["s"]);
     assert_eq!(marked("ΟΔΟΣ", "οδος"), vec!["ΟΔΟΣ"]);
@@ -168,6 +170,7 @@ fn only_valid_inline_links_hide_their_destination() {
     for (text, want) in [
         ("See [docs](two words)", "See [docs](two words)"),
         ("[a](<b c>)", "a"),
+        ("[press `]` now](hidden.example)", "press ] now"),
         (r#"[a](https://x.test "Title")"#, "a"),
         ("[a](u (t))", "a"),
         ("[a]()", "a"),

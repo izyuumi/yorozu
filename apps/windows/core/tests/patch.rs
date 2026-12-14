@@ -162,6 +162,25 @@ fn clearing_then_restoring_a_title_sends_both_in_order() {
     assert_eq!(m.list[0].title.as_deref(), Some("Trip"));
 }
 
+#[test]
+fn restoring_the_confirmed_title_after_a_timed_out_clear_sends_the_restore() {
+    let mut trip = conv(A);
+    trip.title = Some("Trip".into());
+    let (mut m, o) = online(vec![trip]);
+    assert_eq!(
+        sent(&m.step(rename(A, ""), &o, 1)),
+        vec![patch(json!({"convId":A,"title":""}))]
+    );
+    m.step(Event::Tick, &o, 5_001);
+    assert_eq!(
+        sent(&m.step(rename(A, "Trip"), &o, 5_002)),
+        vec![patch(json!({"convId":A,"title":"Trip"}))]
+    );
+    m.step(update(A, None), &o, 5_003);
+    m.step(update(A, Some("Trip")), &o, 5_004);
+    assert_eq!(m.list[0].title.as_deref(), Some("Trip"));
+}
+
 const B1: &str = "00000000-0000-4000-8000-0000000000b1";
 
 fn page(id: &str, items: Vec<Item>) -> Event {

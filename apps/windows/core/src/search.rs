@@ -1,4 +1,5 @@
 use crate::{model::Item, sync::Machine};
+use icu_casemap::CaseMapper;
 use icu_normalizer::{
     properties::CanonicalCombiningClassMapBorrowed, DecomposingNormalizerBorrowed,
 };
@@ -110,6 +111,7 @@ fn joins(prev: Option<char>, c: char, ccc: &CanonicalCombiningClassMapBorrowed) 
 }
 
 fn fold(chars: &[char]) -> Folded {
+    let casemap = CaseMapper::new();
     let nfd = DecomposingNormalizerBorrowed::new_nfd();
     let nfkd = DecomposingNormalizerBorrowed::new_nfkd();
     let ccc = CanonicalCombiningClassMapBorrowed::new();
@@ -154,9 +156,7 @@ fn fold(chars: &[char]) -> Folded {
                     .chars()
                     .filter(|&d| ccc.get_u8(d) == 0)
                 {
-                    for u in d.to_lowercase().flat_map(char::to_uppercase) {
-                        text.extend(u.to_lowercase());
-                    }
+                    text.push_str(&casemap.fold_string(d.encode_utf8(&mut buf)));
                 }
             }
         }
@@ -439,14 +439,21 @@ impl Parser {
         !self.failed
     }
 
-    fn closing(&mut self, chars: &[char], open: usize, pair: (char, char)) -> Option<usize> {
+    fn label_end(&mut self, chars: &[char], open: usize) -> Option<usize> {
         let mut depth = 0usize;
         let mut i = open;
         while i < chars.len() && self.spend() {
             match chars[i] {
                 '\\' => i += 1,
-                c if c == pair.0 => depth += 1,
-                c if c == pair.1 => {
+                '`' => {
+                    let run = run_of(chars, i);
+                    i = self
+                        .code(chars, i + run, run)
+                        .map_or(i + run, |end| end + run);
+                    continue;
+                }
+                '[' => depth += 1,
+                ']' => {
                     depth = depth.saturating_sub(1);
                     if depth == 0 {
                         return Some(i);
@@ -612,7 +619,7 @@ impl Parser {
                 '!' | '[' => {
                     let open = if c == '!' { i + 1 } else { i };
                     let label = if chars.get(open) == Some(&'[') {
-                        self.closing(chars, open, ('[', ']'))
+                        self.label_end(chars, open)
                     } else {
                         None
                     };
