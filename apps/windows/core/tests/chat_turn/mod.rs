@@ -1060,3 +1060,37 @@ async fn the_first_live_reply_in_an_open_chat_produces_a_reply_notification() {
     assert_eq!(kinds(&handle), ["agent"]);
     assert_eq!(rx.try_recv().unwrap(), (CHAT.into(), "hello".into()));
 }
+
+#[tokio::test]
+async fn switching_chats_suppresses_only_replayed_reply_notifications() {
+    const OTHER: &str = "00000000-0000-4000-8000-00000000c002";
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (handle, mut driver) = empty_chat(move |n| {
+        if let Notification::Reply { conv_id, text, .. } = n {
+            tx.send((conv_id, text)).unwrap();
+        }
+    });
+    driver.record = Some(paired_record());
+    driver.pairing = pairing::State::Paired;
+
+    let first = json!({"kind":"reply","data":{
+        "convId":CHAT,"messageId":"00000000-0000-4000-8000-0000000000b1","text":"first","ts":5
+    }});
+    wire(&mut driver, first.clone());
+    assert_eq!(rx.try_recv().unwrap(), (CHAT.into(), "first".into()));
+
+    driver.sync_event(sync::Event::New(OTHER.into()));
+    driver.focus(false);
+    wire(&mut driver, first);
+    assert_eq!(on_screen(&handle).conv_id, OTHER);
+    wire(
+        &mut driver,
+        json!({"kind":"reply","data":{
+            "convId":CHAT,"messageId":"00000000-0000-4000-8000-0000000000b2","text":"second","ts":6
+        }}),
+    );
+    assert_eq!(
+        rx.try_iter().collect::<Vec<_>>(),
+        vec![(CHAT.to_owned(), "second".to_owned())]
+    );
+}
