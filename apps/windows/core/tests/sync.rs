@@ -1544,3 +1544,33 @@ fn legacy_owed_answers_survive_an_intervening_matched_session() {
     live(&mut m, remote("c", 1, false), &o, 800);
     assert_eq!(ids(&m), ["remote"]);
 }
+
+#[test]
+fn ambiguous_history_ids_do_not_swap_cards_on_identical_replies() {
+    for reverse in [false, true] {
+        let (mut m, o) = opened_machine();
+        request(&mut m, &o);
+        reply(&mut m, &o, "live-one", "Done", "first card");
+        reply(&mut m, &o, "live-two", "Done", "second card");
+        let mut rows = vec![
+            agent("history-one", 4, "Done", None),
+            agent("history-two", 5, "Done", None),
+        ];
+        for row in &mut rows {
+            row.ts = 77;
+        }
+        if reverse {
+            rows.reverse();
+        }
+        refresh(&mut m, &o, rows);
+        assert_eq!(row(&m, "live-one")[0].presentation, text_card("first card"));
+        assert_eq!(
+            row(&m, "live-two")[0].presentation,
+            text_card("second card")
+        );
+        assert!(row(&m, "history-one")[0].presentation.is_none());
+        assert!(row(&m, "history-two")[0].presentation.is_none());
+        assert_eq!(copies(&m, "first card"), 1);
+        assert_eq!(copies(&m, "second card"), 1);
+    }
+}

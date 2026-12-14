@@ -185,7 +185,12 @@ function Plot({ chart, width }: { chart: Chart; width: number }) {
       <line className="card-grid" x1={left} x2={left + plotWidth} y1={tickY(t)} y2={tickY(t)} />
       <text className="card-axis" x={left - 6} y={tickY(t)} textAnchor="end" dominantBaseline="middle">{tickLabel(t, scale)}</text>
     </g>)}
-    {categories.map((c, i) => i % stride !== 0 ? null : <text key={i} className="card-axis" x={x(i)} y={top + plotHeight + 14} textAnchor="middle">{c}</text>)}
+    {categories.map((c, i) => {
+      if (i % stride !== 0) return null;
+      const inset = Math.min(width / 2, measure(c) / 2 + 2);
+      const center = Math.max(inset, Math.min(width - inset, x(i)));
+      return <text key={i} className="card-axis" x={center} y={top + plotHeight + 14} textAnchor="middle">{c}</text>;
+    })}
     {chart.xLabel && <text className="card-axis" x={left + plotWidth / 2} y={chartHeight - 4} textAnchor="middle">{chart.xLabel}</text>}
     {chart.yLabel && <text className="card-axis" transform={`translate(12 ${top + plotHeight / 2}) rotate(-90)`} textAnchor="middle">{chart.yLabel}</text>}
     {series.map((s, n) => {
@@ -196,6 +201,7 @@ function Plot({ chart, width }: { chart: Chart; width: number }) {
           x={left + band * i + band * 0.15 + bar * n} width={Math.max(1, bar - 1)}
           y={Math.min(y(v), zero)} height={Math.abs(zero - y(v))} rx={2} />)}</g>;
       }
+      if (s.values.length === 1) return <circle key={n} cx={x(0)} cy={y(s.values[0])} r={3} fill={color} />;
       if (chart.chartType === "area") {
         return <path key={n} fill={color} opacity={0.5} d={`${line(s)}L${x(s.values.length - 1)},${zero}L${x(0)},${zero}Z`} />;
       }
