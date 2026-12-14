@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { command, discardStagedAttachment, fetchSnapshot, onChanged, type Snapshot, type TransferView } from "./api";
+import { command, discardStagedAttachment, fetchSnapshot, onChanged, onNotificationOpen, type Snapshot, type TransferView } from "./api";
 import { DEFAULT_MAX_BYTES } from "./components/attachmentsModel";
 import { Pairing } from "./screens/Pairing";
 import { Status } from "./screens/Status";
@@ -45,6 +45,12 @@ export function App() {
     const stop = onChanged(refresh); refresh();
     return () => { active = false; stop(); };
   }, []);
+  useEffect(() => onNotificationOpen(() => {
+    settings.current?.close();
+    mobileChats.current?.close();
+    setSection("chats");
+    setTarget(null);
+  }), []);
   useEffect(() => {
     if (snapshot && snapshot.pairing.state !== "paired") {
       conversationMemory.current.clear();
