@@ -1013,6 +1013,14 @@ struct ActiveDownload {
     deadline_ms: u64,
 }
 
+impl ActiveDownload {
+    fn checkpoint(&self) -> io::Result<()> {
+        sync_file(&self.part_path)?;
+        let path = self.part_path.with_file_name(DOWNLOAD_LEDGER_FILE);
+        write_atomic(&path, &serde_json::to_vec(&self.ledger)?)
+    }
+}
+
 pub struct Machine {
     dir: PathBuf,
     locale: Locale,
@@ -1225,7 +1233,7 @@ impl Machine {
             Event::SessionLost => {
                 self.online = false;
                 self.pause_active_upload();
-                self.pause_active_download();
+                self.pause_active_download(now, &mut effects);
             }
             Event::SendFiles {
                 conv_id,
@@ -1274,7 +1282,7 @@ impl Machine {
                     .as_ref()
                     .is_some_and(|d| now >= d.deadline_ms)
                 {
-                    self.pause_active_download();
+                    self.pause_active_download(now, &mut effects);
                 }
             }
             Event::EraseConversation(conv_id) => {
@@ -2314,13 +2322,19 @@ impl Machine {
             let should_persist = active.unsaved_chunks >= LEDGER_EVERY
                 || now.saturating_sub(active.last_saved_ms) >= LEDGER_INTERVAL_MS;
             let id = active.attachment.id.clone();
-            let part_path = active.part_path.clone();
-            let ledger = active.ledger.clone();
             if should_persist {
+                if let Err(err) = active.checkpoint() {
+                    self.active_download = None;
+                    self.finish_failed_download(
+                        id,
+                        TransferError::Io(err.to_string()),
+                        now,
+                        effects,
+                    );
+                    return;
+                }
                 active.unsaved_chunks = 0;
                 active.last_saved_ms = now;
-                let _ = sync_file(&part_path);
-                self.save_sidecar(&id, DOWNLOAD_LEDGER_FILE, &ledger);
             }
             self.update_view_progress(
                 &id,
@@ -2410,21 +2424,38 @@ impl Machine {
             return;
         };
         self.discard_download_files(&active.attachment.id);
+        self.finish_failed_download(active.attachment.id, error, now, effects);
+    }
+
+    fn finish_failed_download(
+        &mut self,
+        id: String,
+        error: TransferError,
+        now: u64,
+        effects: &mut Vec<Effect>,
+    ) {
         self.wanted_downloads.pop_front();
-        self.set_view_failed(&active.attachment.id, error.localized(self.locale));
+        self.set_view_failed(&id, error.localized(self.locale));
         effects.push(Effect::Failed {
-            attachment_id: Some(active.attachment.id),
+            attachment_id: Some(id),
             error,
         });
         self.pump_downloads(now, effects);
     }
 
-    fn pause_active_download(&mut self) {
+    fn pause_active_download(&mut self, now: u64, effects: &mut Vec<Effect>) {
         let Some(active) = self.active_download.take() else {
             return;
         };
-        let _ = sync_file(&active.part_path);
-        self.save_sidecar(&active.attachment.id, DOWNLOAD_LEDGER_FILE, &active.ledger);
+        if let Err(err) = active.checkpoint() {
+            self.finish_failed_download(
+                active.attachment.id,
+                TransferError::Io(err.to_string()),
+                now,
+                effects,
+            );
+            return;
+        }
         let total = active
             .ledger
             .count
