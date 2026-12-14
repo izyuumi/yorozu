@@ -764,6 +764,8 @@ async fn timeout_falls_back_within_deadline_discards_late_success_and_keeps_item
     let release_rx = Arc::new(Mutex::new(release_rx));
     let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
     let entered_tx = Arc::new(Mutex::new(Some(entered_tx)));
+    let (exited_tx, worker_exited) = tokio::sync::oneshot::channel();
+    let exited = Mutex::new(Some(AckOnThreadExit(Some(exited_tx))));
 
     let real_reader = swift_kc.reader();
     let late_bytes = valid.clone();
@@ -775,6 +777,8 @@ async fn timeout_falls_back_within_deadline_discards_late_success_and_keeps_item
         silent_fn: Box::new(|_| ReadResult::InteractionNotAllowed),
         interactive_fn: Box::new(move |_| {
             if let Some(tx) = entered_tx.lock().unwrap().take() {
+                let ack = exited.lock().unwrap().take();
+                STALLED_WORKER_EXIT.with(|slot| *slot.borrow_mut() = ack);
                 let _ = tx.send(());
             }
             let _ = release_rx.lock().unwrap().recv();
@@ -846,9 +850,12 @@ async fn timeout_falls_back_within_deadline_discards_late_success_and_keeps_item
         PairingView::Confirming { .. }
     ));
 
-    let _ = release_tx.send(());
-    tokio::time::sleep(Duration::from_millis(80)).await;
-    let _ = handle.unsent().await;
+    release_tx.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), worker_exited)
+        .await
+        .unwrap()
+        .unwrap();
+    handle.unsent().await.unwrap();
     assert!(matches!(
         handle.snapshot().pairing,
         PairingView::Confirming { .. }
@@ -1012,6 +1019,8 @@ async fn skip_import_remembers_decline_and_discards_late_worker_result() {
     let release_rx = Arc::new(Mutex::new(release_rx));
     let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
     let entered_tx = Arc::new(Mutex::new(Some(entered_tx)));
+    let (exited_tx, worker_exited) = tokio::sync::oneshot::channel();
+    let exited = Mutex::new(Some(AckOnThreadExit(Some(exited_tx))));
     let late_bytes = valid.clone();
 
     let reader = Arc::new(FakeReader {
@@ -1028,6 +1037,8 @@ async fn skip_import_remembers_decline_and_discards_late_worker_result() {
         silent_fn: Box::new(|_| ReadResult::InteractionNotAllowed),
         interactive_fn: Box::new(move |_| {
             if let Some(tx) = entered_tx.lock().unwrap().take() {
+                let ack = exited.lock().unwrap().take();
+                STALLED_WORKER_EXIT.with(|slot| *slot.borrow_mut() = ack);
                 let _ = tx.send(());
             }
             let _ = release_rx.lock().unwrap().recv();
@@ -1102,9 +1113,12 @@ async fn skip_import_remembers_decline_and_discards_late_worker_result() {
     handle.command(Command::Cancel).unwrap();
     handle.unsent().await.unwrap();
 
-    let _ = release_tx.send(());
-    tokio::time::sleep(Duration::from_millis(60)).await;
-    let _ = handle.unsent().await;
+    release_tx.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), worker_exited)
+        .await
+        .unwrap()
+        .unwrap();
+    handle.unsent().await.unwrap();
     assert!(matches!(handle.snapshot().pairing, PairingView::Unpaired));
     assert!(!dir.join("pairing.bin").exists());
 
