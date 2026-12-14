@@ -8,16 +8,18 @@ use security_framework::{
     item::{CloudSync, ItemClass, ItemSearchOptions, SearchResult},
     os::macos::keychain::SecKeychain,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{fmt, fs, io, path::Path, sync::Arc, time::Duration};
 use zeroize::{Zeroize, Zeroizing};
+
+mod marker;
+pub use marker::{load_marker, load_marker_record, ImportMarker, MarkerState, MARKER_FILE};
 
 pub const SWIFT_KEYCHAIN_SERVICE: &str = "to.yumi.yorozu.ios";
 pub const TEST_SERVICE_PREFIX: &str = "to.yumi.yorozu.desktop.test.";
 pub const PAIRING_ACCOUNT: &str = "pairing";
 pub const UNPAIRED_ACCOUNT: &str = "pairing-unpaired";
-pub const MARKER_FILE: &str = "import.json";
 const MARKER_TMP: &str = "import.json.tmp";
 pub const MAX_ITEM_BYTES: usize = 64 * 1024;
 pub const INTERACTIVE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -44,45 +46,10 @@ pub const NOTICE_BUSY: &str =
 pub const NOTICE_DIALOG_OPEN: &str =
     "Dismiss the outstanding macOS Keychain dialog before trying again.";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum MarkerState {
-    Imported,
-    Declined,
-    Revoked,
-    Forgotten,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ImportMarker {
-    pub state: MarkerState,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fp: Option<String>,
-}
-
-impl ImportMarker {
-    pub fn is_tombstone(&self) -> bool {
-        matches!(self.state, MarkerState::Revoked | MarkerState::Forgotten)
-    }
-
-    pub fn tombstones(&self, fp: &str) -> bool {
-        self.is_tombstone() && self.fp.as_deref() == Some(fp)
-    }
-}
-
 pub fn fingerprint(pairing: &Pairing) -> Option<String> {
     let (ed, _, _) = pairing.keys()?;
     let digest = Sha256::digest(wire::signing_public(&ed));
     Some(digest[..8].iter().map(|b| format!("{b:02x}")).collect())
-}
-
-pub fn load_marker_record(dir: &Path) -> Option<ImportMarker> {
-    let bytes = fs::read(dir.join(MARKER_FILE)).ok()?;
-    serde_json::from_slice(&bytes).ok()
-}
-
-pub fn load_marker(dir: &Path) -> Option<MarkerState> {
-    load_marker_record(dir).map(|marker| marker.state)
 }
 
 pub fn save_marker_record(dir: &Path, marker: &ImportMarker) -> io::Result<()> {
