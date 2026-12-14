@@ -333,18 +333,22 @@ test("history displays attachments up to the count limit", async t => {
   assert.equal(histState.open.items[0].attachments.some((a: { name: string }) => a.name === "a32.txt"), false);
 });
 
-test("live replies over the attachment limit are rejected without blocking the next reply", async t => {
+test("live replies over the attachment limit keep the message and the first 32 attachments", async t => {
   const { host, p, convId } = await setupUpload(t);
   const thirtyThreeAtts = overLimitAttachments();
-  const badReplyId = randomUUID();
+  const cappedReplyId = randomUUID();
   const fenceReplyId = randomUUID();
   const from = p.events.length;
   assert.equal(host.broadcast([
-    { kind: "reply", data: { convId, messageId: badReplyId, text: "too many", ts: 20, attachments: thirtyThreeAtts } },
+    { kind: "reply", data: { convId, messageId: cappedReplyId, text: "capped live reply", ts: 20, attachments: thirtyThreeAtts } },
     { kind: "reply", data: { convId, messageId: fenceReplyId, text: "fence ok", ts: 21 } },
   ]), 1);
   await p.wait(e => e.ev === "reply" && e.messageId === fenceReplyId, from);
-  assert.equal(p.events.slice(from).some(e => e.ev === "reply" && e.messageId === badReplyId), false);
+  const snapshot = await pollTransfers(p, s =>
+    s.open?.items?.some((item: { id: string }) => item.id === fenceReplyId));
+  const cappedReply = snapshot.open.items.find((item: { id: string }) => item.id === cappedReplyId);
+  assert.equal(cappedReply?.text, "capped live reply");
+  assert.deepEqual(cappedReply.attachments.map((a: { id: string }) => a.id), thirtyThreeAtts.slice(0, 32).map(a => a.id));
 });
 
 test("download rejects a chunk larger than the advertised byte limit", async t => {
