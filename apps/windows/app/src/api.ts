@@ -90,6 +90,11 @@ export function onChanged(callback: () => void): () => void {
   const unlisten = listen("changed", callback).then(stop => { if (active) callback(); return stop; });
   return () => { active = false; void unlisten.then(stop => stop()); };
 }
+export function onNotificationOpen(callback: () => void): () => void {
+  let active = true;
+  const unlisten = listen("notification-open", () => { if (active) callback(); }, { target: "main" });
+  return () => { active = false; void unlisten.then(stop => stop()); };
+}
 export const pickAttachments = (remaining: number) => invoke<StageBatchResult>("pick_attachments", { remaining });
 export const stageDroppedAttachments = (dropId: string, remaining: number) => invoke<StageBatchResult>("stage_dropped_attachments", { dropId, remaining });
 export const stagePastedAttachment = (name: string, mime: string, dataBase64: string) => invoke<StagedAttachment>("stage_pasted_attachment", { name, mime, dataBase64 });

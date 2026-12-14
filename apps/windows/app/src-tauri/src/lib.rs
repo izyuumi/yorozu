@@ -98,9 +98,11 @@ pub fn run() {
                     let _ = open_app.run_on_main_thread(move || {
                         if let Some(core) = app.try_state::<commands::Core>() {
                             if let Some(handle) = &core.0 {
-                                let _ = handle.command(
-                                    yorozu_core::driver::Command::OpenConversation(Some(conv_id)),
-                                );
+                                let open =
+                                    yorozu_core::driver::Command::OpenConversation(Some(conv_id));
+                                if handle.command(open).is_ok() {
+                                    let _ = app.emit_to("main", "notification-open", ());
+                                }
                             }
                         }
                         if let Some(window) = app.get_webview_window("main") {
