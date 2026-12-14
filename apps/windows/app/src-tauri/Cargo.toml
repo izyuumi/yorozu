@@ -24,6 +24,7 @@ tauri-plugin-opener = "=2.7.3"
 tauri-plugin-single-instance = "=2.5.5"
 
 tempfile = "=3.27.0"
+avif-rust = "=0.3.0"
 base64 = "=0.23.1"
 image = { version = "=0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 serde = { version = "=1.0.229", features = ["derive"] }

@@ -1,6 +1,6 @@
 use crate::{commands::Core, notice};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
+use image::{metadata::Orientation, DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 use serde::Serialize;
 use serde_json::Value;
 use std::{
@@ -25,7 +25,6 @@ use yorozu_core::{
     },
 };
 
-const MAX_AVIF_PREVIEW_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_THUMBNAIL_INPUT_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_THUMBNAIL_DECODED_BYTES: u64 = 96 * 1024 * 1024;
 const MAX_THUMBNAIL_INPUT_EDGE: u32 = 8192;
@@ -608,10 +607,7 @@ fn build_preview_url(path: &Path, mime: &str, size: u64) -> Option<String> {
         "image/gif" => ImageFormat::Gif,
         "image/webp" => ImageFormat::WebP,
         "image/bmp" => ImageFormat::Bmp,
-        "image/avif" if size <= MAX_AVIF_PREVIEW_BYTES => {
-            let bytes = read_bounded(path, MAX_AVIF_PREVIEW_BYTES).ok()?;
-            return Some(format!("data:image/avif;base64,{}", STANDARD.encode(bytes)));
-        }
+        "image/avif" => ImageFormat::Avif,
         _ => return None,
     };
     if size > MAX_THUMBNAIL_INPUT_BYTES {
@@ -622,6 +618,29 @@ fn build_preview_url(path: &Path, mime: &str, size: u64) -> Option<String> {
     if image::guess_format(&bytes).ok()? != format {
         return None;
     }
+    let preview = if format == ImageFormat::Avif {
+        avif_thumbnail(&bytes, MAX_THUMBNAIL_DECODED_BYTES as usize)?
+    } else {
+        raster_thumbnail(&bytes, format)?
+    };
+    let mut png = Cursor::new(Vec::new());
+    preview.write_to(&mut png, ImageFormat::Png).ok()?;
+    Some(format!(
+        "data:image/png;base64,{}",
+        STANDARD.encode(png.into_inner())
+    ))
+}
+
+fn thumbnail(source: DynamicImage) -> DynamicImage {
+    let thumbnail = if source.width().max(source.height()) > THUMBNAIL_EDGE {
+        source.thumbnail(THUMBNAIL_EDGE, THUMBNAIL_EDGE)
+    } else {
+        source
+    };
+    DynamicImage::ImageRgba8(thumbnail.into_rgba8())
+}
+
+fn raster_thumbnail(bytes: &[u8], format: ImageFormat) -> Option<DynamicImage> {
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_THUMBNAIL_INPUT_EDGE);
     limits.max_image_height = Some(MAX_THUMBNAIL_INPUT_EDGE);
@@ -634,20 +653,61 @@ fn build_preview_url(path: &Path, mime: &str, size: u64) -> Option<String> {
     limits.reserve(decoder.total_bytes()).ok()?;
     decoder.set_limits(limits).ok()?;
     let orientation = decoder.orientation().ok()?;
-    let source = DynamicImage::from_decoder(decoder).ok()?;
-    let thumbnail = if width.max(height) > THUMBNAIL_EDGE {
-        source.thumbnail(THUMBNAIL_EDGE, THUMBNAIL_EDGE)
-    } else {
-        source
-    };
-    let mut preview = DynamicImage::ImageRgba8(thumbnail.into_rgba8());
+    let mut preview = thumbnail(DynamicImage::from_decoder(decoder).ok()?);
     preview.apply_orientation(orientation);
-    let mut png = Cursor::new(Vec::new());
-    preview.write_to(&mut png, ImageFormat::Png).ok()?;
-    Some(format!(
-        "data:image/png;base64,{}",
-        STANDARD.encode(png.into_inner())
-    ))
+    Some(preview)
+}
+
+fn avif_thumbnail(bytes: &[u8], budget: usize) -> Option<DynamicImage> {
+    use avif_rust::NativePropertyRecord;
+
+    let pixels = budget / 24;
+    let limits = avif_rust::NativeDecodeLimits::new(
+        MAX_THUMBNAIL_INPUT_BYTES as usize,
+        MAX_THUMBNAIL_INPUT_EDGE as usize,
+        MAX_THUMBNAIL_INPUT_EDGE as usize,
+        pixels,
+        pixels * 2,
+        1024 * 1024,
+        256 * 1024,
+        64,
+        128,
+        0,
+        0,
+        1,
+    )
+    .with_max_live_allocation_bytes(budget)
+    .ok()?;
+    let decoded = avif_rust::decode_frame_bytes_strict_with_limits(bytes, &limits).ok()?;
+    if decoded.information().info().clean_aperture.is_some() {
+        return None;
+    }
+    let rgba = decoded.frame().to_rgba8().ok()?;
+    let image = image::RgbaImage::from_raw(
+        rgba.width.try_into().ok()?,
+        rgba.height.try_into().ok()?,
+        rgba.rgba,
+    )?;
+    let mut preview = thumbnail(DynamicImage::ImageRgba8(image));
+    for property in decoded.information().ordered_primary_properties() {
+        let orientation = match property {
+            NativePropertyRecord::Rotation(rotation) => match rotation.angle {
+                0 => continue,
+                1 => Orientation::Rotate270,
+                2 => Orientation::Rotate180,
+                3 => Orientation::Rotate90,
+                _ => return None,
+            },
+            NativePropertyRecord::Mirror(mirror) => match mirror.axis {
+                0 => Orientation::FlipVertical,
+                1 => Orientation::FlipHorizontal,
+                _ => return None,
+            },
+            _ => continue,
+        };
+        preview.apply_orientation(orientation);
+    }
+    Some(preview)
 }
 
 enum CopyError {
@@ -1544,6 +1604,52 @@ mod tests {
 
         let _bridge = AttachmentBridge::new(dir.0.clone());
         assert!(!stale.exists());
+    }
+
+    const RED_AVIF: &str = concat!(
+        "AAAAIGZ0eXBhdmlmAAAAAGF2aWZtaWYxbWlhZk1BMUEAAAGQbWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAcGljdAAA",
+        "AAAAAAAAAAAAAAAAAAAOcGl0bQAAAAAAAQAAACxpbG9jAAAAAEQAAAIAAQAAAAEAAAH6AAAAWAACAAAAAQAAAbgA",
+        "AABCAAAAQmlpbmYAAAAAAAIAAAAaaW5mZQIAAAAAAQAAYXYwMUNvbG9yAAAAABppbmZlAgAAAAACAABhdjAxQWxw",
+        "aGEAAAAAGmlyZWYAAAAAAAAADmF1eGwAAgABAAEAAADNaXBycAAAAKZpcGNvAAAAFGlzcGUAAAAAAAADAAAAAbAA",
+        "AAAQcGl4aQAAAAADCAgIAAAADGF2MUOBJAAAAAAAE2NvbHJuY2x4AAEAAgAGgAAAAAlpcm90AQAAAA5waXhpAAAA",
+        "AAEIAAAADGF2MUOBBBwAAAAAOGF1eEMAAAAAdXJuOm1wZWc6bXBlZ0I6Y2ljcDpzeXN0ZW1zOmF1eGlsaWFyeTph",
+        "bHBoYQAAAAAfaXBtYQAAAAAAAAACAAEFAQKDBIUAAgQBBocIAAAAom1kYXQSAAoHGSYv/XsKgDI1EZAGGFC3qHE+",
+        "rpKxlPJ2VsrhDnxKGLlrHhA6ij4134GDXR73K1Vzi4htNKgDx80ONEIOgoASAAoKOSYv/XsICBA0gDJIEZABhhhh",
+        "ALSD6iFKShuOIsOVgRwMWI+7bK6RbQeOvq0riiplR6fiSkVCu8hAO4YXgx2aLTsNI6ndkMnAJdiCBVy3emolEpco",
+    );
+
+    #[test]
+    fn avif_thumbnail_is_png_and_the_staged_file_stays_avif() {
+        let dir = TempDir::new("avif-thumbnail");
+        let bridge = AttachmentBridge::with_locale(dir.0.clone(), Locale::En);
+        let staged = bridge
+            .stage_bytes("red", "image/avif", RED_AVIF, 1024)
+            .unwrap();
+        let preview = staged.preview_url.unwrap();
+        let encoded = preview.strip_prefix("data:image/png;base64,").unwrap();
+        let png = STANDARD.decode(encoded).unwrap();
+        let thumbnail = image::load_from_memory_with_format(&png, ImageFormat::Png)
+            .unwrap()
+            .to_rgba8();
+        assert_eq!(thumbnail.dimensions(), (360, 640));
+        let [r, g, b, a] = thumbnail.get_pixel(180, 320).0;
+        assert!(r > 230 && g < 40 && b < 40 && a.abs_diff(128) <= 2);
+
+        let files = bridge.load_staged_files(&[staged.id], 1024).unwrap();
+        assert_eq!(files[0].mime, "image/avif");
+        assert_eq!(files[0].bytes, STANDARD.decode(RED_AVIF).unwrap());
+    }
+
+    #[test]
+    fn avif_respects_the_decode_budget_and_rejects_mislabeled_files() {
+        let bytes = STANDARD.decode(RED_AVIF).unwrap();
+        assert!(avif_thumbnail(&bytes, 6 * 1024 * 1024).is_none());
+
+        let dir = TempDir::new("avif-limits");
+        let path = dir.0.join("blue.png");
+        image::RgbImage::new(8, 4).save(&path).unwrap();
+        let size = fs::metadata(&path).unwrap().len();
+        assert!(build_preview_url(&path, "image/avif", size).is_none());
     }
 
     #[test]
