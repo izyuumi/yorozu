@@ -110,7 +110,7 @@ const rule = /^ {0,3}([-*_])(?:\s*\1){2,}\s*$/;
 const quote = /^ {0,3}> ?/;
 const item = /^( {0,3})([-*+]|\d{1,9}[.)])(\s+|$)(.*)$/;
 const starts = (line: string) => !!openFence(line) || heading.test(line) || rule.test(line) || quote.test(line) || item.test(line);
-const inlinePattern = /(?<!`)(`+)([^`]|[^`][\s\S]*?[^`])\1(?!`)|\*\*(.+?)\*\*|__(.+?)__|~~(.+?)~~|\*([^*\s](?:.*?[^*\s])?)\*|\b_([^_\s](?:.*?[^_\s])?)_\b|!?\[([^\]]*)\]\(([^)\s]*)(?:\s+"[^"]*")?\)|<(https?:[^>\s]+)>/g;
+const inlineStyle = /(?<!`)(`+)([^`]|[^`][\s\S]*?[^`])\1(?!`)|\*\*(.+?)\*\*|__(.+?)__|~~(.+?)~~|\*([^*\s](?:.*?[^*\s])?)\*|\b_([^_\s](?:.*?[^_\s])?)_\b/g;
 
 export function safeHref(destination: string) {
   try {
@@ -123,21 +123,86 @@ export function safeHref(destination: string) {
 
 export const linkText = (link: { text: string; href: string }) => (link.text === link.href || safeHref(link.text) === link.href) ? link.text : `${link.text} (${link.href})`;
 
+type LinkSpan = { start: number; end: number; labelStart: number; labelEnd: number; hrefStart: number; hrefEnd: number };
+const space = (char: string) => /\s/.test(char);
+
+function linkScanner(text: string) {
+  const next = (stop: (char: string) => boolean) => {
+    let at = 0;
+    return (from: number) => {
+      at = Math.max(at, from);
+      while (at < text.length && !stop(text[at])) at++;
+      return at;
+    };
+  };
+  const bracket = next(c => c === "]");
+  const destination = next(c => c === ")" || space(c));
+  const nonSpace = next(c => !space(c));
+  const quoteEnd = next(c => c === '"');
+  const angle = next(c => c === ">" || space(c));
+  let at = 0;
+  return (from: number): LinkSpan | undefined => {
+    at = Math.max(at, from);
+    while (at < text.length) {
+      const start = at++;
+      const open = text.startsWith("![", start) ? start + 1 : start;
+      if (text[open] === "[") {
+        const labelStart = open + 1;
+        const labelEnd = bracket(labelStart);
+        if (text[labelEnd + 1] !== "(") continue;
+        const hrefStart = labelEnd + 2;
+        const hrefEnd = destination(hrefStart);
+        let close = hrefEnd;
+        if (close < text.length && space(text[close])) {
+          const title = nonSpace(close);
+          if (text[title] !== '"') continue;
+          close = quoteEnd(title + 1) + 1;
+        }
+        if (text[close] === ")") return { start, end: close + 1, labelStart, labelEnd, hrefStart, hrefEnd };
+      } else if (text[start] === "<") {
+        const hrefStart = start + 1;
+        const prefix = text.startsWith("https:", hrefStart) ? 6 : text.startsWith("http:", hrefStart) ? 5 : 0;
+        if (!prefix) continue;
+        const hrefEnd = angle(hrefStart + prefix);
+        if (hrefEnd > hrefStart + prefix && text[hrefEnd] === ">") {
+          return { start, end: hrefEnd + 1, labelStart: hrefStart, labelEnd: hrefEnd, hrefStart, hrefEnd };
+        }
+      }
+    }
+  };
+}
+
 export function inline(text: string): Inline[] {
   const out: Inline[] = [];
+  const nextLink = linkScanner(text);
+  const styles = new RegExp(inlineStyle);
+  let style = styles.exec(text);
+  let link = nextLink(0);
   let last = 0;
-  for (const m of text.matchAll(inlinePattern)) {
-    if (m.index > last) out.push({ kind: "text", text: text.slice(last, m.index) });
-    const [, , span, strong1, strong2, del, em1, em2, label, destination, url] = m;
-    const href = safeHref(destination ?? url ?? "");
-    const code = span !== undefined && /^ [\s\S]*\S[\s\S]* $/.test(span) ? span.slice(1, -1) : span;
-    if (code !== undefined) out.push({ kind: "code", text: code });
-    else if ((strong1 ?? strong2) !== undefined) out.push({ kind: "strong", text: (strong1 ?? strong2)! });
-    else if (del !== undefined) out.push({ kind: "del", text: del });
-    else if ((em1 ?? em2) !== undefined) out.push({ kind: "em", text: (em1 ?? em2)! });
-    else if (href) out.push({ kind: "link", text: label || url || href, href });
-    else out.push({ kind: "text", text: label ?? url ?? "" });
-    last = m.index + m[0].length;
+  while (style || link) {
+    if (link && (!style || link.start < style.index)) {
+      if (link.start > last) out.push({ kind: "text", text: text.slice(last, link.start) });
+      const label = text.slice(link.labelStart, link.labelEnd);
+      const href = safeHref(text.slice(link.hrefStart, link.hrefEnd));
+      out.push(href ? { kind: "link", text: label || href, href } : { kind: "text", text: label });
+      last = link.end;
+      link = nextLink(last);
+      if (style && style.index < last) {
+        styles.lastIndex = last;
+        style = styles.exec(text);
+      }
+    } else if (style) {
+      if (style.index > last) out.push({ kind: "text", text: text.slice(last, style.index) });
+      const [, , span, strong1, strong2, del, em1, em2] = style;
+      const code = span !== undefined && /^ [\s\S]*\S[\s\S]* $/.test(span) ? span.slice(1, -1) : span;
+      if (code !== undefined) out.push({ kind: "code", text: code });
+      else if ((strong1 ?? strong2) !== undefined) out.push({ kind: "strong", text: (strong1 ?? strong2)! });
+      else if (del !== undefined) out.push({ kind: "del", text: del });
+      else if ((em1 ?? em2) !== undefined) out.push({ kind: "em", text: (em1 ?? em2)! });
+      last = styles.lastIndex;
+      style = styles.exec(text);
+      if (link && link.start < last) link = nextLink(last);
+    }
   }
   if (last < text.length) out.push({ kind: "text", text: text.slice(last) });
   return out.filter(part => part.text !== "");

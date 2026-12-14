@@ -322,6 +322,8 @@ fn a_same_id_history_row_without_a_card_keeps_the_live_card() {
     refresh(&mut m, &o, vec![agent("live-id", 5, "Done", Some("card"))]);
     live_card_kept(&m);
     assert_eq!(row(&m, "live-id")[0].seq, Some(5));
+    refresh(&mut m, &o, vec![]);
+    assert!(row(&m, "live-id")[0].view().0.contains("report.pdf"));
 }
 #[test]
 fn a_confirmed_card_survives_a_later_plain_same_id_row() {
@@ -335,19 +337,133 @@ fn a_confirmed_card_survives_a_later_plain_same_id_row() {
     live_card_kept(&m);
 }
 #[test]
-fn a_different_same_id_history_card_keeps_both_cards() {
+fn same_id_history_prefers_the_renderable_history_card_without_a_duplicate_row() {
     let (mut m, o) = opened_machine();
     reply(&mut m, &o, "live-id", "Done", "card");
     for _ in 0..2 {
         refresh(&mut m, &o, vec![agent("live-id", 5, "Done", Some("other"))]);
-        assert_eq!(copies(&m, "card"), 1);
+        assert_eq!(row(&m, "live-id").len(), 1);
         assert_eq!(copies(&m, "other"), 1);
     }
     let mut empty = agent("live-id", 5, "Done", None);
     empty.presentation = Presentation::from_value(&serde_json::json!({"blocks":[]}));
     assert!(empty.presentation.is_some());
     refresh(&mut m, &o, vec![empty]);
-    assert_eq!(copies(&m, "card"), 1);
+    assert_eq!(row(&m, "live-id").len(), 1);
+    assert_eq!(copies(&m, "other"), 1);
+}
+#[test]
+fn a_card_keeps_its_legacy_attachment_notice_after_matching_history() {
+    let (mut m, o) = opened_machine();
+    reply(
+        &mut m,
+        &o,
+        "live-id",
+        "Done\n\n(Attachment: report.pdf; update Yorozu to open it.)",
+        "card",
+    );
+    for rows in [vec![agent("live-id", 5, "Done", Some("card"))], vec![]] {
+        refresh(&mut m, &o, rows);
+        let rows = row(&m, "live-id");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].view().0.matches("report.pdf").count(), 1);
+    }
+}
+
+#[test]
+fn two_live_card_parts_with_one_identity_survive_empty_history_without_duplicate_rows() {
+    let (mut m, o) = opened_machine();
+    reply(&mut m, &o, "live-id", "", "first measurement");
+    reply(&mut m, &o, "live-id", "", "second measurement");
+    reply(&mut m, &o, "live-id", "", "second measurement");
+    refresh(&mut m, &o, vec![]);
+    let rows = row(&m, "live-id");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].presentation.as_ref().unwrap().fallback_text(),
+        "first measurement\n\nsecond measurement"
+    );
+}
+
+#[test]
+fn an_older_confirmed_card_never_moves_after_the_latest_history_reply() {
+    let (mut m, o) = opened_machine();
+    reply(&mut m, &o, "live-id", "Done", "card");
+    refresh(
+        &mut m,
+        &o,
+        vec![agent("live-id", 5, "Done", Some("different history card"))],
+    );
+    m.step(Event::Open(Some("b".into())), &o, 4);
+    m.step(Event::Open(Some("c".into())), &o, 5);
+    refresh(&mut m, &o, vec![agent("latest", 27, "New", None)]);
+    let items = &m.open.as_ref().unwrap().items;
+    assert_eq!(items.last().unwrap().id, "latest");
+    assert!(row(&m, "live-id").iter().all(|i| i.seq == Some(5)));
+}
+#[test]
+fn refreshing_keeps_only_recent_unconfirmed_cards_but_never_drops_confirmed_history() {
+    let (mut m, o, first_page) = matched_open();
+    reply(&mut m, &o, "confirmed", "", "Saved plan");
+    live(
+        &mut m,
+        answer(
+            &first_page,
+            vec![agent("confirmed", 1, "", Some("Saved plan"))],
+            false,
+        ),
+        &o,
+        2,
+    );
+    for n in 0..66 {
+        let conversation = if n < 33 { "c" } else { "b" };
+        reply_to(
+            &mut m,
+            &o,
+            conversation,
+            &format!("daily-{n}"),
+            "",
+            &format!("Daily plan {n}"),
+        );
+    }
+    let first = row(&m, "daily-0");
+    assert_eq!(first[0].view().0, "Daily plan 0");
+    assert!(first[0].presentation.is_none());
+    m.step(Event::SessionOpened(true), &o, 10);
+    let newest = matched_list(&mut m, &o, 11);
+    live(&mut m, answer(&newest, vec![], false), &o, 12);
+    assert!(row(&m, "daily-0").is_empty());
+    assert!(row(&m, "daily-1").is_empty());
+    assert_eq!(
+        row(&m, "daily-2")[0].presentation,
+        text_card("Daily plan 2")
+    );
+    let recent_background = m.items("b").iter().find(|i| i.id == "daily-65").unwrap();
+    assert_eq!(recent_background.presentation, text_card("Daily plan 65"));
+    assert_eq!(row(&m, "confirmed")[0].seq, Some(1));
+    assert_eq!(
+        row(&m, "confirmed")[0].presentation,
+        text_card("Saved plan")
+    );
+}
+
+#[test]
+fn the_first_open_of_a_listed_background_chat_keeps_its_unconfirmed_card() {
+    let (mut m, o) = opened_machine();
+    m.step(Event::SessionOpened(false), &o, 1);
+    live(&mut m, list(&["c", "b"]), &o, 1);
+    live(&mut m, page("c", None, vec![], false), &o, 2);
+    reply_to(&mut m, &o, "b", "background", "", "Background plan");
+    m.step(Event::Open(Some("b".into())), &o, 3);
+    assert_eq!(
+        row(&m, "background")[0].presentation,
+        text_card("Background plan")
+    );
+    live(&mut m, page("b", None, vec![], false), &o, 4);
+    assert_eq!(
+        row(&m, "background")[0].presentation,
+        text_card("Background plan")
+    );
 }
 #[test]
 fn switching_conversations_keeps_live_cards_including_background_replies() {

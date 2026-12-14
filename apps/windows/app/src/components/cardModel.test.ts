@@ -213,3 +213,13 @@ test("indented card code preserves line breaks and interior indentation", () => 
   assert.deepEqual(blocks.map(block => block.kind), ["paragraph", "code", "paragraph"]);
   assert.deepEqual(blocks[1], { kind: "code", code: "echo one\n  echo two\n\necho three" });
 });
+
+test("inline titles, images and code keep their established link text behavior", () => {
+  const [p] = markdown('Read **the overview**, [the report](https://example.com/r "Title"), ![diagram](https://example.com/d), and `<https://example.com/code>`.');
+  assert.deepEqual(p, { kind: "paragraph", text: [
+    { kind: "text", text: "Read " }, { kind: "strong", text: "the overview" }, { kind: "text", text: ", " },
+    { kind: "link", text: "the report", href: "https://example.com/r" }, { kind: "text", text: ", " },
+    { kind: "link", text: "diagram", href: "https://example.com/d" }, { kind: "text", text: ", and " },
+    { kind: "code", text: "<https://example.com/code>" }, { kind: "text", text: "." },
+  ] });
+});
