@@ -152,6 +152,8 @@ export function Devices({ view, imported, act }: { view: DevicesView; imported?:
   const locale = formatLocale(language);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const [adding, setAdding] = useState(false);
+  const canAdd = view.available && view.inviteAvailable;
+  if (adding && !canAdd) setAdding(false);
   useEffect(() => { if (view.ready && view.available) act(command("refresh_devices")); }, [view.ready, view.available]);
   const current = view.devices?.find(d => d.current);
   const revokeOther = (device: DeviceInfo) => setConfirmation({
@@ -174,7 +176,7 @@ export function Devices({ view, imported, act }: { view: DevicesView; imported?:
         </li>)}
       </ul> : <p className="note" role="status">{view.ready ? t("Loading…") : t("Not connected")}</p>}
       {view.error && <p className="devices-error" role="alert">{view.error}</p>}
-      {view.inviteAvailable && <button type="button" disabled={!view.ready} onClick={() => setAdding(true)}>{t("Add a Device…")}</button>}
+      {canAdd && <button type="button" disabled={!view.ready} onClick={() => setAdding(true)}>{t("Add a Device…")}</button>}
     </Section>}
     <Section footer={imported
       ? t("This app uses the Yorozu Mac app’s pairing. Forget clears only this app’s copy. Revoke removes the shared device on the host and signs out both apps.")
@@ -201,6 +203,6 @@ export function Devices({ view, imported, act }: { view: DevicesView; imported?:
       </div>}
     </Section>
     <Confirm confirmation={confirmation} onClose={() => setConfirmation(null)} />
-    {adding && <AddDevice view={view} act={act} onDone={() => setAdding(false)} />}
+    {canAdd && adding && <AddDevice view={view} act={act} onDone={() => setAdding(false)} />}
   </div>;
 }
