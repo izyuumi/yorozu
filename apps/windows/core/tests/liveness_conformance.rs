@@ -227,8 +227,6 @@ struct Harness {
     liveness: liveness::Machine,
     outbox: outbox::Machine,
     sync: sync::Machine,
-    open_conv: Option<String>,
-    items: HashMap<String, Vec<model::Item>>,
     online: bool,
     sig_seq: u64,
 }
@@ -245,25 +243,22 @@ impl Harness {
             liveness: liveness::Machine::with_locale(Locale::En),
             outbox: outbox::Machine::with_locale(Locale::En),
             sync: sync::Machine::default(),
-            open_conv: None,
-            items: HashMap::new(),
             online: false,
             sig_seq: 0,
         }
     }
 
     fn open_items(&self, conv_id: &str) -> &[model::Item] {
-        if self.open_conv.as_deref() == Some(conv_id) {
-            self.items.get(conv_id).map_or(&[], Vec::as_slice)
+        if self
+            .sync
+            .open
+            .as_ref()
+            .is_some_and(|open| open.conv_id == conv_id)
+        {
+            self.sync.items(conv_id)
         } else {
             &[]
         }
-    }
-
-    fn push_item(&mut self, conv_id: &str, item: model::Item) {
-        let list = self.items.entry(conv_id.to_owned()).or_default();
-        list.retain(|existing| !existing.same_key(&item));
-        list.push(item);
     }
 
     fn run_step(&mut self, scenario_id: &str, idx: usize, step: &Step) {
@@ -304,8 +299,6 @@ impl Harness {
                     .unwrap_or_else(|e| panic!("{scenario_id} step {idx}: save_file failed: {e}"));
                 self.pairing = pairing.clone();
                 self.online = false;
-                self.open_conv = None;
-                self.items.clear();
                 self.outbox = outbox::Machine::with_locale(Locale::En);
                 self.sync = sync::Machine::default();
                 self.liveness = liveness::Machine::with_locale(Locale::En);
@@ -318,11 +311,8 @@ impl Harness {
                 self.liveness.clear();
                 self.outbox = outbox::Machine::with_locale(Locale::En);
                 self.sync.reset();
-                self.items.clear();
-                self.open_conv = None;
             }
             Step::OpenConversation { conv_id, now } => {
-                self.open_conv = Some(conv_id.clone());
                 self.sync
                     .step(sync::Event::Open(Some(conv_id.clone())), &self.outbox, *now);
             }
@@ -352,11 +342,7 @@ impl Harness {
                 self.liveness
                     .on_outgoing(&msg, attachments.as_deref(), *now);
                 self.sync
-                    .step(sync::Event::Outgoing(msg.clone()), &self.outbox, *now);
-                let mut item = model::Item::live("user", message_id, text, *now as i64);
-                item.attachments = attachments.clone().unwrap_or_default();
-                item.reply_to = reply_to.clone();
-                self.push_item(conv_id, item);
+                    .step(sync::Event::Outgoing(msg), &self.outbox, *now);
             }
             Step::RelayAccepted {
                 conv_id,
@@ -395,8 +381,6 @@ impl Harness {
                     }
                     Envelope::Reply(r) => {
                         self.liveness.on_reply(&r.conv_id);
-                        let item = model::Item::live("agent", &r.message_id, &r.text, r.ts);
-                        self.push_item(&r.conv_id, item);
                     }
                     Envelope::MessageError(e) => {
                         let resolved = e.conv_id.clone().or_else(|| {
@@ -407,16 +391,13 @@ impl Harness {
                                 .find(|r| r.message.message_id == mid)
                                 .map(|r| r.message.conv_id.clone())
                                 .or_else(|| {
-                                    self.open_conv
+                                    self.sync
+                                        .open
                                         .as_ref()
-                                        .filter(|c| {
-                                            self.items.get(*c).is_some_and(|items| {
-                                                items
-                                                    .iter()
-                                                    .any(|i| i.kind == "user" && i.id == mid)
-                                            })
+                                        .filter(|o| {
+                                            o.items.iter().any(|i| i.kind == "user" && i.id == mid)
                                         })
-                                        .cloned()
+                                        .map(|o| o.conv_id.clone())
                                 })
                         });
                         if let Some(conv_id) = resolved {
@@ -433,9 +414,6 @@ impl Harness {
                         if let Some(items) = &h.items {
                             let newest = h.before.is_none();
                             self.liveness.on_history(&h.conv_id, items, newest, *now);
-                            for item in items {
-                                self.push_item(&h.conv_id, item.clone());
-                            }
                         }
                     }
                     Envelope::ReadCursor(c) => {
@@ -550,12 +528,7 @@ impl Harness {
                         self.outbox.step(outbox::Event::Send(msg.clone()));
                         self.liveness.on_outgoing(&msg, None, *now);
                         self.sync
-                            .step(sync::Event::Outgoing(msg.clone()), &self.outbox, *now);
-                        let mut item =
-                            model::Item::live("user", &msg.message_id, &msg.text, *now as i64);
-                        item.attachments = msg.attachments.clone().unwrap_or_default();
-                        item.reply_to = msg.reply_to.clone();
-                        self.push_item(conv_id, item);
+                            .step(sync::Event::Outgoing(msg), &self.outbox, *now);
                     }
                     other => panic!("{scenario_id} step {idx}: unknown resend expectation {other}"),
                 }
