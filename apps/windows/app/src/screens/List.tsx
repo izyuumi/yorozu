@@ -73,9 +73,14 @@ export function List({ conversations, activeId, act, automations, canPatch = fal
   const [editing, setEditing] = useState<Conv | null>(null);
   const [title, setTitle] = useState("");
   const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => { if (editing) dialog.current?.showModal(); }, [editing]);
+  const editedExists = !!editing && conversations.some(c => c.convId === editing.convId);
+  useEffect(() => {
+    if (editedExists) dialog.current?.showModal();
+    else if (editing) dialog.current?.close();
+  }, [editing, editedExists]);
   const open = (convId: string, messageId?: string | null) => { reveal?.(convId, messageId ?? undefined); act(command("open_conversation", { convId })); };
   const searching = !!field && searchTerms(field.query).length > 0;
+  const currentResults = search?.query === field?.query ? search : undefined;
   const patchable = (conv: Conv) => canPatch && !!conversations.find(c => c.convId === conv.convId)?.renamable;
   const closeMenu = () => { menu?.from?.focus(); setMenu(null); };
   const showMenu = (c: Conv) => (e: MouseEvent<HTMLElement>) => {
@@ -90,7 +95,7 @@ export function List({ conversations, activeId, act, automations, canPatch = fal
     {field && <input type="search" className="conv-search" placeholder={t("Search Conversations")} aria-label={t("Search Conversations")} value={field.query}
       maxLength={SEARCH_MAX} onChange={e => field.setQuery(e.target.value)}
       onKeyDown={e => { if (e.key === "Escape" && field.query) { e.preventDefault(); field.setQuery(""); } }} />}
-    {searching ? <Results found={search} activeId={activeId} open={open} /> : <>
+    {searching ? <Results found={currentResults} activeId={activeId} open={open} /> : <>
       <button className="new-chat" onClick={() => act(command("new_conversation"))}><span aria-hidden="true">＋</span> {t("New Conversation")}</button>
       {automations && <button className="automations" aria-current={automations.current ? "page" : undefined}
         onClick={automations.show}><CronIcon name="clock" />{t("Automations")}</button>}

@@ -2696,15 +2696,19 @@ impl Driver {
     fn publish(&mut self) {
         let now = self.platform.now_ms();
         let host_ready = self.conn.state == State::Open;
+        let key = (self.search.clone(), self.chat.revision());
+        let search = (self.searched.as_ref() != Some(&key)).then(|| {
+            let results = crate::search::run(&self.chat, &self.search);
+            self.searched = Some(key);
+            results
+        });
         let mut snapshot = self
             .handle
             .snapshot
             .write()
             .unwrap_or_else(|e| e.into_inner());
-        let key = (self.search.clone(), self.chat.revision());
-        if self.searched.as_ref() != Some(&key) {
-            snapshot.search = crate::search::run(&self.chat, &self.search);
-            self.searched = Some(key);
+        if let Some(results) = search {
+            snapshot.search = results;
         }
         snapshot.can_patch = self.conn.state == State::Open && self.session.is_some();
         snapshot.list = self
