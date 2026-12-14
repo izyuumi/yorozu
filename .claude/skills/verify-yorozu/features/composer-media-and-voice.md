@@ -32,6 +32,12 @@ For both trials the fake host withholds the mapped reply from history until the 
 
 Keep the numbered host excerpts, action JSON, `*-attachment-ui.json` and `*-attachment-screen.png` under `evidence/send-and-reply/`. The simulator proof is pending. Its scope is inbound display. The 15-minute tail belongs to the virtual-clock unit replays, and downloading the file requires a separate proof.
 
+### Missing uploaded file (focused simulator trial)
+
+On a fresh `bin/up --fake-host` run, use `bin/doctor`, `bin/drive pair-paste-code` and `bin/drive turn attachment-missing`. Always release that run with `bin/down <run id>`. This trial stays outside `--all-traces` pending simulator proof.
+
+The runner stages a 42-byte synthetic `report.txt` in the owned simulator’s temporary app directory and pastes its file URL through the composer. In `evidence/send-and-reply/`, check the numbered host log for matching bytes and attachment metadata, the delivered message ID, its `attachment_missing` warning and the subsequent live reply. The fake host discards only that uploaded file and withholds history until both UI checks pass. Check the screenshots and both `*-upload-ui.json` trees for the local file, caption and warning without Resend, then the same rows plus “Please attach the report again.” The virtual-clock suite covers the 15-minute tail. The trial exercises paste and upload only, leaving the Files chooser and real agent behavior unverified.
+
 ## Gotchas
 
 - A compile does not prove microphone permission or model availability. The [compile guide](../../../../docs/release.md#compile-checks) documents simulator exclusions.

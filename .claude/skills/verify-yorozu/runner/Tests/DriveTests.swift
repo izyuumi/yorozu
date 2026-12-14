@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 
 private struct Step: Decodable {
     var action: String
@@ -138,6 +139,20 @@ final class DriveTests: XCTestCase {
             try list(app)
             try row(try XCTUnwrap(step.text), in: app).tap()
             try wait("composer.text", in: app, seconds: 10)
+        case "trace-upload":
+            let file = URL(fileURLWithPath: try XCTUnwrap(step.target))
+            let name = try XCTUnwrap(step.fileName)
+            try expect(file.lastPathComponent == name, "Unexpected upload name")
+            UIPasteboard.general.setItems([["public.url": file as NSURL]],
+                                          options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(60)])
+            let composer = try control("composer.text", in: app)
+            composer.tap()
+            composer.press(forDuration: 1)
+            try tap("Paste", in: app)
+            try wait("Remove " + name, in: app, seconds: 10)
+            try type(try XCTUnwrap(step.text), into: "composer.text", in: app)
+            shot()
+            try tap("composer.send", in: app)
         case "trace-send":
             try type(try XCTUnwrap(step.text), into: "composer.text", in: app)
             try tap("composer.send", in: app)
@@ -210,6 +225,13 @@ final class DriveTests: XCTestCase {
             try attachmentState(step, in: app)
         case "trace-state", "trace-reaction-state":
             if step.afterAdvance != true, let last = step.labels?.last { try wait(last, in: app, seconds: 5) }
+            if step.fileLabel != nil {
+                let title = try XCTUnwrap(step.target)
+                if step.index == nil { try dismissTip(in: app, seconds: 2) }
+                try expect(app.navigationBars[title].exists && !app.alerts.firstMatch.exists && !app.otherElements["TipView"].exists,
+                           "Expected unobscured upload conversation " + title)
+                attachUI(app, named: "upload-ui")
+            }
             for (selector, expected) in [("The agent is typing", step.typing), ("The agent hasn’t responded in 5 minutes.", step.stalled)] {
                 if let expected {
                     let start = Date()
@@ -237,6 +259,14 @@ final class DriveTests: XCTestCase {
                 var actual: [String] = []
                 var resendButtons = 0
                 func visit(_ node: any XCUIElementSnapshot) {
+                    if let file = step.fileLabel, node.elementType == .button {
+                        if node.label == file && node.isEnabled && !node.frame.isEmpty {
+                            actual.append(file)
+                            return
+                        }
+                        if step.index == nil && ["Reply", "Copy as Markdown", "React"].contains(node.label) { return }
+                        actual.append("Unexpected button " + node.label)
+                    }
                     let isResend = node.elementType == .button && node.label == "Resend"
                     if isResend { resendButtons += 1 }
                     if node.elementType == .staticText { actual.append(node.label) }
@@ -246,7 +276,8 @@ final class DriveTests: XCTestCase {
                     }
                 }
                 visit(try transcript.snapshot())
-                try expect(actual == labels, "Expected transcript " + String(describing: labels) + ", saw " + String(describing: actual))
+                let expected = (step.fileLabel.map { [$0] } ?? []) + labels
+                try expect(actual == expected, "Expected transcript " + String(describing: expected) + ", saw " + String(describing: actual))
                 let expectedButtons = try XCTUnwrap(step.resendButtons)
                 try expect(resendButtons == expectedButtons, "Expected \(expectedButtons) Resend buttons, saw \(resendButtons)")
             }

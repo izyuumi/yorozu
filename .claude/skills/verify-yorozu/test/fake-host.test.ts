@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { test } from "node:test";
 import { defaultTrace, turnPlan } from "../bin/services.ts";
 
-import { reactionBothWays, readTrace, renameArchive, replay, replaySteps, replyWithAttachment, traceIds } from "../bin/replay.ts";
+import { attachmentMissing, reactionBothWays, readTrace, renameArchive, replay, replaySteps, replyWithAttachment, reportBytes, traceIds } from "../bin/replay.ts";
+import { receiveChunk, receiveStatus, Spool } from "../../../../plugins/openclaw-yorozu/src/spool.ts";
 import type { ConvPatch, Event, Reaction } from "../../../../plugins/openclaw-yorozu/src/envelope.ts";
 import type { Request } from "../../../../plugins/openclaw-yorozu/src/hub.ts";
 
@@ -72,6 +74,68 @@ test("23 traces are runnable, with two named v2 skips", () => {
   assert.deepEqual(runnable, traces.filter(id => !skipped.includes(id)).sort());
   for (const id of runnable) replaySteps(readTrace(id), id, "http://127.0.0.1");
   for (const id of skipped) assert.throws(() => readTrace(id), /Invalid trace/);
+});
+
+test("focused missing-file replay checks the warning before releasing the reply and retains both rows", () => {
+  const trace = readTrace(attachmentMissing, true);
+  const steps = replaySteps(trace, trace.id, "http://127.0.0.1");
+  assert.deepEqual(steps.map(s => s.action === "host-step" ? s.index : s.action),
+    ["open-trace", 0, "trace-upload", 1, 2, "delivery", 3, 4, "trace-state", 5, 6, 7, "trace-state"]);
+  assert.deepEqual(steps[2], { action: "trace-upload", text: "Read the report.", fileName: "report.txt" });
+  const labels = ["You: Read the report.", "The host couldn’t handle this: not on the host, so the agent did not get them: report.txt"];
+  const check = { action: "trace-state", target: "Reports", fileLabel: "report.txt, 42 bytes", resendButtons: 0 };
+  assert.deepEqual(steps[8], { ...check, index: 5, labels });
+  assert.deepEqual(steps.at(-1), { ...check, labels: [...labels, "Please attach the report again."], typing: false, stalled: false });
+});
+
+test("the synthetic upload completes through the spool before a message-scoped warning and live reply", async t => {
+  const dir = mkdtempSync(resolve(tmpdir(), "report-upload-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const trace = readTrace(attachmentMissing, true);
+  const wire: Event[] = [];
+  type Fake = Parameters<typeof replay>[0];
+  const store: Fake["store"] = new Map();
+  const storedFiles: Fake["storedFiles"] = new Map();
+  const uploads: Fake["uploads"] = [];
+  const served = new Map([["device", { phase: "live", peer: { capabilities: ["attachments"] } }]]);
+  const run = replay({ store, storedFiles, uploads, hub: { served } } as unknown as Fake,
+    trace, events => { wire.push(...events); return 1; }, false, {});
+  const convId = run.convId, messageId = crypto.randomUUID(), attachmentId = crypto.randomUUID();
+  const file = { id: attachmentId, name: "report.txt", mime: "text/plain", size: 42 };
+  store.set(convId, { title: run.title, updatedAt: 0, items: [] });
+  await run.step(0);
+  const receiver = {
+    spool: new Spool({ dir, chunkBytes: 160 * 1024 }), maxBytes: 128 * 1024 * 1024,
+    isStored: async (id: string) => storedFiles.has(id),
+    store: async ({ path }: { path: string }) => { storedFiles.set(attachmentId, { ...file, bytes: readFileSync(path) }); },
+  };
+  const query = { attachmentId, size: 42, count: 1, sha256: createHash("sha256").update(reportBytes).digest("hex") };
+  assert.deepEqual(await receiveStatus(receiver, query), [{ kind: "upload_state", data: { attachmentId, done: false, have: [] } }]);
+  const chunk = { ...query, name: file.name, mime: file.mime, index: 0, data: reportBytes.toString("base64") };
+  uploads.push(chunk);
+  assert.deepEqual(await receiveChunk(receiver, chunk), [{ kind: "upload_ack", data: { attachmentId, index: 0, done: true } }]);
+  const message = { convId, messageId, text: "Read the report.", attachments: [file] };
+  run.messages.push(message);
+  run.receipts.add(messageId);
+  for (const i of [1, 2, 3]) await run.step(i);
+  assert.equal(storedFiles.size, 1);
+  await run.step(4);
+  assert.equal(storedFiles.size, 0);
+  assert.deepEqual(wire, [
+    { kind: "conv_update", data: { convId, title: "Reports" } },
+    { kind: "delivered", data: { convId, messageId } },
+    { kind: "error", data: { convId, messageId, code: "attachment_missing",
+      message: "not on the host, so the agent did not get them: report.txt" } },
+  ]);
+  for (const i of [5, 6, 7]) await run.step(i);
+  assert.equal(wire.length, 4);
+  const reply = wire[3];
+  assert(reply.kind === "reply" && reply.data.convId === convId && reply.data.text === "Please attach the report again.");
+  assert.deepEqual(store.get(convId)?.items, []);
+  assert.deepEqual(run.finish()?.transcript, [
+    { kind: "user", id: messageId, seq: 1, ts: reply.data.ts - 2, text: message.text, attachments: [file] },
+    { kind: "agent", id: reply.data.messageId, seq: 2, ts: reply.data.ts, text: reply.data.text },
+  ]);
 });
 
 test("trace discovery rejects unknown versions, unlisted v2 and stale skips", t => {
