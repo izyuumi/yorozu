@@ -20,6 +20,8 @@ use std::{
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
+mod erase;
+
 struct TestProtector;
 impl Protector for TestProtector {
     fn protect(&self, data: &[u8]) -> std::io::Result<Vec<u8>> {
