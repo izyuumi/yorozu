@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { Window } from "happy-dom";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { createServer } from "vite";
 
 const pairing = readFileSync(new URL("./Pairing.tsx", import.meta.url), "utf8");
 const app = readFileSync(new URL("../App.tsx", import.meta.url), "utf8");
@@ -9,20 +15,70 @@ const api = readFileSync(new URL("../api.ts", import.meta.url), "utf8");
 const driver = readFileSync(new URL("../../../core/src/driver.rs", import.meta.url), "utf8");
 const status =readFileSync(new URL("./Status.tsx", import.meta.url), "utf8");
 
-test("Pairing screen shows the import card before interactive Keychain read and notes Allow is enough", () => {
-  assert.match(pairing, /pairing\.state === "importOffer"/);
-  assert.match(pairing, /pairing\.state === "importing"/);
-  assert.match(pairing, /Use your Mac app's pairing\?/);
-  assert.match(pairing, /macOS will ask you to allow it\./);
-  assert.match(pairing, /"Allow" once is enough/);
-  assert.match(pairing, /command\("import_pairing"\)/);
-  assert.match(pairing, /command\("skip_import"\)/);
-  assert.match(pairing, /Pair as a new device instead/);
+test("Mac import waits for a click and sends only the chosen command", async (t) => {
+  const vite = await createServer({
+    root: fileURLToPath(new URL("../..", import.meta.url)),
+    server: { middlewareMode: true, hmr: false, ws: false },
+    appType: "custom",
+  });
+  const window = new Window();
+  Object.assign(globalThis, { window, document: window.document, IS_REACT_ACT_ENVIRONMENT: true });
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  try {
+    const { Pairing } = await vite.ssrLoadModule("/src/screens/Pairing.tsx");
+    const { I18nProvider } = await vite.ssrLoadModule("/src/i18n/index.ts");
+    const skip = "Pair as a new device instead";
+    const retry = "Use Mac app's pairing";
+    for (const [state, label, expected] of [
+      ["importOffer", "Continue", "import_pairing"],
+      ["importOffer", skip, "skip_import"],
+      ["importing", skip, "skip_import"],
+      ["unpaired", retry, "import_pairing"],
+    ] as const) {
+      await t.test(state + " — " + label, async () => {
+        const commands: string[] = [];
+        const tasks: Promise<void>[] = [];
+        mockIPC((name) => { commands.push(name); });
+        const submit = (task: Promise<void>) => { tasks.push(task); };
+        const render = (canImportMacPairing: boolean) => act(() => root.render(createElement(I18nProvider, {
+          locale: "en",
+          children: createElement(Pairing, { pairing: { state }, canImportMacPairing, act: submit }),
+        })));
+        if (state === "unpaired") {
+          await render(false);
+          assert.ok(![...document.querySelectorAll("button")].some(button => button.textContent === retry));
+        }
+        await render(true);
+        const buttons = [...document.querySelectorAll("button")];
+        if (state === "importOffer") {
+          assert.equal(document.querySelector("h1")?.textContent, "Use your Mac app's pairing?");
+          assert.match(document.body.textContent, /macOS will ask you to allow it\./);
+        } else if (state === "importing") {
+          assert.equal(document.querySelector("h1")?.textContent, "Waiting for Keychain access…");
+          assert.deepEqual(buttons.map(button => button.textContent), [skip]);
+        }
+        if (state !== "unpaired") assert.match(document.body.textContent, /"Allow" once is enough/);
+        assert.deepEqual(commands, []);
+        const button = buttons.find(button => button.textContent === label);
+        assert.ok(button);
+        await act(() => button.click());
+        assert.equal(tasks.length, 1);
+        await tasks[0];
+        assert.deepEqual(commands, [expected]);
+      });
+    }
+  } finally {
+    await act(() => root.unmount());
+    clearMocks();
+    window.close();
+    Reflect.deleteProperty(globalThis, "document");
+    Reflect.deleteProperty(globalThis, "window");
+    Reflect.deleteProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+    await vite.close();
+  }
 });
 
-test("New-device pairing screen offers on-demand Mac import retry only when available", () => {
-  assert.match(pairing, /!mode && canImportMacPairing/);
-  assert.match(pairing, /Use Mac app's pairing/);
+test("App passes the Mac import retry flag through to Pairing", () => {
   assert.match(app, /canImportMacPairing=\{!!snapshot\.canImportMacPairing\}/);
 });
 
