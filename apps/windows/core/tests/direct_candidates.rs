@@ -596,6 +596,42 @@ fn direct_hint_store_saves_loads_and_forgets() {
 }
 
 #[test]
+fn direct_url_roundtrips_explicit_port_80() {
+    use yorozu_core::direct::direct_url;
+
+    for (host, expected) in [
+        ("127.0.0.1", "ws://127.0.0.1:80"),
+        ("::1", "ws://[::1]:80"),
+        ("localhost", "ws://localhost:80"),
+    ] {
+        assert_eq!(direct_url(host, 80).as_deref(), Some(expected));
+        assert_eq!(validate_direct_url(expected).as_deref(), Some(expected));
+    }
+}
+
+#[test]
+fn direct_url_requires_an_explicit_port_in_the_authority() {
+    assert_eq!(
+        validate_direct_url("ws://[::1]:80/").as_deref(),
+        Some("ws://[::1]:80")
+    );
+    for raw in [
+        "ws://localhost",
+        "ws://[::1]/",
+        "ws://localhost:",
+        "ws://localhost/:80",
+        "ws://:80",
+        "ws://localhost:80/path",
+        "ws://localhost:80?query",
+        "ws://localhost:80#fragment",
+        "wss://localhost:80",
+        "ws://user@localhost:80",
+    ] {
+        assert_eq!(validate_direct_url(raw), None, "{raw}");
+    }
+}
+
+#[test]
 fn probe_verification_and_url_validation() {
     let host_ed = [0x11; 32];
     let host_pub = signing_public(&host_ed);
