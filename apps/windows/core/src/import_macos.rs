@@ -403,7 +403,7 @@ fn swift_date_to_unix_ms(seconds_since_2001: f64) -> Option<u64> {
         return None;
     }
     let ms = (unix_secs * 1000.0).round();
-    if !ms.is_finite() || ms < 0.0 || ms > (u64::MAX as f64) {
+    if !ms.is_finite() || ms < 0.0 || ms >= (u64::MAX as f64) {
         return None;
     }
     Some(ms as u64)
@@ -575,11 +575,13 @@ impl Importer {
         Self::new(Arc::new(MacKeychainReader::production()))
     }
 
+    #[must_use]
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
     }
 
+    #[must_use]
     pub fn with_log(mut self, log: LogSink) -> Self {
         self.log = log;
         self
@@ -712,6 +714,8 @@ mod tests {
         assert_eq!(swift_date_to_unix_ms(f64::NAN), None);
         assert_eq!(swift_date_to_unix_ms(f64::INFINITY), None);
         assert_eq!(swift_date_to_unix_ms(-1_000_000_000.0), None);
+        assert!(swift_date_to_unix_ms(18_446_743_095_402_348.0).is_some());
+        assert_eq!(swift_date_to_unix_ms(18_446_743_095_402_352.0), None);
     }
 
     #[test]
