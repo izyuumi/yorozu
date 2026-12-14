@@ -1510,13 +1510,19 @@ fn start(dir: &Path, protector: Flaky, record: Option<Pairing>) -> (Handle, Driv
 }
 
 fn relay_until_join(driver: &mut Driver) -> crate::outgoing::Writer {
+    relay_join(driver).0
+}
+
+fn relay_join(driver: &mut Driver) -> (crate::outgoing::Writer, bool) {
     assert_eq!(driver.conn.state, State::Dialing);
+    driver.close();
     let mut rx = driver.outgoing.open();
     let generation = driver.conn.socket_generation;
     driver.conn_event(EventKind::SocketOpen, Some(generation));
     driver.relay(json!({"type":"nonce","nonce":"abc"}), generation);
-    assert_eq!(rx.try_recv_settled().unwrap().0["type"], "join");
-    rx
+    let join = rx.try_recv_settled().unwrap().0;
+    assert_eq!(join["type"], "join");
+    (rx, join.get("token").is_some())
 }
 
 fn relay_close(driver: &mut Driver, reason: &str) {
@@ -1658,6 +1664,160 @@ async fn pq_pin_save_failure_with_a_live_relay_backs_off_and_retries_the_pin() {
 }
 
 #[tokio::test]
+async fn recovery_restart_retries_an_interrupted_attempt_or_failed_cleanup() {
+    for cleanup in [false, true] {
+        let dir = TempDir::new("attempt-restart");
+        let flaky = Flaky::default();
+        let (_, mut driver) = start(&dir.0, flaky.clone(), Some(code_record()));
+        driver.close();
+        assert!(driver.mark_direct_first());
+        if cleanup {
+            flaky.fail.store(true, Ordering::Relaxed);
+            driver.unmark_direct_first();
+        }
+        drop(driver);
+        let (_, mut driver) = start(&dir.0, Flaky::default(), None);
+        assert!(relay_join(&mut driver).1);
+        driver.relay(
+            json!({"type":"joined","ownerOnline":false}),
+            driver.conn.socket_generation,
+        );
+        assert!(matches!(driver.store.load(), Loaded::Pairing(saved)
+            if saved.standing == Standing::Known && saved.direct_recovery.is_none()));
+    }
+}
+
+#[tokio::test]
+async fn recovery_legacy_unresolved_marker_stops_on_rejection_without_losing_keys() {
+    let dir = TempDir::new("legacy-attempt");
+    let mut record = code_record();
+    record.paired_at = Some(100);
+    let (handle, mut driver) = start(&dir.0, Flaky::default(), Some(record));
+    assert!(relay_join(&mut driver).1);
+    relay_close(&mut driver, "unknown token");
+    assert!(!relay_join(&mut driver).1);
+    relay_close(&mut driver, "unknown device");
+    assert_eq!(
+        driver.conn.state,
+        State::Idle(Some(connection::Terminal::PairingFailed))
+    );
+    assert!(!driver.timers.contains_key(&Timer::Backoff));
+    assert_eq!(driver.pairing, pairing::State::Pairing);
+    assert!(matches!(driver.store.load(), Loaded::Pairing(_)));
+    assert!(notice(&handle).1.contains("Restart"));
+}
+
+#[tokio::test]
+async fn recovery_host_acceptance_survives_failed_pin_and_relaunch() {
+    let dir = TempDir::new("accepted-upgrade");
+    let flaky = Flaky::default();
+    let (handle, mut driver) = start(&dir.0, flaky.clone(), Some(code_record()));
+    assert!(relay_join(&mut driver).1);
+    assert!(driver.mark_direct_first());
+    let generation = pending_direct(&mut driver);
+    relay_close(&mut driver, "expired token");
+    flaky.fail.store(true, Ordering::Relaxed);
+    driver.handle_direct_event(DirectEvent::PqUpgradeRequired { generation });
+    assert!(driver.record.is_some() && driver.conn.direct_paired);
+    assert!(matches!(driver.store.load(), Loaded::Pairing(_)));
+    assert_eq!(notice(&handle).1, pairing::S13);
+    flaky.fail.store(false, Ordering::Relaxed);
+    fire_backoff(&mut driver);
+    driver.close();
+    drop(driver);
+    let (_, mut driver) = start(&dir.0, Flaky::default(), None);
+    assert!(driver.conn.pq && driver.conn.direct_paired);
+    assert!(!relay_join(&mut driver).1);
+    relay_close(&mut driver, "unknown device");
+    assert_eq!(driver.conn.state, State::Backoff);
+    assert!(matches!(driver.store.load(), Loaded::Pairing(_)));
+}
+
+#[tokio::test]
+async fn recovery_host_acceptance_survives_failed_replacement() {
+    let dir = TempDir::new("accepted-replacement");
+    let (_, mut driver) = start(&dir.0, Flaky::default(), Some(code_record()));
+    assert!(relay_join(&mut driver).1);
+    assert!(driver.mark_direct_first());
+    let generation = pending_direct(&mut driver);
+    relay_close(&mut driver, "expired token");
+    driver.handle_direct_event(DirectEvent::PqUpgradeRequired { generation });
+    assert!(driver.direct.is_pending());
+    let replacement = driver.direct.generation();
+    assert_ne!(replacement, generation);
+    driver.handle_direct_event(DirectEvent::PqFailed {
+        generation: replacement,
+        error: PqError::Timeout,
+    });
+    assert!(matches!(driver.store.load(), Loaded::Pairing(saved)
+        if saved.pq && saved.direct_recovery == Some(DirectRecovery::HostAccepted)));
+    assert!(!relay_join(&mut driver).1);
+    relay_close(&mut driver, "unknown device");
+    assert_eq!(driver.conn.state, State::Backoff);
+    assert!(driver.record.is_some());
+}
+
+#[tokio::test]
+async fn recovery_restart_preserves_pending_relay_verdict() {
+    let dir = TempDir::new("verdict-restart");
+    let (_, mut driver) = start(&dir.0, Flaky::default(), Some(direct_first_record()));
+    let _direct = open_direct(&mut driver, plain_host_peer());
+    driver.handle_direct_event(DirectEvent::Closed {
+        generation: driver.direct.generation(),
+        code: direct::CLOSE_UNAUTHORIZED,
+        reason: "revoked".into(),
+    });
+    driver.close();
+    assert!(matches!(driver.store.load(), Loaded::Pairing(saved)
+        if saved.direct_recovery == Some(DirectRecovery::AwaitingRelayVerdict)));
+    drop(driver);
+    let (_, mut driver) = start(&dir.0, Flaky::default(), None);
+    assert!(!driver.mark_direct_first());
+    assert!(!relay_join(&mut driver).1);
+    relay_close(&mut driver, "unknown device");
+    assert_eq!(
+        driver.pairing,
+        pairing::State::Removed(pairing::Removed::Revoked)
+    );
+    assert_eq!(driver.store.load(), Loaded::Missing);
+    assert!(!driver.timers.contains_key(&Timer::Backoff));
+}
+
+#[tokio::test]
+async fn recovery_direct_first_device_commands_have_visible_results_without_poll_spam() {
+    let dir = TempDir::new("direct-only-devices");
+    let (handle, mut driver) = start(&dir.0, Flaky::default(), Some(direct_first_record()));
+    let mut rx = open_direct(&mut driver, peer_with(&["devices", "invite"], None));
+    while rx.try_recv().is_ok() {}
+    let task = tokio::spawn(driver.run_loop());
+    for (command, seq) in [
+        (Command::RefreshDevices, 1),
+        (Command::RequestInvite, 2),
+        (Command::RemoveDevice("other".into()), 3),
+        (Command::RefreshDevices, 3),
+    ] {
+        handle.command(command).unwrap();
+        handle.unsent().await.unwrap();
+        assert_eq!(notice(&handle), (seq, direct::RELAY_ONLY.into()));
+        assert!(rx.try_recv().is_err());
+    }
+    handle.command(Command::Quit).unwrap();
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn recovery_storage_error_and_direct_warning_share_the_notice() {
+    let dir = TempDir::new("direct-open-warning");
+    let flaky = Flaky::default();
+    let (handle, mut driver) = start(&dir.0, flaky.clone(), Some(code_record()));
+    assert!(driver.mark_direct_first());
+    flaky.fail.store(true, Ordering::Relaxed);
+    let _direct = open_direct(&mut driver, peer_with(&[host::AUTH_HEALTH], None));
+    let text = notice(&handle).1;
+    assert!(text.contains(pairing::S13) && text.contains(host::DIRECT_UNSEEN));
+}
+
+#[tokio::test]
 async fn revoke_close_on_an_established_direct_session_ends_at_the_relay_verdict() {
     let dir = TempDir::new("direct-revoked");
     let (_handle, mut driver) = start(&dir.0, Flaky::default(), Some(direct_first_record()));
@@ -1748,10 +1908,14 @@ async fn direct_first_pairing_survives_a_failed_record_write_and_restart() {
     assert_eq!(driver.pairing, pairing::State::Paired);
     drop(driver);
 
-    let (_handle, mut driver) = start(&dir.0, Flaky::default(), None);
-    let _relay = relay_until_join(&mut driver);
+    let (handle, mut driver) = start(&dir.0, Flaky::default(), None);
+    assert!(relay_join(&mut driver).1);
     relay_close(&mut driver, "expired token");
-    assert_eq!(driver.conn.state, State::Backoff);
+    assert_eq!(
+        driver.conn.state,
+        State::Idle(Some(connection::Terminal::PairingFailed))
+    );
+    assert_eq!(notice(&handle).1, direct::UNCONFIRMED);
     assert!(driver.record.is_some());
     assert!(matches!(driver.store.load(), Loaded::Pairing(_)));
 }
@@ -1761,11 +1925,13 @@ async fn failed_first_direct_attempt_leaves_an_ordinary_unused_code() {
     let dir = TempDir::new("direct-first-attempt-fails");
     let (_handle, mut driver) = start(&dir.0, Flaky::default(), Some(code_record()));
     driver.start_direct(DIRECT_URL.into());
-    assert!(matches!(driver.store.load(), Loaded::Pairing(saved) if saved.paired_at.is_some()));
+    assert!(matches!(driver.store.load(), Loaded::Pairing(saved)
+        if saved.paired_at.is_none() && saved.direct_recovery == Some(DirectRecovery::Attempted)));
     let generation = driver.direct.generation();
     driver.handle_direct_event(DirectEvent::Failed { generation });
     assert_eq!(driver.pairing, pairing::State::Pairing);
-    assert!(matches!(driver.store.load(), Loaded::Pairing(saved) if saved.paired_at.is_none()));
+    assert!(matches!(driver.store.load(), Loaded::Pairing(saved)
+        if saved.paired_at.is_none() && saved.direct_recovery.is_none()));
     drop(driver);
 
     let (handle, mut driver) = start(&dir.0, Flaky::default(), None);
@@ -1785,6 +1951,7 @@ async fn first_direct_attempt_does_not_start_when_its_recovery_state_cannot_be_s
     driver.start_direct(DIRECT_URL.into());
     assert!(!driver.direct.is_pending());
     assert_eq!(driver.record.as_ref().unwrap().paired_at, None);
+    assert_eq!(driver.record.as_ref().unwrap().direct_recovery, None);
     assert_eq!(notice(&handle).1, pairing::S13);
 }
 

@@ -93,6 +93,7 @@
   "Pair as a new device instead": "Pair as a new device instead",
   "Pair with this host? It keeps up to 16 devices; if it has 16, the one paired longest ago is removed.": "Pair with this host? It keeps up to 16 devices; if it has 16, the one paired longest ago is removed.",
   "Pairing cancelled. If the host already accepted this PC, it stays listed until you remove it from another device.": "Pairing cancelled. If the host already accepted this PC, it stays listed until you remove it from another device.",
+  "Pairing could not be confirmed. Your keys were kept. Restart to retry, or cancel to use a new link.": "Pairing could not be confirmed. Your keys were kept. Restart to retry, or cancel to use a new link.",
   "Paste an invitation link": "Paste an invitation link",
   "Paste invite link instead": "Paste invite link instead",
   "Paste the invitation link from your Mac.": "Paste the invitation link from your Mac.",

@@ -15,7 +15,7 @@ use crate::{
     pairing::{self, Effect as PairEffect, Event as PairEvent},
     platform::Platform,
     reads,
-    store::{FileStore, Loaded, Pairing, Protector, Standing},
+    store::{DirectRecovery, FileStore, Loaded, Pairing, Protector, Standing},
     sync, transfer, unread,
     wire::{
         self,
@@ -343,6 +343,8 @@ pub struct Driver {
     drop_on_accepted: Option<String>,
     direct: DriverDirect,
     deferred_terminal: Option<connection::Terminal>,
+    owns_direct_attempt: bool,
+    direct_refresh_notified: bool,
     devices: devices::Machine,
     devices_generation: u64,
     host_reactions: bool,
@@ -424,6 +426,8 @@ impl Driver {
             drop_on_accepted: None,
             direct: DriverDirect::new(dir.clone(), options.direct_enabled),
             deferred_terminal: None,
+            owns_direct_attempt: false,
+            direct_refresh_notified: false,
             devices: devices::Machine::with_locale(locale),
             devices_generation: 0,
             host_reactions: false,
@@ -516,11 +520,14 @@ impl Driver {
             }
             self.record = Some(record.clone());
             self.direct.load_hints(&record.room);
-            let direct_paired = record.standing == Standing::CodeOnly && record.paired_at.is_some();
+            let recovery = record.recovery();
             self.conn = Machine {
                 pq: record.pq,
-                direct_paired,
-                retried_as_known: direct_paired,
+                direct_paired: recovery == Some(DirectRecovery::HostAccepted),
+                retried_as_known: matches!(
+                    recovery,
+                    Some(DirectRecovery::HostAccepted | DirectRecovery::AwaitingRelayVerdict)
+                ),
                 ..Machine::new(record.standing)
             };
         }
@@ -1262,6 +1269,15 @@ impl Driver {
         self.race_start(false);
     }
     fn pair_event(&mut self, event: PairEvent) {
+        if matches!(
+            event,
+            PairEvent::Terminal(connection::Terminal::PairingFailed)
+        ) && self.record.as_ref().and_then(Pairing::recovery) == Some(DirectRecovery::Attempted)
+        {
+            self.race_end();
+            self.notice_key(direct::UNCONFIRMED);
+            return;
+        }
         #[cfg(target_os = "macos")]
         if matches!(event, PairEvent::Confirm)
             && matches!(self.pairing, pairing::State::Confirming(_))
@@ -1292,6 +1308,13 @@ impl Driver {
             _ => None,
         };
         let before = self.pairing.clone();
+        let direct_warning = matches!(event, PairEvent::SessionOpened(_))
+            && self.direct.is_open()
+            && self
+                .host_peer
+                .as_ref()
+                .is_some_and(|peer| peer.capabilities.iter().any(|c| c == host::AUTH_HEALTH));
+        let mut save_failed = false;
         let revoking = self.devices.revoking();
         let (state, effects) = pairing::step(self.pairing.clone(), event);
         self.pairing = state;
@@ -1313,6 +1336,7 @@ impl Driver {
                     self.conn_event(EventKind::Stop, None);
                 }
                 PairEffect::Wipe => {
+                    self.owns_direct_attempt = false;
                     #[cfg(target_os = "macos")]
                     self.bury_import(burial);
                     let room = self.record.as_ref().map(|r| r.room.clone());
@@ -1355,18 +1379,20 @@ impl Driver {
                     }
                 }
                 PairEffect::PersistKnown => {
+                    self.owns_direct_attempt = false;
                     if let Some(record) = &mut self.record {
                         record.standing = Standing::Known;
                         record.token = None;
+                        record.direct_recovery = None;
                     }
-                    self.persist();
+                    save_failed = !self.persist();
                 }
                 PairEffect::PersistPaired(now) => {
                     if let Some(record) = &mut self.record {
                         record.secret = None;
                         record.paired_at = Some(now);
                     }
-                    self.persist();
+                    save_failed = !self.persist();
                 }
             }
         }
@@ -1378,6 +1404,16 @@ impl Driver {
             if self.pairing == pairing::State::Pairing && self.record.is_some() {
                 self.start_direct(url);
             }
+        }
+        match (save_failed, direct_warning) {
+            (true, true) => self.notice(&format!(
+                "{} {}",
+                i18n::lookup(self.locale, pairing::S13),
+                i18n::lookup(self.locale, host::DIRECT_UNSEEN)
+            )),
+            (true, false) => self.notice_key(pairing::S13),
+            (false, true) => self.notice_key(host::DIRECT_UNSEEN),
+            (false, false) => {}
         }
         if revoking && self.pairing == pairing::State::Removed(pairing::Removed::Revoked) {
             self.pair_event(PairEvent::PairAgain);
@@ -1403,14 +1439,14 @@ impl Driver {
             });
         }
     }
-    fn persist(&mut self) {
+    fn persist(&mut self) -> bool {
         if let Some(record) = &self.record {
             if self.store.save(record).is_err() {
-                self.notice_key(pairing::S13);
-            } else {
-                self.file_notice();
+                return false;
             }
+            self.file_notice();
         }
+        true
     }
     fn conn_event(&mut self, kind: EventKind, generation: Option<u64>) {
         let before = self.conn.state.clone();
@@ -1805,36 +1841,49 @@ impl Driver {
         self.start_direct(url);
     }
     fn mark_direct_first(&mut self) -> bool {
-        let now = self.platform.now_ms();
         let Some(record) = &mut self.record else {
             return false;
         };
-        if record.standing != Standing::CodeOnly || record.paired_at.is_some() {
+        if let Some(recovery) = record.recovery() {
+            return recovery != DirectRecovery::AwaitingRelayVerdict;
+        }
+        if record.standing != Standing::CodeOnly {
             return true;
         }
-        record.paired_at = Some(now);
+        record.direct_recovery = Some(DirectRecovery::Attempted);
         if self.store.save(record).is_err() {
-            record.paired_at = None;
+            record.direct_recovery = None;
             self.notice_key(pairing::S13);
             return false;
         }
+        self.owns_direct_attempt = true;
         true
     }
     fn unmark_direct_first(&mut self) {
-        if self.pairing != pairing::State::Pairing || self.conn.direct_paired {
+        if !std::mem::take(&mut self.owns_direct_attempt) {
             return;
         }
         let Some(record) = &mut self.record else {
             return;
         };
-        if record.standing != Standing::CodeOnly {
+        if record.direct_recovery != Some(DirectRecovery::Attempted) {
             return;
         }
-        let Some(marked) = record.paired_at.take() else {
-            return;
-        };
+        record.direct_recovery = None;
         if self.store.save(record).is_err() {
-            record.paired_at = Some(marked);
+            record.direct_recovery = Some(DirectRecovery::Attempted);
+            self.notice_key(pairing::S13);
+        }
+    }
+    fn direct_host_accepted(&mut self) {
+        self.owns_direct_attempt = false;
+        self.deferred_terminal = None;
+        if self.conn.standing == Standing::CodeOnly {
+            self.conn.direct_paired = true;
+            self.conn.retried_as_known = true;
+            if let Some(record) = &mut self.record {
+                record.direct_recovery = Some(DirectRecovery::HostAccepted);
+            }
         }
     }
     fn settle_deferred(&mut self) {
@@ -1936,13 +1985,9 @@ impl Driver {
         match event {
             DirectEvent::Ready { .. } => {}
             DirectEvent::Opened { url, peer, .. } => {
-                self.deferred_terminal = None;
+                self.direct_refresh_notified = false;
+                self.direct_host_accepted();
                 self.conn_event(EventKind::Stop, None);
-                if self.conn.standing == Standing::CodeOnly {
-                    self.conn.direct_paired = true;
-                    self.conn.retried_as_known = true;
-                }
-                let unseen = peer.capabilities.iter().any(|c| c == host::AUTH_HEALTH);
                 self.host_peer = Some(peer);
                 self.race_direct_won(&url);
                 self.direct.mark_open(url, self.race.network);
@@ -1951,9 +1996,6 @@ impl Driver {
                 self.outbox_event(outbox::Event::SessionOpened);
                 self.read_event(reads::Event::SessionOpened);
                 self.session_opened_followups();
-                if unseen {
-                    self.notice_key(host::DIRECT_UNSEEN);
-                }
             }
             DirectEvent::Envelope { envelope, .. } => {
                 if !self.direct.is_open() {
@@ -1991,6 +2033,10 @@ impl Driver {
                 }
             }
             DirectEvent::PqUpgradeRequired { .. } => {
+                if self.deferred_terminal.is_some() {
+                    self.conn_event(EventKind::Stop, None);
+                }
+                self.direct_host_accepted();
                 let url = self.direct.active_url().map(str::to_owned);
                 let raced = self.race.granted == Some(self.direct.generation());
                 self.conn.pq = true;
@@ -2044,6 +2090,14 @@ impl Driver {
                     && reason == "revoked"
                 {
                     self.conn.direct_paired = false;
+                    if self.conn.standing == Standing::CodeOnly {
+                        if let Some(record) = &mut self.record {
+                            record.direct_recovery = Some(DirectRecovery::AwaitingRelayVerdict);
+                        }
+                        if !self.persist() {
+                            self.notice_key(pairing::S13);
+                        }
+                    }
                 }
                 (self.notify)(Notification::Close(code, reason));
                 self.race_record_failure();
@@ -2228,6 +2282,22 @@ impl Driver {
         })
     }
     fn devices_event(&mut self, event: devices::Event) {
+        if self.direct.is_open() {
+            match event {
+                devices::Event::Refresh => {
+                    if !self.direct_refresh_notified {
+                        self.direct_refresh_notified = true;
+                        self.notice_key(direct::RELAY_ONLY);
+                    }
+                    return;
+                }
+                devices::Event::Remove(_) | devices::Event::RequestInvite(_) => {
+                    self.notice_key(direct::RELAY_ONLY);
+                    return;
+                }
+                _ => {}
+            }
+        }
         let open = self.conn.state == State::Open && self.pairing == pairing::State::Paired;
         let mut lost = false;
         for effect in self.devices.step(event, open) {

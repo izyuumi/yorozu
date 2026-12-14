@@ -45,6 +45,7 @@ pub const CLOSE_UNAUTHORIZED: u16 = 4101;
 pub const CLOSE_REPLACED: u16 = 4102;
 pub const CLOSE_TOO_LARGE: u16 = 4103;
 pub const RELAY_ONLY: &str = "This isn’t available over a direct connection yet.";
+pub const UNCONFIRMED: &str = "Pairing could not be confirmed. Your keys were kept. Restart to retry, or cancel to use a new link.";
 
 pub fn new_nonce(platform: &dyn Platform) -> String {
     let mut bytes = [0u8; 32];

@@ -533,6 +533,7 @@ pub fn parse_swift_pairing(bytes: &KeychainBytes) -> Result<ImportedPairing, Out
         token,
         secret,
         paired_at: raw.paired_at.and_then(swift_date_to_unix_ms),
+        direct_recovery: None,
     };
     if !record.valid() {
         return Err(Outcome::InvalidRecord);
@@ -791,6 +792,7 @@ mod tests {
             token: Some(token.into()),
             secret: Some(secret.into()),
             paired_at: Some(1_764_307_200_000),
+            direct_recovery: None,
         });
         let reader = MacKeychainReader::new(format!("{TEST_SERVICE_PREFIX}sentinel-debug"));
         let importer = Importer::new(Arc::new(reader));

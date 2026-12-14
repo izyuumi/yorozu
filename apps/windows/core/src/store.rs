@@ -14,6 +14,13 @@ pub enum Standing {
     CodeOnly,
     Known,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DirectRecovery {
+    Attempted,
+    HostAccepted,
+    AwaitingRelayVerdict,
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Pairing {
@@ -32,6 +39,8 @@ pub struct Pairing {
     pub secret: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paired_at: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub direct_recovery: Option<DirectRecovery>,
 }
 impl Pairing {
     pub fn new(link: &Link, ed: [u8; 32], x: [u8; 32]) -> Self {
@@ -47,7 +56,22 @@ impl Pairing {
             token: Some(link.token.clone()),
             secret: Some(link.secret.clone()),
             paired_at: None,
+            direct_recovery: None,
         }
+    }
+    pub(crate) fn recovery(&self) -> Option<DirectRecovery> {
+        if self.standing == Standing::Known {
+            return None;
+        }
+        self.direct_recovery.or_else(|| {
+            self.paired_at.map(|_| {
+                if self.secret.is_some() {
+                    DirectRecovery::Attempted
+                } else {
+                    DirectRecovery::HostAccepted
+                }
+            })
+        })
     }
     pub fn keys(&self) -> Option<([u8; 32], [u8; 32], [u8; 32])> {
         Some((
