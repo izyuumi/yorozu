@@ -545,6 +545,36 @@ import YorozuWire
         try await expectAnsweredAfterRelaunch(by: answer)
     }
 
+    @Test func reconnectKeepsSameTextRepliesDistinctWithoutExtendingHostWork() async throws {
+        let (model, transport) = try await running()
+        let interim = WireEvent.newId(), recovered = WireEvent.newId()
+        let text = "Sample"
+        await transport.emit(.event(.reply(Reply(convId: convId, messageId: interim, text: text, ts: start + 1))))
+        try #require(await harness.settled { rows(model).map(\.id) == [messageId, interim] })
+
+        pass(10)
+        try await lose(transport, model)
+        pass(10)
+        try await reopen(transport, model)
+        await transport.emit(.event(.convList(ConvList(conversations: [ConvSummary(convId: convId, updatedAt: start + 2, rev: 3)]))))
+        try #require(await asked(transport, after: 1))
+
+        pass(9)
+        #expect(model.hostWorking(convId))
+        pass(1)
+        #expect(!model.hostWorking(convId))
+
+        try await page(transport, model, after: 1, [
+            HistoryItem(kind: .agent, id: interim, seq: 2, ts: start + 1, text: text),
+            HistoryItem(kind: .agent, id: recovered, seq: 3, ts: start + 2, text: text),
+        ])
+        let transcript = rows(model)
+        #expect(transcript.map(\.id) == [messageId, interim, recovered])
+        #expect(transcript.compactMap(\.seq) == [1, 2, 3])
+        #expect(transcript.filter { $0.kind == .agent }.map(\.text) == [text, text])
+        #expect(!model.hostWorking(convId))
+    }
+
     @Test func openingTheChatCatchesUpAnAnswerWhoseLiveReplyAndHostStopWereLost() async throws {
         let (model, transport) = try await running()
         try await tool(transport, model, "a", .running)
