@@ -8,6 +8,7 @@ use yorozu_core::{
 fn conv(id: &str) -> Conversation {
     Conversation {
         conv_id: id.into(),
+        rev: None,
         updated_at: 1,
         title: None,
         archived: false,

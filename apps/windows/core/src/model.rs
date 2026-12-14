@@ -5,6 +5,8 @@ pub struct Conversation {
     pub conv_id: String,
     #[serde(default)]
     pub updated_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rev: Option<u64>,
     pub title: Option<String>,
     #[serde(default)]
     pub archived: bool,

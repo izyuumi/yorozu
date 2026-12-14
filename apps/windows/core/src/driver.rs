@@ -1736,6 +1736,7 @@ impl Driver {
                     self.persist_liveness();
                 }
             }
+            Envelope::History(h) if self.chat.accepts_unread_page(h) => {}
             Envelope::History(h) if !self.chat.accepts_page(h) => return,
             Envelope::History(h) => {
                 if let Some(items) = &h.items {
@@ -2380,6 +2381,11 @@ impl Driver {
                         self.persist_liveness();
                     }
                 }
+                sync::Effect::UnreadPage(conv_id, replies) => {
+                    for (message_id, ts) in replies {
+                        self.unread.reply(&conv_id, &message_id, ts);
+                    }
+                }
                 sync::Effect::Listed => (self.notify)(Notification::Chat(
                     json!({"ev":"list","convIds":self.chat.list.iter().map(|c|&c.conv_id).collect::<Vec<_>>()}),
                 )),
@@ -2976,6 +2982,7 @@ mod search_tests {
     fn chat(driver: &mut Driver, id: &str, title: &str) {
         driver.chat.list.push(Conversation {
             conv_id: id.into(),
+            rev: None,
             updated_at: 1,
             title: Some(title.into()),
             archived: false,
@@ -3073,6 +3080,7 @@ mod desktop_tests {
         driver.execute(Effect::Chat(Envelope::ConvUpdate(
             crate::model::Conversation {
                 conv_id: conv_id.into(),
+                rev: None,
                 updated_at: 0,
                 title: None,
                 archived,

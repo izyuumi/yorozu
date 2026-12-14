@@ -23,6 +23,9 @@ pub struct Machine {
     history_ids: bool,
     queue: VecDeque<Request>,
     flight: Option<Flight>,
+    unread_queue: VecDeque<UnreadScan>,
+    unread_flight: Option<UnreadFlight>,
+    unread_scanned: HashMap<String, u64>,
     arrival: u64,
     revision: u64,
     cards: Vec<(String, Item)>,
@@ -72,6 +75,17 @@ struct Flight {
     deadline: u64,
     obsolete: bool,
 }
+struct UnreadScan {
+    conv_id: String,
+    rev: Option<u64>,
+    before: Option<i64>,
+    retried: bool,
+}
+struct UnreadFlight {
+    scan: UnreadScan,
+    request_id: String,
+    deadline: u64,
+}
 struct Owed {
     conv_id: String,
     arrival: u64,
@@ -97,6 +111,7 @@ pub enum Effect {
     Notice(&'static str),
     Erased(String),
     Listed,
+    UnreadPage(String, Vec<(String, i64)>),
     Page {
         conv_id: String,
         items: usize,
@@ -158,6 +173,8 @@ impl Machine {
                 self.drop_patches(&mut effects);
                 self.queue.clear();
                 self.flight = None;
+                self.unread_queue.clear();
+                self.unread_flight = None;
                 self.owed.iter_mut().for_each(|d| d.alone = false);
                 self.rest();
                 self.hosted.clear();
@@ -175,6 +192,8 @@ impl Machine {
                 self.drop_patches(&mut effects);
                 self.queue.clear();
                 self.flight = None;
+                self.unread_queue.clear();
+                self.unread_flight = None;
                 self.rest();
                 if let Some(o) = &mut self.open {
                     o.fresh |= !o.older_more && o.items.iter().all(|i| i.kind == "tools");
@@ -253,6 +272,7 @@ impl Machine {
             Event::New(id) => {
                 self.upsert(Conversation {
                     conv_id: id.clone(),
+                    rev: None,
                     updated_at: now as i64,
                     title: None,
                     archived: false,
@@ -289,6 +309,7 @@ impl Machine {
                 if !self.list.iter().any(|c| c.conv_id == message.conv_id) {
                     self.upsert(Conversation {
                         conv_id: message.conv_id.clone(),
+                        rev: None,
                         updated_at: now as i64,
                         title: None,
                         archived: false,
@@ -384,7 +405,62 @@ impl Machine {
                         }
                     }
                     self.flight = None;
+                    if self.history_ids {
+                        for c in &self.list {
+                            if !c.archived
+                                && !c.deleted
+                                && self.hosted.contains(&c.conv_id)
+                                && self.open.as_ref().is_none_or(|o| o.conv_id != c.conv_id)
+                                && c.rev.is_none_or(|rev| {
+                                    self.unread_scanned.get(&c.conv_id) != Some(&rev)
+                                })
+                                && self
+                                    .unread_flight
+                                    .as_ref()
+                                    .is_none_or(|f| f.scan.conv_id != c.conv_id)
+                                && !self.unread_queue.iter().any(|s| s.conv_id == c.conv_id)
+                            {
+                                self.unread_queue.push_back(UnreadScan {
+                                    conv_id: c.conv_id.clone(),
+                                    rev: c.rev,
+                                    before: None,
+                                    retried: false,
+                                });
+                            }
+                        }
+                    }
                     effects.push(Effect::Listed);
+                }
+                Envelope::History(ref page) if self.accepts_unread_page(page) => {
+                    let mut scan = self.unread_flight.take().unwrap().scan;
+                    if let Some(items) = page.items.as_ref().filter(|_| {
+                        self.list
+                            .iter()
+                            .any(|c| c.conv_id == scan.conv_id && !c.archived && !c.deleted)
+                    }) {
+                        effects.push(Effect::UnreadPage(
+                            scan.conv_id.clone(),
+                            items
+                                .iter()
+                                .filter(|i| i.kind == "agent")
+                                .map(|i| (i.id.clone(), i.ts))
+                                .collect(),
+                        ));
+                        if !page.more {
+                            if let Some(rev) = scan.rev {
+                                self.unread_scanned.insert(scan.conv_id, rev);
+                            }
+                        } else if let Some(next) = items
+                            .iter()
+                            .filter_map(|i| i.seq)
+                            .min()
+                            .filter(|next| scan.before.is_none_or(|before| *next < before))
+                        {
+                            scan.before = Some(next);
+                            scan.retried = false;
+                            self.unread_queue.push_back(scan);
+                        }
+                    }
                 }
                 Envelope::History(ref page) if !self.accepts_page(page) => return effects,
                 Envelope::History(History {
@@ -537,6 +613,21 @@ impl Machine {
                         self.hosted.insert(conv_id);
                     }
                 }
+                Envelope::HistoryError {
+                    ref request_id,
+                    ref error,
+                } if self.unread_flight.as_ref().is_some_and(|f| {
+                    f.request_id == *request_id
+                        && error
+                            .conv_id
+                            .as_ref()
+                            .is_none_or(|id| id == &f.scan.conv_id)
+                }) =>
+                {
+                    if let Some(flight) = self.unread_flight.take() {
+                        self.retry_unread(flight.scan);
+                    }
+                }
                 Envelope::HistoryError { request_id, error } => {
                     let matches = self.flight.as_ref().is_some_and(|f| {
                         !f.obsolete && f.request_id.as_ref() == Some(&request_id)
@@ -613,6 +704,7 @@ impl Machine {
                     if c.deleted {
                         self.erase(&c.conv_id, &mut effects);
                     } else if c.archived {
+                        self.forget_unread_scan(&c.conv_id);
                         self.list.retain(|old| old.conv_id != c.conv_id);
                         self.close(&c.conv_id, &mut effects);
                     } else {
@@ -642,6 +734,7 @@ impl Machine {
                     } else {
                         self.upsert(Conversation {
                             conv_id: r.conv_id.clone(),
+                            rev: None,
                             updated_at: r.ts,
                             title: None,
                             archived: false,
@@ -792,6 +885,39 @@ impl Machine {
                 effects.push(Effect::Send(envelope));
             }
         }
+        if let Some(flight) = self.unread_flight.take_if(|f| now >= f.deadline) {
+            self.retry_unread(flight.scan);
+        }
+        if self.online && self.history_ids && self.flight.is_none() && self.unread_flight.is_none()
+        {
+            while let Some(scan) = self.unread_queue.pop_front() {
+                if self
+                    .open
+                    .as_ref()
+                    .is_some_and(|o| o.conv_id == scan.conv_id)
+                    || !self
+                        .list
+                        .iter()
+                        .any(|c| c.conv_id == scan.conv_id && !c.archived && !c.deleted)
+                {
+                    continue;
+                }
+                let request_id = crate::frame::b64(uuid::Uuid::new_v4().as_bytes());
+                effects.push(Effect::Send(Envelope::History(History {
+                    conv_id: scan.conv_id.clone(),
+                    before: scan.before,
+                    request_id: Some(request_id.clone()),
+                    items: None,
+                    more: false,
+                })));
+                self.unread_flight = Some(UnreadFlight {
+                    scan,
+                    request_id,
+                    deadline: now + REQUEST_WINDOW,
+                });
+                break;
+            }
+        }
         if !quiet {
             self.revision += 1;
         }
@@ -800,6 +926,10 @@ impl Machine {
     pub fn due(&self, now: u64) -> bool {
         self.flight.as_ref().is_some_and(|f| now >= f.deadline)
             || self.retry_at.is_some_and(|at| now >= at)
+            || self
+                .unread_flight
+                .as_ref()
+                .is_some_and(|f| now >= f.deadline)
     }
     fn rest(&mut self) {
         self.retries = 0;
@@ -815,6 +945,13 @@ impl Machine {
         self.open
             .as_ref()
             .is_some_and(|o| o.fresh && o.conv_id == conv_id)
+    }
+    pub(crate) fn accepts_unread_page(&self, page: &History) -> bool {
+        self.unread_flight.as_ref().is_some_and(|f| {
+            page.request_id.as_ref() == Some(&f.request_id)
+                && page.conv_id == f.scan.conv_id
+                && page.before == f.scan.before
+        })
     }
     pub(crate) fn accepts_page(&self, page: &History) -> bool {
         if !self.history_ids {
@@ -868,6 +1005,7 @@ impl Machine {
         self.seen.remove(conv_id);
         self.floors.remove(conv_id);
         self.hosted.remove(conv_id);
+        self.forget_unread_scan(conv_id);
         self.renames.retain(|r| r.0 != conv_id);
         self.cards.retain(|(id, _)| id != conv_id);
         self.owed.retain(|d| d.conv_id != conv_id);
@@ -884,6 +1022,17 @@ impl Machine {
         self.erased_seq += 1;
         self.erased.push((self.erased_seq, conv_id.to_owned()));
         effects.push(Effect::Erased(conv_id.to_owned()));
+    }
+    fn retry_unread(&mut self, mut scan: UnreadScan) {
+        if !scan.retried {
+            scan.retried = true;
+            self.unread_queue.push_back(scan);
+        }
+    }
+    fn forget_unread_scan(&mut self, conv_id: &str) {
+        self.unread_scanned.remove(conv_id);
+        self.unread_queue.retain(|scan| scan.conv_id != conv_id);
+        self.unread_flight.take_if(|f| f.scan.conv_id == conv_id);
     }
     pub fn hosted(&self, conv_id: &str) -> bool {
         self.hosted.contains(conv_id)
