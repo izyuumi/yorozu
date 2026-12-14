@@ -80,6 +80,14 @@ pub fn host_name(text: &str) -> Option<String> {
     Some(name.to_owned())
 }
 
+fn explicit_port(raw: &str, parsed: &Url) -> Option<u16> {
+    parsed.port().or_else(|| {
+        let (_, authority) = raw.split_once("://")?;
+        let host = authority.trim_end_matches('/').strip_suffix(":80")?;
+        (!host.contains(['/', '\\', '@'])).then_some(80)
+    })
+}
+
 pub fn direct_url(host: &str, port: u16) -> Option<String> {
     if port == 0 || host.is_empty() {
         return None;
@@ -93,7 +101,7 @@ pub fn direct_url(host: &str, port: u16) -> Option<String> {
     let parsed = Url::parse(&raw).ok()?;
     if parsed.scheme() != "ws"
         || parsed.host_str().is_none()
-        || parsed.port() != Some(port)
+        || explicit_port(&raw, &parsed) != Some(port)
         || parsed.path() != "/"
         || parsed.query().is_some()
         || parsed.fragment().is_some()
@@ -106,7 +114,8 @@ pub fn direct_url(host: &str, port: u16) -> Option<String> {
 }
 
 pub fn validate_direct_url(raw: &str) -> Option<String> {
-    let parsed = Url::parse(raw.trim()).ok()?;
+    let raw = raw.trim();
+    let parsed = Url::parse(raw).ok()?;
     if parsed.scheme() != "ws"
         || !matches!(parsed.path(), "" | "/")
         || parsed.query().is_some()
@@ -116,7 +125,7 @@ pub fn validate_direct_url(raw: &str) -> Option<String> {
     {
         return None;
     }
-    let port = parsed.port()?;
+    let port = explicit_port(raw, &parsed)?;
     let host = parsed
         .host_str()?
         .trim_start_matches('[')
