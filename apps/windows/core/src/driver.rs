@@ -2480,7 +2480,7 @@ impl Driver {
         }
         self.seal(envelope)
             .and_then(|frame| self.frame_value(&frame))
-            .filter(|value| value.to_string().len() <= 1_048_576)
+            .filter(|value| outbox::relay_fits(&value.to_string()))
             .is_some_and(|value| self.outgoing.try_send(value))
     }
     fn seal(&mut self, envelope: &Envelope) -> Option<Frame> {

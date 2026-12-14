@@ -19,20 +19,45 @@ pub struct DeviceInfo {
     pub current: bool,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct DeviceList {
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "devices"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub devices: Option<Vec<DeviceInfo>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(skip)]
     pub unreadable: Vec<String>,
     #[serde(skip)]
     pub incomplete: bool,
+}
+
+impl<'de> Deserialize<'de> for DeviceList {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Raw {
+            #[serde(default, deserialize_with = "device_rows")]
+            devices: Option<Vec<serde_json::Value>>,
+            error: Option<String>,
+        }
+
+        let raw = Raw::deserialize(d)?;
+        let mut list = Self {
+            error: raw.error,
+            ..Self::default()
+        };
+        if let Some(values) = raw.devices {
+            let mut devices = Vec::with_capacity(values.len());
+            for value in values {
+                match row(value) {
+                    Ok(device) => devices.push(device),
+                    Err(Some(id)) => list.unreadable.push(id),
+                    Err(None) => list.incomplete = true,
+                }
+            }
+            list.devices = Some(devices);
+        }
+        Ok(list)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,11 +88,10 @@ pub struct PairInvite {
     pub error: Option<String>,
 }
 
-fn devices<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<DeviceInfo>>, D::Error> {
-    let values = Vec::<serde_json::Value>::deserialize(d)?;
-    Ok(Some(
-        values.into_iter().filter_map(|v| row(v).ok()).collect(),
-    ))
+fn device_rows<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Vec<serde_json::Value>>, D::Error> {
+    Vec::deserialize(d).map(Some)
 }
 
 fn row(value: serde_json::Value) -> Result<DeviceInfo, Option<String>> {
@@ -86,7 +110,7 @@ fn nonempty(error: Option<String>, fallback: &str) -> Option<String> {
 }
 
 fn valid_id(id: &str) -> bool {
-    !id.is_empty() && id.chars().count() <= MAX_ID
+    !id.is_empty() && id.encode_utf16().take(MAX_ID + 1).count() <= MAX_ID
 }
 
 fn counter(n: i64) -> bool {
@@ -103,22 +127,13 @@ pub fn answer(envelope: &Envelope) -> bool {
 pub(crate) fn decode(kind: &str, data: serde_json::Value) -> Option<Envelope> {
     match kind {
         "device_list" => {
-            let rejected: Vec<Option<String>> = data
-                .get("devices")
-                .and_then(serde_json::Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(|v| row(v.clone()).err())
-                .collect();
             let mut list: DeviceList = serde_json::from_value(data).ok()?;
-            list.incomplete = rejected.iter().any(Option::is_none);
-            list.unreadable = rejected.into_iter().flatten().collect();
             list.error = nonempty(list.error, i18n::t(FAILED_LIST));
             Some(Envelope::DeviceList(list))
         }
         "device_patch" => serde_json::from_value::<DevicePatch>(data)
             .ok()
-            .filter(|p| !p.id.is_empty())
+            .filter(|p| valid_id(&p.id))
             .map(Envelope::DevicePatch),
         "pair_invite" => serde_json::from_value::<PairInvite>(data)
             .ok()

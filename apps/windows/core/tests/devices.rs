@@ -643,3 +643,39 @@ fn empty_errors_get_a_fallback_and_a_zero_expiry_is_still_a_code() {
     assert_eq!(invite.expires_at, Some(0));
     assert!(invite.web_link.is_some() && invite.error.is_none());
 }
+
+#[test]
+fn device_patches_match_the_hosts_utf16_boundary() {
+    for (count, valid) in [(32, true), (33, false)] {
+        let data =
+            json!({"kind": "device_patch", "data": {"id": "😀".repeat(count), "push": true}});
+        let decoded = Envelope::decode(&serde_json::to_vec(&data).unwrap());
+        assert_eq!(matches!(decoded, Some(Envelope::DevicePatch(_))), valid);
+    }
+}
+
+#[test]
+fn an_overlong_replacement_does_not_confirm_device_removal() {
+    let mut m = capable();
+    m.step(Event::Answer(decode("deviceListComplete")), true);
+    let a = "A".repeat(43);
+    let shown = m.devices.as_ref().unwrap()[0].clone();
+    m.step(Event::Remove(a.clone()), false);
+
+    let mut roster = fixture("deviceListComplete");
+    roster["data"]["devices"][0]["id"] = json!("😀".repeat(33));
+    let malformed = Envelope::decode(&serde_json::to_vec(&roster).unwrap()).unwrap();
+    m.step(Event::Answer(malformed), true);
+    assert!(m.devices.as_ref().unwrap().contains(&shown));
+    assert_eq!(m.view(true).unconfirmed, vec![a.clone()]);
+    assert!(!m.view(true).complete);
+
+    m.step(Event::Answer(decode("deviceListComplete")), true);
+    assert!(m.view(true).complete);
+    assert!(m.devices.as_ref().unwrap().contains(&shown));
+    assert_eq!(m.view(true).unconfirmed, vec![a]);
+    roster["data"]["devices"].as_array_mut().unwrap().remove(0);
+    let confirmed = Envelope::decode(&serde_json::to_vec(&roster).unwrap()).unwrap();
+    m.step(Event::Answer(confirmed), true);
+    assert!(m.view(true).unconfirmed.is_empty() && m.removing.is_empty());
+}
