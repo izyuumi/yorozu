@@ -1,7 +1,0 @@
-{
-  "identifier": "zoom-shortcut",
-  "description": "Allow the Windows chat and settings windows to act on their focused Ctrl+= shortcut.",
-  "platforms": ["windows"],
-  "windows": ["main", "settings"],
-  "permissions": ["allow-zoom-in-from-keyboard"]
-}

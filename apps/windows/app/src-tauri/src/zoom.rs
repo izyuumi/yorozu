@@ -102,15 +102,60 @@ pub fn change(app: &AppHandle, delta: Option<i32>) {
     }
 }
 
-#[tauri::command]
-pub fn zoom_in_from_keyboard(window: WebviewWindow) {
-    if cfg!(windows)
-        && matches!(window.label(), "main" | crate::settings::LABEL)
-        && window.is_focused().unwrap_or(false)
-        && step(window.app_handle()) < HIGHEST
-    {
-        change(window.app_handle(), Some(1));
-    }
+#[cfg(windows)]
+pub fn install_alias(window: &WebviewWindow) -> tauri::Result<()> {
+    use webview2_com::{
+        AcceleratorKeyPressedEventHandler,
+        Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
+        },
+    };
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_LMENU, VK_LWIN, VK_OEM_PLUS, VK_RMENU, VK_RWIN,
+        VK_SHIFT,
+    };
+
+    let app = window.app_handle().clone();
+    window.with_webview(move |webview| {
+        let app_for_key = app.clone();
+        let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else {
+                return Ok(());
+            };
+            let mut key = 0;
+            let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
+            unsafe {
+                args.VirtualKey(&mut key)?;
+                args.KeyEventKind(&mut kind)?;
+            }
+            let pressed = |key: VIRTUAL_KEY| unsafe { GetKeyState(i32::from(key.0)) < 0 };
+            if key != u32::from(VK_OEM_PLUS.0)
+                || kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
+                || !pressed(VK_CONTROL)
+                || [VK_SHIFT, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN]
+                    .into_iter()
+                    .any(pressed)
+            {
+                return Ok(());
+            }
+            unsafe { args.SetHandled(true)? };
+            let app = app_for_key.clone();
+            let _ = app_for_key.run_on_main_thread(move || {
+                if step(&app) < HIGHEST {
+                    change(&app, Some(1));
+                }
+            });
+            Ok(())
+        }));
+        let mut token = 0;
+        if let Err(error) = unsafe {
+            webview
+                .controller()
+                .add_AcceleratorKeyPressed(&handler, &mut token)
+        } {
+            eprintln!("Yorozu could not register its Ctrl+= shortcut: {error}");
+        }
+    })
 }
 
 #[cfg(test)]

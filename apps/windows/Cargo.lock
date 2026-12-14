@@ -5781,6 +5781,8 @@ dependencies = [
  "tempfile",
  "tokio",
  "uuid",
+ "webview2-com",
+ "windows",
  "yorozu-core",
 ]
 
