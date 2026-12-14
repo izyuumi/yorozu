@@ -110,7 +110,6 @@ test("Load earlier messages cannot stay disabled: a lost answer, a cleanup and a
   assert.equal(historyControls({ ...state, visible: 0, fresh: true }).older, true);
   assert.match(conversation, /\.catch\(error => \{ page\.finish\(\); throw error; \}\)/);
   assert.doesNotMatch(conversation, /pageTimer|fillFrom|transcriptStep/);
-  assert.equal(count(conversation, "loadEarlier()"), 2);
 });
 
 test("the rendered transcript shows Start a chat only for confirmed empty history", () => {

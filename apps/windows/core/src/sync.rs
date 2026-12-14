@@ -1066,6 +1066,9 @@ impl Machine {
             o.fresh || (owed && !o.older_more)
         })
     }
+    pub(crate) fn opening_refresh_unavailable(&self) -> bool {
+        self.open.as_ref().is_some_and(|o| o.fresh) && (!self.online || self.retries != 0)
+    }
     pub fn retry(&self, now: u64) -> bool {
         self.open.as_ref().is_some_and(|o| {
             self.newest_due(now)

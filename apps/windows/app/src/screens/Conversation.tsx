@@ -27,6 +27,7 @@ export function Conversation({ conversation: c, canReact, transfers, attachments
   target?: { messageId: string; nonce: number }; reached?: () => void;
 }) {
   const { t } = useI18n();
+  const centeredHit = useRef<{ nonce: number; row: HTMLElement } | undefined>(undefined);
   const seekFrom = useRef<string | undefined>(undefined);
   const scroll = useRef<HTMLDivElement>(null);
   const dropSurface = useRef<HTMLElement>(null);
@@ -124,11 +125,21 @@ export function Conversation({ conversation: c, canReact, transfers, attachments
     if (!target || !node) return;
     const row = Array.from(node.querySelectorAll<HTMLElement>("[data-message-anchor]")).find(el => el.dataset.messageAnchor === target.messageId);
     const first = `${target.nonce}:${view.pageEdge}`;
-    const step = seekStep({ items: c.items.length, found: !!row, fresh: !!c.fresh, olderMore: c.olderMore, loading, stalled: seekFrom.current === first });
-    if (row && step.startsWith("scroll")) row.scrollIntoView({ block: "center" });
+    const centered = centeredHit.current?.nonce === target.nonce && centeredHit.current.row === row;
+    const step = seekStep({ items: c.items.length, found: !!row, fresh: !!c.fresh, olderMore: c.olderMore, loading,
+      stalled: seekFrom.current === first, centered, abandoned: c.openingRefreshUnavailable });
+    if (row && step.startsWith("scroll")) {
+      centeredHit.current = { nonce: target.nonce, row };
+      row.scrollIntoView({ block: "center" });
+      const distance = node.scrollHeight - node.scrollTop - node.clientHeight;
+      previous.current.offset = node.scrollTop;
+      previous.current.bottom = distance < 48;
+      setShowLatest(distance >= 140);
+      storeReadingPosition(node);
+    }
     if (step === "scroll-done" || step === "done") reached?.();
     else if (step === "load") { seekFrom.current = first; loadEarlier(); }
-  }, [target, c.items, c.olderMore, c.fresh, loading]);
+  }, [target, c.items, c.olderMore, c.fresh, c.openingRefreshUnavailable, loading]);
   return <section ref={dropSurface} className="conversation" aria-label={c.title} data-awaiting={c.awaiting ? "true" : undefined}>
     {dragging && <AttachmentDropOverlay />}
     <ChatHeader title={c.title || t("New conversation")} status={status} actions={actions} navigation={navigation} />
@@ -140,6 +151,7 @@ export function Conversation({ conversation: c, canReact, transfers, attachments
     </div>}
     <div className="transcript" ref={scroll} tabIndex={0} role="region" aria-label={t("Message history")} onScroll={e => {
       const node = e.currentTarget, top = node.scrollTop;
+      if (target && Math.abs(top - previous.current.offset) > 1) reached?.();
       if (page.active()) takeAnchor();
       else if (top < previous.current.offset && top < 80) loadEarlier();
       const distance = node.scrollHeight - top - node.clientHeight;
@@ -149,7 +161,7 @@ export function Conversation({ conversation: c, canReact, transfers, attachments
       storeReadingPosition(node);
     }}>
       <div className="reading-column">
-        {history.older && <div className="history-control"><button disabled={loading} onClick={loadEarlier}>{loading ? t("Loading earlier messages…") : t("Load earlier messages")}</button></div>}
+        {history.older && <div className="history-control"><button disabled={loading} onClick={() => { if (target) reached?.(); loadEarlier(); }}>{loading ? t("Loading earlier messages…") : t("Load earlier messages")}</button></div>}
         {history.empty && <div className="empty-chat"><h2>{t("Start a chat")}</h2><p>{t("Write a message to your Yorozu assistant.")}</p></div>}
         <ol aria-label={t("Messages")}>{view.rows.map(item => <Message key={`${item.kind}:${item.id}`} item={item} convId={c.convId} act={act} canReact={canReact} latest={item === view.latestAgent} hasErrorRow={item.kind === "user" && view.errorTargets.has(item.id)} transfers={transfers} attachmentsAvailable={attachmentsAvailable} />)}</ol>
         {c.typing && <p className="typing-indicator" role="status">{t("Typing…")}</p>}
@@ -158,6 +170,7 @@ export function Conversation({ conversation: c, canReact, transfers, attachments
     <div className="composer-area"><div className="reading-column">
       {showLatest && <button type="button" className="latest" aria-label={t("Jump to Latest")} onClick={() => {
         if (scroll.current) {
+          if (target) reached?.();
           scroll.current.scrollTop = scroll.current.scrollHeight;
           scroll.current.focus({ preventScroll: true });
         }
