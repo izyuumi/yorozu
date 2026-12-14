@@ -60,6 +60,7 @@ final class AppModel {
     @ObservationIgnored private var transportEffects: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private(set) var typingTimers: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private(set) var stallTimers: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var runStarts: [String: (current: String, previous: String?)] = [:]
     private var typingDeadlines: [String: ContinuousClock.Instant] = [:]
     @ObservationIgnored private let cache: ConversationCache
     @ObservationIgnored private let storage: any PairingStorage
@@ -496,6 +497,7 @@ final class AppModel {
     }
 
     private func clearTurns() {
+        runStarts.removeAll()
         for timer in typingTimers.values { timer.cancel() }
         typingTimers = [:]
         typing = []
@@ -779,6 +781,7 @@ final class AppModel {
             Self.connectionLog.info("state \(String(describing: new), privacy: .public)")
             state = new
             if new != .ready {
+                runStarts.removeAll()
                 clearHistoryRepair()
                 transfers.sessionLost()
                 signIn.sessionLost()
@@ -812,6 +815,7 @@ final class AppModel {
             signIn.sessionLost()
             refreshSignIn()
             sessionsOpened += 1
+            runStarts.removeAll()
             expireTyping()
             transfers.resumable = host.capabilities.contains(Attachment.resumeCapability)
             if !paired { updatePairing { $0.paired = true; $0.pairedAt = Date(); $0.pairing.secret = nil } }
@@ -1003,6 +1007,8 @@ final class AppModel {
             }
             mark(ref.messageId, .read, in: ref.convId)
             ShareInbox.finish(messageId: ref.messageId)
+            let current = runStarts[ref.convId]?.current
+            if current != ref.messageId { runStarts[ref.convId] = (ref.messageId, current) }
             setTyping(ref.convId, true)
             progressed(ref.convId)
         case .typing(let t):
@@ -1041,7 +1047,8 @@ final class AppModel {
             let items = conversations[tool.convId]?.items ?? []
             let stored = items.first { $0.id == "tools:\(tool.messageId)" }?.tools?.first { $0.id == tool.callId }?.status
             let started = items.lastIndex { $0.kind == .user && $0.status == .read }
-            let earlier = items.firstIndex { $0.id == tool.messageId }.flatMap { turn in started.map { turn < $0 } } == true
+            let earlier = runStarts[tool.convId]?.previous == tool.messageId
+                || items.firstIndex { $0.id == tool.messageId }.flatMap { turn in started.map { turn < $0 } } == true
             self.tool(tool)
             if stored ?? .running == .running, stored != tool.status, !earlier { progressed(tool.convId) }
         case .readCursor(let cursor):
@@ -1531,6 +1538,7 @@ final class AppModel {
 
     private func forget(_ convId: String) {
         drafts.remove(convId)
+        runStarts[convId] = nil
         historyRepairs[convId] = nil
         historyRepaired.remove(convId)
         guard let gone = conversations.removeValue(forKey: convId) else { return }
@@ -1646,6 +1654,7 @@ final class AppModel {
     }
 
     private func hideTyping(_ convId: String) {
+        runStarts[convId] = nil
         typingTimers.removeValue(forKey: convId)?.cancel()
         typing.remove(convId)
         stallTimers.removeValue(forKey: convId)?.cancel()
