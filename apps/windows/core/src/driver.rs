@@ -3185,6 +3185,42 @@ mod desktop_tests {
     }
 
     #[tokio::test]
+    async fn first_open_clears_unread_even_when_the_live_cursor_has_the_same_timestamp() {
+        let (handle, mut driver) = driver();
+        driver.focus(true);
+        driver.read_event(reads::Event::SessionOpened);
+        driver.sync_event(sync::Event::SessionOpened(false));
+        driver.execute(Effect::Chat(Envelope::ConvList(crate::events::ConvList {
+            conversations: Some(vec![]),
+            raw: 0,
+        })));
+        cursor(&mut driver, B, "b1", 10, true);
+        driver.sync_event(sync::Event::Open(Some(B.into())));
+        reply(&mut driver, B, "b2", 20);
+        let pending = driver.reads.pending().last().unwrap();
+        assert_eq!((pending.ts, pending.unread), (20, true));
+
+        driver.execute(Effect::Chat(Envelope::History(crate::events::History {
+            request_id: None,
+            conv_id: B.into(),
+            items: Some(vec![crate::model::Item::live("agent", "b2", "hi", 20)]),
+            more: false,
+            before: None,
+        })));
+        driver.publish();
+        let pending = driver.reads.pending().last().unwrap();
+        assert_eq!((pending.ts, pending.unread), (20, false));
+        assert_eq!(handle.unread(), 0);
+
+        cursor(&mut driver, B, "b2", 20, true);
+        assert_eq!(handle.unread(), 0);
+        assert_eq!(driver.reads.pending().len(), 1);
+        cursor(&mut driver, B, "b2", 20, false);
+        assert_eq!(handle.unread(), 0);
+        assert!(driver.reads.pending().is_empty());
+    }
+
+    #[tokio::test]
     async fn a_first_page_behind_settings_reads_only_after_refocus() {
         let (handle, mut driver) = driver();
         driver.focus(true);
