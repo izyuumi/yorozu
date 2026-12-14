@@ -65,9 +65,9 @@ test("links in a rendered text card are plain paragraph text that shows the dest
     .replace(/from "\.\.\/i18n"/g, `from "${i18nUrl}"`)
     .replace(/from "\.\/cardModel"/, `from "${new URL("./cardModel.ts", import.meta.url)}"`);
   const { Card } = await import(`data:text/javascript,${encodeURIComponent(code)}`);
-  const text = "[the report](https://example.com/r) and <https://example.com/x>";
+  const text = "[the report](https://example.com/r) and <https://example.com/x> and <https://example.com>";
   const html = renderToStaticMarkup(createElement(Card, { card: { blocks: [{ type: "text", text }] } }));
-  assert.deepEqual([...html.matchAll(/<p>(.*?)<\/p>/g)].map(m => m[1]), ["the report (https://example.com/r) and https://example.com/x"]);
+  assert.deepEqual([...html.matchAll(/<p>(.*?)<\/p>/g)].map(m => m[1]), ["the report (https://example.com/r) and https://example.com/x and https://example.com"]);
   assert.doesNotMatch(html, /<(a|button|span)[\s>]|href=|role=|tabindex=/i);
 });
 
@@ -206,4 +206,10 @@ test("markdown leaves plain text and snake_case alone", () => {
   assert.deepEqual(markdown("As of today, snake_case_name and 2 * 3 * 4."), [
     { kind: "paragraph", text: [{ kind: "text", text: "As of today, snake_case_name and 2 * 3 * 4." }] },
   ]);
+});
+
+test("indented card code preserves line breaks and interior indentation", () => {
+  const blocks = markdown("Commands:\n    echo one\n      echo two\n\n    echo three\nAfter.");
+  assert.deepEqual(blocks.map(block => block.kind), ["paragraph", "code", "paragraph"]);
+  assert.deepEqual(blocks[1], { kind: "code", code: "echo one\n  echo two\n\necho three" });
 });

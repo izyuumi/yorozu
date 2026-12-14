@@ -62,7 +62,7 @@ pub struct Table {
 
 impl Table {
     fn parse(value: &Value) -> Option<Self> {
-        let mut table: Self = serde_json::from_value(value.clone()).ok()?;
+        let mut table: Self = Self::deserialize(value).ok()?;
         let width = table.headers.len() as i64;
         let index = table.row_header_column_index;
         table.row_header_column_index = index.filter(|i| (0..width).contains(i));
@@ -117,7 +117,7 @@ pub struct Chart {
 
 impl Chart {
     fn parse(value: &Value) -> Option<Self> {
-        let chart: Self = serde_json::from_value(value.clone()).ok()?;
+        let chart: Self = Self::deserialize(value).ok()?;
         chart.valid().then_some(chart)
     }
 

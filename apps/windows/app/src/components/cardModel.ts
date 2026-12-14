@@ -104,6 +104,7 @@ const openFence = (line: string) => {
   if (!m || (m[1][0] === "`" && m[2].includes("`"))) return null;
   return { open: m[1], language: m[2].trim().split(/\s+/)[0] || undefined };
 };
+const codeIndent = /^(?: {4}| {0,3}\t)/;
 const heading = /^ {0,3}(#{1,6})(?:\s+(.*?))?(?:\s+#+)?\s*$/;
 const rule = /^ {0,3}([-*_])(?:\s*\1){2,}\s*$/;
 const quote = /^ {0,3}> ?/;
@@ -120,7 +121,7 @@ export function safeHref(destination: string) {
   }
 }
 
-export const linkText = (link: { text: string; href: string }) => link.text === link.href ? link.text : `${link.text} (${link.href})`;
+export const linkText = (link: { text: string; href: string }) => (link.text === link.href || safeHref(link.text) === link.href) ? link.text : `${link.text} (${link.href})`;
 
 export function inline(text: string): Inline[] {
   const out: Inline[] = [];
@@ -172,6 +173,16 @@ export function markdown(source: string, depth = 0): MdBlock[] {
       for (i++; i < lines.length && !closes(lines[i]); i++) body.push(lines[i]);
       i++;
       out.push({ kind: "code", language: f.language, code: body.join("\n") });
+    } else if (codeIndent.test(line)) {
+      const body: string[] = [];
+      let end = 0;
+      for (; i < lines.length && (!lines[i].trim() || codeIndent.test(lines[i])); i++) {
+        const content = lines[i].replace(codeIndent, "");
+        body.push(content);
+        if (content.trim()) end = body.length;
+      }
+      body.length = end;
+      out.push({ kind: "code", code: body.join("\n") });
     } else if ((m = heading.exec(line))) {
       out.push({ kind: "heading", level: m[1].length, text: inline(m[2] ?? "") });
       i++;
@@ -213,7 +224,7 @@ export function markdown(source: string, depth = 0): MdBlock[] {
       out.push({ kind: "list", items });
     } else {
       const body: string[] = [];
-      for (; i < lines.length && lines[i].trim() && (body.length === 0 || !(starts(lines[i]) || tableAt(lines, i))); i++) body.push(lines[i].trim());
+      for (; i < lines.length && lines[i].trim() && (body.length === 0 || !(starts(lines[i]) || codeIndent.test(lines[i]) || tableAt(lines, i))); i++) body.push(lines[i].trim());
       out.push({ kind: "paragraph", text: inline(body.join(" ")) });
     }
   }
