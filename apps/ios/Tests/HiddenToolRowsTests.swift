@@ -30,9 +30,15 @@ import YorozuWire
         return (model, transport)
     }
 
-    private func tool(_ transport: ScriptedTransport, _ model: AppModel, _ callId: String, _ status: Tool.Status) async throws {
-        await transport.emit(.event(.tool(Tool(convId: convId, messageId: messageId, callId: callId, name: "search", status: status))))
-        try #require(await harness.settled { calls(model).contains(ToolCall(id: callId, name: "search", status: status)) })
+    private func runStarted(_ transport: ScriptedTransport, _ model: AppModel, _ id: String) async throws {
+        let timer = model.stallTimers[convId]
+        await transport.emit(.event(.runStarted(MessageRef(convId: convId, messageId: id))))
+        try #require(await harness.settled { model.typing.contains(convId) && model.stallTimers[convId] != timer })
+    }
+
+    private func tool(_ transport: ScriptedTransport, _ model: AppModel, _ callId: String, _ status: Tool.Status, for turn: String? = nil) async throws {
+        await transport.emit(.event(.tool(Tool(convId: convId, messageId: turn ?? messageId, callId: callId, name: "search", status: status))))
+        try #require(await harness.settled { calls(model, of: turn).contains(ToolCall(id: callId, name: "search", status: status)) })
     }
 
     private func calls(_ model: AppModel, of turn: String? = nil) -> [ToolCall] {
@@ -273,6 +279,57 @@ import YorozuWire
         conversation.merge([ChatItem(HistoryItem(kind: .tools, id: "u2", seq: 4, ts: 4,
             tools: try historyCalls(#"[{"callId":"x","name":"read","status":"done"},{"callId":"y","name":"read","status":"done"}]"#)))])
         #expect(conversation.turnSteps == 2)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func anUnloadedPreviousTurnCannotRenewTheStallTimer(currentLoaded: Bool, repeatStart: Bool) async throws {
+        let old = WireEvent.newId()
+        if currentLoaded {
+            let user = ChatItem(id: messageId, kind: .user, text: "Hello", ts: start, status: .delivered)
+            harness.seed([Conversation(id: convId, createdAt: start, updatedAt: start, items: [user])])
+        }
+        let model = try await harness.openFirstSession()
+        let transport = try #require(harness.scripted)
+        try await runStarted(transport, model, old)
+        try await runStarted(transport, model, messageId)
+        if repeatStart { try await runStarted(transport, model, messageId) }
+        let transcript = model.conversations[convId]?.transcript
+        let stall = try #require(model.stallTimers[convId])
+        let typing = try #require(model.typingTimers[convId])
+        model.stallTimerFired(convId)
+        for status in [Tool.Status.running, .done] {
+            try await tool(transport, model, "a", status, for: old)
+            #expect(model.stalled.contains(convId))
+            #expect(model.stallTimers[convId] == stall)
+            #expect(model.typingTimers[convId] == typing)
+            #expect(model.conversations[convId]?.transcript == transcript)
+        }
+        try await tool(transport, model, "a", .running)
+        #expect(!model.stalled.contains(convId))
+        #expect(model.stallTimers[convId] != stall)
+    }
+
+    @Test(arguments: [false, true])
+    func missedStartsKeepTheToolProgressFallbackAfterAStopOrReconnect(reconnect: Bool) async throws {
+        let (model, transport) = try await running()
+        try await runStarted(transport, model, WireEvent.newId())
+        model.stallTimerFired(convId)
+        try await tool(transport, model, "x", .running, for: WireEvent.newId())
+        #expect(!model.stalled.contains(convId))
+
+        if reconnect {
+            let before = model.sessionsOpened
+            await transport.emit(.state(.offline))
+            await transport.emit(.state(.ready))
+            await transport.emit(.sessionOpen(PeerInfo(app: "test")))
+            try #require(await harness.settled { model.sessionsOpened > before })
+        } else {
+            try await hostStops(transport, model)
+        }
+        try await hostTypes(transport, model)
+        model.stallTimerFired(convId)
+        try await tool(transport, model, "a", .running)
+        #expect(!model.stalled.contains(convId))
     }
 
     @Test func progressOfAnEarlierTurnDoesNotClearTheStallBannerOfTheRunningTurn() async throws {
