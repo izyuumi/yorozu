@@ -494,7 +494,6 @@ impl Machine {
                         false => selected && flight.is_some() && !stale,
                     };
                     let unsure = live && !merge && (debt.is_some() || flight.is_some());
-                    // An empty page alone cannot distinguish missing history from a listed chat.
                     let missing = newest
                         && sure
                         && !more
