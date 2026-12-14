@@ -9,13 +9,15 @@ Nothing under `apps/ios/`, `packages/`, or `scripts/` is edited here (those path
 - **Shared scenario fixtures (18 cases):** `apps/windows/core/tests/fixtures/liveness/restart-scenarios.json`
 - **Formal F1/F2 regression traces (10 cases):** `apps/windows/core/tests/fixtures/liveness/formal-f1-f2.json`
 - **Rust core runner:** `apps/windows/core/tests/liveness_conformance.rs` — replays every fixture scenario against `yorozu_core::liveness::Machine`, `yorozu_core::outbox::Machine`, `yorozu_core::sync::Machine`, and `yorozu_core::events::Envelope::decode`.
-- **Over-the-wire conformance host runner:** `apps/windows/conformance/host/liveness.test.ts` (run by `apps/windows/ci/conformance.sh`) — drives the compiled `yorozu-probe` Rust core against the real Node relay (`apps/relay`) and the real plugin `Hub` + `createLedger` (`plugins/openclaw-yorozu/src/hub.ts`, `ledger.ts`) across host restarts and app relaunches.
+- **Host tests:** `apps/windows/conformance/host/liveness.test.ts` (run by `apps/windows/ci/conformance.sh`) drives the compiled `yorozu-probe` Rust core against the real Node relay (`apps/relay`) and the real plugin `Hub` + `createLedger` (`plugins/openclaw-yorozu/src/hub.ts`, `ledger.ts`) across host restarts and app relaunches.
+
+The host tests specify their own frame order and assertions. The “Host test mapping” columns identify related tests by scenario ID. The mapping check compares the IDs marked `overTheWire` with the IDs registered by those tests. Only the Rust runner replays the fixture steps.
 
 Capability note: `yorozu_core::events::PeerInfo::client` advertises `failure-reasons` and `session-report`, and `liveness::Machine` preserves `text`, non-failed `attachments`, and `replyTo` on Resend (proven in `liveness_conformance.rs`). Because the desktop client does not yet advertise `replies` until its reply UI ships, `Hub.downgrade` strips `replyTo` from `history` frames on the wire; `liveness.test.ts` therefore proves `text` and `attachments` preservation over the wire and `liveness_conformance.rs` proves full `text` + `attachments` + `replyTo` preservation in the Rust core.
 
 ## Restart, liveness, failed-turn, and duplicate-frame scenarios (`restart-scenarios.json`)
 
-| Scenario ID | Category | Design rules | Over the wire (`liveness.test.ts`) | Swift test coverage |
+| Scenario ID | Category | Design rules | Host test mapping | Swift test coverage |
 |---|---|---|---|---|
 | `host-restart-running-interrupted-and-resend` | `host-restart` | `restart-interrupted-turns.md#solution`, `#app-the-interrupted-row`, `failed-turn-messages.md#app-shared-resend-resendusermessage` | Yes | `FailedTurnTests.anInterruptedTurnShowsTheRestartRowWithResendAndStopsAwaiting`, `FailedTurnTests.resendSendsOneDerivedCopyAndCollapsesTheRow`, `AppModelTurnLivenessTests.typingSurvivesAGapWhileNotReady`, `WireEventTolerantTests.resendIdMatchesItsVector` |
 | `typing-survives-offline-gap-and-lapses-when-silent` | `typing-liveness` | `sync-restart.md#problem`, `restart-interrupted-turns.md#solution` | Core runner | `AppModelTurnLivenessTests.typingSurvivesAGapWhileNotReady`, `AppModelTurnLivenessTests.typingLapsesAfterAReadySessionStaysSilent` |
@@ -40,9 +42,9 @@ Note on iOS-only Swift tests: `AppModelTurnLivenessTests.aRebuiltTurnRowKeepsIts
 
 ## Formal F1/F2 regression traces (`formal-f1-f2.json`)
 
-Each trace maps a config, invariant, counterexample, or documented residual from `docs/formal/run-ledger/RunLedger.tla` and `docs/formal/run-ledger/COVERAGE.md` to concrete client-side assertions on the Rust core (and over the wire against `createLedger` + `Hub` where marked).
+Each trace maps a config, invariant, counterexample, or documented residual from `docs/formal/run-ledger/RunLedger.tla` and `docs/formal/run-ledger/COVERAGE.md` to client-side assertions on the Rust core.
 
-| Scenario ID | Formal config(s) | Invariant / witness | Over the wire (`liveness.test.ts`) | Swift test coverage |
+| Scenario ID | Formal config(s) | Invariant / witness | Host test mapping | Swift test coverage |
 |---|---|---|---|---|
 | `f1-lost-handed-interrupted-then-late-delivered` | `f1.cfg`, `f1b3.cfg` | `RunsAtMostOnce` | Yes | **Not covered in Swift yet** (host-side in `plugins/openclaw-yorozu/test/restart-sweep.test.ts`) |
 | `f1-lost-handed-delivered-then-interrupted` | `f1.cfg`, `f1b3.cfg` | `RunsAtMostOnce` | Core runner | **Not covered in Swift yet** (host-side in `restart-sweep.test.ts`) |
