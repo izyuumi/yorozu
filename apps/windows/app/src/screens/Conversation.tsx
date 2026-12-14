@@ -164,7 +164,13 @@ export function Conversation({ conversation: c, canReact, transfers, attachments
         {history.older && <div className="history-control"><button disabled={loading} onClick={() => { if (target) reached?.(); loadEarlier(); }}>{loading ? t("Loading earlier messages…") : t("Load earlier messages")}</button></div>}
         {history.empty && <div className="empty-chat"><h2>{t("Start a chat")}</h2><p>{t("Write a message to your Yorozu assistant.")}</p></div>}
         <ol aria-label={t("Messages")}>{view.rows.map(item => <Message key={`${item.kind}:${item.id}`} item={item} convId={c.convId} act={act} canReact={canReact} latest={item === view.latestAgent} hasErrorRow={item.kind === "user" && view.errorTargets.has(item.id)} transfers={transfers} attachmentsAvailable={attachmentsAvailable} />)}</ol>
-        {c.typing && <p className="typing-indicator" role="status">{t("Typing…")}</p>}
+        {c.typing && <p className="typing-indicator" role="status" aria-label={t("The agent is typing")}>
+          <svg aria-hidden="true" width="2em" height="1.5em" viewBox="0 0 24 18" fill="currentColor">
+            <circle cx="4" cy="9" r="2.5" />
+            <circle cx="12" cy="9" r="2.5" />
+            <circle cx="20" cy="9" r="2.5" />
+          </svg>
+        </p>}
       </div>
     </div>
     <div className="composer-area"><div className="reading-column">
