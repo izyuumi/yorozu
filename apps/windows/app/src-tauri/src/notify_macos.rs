@@ -1,6 +1,6 @@
 use crate::notify::{
-    matching_delivered_ids, Bookkeeper, DeliveredRecord, DeliveryAction, Notifier,
-    OpenConversationCallback, PreparedNotification, ReplyNotification,
+    matching_delivered_ids, Authorization, Bookkeeper, DeliveredRecord, DeliveryAction, Notifier,
+    OpenConversationCallback, Operation, PreparedNotification, ReplyNotification,
 };
 use block2::{DynBlock, RcBlock};
 use objc2::{
@@ -22,14 +22,13 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 struct DelegateState {
     bookkeeper: Mutex<Bookkeeper>,
     focused: AtomicBool,
     on_open: OpenConversationCallback,
-    started_at: Instant,
 }
 
 struct DelegateIvars {
@@ -81,10 +80,9 @@ define_class!(
                     let tid = content.threadIdentifier().to_string();
                     (!tid.is_empty()).then_some(tid)
                 });
-                let resolved = {
-                    let bookkeeper = state.bookkeeper.lock().unwrap_or_else(|e| e.into_inner());
-                    bookkeeper.resolve_conversation(conv_id.as_deref(), ref_id.as_deref())
-                };
+                let resolved = state
+                    .lock()
+                    .resolve_conversation(conv_id.as_deref(), ref_id.as_deref());
                 if let Some(conv_id) = resolved {
                     (state.on_open)(conv_id);
                 }
@@ -104,7 +102,7 @@ impl NotificationDelegate {
 
 pub struct MacNotifier {
     state: Arc<DelegateState>,
-    _delegate: Option<Retained<NotificationDelegate>>,
+    delegate: Option<Retained<NotificationDelegate>>,
 }
 
 impl MacNotifier {
@@ -113,7 +111,6 @@ impl MacNotifier {
             bookkeeper: Mutex::new(Bookkeeper::new()),
             focused: AtomicBool::new(false),
             on_open,
-            started_at: Instant::now(),
         });
         let delegate = autoreleasepool(|_| {
             let center = notification_center()?;
@@ -121,16 +118,13 @@ impl MacNotifier {
             center.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
             Some(delegate)
         });
-        Self {
-            state,
-            _delegate: delegate,
-        }
+        Self { state, delegate }
     }
 }
 
 impl Drop for MacNotifier {
     fn drop(&mut self) {
-        if self._delegate.is_some() {
+        if self.delegate.is_some() {
             autoreleasepool(|_| {
                 if let Some(center) = notification_center() {
                     center.setDelegate(None);
@@ -142,48 +136,26 @@ impl Drop for MacNotifier {
 
 impl Notifier for MacNotifier {
     fn notify_reply(&self, reply: ReplyNotification) {
+        if self.delegate.is_none() {
+            return;
+        }
         autoreleasepool(|_| {
-            let monotonic_ms =
-                u64::try_from(self.state.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
-            let wall_ms = unix_now_ms();
-            let action = {
-                let mut bookkeeper = self
-                    .state
-                    .bookkeeper
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                bookkeeper.enqueue_reply(&reply, monotonic_ms, wall_ms)
-            };
+            let action = self.state.lock().enqueue_reply(&reply, unix_now_ms());
             match action {
                 DeliveryAction::Suppressed => {}
                 DeliveryAction::RequestAuthorization => {
-                    let Some(center) = notification_center() else {
-                        let mut bookkeeper = self
-                            .state
-                            .bookkeeper
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner());
-                        let _ = bookkeeper.finish_authorization(false);
-                        return;
-                    };
+                    let center = UNUserNotificationCenter::currentNotificationCenter();
                     let state = Arc::clone(&self.state);
                     let handler = RcBlock::new(move |granted: Bool, error: *mut NSError| {
                         autoreleasepool(|_| {
-                            let allowed = granted.as_bool() && error.is_null();
-                            let to_deliver = {
-                                let mut bookkeeper =
-                                    state.bookkeeper.lock().unwrap_or_else(|e| e.into_inner());
-                                bookkeeper.finish_authorization(allowed)
-                            };
-                            if !to_deliver.is_empty() {
-                                if let Some(center) = notification_center() {
-                                    for prepared in to_deliver {
-                                        let request = build_request(&prepared);
-                                        center.addNotificationRequest_withCompletionHandler(
-                                            &request, None,
-                                        );
-                                    }
-                                }
+                            let result =
+                                Authorization::from_response(granted.as_bool(), !error.is_null());
+                            if result == Authorization::Failed {
+                                eprintln!("Yorozu could not request notification authorization");
+                            }
+                            let ready = state.lock().finish_authorization(result);
+                            for conv_id in ready {
+                                state.dispatch(&conv_id);
                             }
                         });
                     });
@@ -192,70 +164,93 @@ impl Notifier for MacNotifier {
                         | UNAuthorizationOptions::Badge;
                     center.requestAuthorizationWithOptions_completionHandler(options, &handler);
                 }
-                DeliveryAction::DeliverNow(prepared) => {
-                    if let Some(center) = notification_center() {
-                        let request = build_request(&prepared);
-                        center.addNotificationRequest_withCompletionHandler(&request, None);
-                    }
-                }
+                DeliveryAction::Dispatch => self.state.dispatch(&reply.conv_id),
             }
         });
     }
 
     fn remove_delivered(&self, conv_id: &str, read_up_to_ms: Option<i64>) {
+        if self.delegate.is_none() {
+            return;
+        }
         autoreleasepool(|_| {
-            {
-                let mut bookkeeper = self
-                    .state
-                    .bookkeeper
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                let _ = bookkeeper.remove_delivered(conv_id, read_up_to_ms);
-            }
-            let Some(center) = notification_center() else {
-                return;
-            };
-            let conv_id = conv_id.to_owned();
-            let handler = RcBlock::new(move |notifications: NonNull<NSArray<UNNotification>>| {
-                autoreleasepool(|_| {
-                    // SAFETY: UserNotifications supplies a valid NSArray<UNNotification> for the callback duration.
-                    let list = unsafe { notifications.as_ref() };
-                    let mut records = Vec::with_capacity(list.count());
-                    for note in list.iter() {
-                        let request = note.request();
-                        let content = request.content();
-                        let delivered_at_ms =
-                            (note.date().timeIntervalSince1970() * 1000.0).round() as i64;
-                        records.push(DeliveredRecord {
-                            identifier: request.identifier().to_string(),
-                            thread_id: content.threadIdentifier().to_string(),
-                            conv_id: user_info_string(&content.userInfo(), ns_string!("convId")),
-                            delivered_at_ms,
-                        });
-                    }
-                    let ids = matching_delivered_ids(&conv_id, read_up_to_ms, &records);
-                    if !ids.is_empty() {
-                        if let Some(center) = notification_center() {
-                            let ns_ids: Vec<Retained<NSString>> =
-                                ids.iter().map(|id| NSString::from_str(id)).collect();
-                            let array = NSArray::from_retained_slice(&ns_ids);
-                            center.removeDeliveredNotificationsWithIdentifiers(&array);
-                        }
-                    }
-                });
-            });
-            center.getDeliveredNotificationsWithCompletionHandler(&handler);
+            self.state.lock().remove_delivered(conv_id, read_up_to_ms);
+            self.state.dispatch(conv_id);
         });
     }
 
     fn set_focused(&self, focused: bool) {
         self.state.focused.store(focused, Ordering::Release);
-        let mut bookkeeper = self
-            .state
-            .bookkeeper
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        bookkeeper.set_focused(focused);
+        self.state.lock().set_focused(focused);
+    }
+}
+
+impl DelegateState {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Bookkeeper> {
+        self.bookkeeper.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn dispatch(self: &Arc<Self>, conv_id: &str) {
+        let operation = self.lock().next_operation(conv_id, unix_now_ms());
+        let Some(operation) = operation else {
+            return;
+        };
+        let center = UNUserNotificationCenter::currentNotificationCenter();
+        let state = Arc::clone(self);
+        match operation {
+            Operation::Submit(prepared) => {
+                let request = build_request(&prepared);
+                let handler = RcBlock::new(move |error: *mut NSError| {
+                    autoreleasepool(|_| {
+                        if !error.is_null() {
+                            eprintln!("Yorozu could not submit the reply notification");
+                        }
+                        state.complete(&prepared.conv_id, error.is_null());
+                    });
+                });
+                center.addNotificationRequest_withCompletionHandler(&request, Some(&handler));
+            }
+            Operation::Clear(read_up_to_ms) => {
+                let conv_id = conv_id.to_owned();
+                let handler =
+                    RcBlock::new(move |notifications: NonNull<NSArray<UNNotification>>| {
+                        autoreleasepool(|_| {
+                            // SAFETY: UserNotifications supplies a valid NSArray<UNNotification> for the callback duration.
+                            let list = unsafe { notifications.as_ref() };
+                            clear_matching(list, &conv_id, read_up_to_ms);
+                            state.complete(&conv_id, true);
+                        });
+                    });
+                center.getDeliveredNotificationsWithCompletionHandler(&handler);
+            }
+        }
+    }
+
+    fn complete(self: &Arc<Self>, conv_id: &str, success: bool) {
+        self.lock().finish_operation(conv_id, success);
+        self.dispatch(conv_id);
+    }
+}
+
+fn clear_matching(list: &NSArray<UNNotification>, conv_id: &str, read_up_to_ms: Option<i64>) {
+    let mut records = Vec::with_capacity(list.count());
+    for note in list.iter() {
+        let request = note.request();
+        let content = request.content();
+        let delivered_at_ms = (note.date().timeIntervalSince1970() * 1000.0).round() as i64;
+        records.push(DeliveredRecord {
+            identifier: request.identifier().to_string(),
+            thread_id: content.threadIdentifier().to_string(),
+            conv_id: user_info_string(&content.userInfo(), ns_string!("convId")),
+            delivered_at_ms,
+        });
+    }
+    let ids = matching_delivered_ids(conv_id, read_up_to_ms, &records);
+    if !ids.is_empty() {
+        let center = UNUserNotificationCenter::currentNotificationCenter();
+        let ns_ids: Vec<Retained<NSString>> = ids.iter().map(|id| NSString::from_str(id)).collect();
+        let array = NSArray::from_retained_slice(&ns_ids);
+        center.removeDeliveredNotificationsWithIdentifiers(&array);
     }
 }
 
@@ -362,7 +357,6 @@ mod tests {
                 bookkeeper: Mutex::new(Bookkeeper::new()),
                 focused: AtomicBool::new(false),
                 on_open: Arc::new(|_| {}),
-                started_at: Instant::now(),
             });
             let delegate = NotificationDelegate::new(state);
             let proto: &ProtocolObject<dyn UNUserNotificationCenterDelegate> =

@@ -5810,6 +5810,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tempfile",
  "tokio",
+ "unicode-segmentation",
  "uuid",
  "yorozu-core",
 ]

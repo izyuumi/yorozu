@@ -1,12 +1,13 @@
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, sync::Arc};
+use unicode_segmentation::UnicodeSegmentation;
 use yorozu_core::{
     i18n::{self, Locale},
     model::valid_id,
 };
 
-pub const SOUND_THROTTLE_MS: u64 = 10_000;
+pub const SOUND_THROTTLE_MS: i64 = 10_000;
 pub const DELIVERY_SLACK_MS: i64 = 15_000;
 pub const MAX_TITLE_CHARS: usize = 80;
 pub const MAX_BODY_CHARS: usize = 180;
@@ -42,7 +43,32 @@ pub struct DeliveredRecord {
 pub enum DeliveryAction {
     Suppressed,
     RequestAuthorization,
-    DeliverNow(PreparedNotification),
+    Dispatch,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Authorization {
+    Granted,
+    Denied,
+    Failed,
+}
+
+impl Authorization {
+    pub fn from_response(granted: bool, has_error: bool) -> Self {
+        if has_error {
+            Self::Failed
+        } else if granted {
+            Self::Granted
+        } else {
+            Self::Denied
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Operation {
+    Submit(PreparedNotification),
+    Clear(Option<i64>),
 }
 
 pub trait Notifier: Send + Sync {
@@ -63,7 +89,9 @@ impl AppNotifier {
 
 pub fn thread_ref(conv_id: &str) -> String {
     let digest = Sha256::digest(conv_id.as_bytes());
-    URL_SAFE_NO_PAD.encode(digest).chars().take(8).collect()
+    let mut encoded = URL_SAFE_NO_PAD.encode(digest);
+    encoded.truncate(8);
+    encoded
 }
 
 pub fn request_identifier(conv_id: &str) -> String {
@@ -76,7 +104,7 @@ pub fn format_title_for(locale: Locale, title: &str) -> String {
     } else {
         title
     };
-    source.chars().take(MAX_TITLE_CHARS).collect()
+    source.graphemes(true).take(MAX_TITLE_CHARS).collect()
 }
 
 pub fn format_title(title: &str) -> String {
@@ -93,9 +121,13 @@ pub fn format_body(text: &str) -> String {
     .map(str::trim)
     .find(|line| !line.is_empty())
     .unwrap_or("")
-    .chars()
+    .graphemes(true)
     .take(MAX_BODY_CHARS)
     .collect()
+}
+
+fn covered_by_read(at_ms: i64, read_up_to_ms: Option<i64>) -> bool {
+    read_up_to_ms.is_none_or(|ts| at_ms <= ts.saturating_add(DELIVERY_SLACK_MS))
 }
 
 pub fn matching_delivered_ids(
@@ -104,37 +136,43 @@ pub fn matching_delivered_ids(
     delivered: &[DeliveredRecord],
 ) -> Vec<String> {
     let target_thread = thread_ref(conv_id);
-    let cutoff = read_up_to_ms.map(|ts| ts.saturating_add(DELIVERY_SLACK_MS));
     delivered
         .iter()
         .filter(|record| {
             record.thread_id == target_thread || record.conv_id.as_deref() == Some(conv_id)
         })
-        .filter(|record| cutoff.is_none_or(|limit| record.delivered_at_ms <= limit))
+        .filter(|record| covered_by_read(record.delivered_at_ms, read_up_to_ms))
         .map(|record| record.identifier.clone())
         .collect()
 }
 
-#[derive(Clone, Debug)]
 struct PendingDelivery {
     prepared: PreparedNotification,
-    delivered_at_ms: i64,
+    queued_at_ms: i64,
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq, Eq)]
 enum AuthState {
     #[default]
     Unrequested,
-    Pending(Vec<PendingDelivery>),
+    Pending,
     Completed,
+}
+
+enum InFlight {
+    Clearing,
+    Silent,
+    Audible { submitted_at_ms: i64 },
 }
 
 #[derive(Default)]
 pub struct Bookkeeper {
     focused: bool,
     auth_state: AuthState,
-    last_sound: HashMap<String, u64>,
-    delivered: HashMap<String, DeliveredRecord>,
+    pending: HashMap<String, PendingDelivery>,
+    clears: HashMap<String, Option<i64>>,
+    in_flight: HashMap<String, InFlight>,
+    last_sound: HashMap<String, i64>,
     known_threads: HashMap<String, String>,
 }
 
@@ -145,125 +183,112 @@ impl Bookkeeper {
 
     pub fn set_focused(&mut self, focused: bool) {
         self.focused = focused;
+        if focused {
+            self.pending.clear();
+        }
     }
 
     pub fn is_focused(&self) -> bool {
         self.focused
     }
 
-    pub fn prepare_reply(
-        &mut self,
-        reply: &ReplyNotification,
-        monotonic_ms: u64,
-        wall_ms: i64,
-    ) -> PreparedNotification {
-        let thread_id = thread_ref(&reply.conv_id);
-        let identifier = request_identifier(&reply.conv_id);
-        let play_sound = self
-            .last_sound
-            .get(&reply.conv_id)
-            .is_none_or(|&prev| monotonic_ms.saturating_sub(prev) >= SOUND_THROTTLE_MS);
-        if play_sound {
-            self.last_sound.insert(reply.conv_id.clone(), monotonic_ms);
-        }
-        self.known_threads
-            .insert(thread_id.clone(), reply.conv_id.clone());
-        self.delivered.insert(
-            identifier.clone(),
-            DeliveredRecord {
-                identifier: identifier.clone(),
-                thread_id: thread_id.clone(),
-                conv_id: Some(reply.conv_id.clone()),
-                delivered_at_ms: wall_ms,
-            },
-        );
-        PreparedNotification {
-            identifier,
-            conv_id: reply.conv_id.clone(),
-            thread_id,
-            title: format_title(&reply.title),
-            body: format_body(&reply.text),
-            play_sound,
-        }
-    }
-
-    pub fn enqueue_reply(
-        &mut self,
-        reply: &ReplyNotification,
-        monotonic_ms: u64,
-        wall_ms: i64,
-    ) -> DeliveryAction {
+    pub fn enqueue_reply(&mut self, reply: &ReplyNotification, wall_ms: i64) -> DeliveryAction {
         if self.focused {
             return DeliveryAction::Suppressed;
         }
-        let prepared = self.prepare_reply(reply, monotonic_ms, wall_ms);
-        match &mut self.auth_state {
+        let prepared = PreparedNotification {
+            identifier: request_identifier(&reply.conv_id),
+            conv_id: reply.conv_id.clone(),
+            thread_id: thread_ref(&reply.conv_id),
+            title: format_title(&reply.title),
+            body: format_body(&reply.text),
+            play_sound: false,
+        };
+        self.pending.insert(
+            reply.conv_id.clone(),
+            PendingDelivery {
+                prepared,
+                queued_at_ms: wall_ms,
+            },
+        );
+        match self.auth_state {
             AuthState::Unrequested => {
-                self.auth_state = AuthState::Pending(vec![PendingDelivery {
-                    prepared,
-                    delivered_at_ms: wall_ms,
-                }]);
+                self.auth_state = AuthState::Pending;
                 DeliveryAction::RequestAuthorization
             }
-            AuthState::Pending(queue) => {
-                if let Some(existing) = queue
-                    .iter_mut()
-                    .find(|item| item.prepared.identifier == prepared.identifier)
-                {
-                    let play_sound = existing.prepared.play_sound || prepared.play_sound;
-                    existing.prepared = PreparedNotification {
-                        play_sound,
-                        ..prepared
-                    };
-                    existing.delivered_at_ms = wall_ms;
-                } else {
-                    queue.push(PendingDelivery {
-                        prepared,
-                        delivered_at_ms: wall_ms,
-                    });
-                }
-                DeliveryAction::Suppressed
-            }
-            AuthState::Completed => DeliveryAction::DeliverNow(prepared),
+            AuthState::Pending => DeliveryAction::Suppressed,
+            AuthState::Completed => DeliveryAction::Dispatch,
         }
     }
 
-    pub fn finish_authorization(&mut self, granted: bool) -> Vec<PreparedNotification> {
-        let pending = match std::mem::replace(&mut self.auth_state, AuthState::Completed) {
-            AuthState::Pending(queue) => queue,
-            AuthState::Unrequested | AuthState::Completed => Vec::new(),
+    pub fn finish_authorization(&mut self, result: Authorization) -> Vec<String> {
+        match result {
+            Authorization::Failed => {
+                self.auth_state = AuthState::Unrequested;
+                Vec::new()
+            }
+            Authorization::Denied => {
+                self.auth_state = AuthState::Completed;
+                self.pending.clear();
+                Vec::new()
+            }
+            Authorization::Granted => {
+                self.auth_state = AuthState::Completed;
+                self.pending.keys().cloned().collect()
+            }
+        }
+    }
+
+    pub fn remove_delivered(&mut self, conv_id: &str, read_up_to_ms: Option<i64>) {
+        if self
+            .pending
+            .get(conv_id)
+            .is_some_and(|item| covered_by_read(item.queued_at_ms, read_up_to_ms))
+        {
+            self.pending.remove(conv_id);
+        }
+        self.clears
+            .entry(conv_id.to_owned())
+            .and_modify(|old| *old = old.zip(read_up_to_ms).map(|(a, b)| a.max(b)))
+            .or_insert(read_up_to_ms);
+    }
+
+    pub fn next_operation(&mut self, conv_id: &str, now_ms: i64) -> Option<Operation> {
+        if self.in_flight.contains_key(conv_id) {
+            return None;
+        }
+        if let Some(cutoff) = self.clears.remove(conv_id) {
+            self.in_flight
+                .insert(conv_id.to_owned(), InFlight::Clearing);
+            return Some(Operation::Clear(cutoff));
+        }
+        if self.auth_state != AuthState::Completed {
+            return None;
+        }
+        let mut prepared = self.pending.remove(conv_id)?.prepared;
+        prepared.play_sound = self
+            .last_sound
+            .get(conv_id)
+            .is_none_or(|&prev| now_ms.saturating_sub(prev) >= SOUND_THROTTLE_MS);
+        let submission = if prepared.play_sound {
+            InFlight::Audible {
+                submitted_at_ms: now_ms,
+            }
+        } else {
+            InFlight::Silent
         };
-        if !granted || self.focused {
-            for item in &pending {
-                self.delivered.remove(&item.prepared.identifier);
-            }
-            return Vec::new();
-        }
-        pending.into_iter().map(|item| item.prepared).collect()
+        self.in_flight.insert(conv_id.to_owned(), submission);
+        self.known_threads
+            .insert(prepared.thread_id.clone(), conv_id.to_owned());
+        Some(Operation::Submit(prepared))
     }
 
-    pub fn remove_delivered(&mut self, conv_id: &str, read_up_to_ms: Option<i64>) -> Vec<String> {
-        let records: Vec<DeliveredRecord> = self.delivered.values().cloned().collect();
-        let ids = matching_delivered_ids(conv_id, read_up_to_ms, &records);
-        for id in &ids {
-            self.delivered.remove(id);
-        }
-        if let AuthState::Pending(queue) = &mut self.auth_state {
-            let pending_records: Vec<DeliveredRecord> = queue
-                .iter()
-                .map(|item| DeliveredRecord {
-                    identifier: item.prepared.identifier.clone(),
-                    thread_id: item.prepared.thread_id.clone(),
-                    conv_id: Some(item.prepared.conv_id.clone()),
-                    delivered_at_ms: item.delivered_at_ms,
-                })
-                .collect();
-            let drop_ids = matching_delivered_ids(conv_id, read_up_to_ms, &pending_records);
-            if !drop_ids.is_empty() {
-                queue.retain(|item| !drop_ids.contains(&item.prepared.identifier));
+    pub fn finish_operation(&mut self, conv_id: &str, success: bool) {
+        if let Some(InFlight::Audible { submitted_at_ms }) = self.in_flight.remove(conv_id) {
+            if success {
+                self.last_sound.insert(conv_id.to_owned(), submitted_at_ms);
             }
         }
-        ids
     }
 
     pub fn resolve_conversation(
@@ -280,10 +305,6 @@ impl Bookkeeper {
             .and_then(|ref_id| self.known_threads.get(ref_id))
             .filter(|id| valid_id(id))
             .cloned()
-    }
-
-    pub fn delivered_count(&self) -> usize {
-        self.delivered.len()
     }
 }
 
@@ -351,105 +372,233 @@ mod tests {
     }
 
     #[test]
-    fn sound_throttle_is_ten_seconds_per_conversation() {
-        let mut bookkeeper = Bookkeeper::new();
+    fn previews_keep_whole_graphemes_at_the_limit() {
+        for cluster in ["👨‍👩‍👧‍👦", "a\u{301}"] {
+            let title = format!("{}{cluster}", "x".repeat(MAX_TITLE_CHARS - 1));
+            let body = format!("{}{cluster}", "x".repeat(MAX_BODY_CHARS - 1));
+            assert_eq!(format_title(&format!("{title}!")), title);
+            assert_eq!(format_body(&format!("  {body}!\nnext")), body);
+        }
+    }
 
-        let first = bookkeeper.prepare_reply(&reply("conv-a", "A", "one"), 1_000, 100_000);
-        assert!(first.play_sound);
-        assert_eq!(first.identifier, "reply:conv-a");
-        assert_eq!(first.thread_id, thread_ref("conv-a"));
+    fn submit(book: &mut Bookkeeper, id: &str, now: i64) -> PreparedNotification {
+        let Some(Operation::Submit(prepared)) = book.next_operation(id, now) else {
+            panic!("expected a submission");
+        };
+        prepared
+    }
 
-        let same_ms = bookkeeper.prepare_reply(&reply("conv-a", "A", "two"), 1_000, 100_000);
-        assert!(!same_ms.play_sound);
+    #[test]
+    fn delayed_grant_starts_the_sound_window_at_submission() {
+        let mut book = Bookkeeper::new();
+        let first = reply("a", "A", "one");
+        book.enqueue_reply(&first, 0);
+        book.finish_authorization(Authorization::Granted);
+        let prepared = submit(&mut book, "a", 20_000);
+        assert!(prepared.play_sound);
+        assert_eq!(prepared.identifier, "reply:a");
+        assert_eq!(prepared.thread_id, thread_ref("a"));
+        book.finish_operation("a", true);
 
-        let mid = bookkeeper.prepare_reply(&reply("conv-a", "A", "three"), 6_000, 105_000);
-        assert!(!mid.play_sound);
-
-        let just_before = bookkeeper.prepare_reply(&reply("conv-a", "A", "four"), 10_999, 109_999);
-        assert!(!just_before.play_sound);
-
-        let other_conv = bookkeeper.prepare_reply(&reply("conv-b", "B", "hi"), 6_500, 105_500);
-        assert!(other_conv.play_sound);
-
-        let after_window = bookkeeper.prepare_reply(&reply("conv-a", "A", "five"), 11_000, 110_000);
-        assert!(after_window.play_sound);
-
-        let throttled_again =
-            bookkeeper.prepare_reply(&reply("conv-a", "A", "six"), 20_999, 119_999);
-        assert!(!throttled_again.play_sound);
-
-        let allowed_again =
-            bookkeeper.prepare_reply(&reply("conv-a", "A", "seven"), 21_000, 120_000);
-        assert!(allowed_again.play_sound);
+        book.enqueue_reply(&reply("b", "B", "other"), 20_000);
+        assert!(submit(&mut book, "b", 20_000).play_sound);
+        for (now, sound) in [
+            (20_000, false),
+            (21_000, false),
+            (29_999, false),
+            (30_000, true),
+            (39_999, false),
+            (40_000, true),
+        ] {
+            book.enqueue_reply(&first, now);
+            assert_eq!(submit(&mut book, "a", now).play_sound, sound);
+            book.finish_operation("a", true);
+        }
     }
 
     #[test]
     fn focused_replies_are_suppressed_without_burning_throttle_or_auth() {
-        let mut bookkeeper = Bookkeeper::new();
-        bookkeeper.set_focused(true);
-        assert!(bookkeeper.is_focused());
-
+        let mut book = Bookkeeper::new();
+        let item = reply("a", "A", "hello");
+        book.set_focused(true);
+        assert!(book.is_focused());
+        assert_eq!(book.enqueue_reply(&item, 0), DeliveryAction::Suppressed);
+        book.set_focused(false);
         assert_eq!(
-            bookkeeper.enqueue_reply(&reply("conv-a", "A", "while focused"), 1_000, 100_000),
-            DeliveryAction::Suppressed
-        );
-        assert_eq!(bookkeeper.delivered_count(), 0);
-
-        bookkeeper.set_focused(false);
-        assert_eq!(
-            bookkeeper.enqueue_reply(&reply("conv-a", "A", "now background"), 2_000, 101_000),
+            book.enqueue_reply(&item, 1),
             DeliveryAction::RequestAuthorization
         );
-        let ready = bookkeeper.finish_authorization(true);
-        assert_eq!(ready.len(), 1);
-        assert!(ready[0].play_sound);
-        assert_eq!(ready[0].body, "now background");
+        book.set_focused(true);
+        assert!(book.finish_authorization(Authorization::Granted).is_empty());
+        book.set_focused(false);
+        assert_eq!(book.enqueue_reply(&item, 2), DeliveryAction::Dispatch);
+        assert!(submit(&mut book, "a", 2).play_sound);
     }
 
     #[test]
-    fn authorization_requests_once_coalesces_pending_and_respects_remove_on_read() {
-        let mut bookkeeper = Bookkeeper::new();
-
-        assert_eq!(
-            bookkeeper.enqueue_reply(&reply("conv-a", "A", "first"), 0, 50_000),
-            DeliveryAction::RequestAuthorization
-        );
-        assert_eq!(
-            bookkeeper.enqueue_reply(&reply("conv-a", "A", "second"), 2_000, 52_000),
-            DeliveryAction::Suppressed
-        );
-        assert_eq!(
-            bookkeeper.enqueue_reply(&reply("conv-b", "B", "other"), 3_000, 53_000),
-            DeliveryAction::Suppressed
-        );
-
-        let removed = bookkeeper.remove_delivered("conv-b", None);
-        assert_eq!(removed, vec!["reply:conv-b".to_owned()]);
-
-        let granted = bookkeeper.finish_authorization(true);
-        assert_eq!(granted.len(), 1);
-        assert_eq!(granted[0].conv_id, "conv-a");
-        assert_eq!(granted[0].body, "second");
-        assert!(granted[0].play_sound);
-
-        let next = bookkeeper.enqueue_reply(&reply("conv-c", "C", "after auth"), 4_000, 54_000);
-        assert!(matches!(
-            next,
-            DeliveryAction::DeliverNow(ref prepared)
-                if prepared.conv_id == "conv-c" && prepared.play_sound
-        ));
+    fn cancelled_pending_reply_does_not_reserve_sound() {
+        let mut book = Bookkeeper::new();
+        let item = reply("a", "A", "old");
+        book.enqueue_reply(&item, 0);
+        book.remove_delivered("a", None);
+        assert_eq!(book.next_operation("a", 0), Some(Operation::Clear(None)));
+        assert!(book.finish_authorization(Authorization::Granted).is_empty());
+        book.enqueue_reply(&item, 1);
+        assert_eq!(book.next_operation("a", 1), None);
+        book.finish_operation("a", true);
+        assert!(submit(&mut book, "a", 1).play_sound);
     }
 
     #[test]
-    fn denied_authorization_clears_pending_delivered_bookkeeping() {
-        let mut bookkeeper = Bookkeeper::new();
+    fn grant_then_read_before_dispatch_cancels_the_preview() {
+        let mut book = Bookkeeper::new();
+        book.enqueue_reply(&reply("a", "A", "first"), 50_000);
+        let ready = book.finish_authorization(Authorization::Granted);
+        assert_eq!(ready, ["a"]);
+        book.remove_delivered("a", Some(35_000));
         assert_eq!(
-            bookkeeper.enqueue_reply(&reply("conv-a", "A", "hello"), 0, 10_000),
+            book.next_operation(&ready[0], 50_001),
+            Some(Operation::Clear(Some(35_000)))
+        );
+        book.finish_operation("a", true);
+        assert_eq!(book.next_operation("a", 50_002), None);
+    }
+
+    #[test]
+    fn grant_then_newer_reply_before_dispatch_submits_only_the_replacement() {
+        let mut book = Bookkeeper::new();
+        book.enqueue_reply(&reply("a", "A", "old"), 0);
+        let ready = book.finish_authorization(Authorization::Granted);
+        book.enqueue_reply(&reply("a", "A", "new"), 1);
+        assert_eq!(submit(&mut book, "a", 1).body, "new");
+        book.finish_operation("a", true);
+        assert_eq!(book.next_operation(&ready[0], 2), None);
+    }
+
+    #[test]
+    fn newer_submission_waits_for_the_grant_submission() {
+        let mut book = Bookkeeper::new();
+        book.enqueue_reply(&reply("a", "A", "first"), 0);
+        book.finish_authorization(Authorization::Granted);
+        let first = submit(&mut book, "a", 20_000);
+        book.enqueue_reply(&reply("a", "A", "newer"), 21_000);
+        assert_eq!(book.next_operation("a", 21_000), None);
+        book.finish_operation("a", true);
+        let newer = submit(&mut book, "a", 30_000);
+        assert_eq!(newer.identifier, first.identifier);
+        assert_eq!(newer.body, "newer");
+        assert!(newer.play_sound);
+    }
+
+    #[test]
+    fn read_waits_for_submission_and_replacement_waits_for_clear() {
+        let mut book = Bookkeeper::new();
+        book.enqueue_reply(&reply("a", "A", "first"), 0);
+        book.finish_authorization(Authorization::Granted);
+        assert_eq!(submit(&mut book, "a", 1).body, "first");
+        book.remove_delivered("a", None);
+        assert_eq!(book.next_operation("a", 2), None);
+        book.finish_operation("a", true);
+        assert_eq!(book.next_operation("a", 3), Some(Operation::Clear(None)));
+        book.enqueue_reply(&reply("a", "A", "newer"), 4);
+        assert_eq!(book.next_operation("a", 4), None);
+        book.enqueue_reply(&reply("b", "B", "independent"), 5);
+        assert_eq!(submit(&mut book, "b", 5).body, "independent");
+        book.finish_operation("a", true);
+        let newer = submit(&mut book, "a", 6);
+        assert_eq!(newer.body, "newer");
+        assert!(!newer.play_sound);
+    }
+
+    #[test]
+    fn overlapping_reads_preserve_the_broadest_clear() {
+        let mut book = Bookkeeper::new();
+        for (first, second, expected) in [
+            (Some(2), Some(1), Some(2)),
+            (Some(1), Some(2), Some(2)),
+            (None, Some(1), None),
+            (Some(1), None, None),
+        ] {
+            book.remove_delivered("a", first);
+            book.remove_delivered("a", second);
+            assert_eq!(
+                book.next_operation("a", 3),
+                Some(Operation::Clear(expected))
+            );
+            book.finish_operation("a", true);
+            assert_eq!(book.next_operation("a", 4), None);
+        }
+    }
+
+    #[test]
+    fn authorization_requests_once_and_coalesces_outside_the_read_cutoff() {
+        let mut book = Bookkeeper::new();
+        assert_eq!(
+            book.enqueue_reply(&reply("a", "A", "first"), 0),
             DeliveryAction::RequestAuthorization
         );
-        assert_eq!(bookkeeper.delivered_count(), 1);
-        assert!(bookkeeper.finish_authorization(false).is_empty());
-        assert_eq!(bookkeeper.delivered_count(), 0);
+        assert_eq!(
+            book.enqueue_reply(&reply("a", "A", "second"), 15_001),
+            DeliveryAction::Suppressed
+        );
+        book.remove_delivered("a", Some(0));
+        book.finish_authorization(Authorization::Granted);
+        assert_eq!(
+            book.next_operation("a", 15_002),
+            Some(Operation::Clear(Some(0)))
+        );
+        book.finish_operation("a", true);
+        let latest = submit(&mut book, "a", 15_003);
+        assert_eq!(latest.body, "second");
+        assert!(latest.play_sound);
+    }
+
+    #[test]
+    fn authorization_error_allows_retry_but_denial_completes_the_request() {
+        let mut book = Bookkeeper::new();
+        book.enqueue_reply(&reply("a", "A", "obsolete"), 0);
+        book.enqueue_reply(&reply("b", "B", "other"), 1);
+        assert!(book
+            .finish_authorization(Authorization::from_response(false, true))
+            .is_empty());
+        assert_eq!(book.next_operation("a", 2), None);
+        book.remove_delivered("b", None);
+        assert_eq!(
+            book.enqueue_reply(&reply("a", "A", "retry"), 3),
+            DeliveryAction::RequestAuthorization
+        );
+        assert_eq!(
+            book.finish_authorization(Authorization::from_response(true, false)),
+            ["a"]
+        );
+        let retried = submit(&mut book, "a", 4);
+        assert_eq!(retried.body, "retry");
+        assert!(retried.play_sound);
+
+        let mut denied = Bookkeeper::new();
+        let item = reply("a", "A", "hello");
+        denied.enqueue_reply(&item, 0);
+        assert!(denied
+            .finish_authorization(Authorization::from_response(false, false))
+            .is_empty());
+        assert_eq!(denied.next_operation("a", 1), None);
+        assert_eq!(denied.enqueue_reply(&item, 2), DeliveryAction::Dispatch);
+    }
+
+    #[test]
+    fn failed_queued_and_immediate_submissions_release_the_sound_slot_and_next_reply() {
+        let mut book = Bookkeeper::new();
+        book.enqueue_reply(&reply("a", "A", "first"), 0);
+        book.finish_authorization(Authorization::Granted);
+        assert!(submit(&mut book, "a", 0).play_sound);
+        for body in ["second", "third"] {
+            book.enqueue_reply(&reply("a", "A", body), 1);
+            assert_eq!(book.next_operation("a", 1), None);
+            book.finish_operation("a", false);
+            let next = submit(&mut book, "a", 1);
+            assert_eq!(next.body, body);
+            assert!(next.play_sound);
+        }
     }
 
     #[test]
@@ -496,35 +645,17 @@ mod tests {
     }
 
     #[test]
-    fn bookkeeper_tracks_and_removes_delivered_on_read_and_resolves_clicks() {
+    fn bookkeeper_resolves_clicks_from_direct_ids_or_submitted_threads() {
         let conv_a = "123e4567-e89b-12d3-a456-426614174000";
         let conv_b = "123e4567-e89b-12d3-a456-426614174001";
         let conv_direct = "123e4567-e89b-12d3-a456-426614174002";
 
         let mut bookkeeper = Bookkeeper::new();
-        bookkeeper.prepare_reply(&reply(conv_a, "A", "old"), 0, 100_000);
-        bookkeeper.prepare_reply(&reply(conv_b, "B", "b"), 1_000, 101_000);
-        assert_eq!(bookkeeper.delivered_count(), 2);
-
-        bookkeeper.prepare_reply(&reply(conv_a, "A", "newer"), 5_000, 200_000);
-        assert_eq!(bookkeeper.delivered_count(), 2);
-
-        assert!(bookkeeper
-            .remove_delivered(conv_a, Some(100_000))
-            .is_empty());
-        assert_eq!(bookkeeper.delivered_count(), 2);
-
-        assert_eq!(
-            bookkeeper.remove_delivered(conv_a, Some(185_000)),
-            vec![format!("reply:{conv_a}")]
-        );
-        assert_eq!(bookkeeper.delivered_count(), 1);
-
-        assert_eq!(
-            bookkeeper.remove_delivered(conv_b, None),
-            vec![format!("reply:{conv_b}")]
-        );
-        assert_eq!(bookkeeper.delivered_count(), 0);
+        bookkeeper.enqueue_reply(&reply(conv_a, "A", "old"), 0);
+        bookkeeper.enqueue_reply(&reply(conv_b, "B", "b"), 1);
+        bookkeeper.finish_authorization(Authorization::Granted);
+        submit(&mut bookkeeper, conv_a, 2);
+        submit(&mut bookkeeper, conv_b, 2);
 
         assert_eq!(
             bookkeeper.resolve_conversation(Some(conv_direct), None),
