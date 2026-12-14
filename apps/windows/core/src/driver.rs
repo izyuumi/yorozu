@@ -1797,12 +1797,11 @@ impl Driver {
                 (self.notify)(Notification::Chat(
                     json!({"ev":"reply","convId":r.conv_id,"messageId":r.message_id,"length":r.text.encode_utf16().count(),"sha256":format!("{:x}",Sha256::digest(r.text.as_bytes())),"card":r.presentation.as_ref().and_then(|p| p.shown(&r.text)).map(|(c, only)| json!({"blocks":c.blocks.iter().map(crate::presentation::Block::kind).collect::<Vec<_>>(),"cardOnly":only}))}),
                 ));
-                let duplicate = self.chat.open.as_ref().is_some_and(|o| {
-                    o.conv_id == r.conv_id
-                        && o.items
-                            .iter()
-                            .any(|i| i.kind == "agent" && i.id == r.message_id)
-                });
+                let duplicate = self
+                    .chat
+                    .items(&r.conv_id)
+                    .iter()
+                    .any(|i| i.kind == "agent" && i.id == r.message_id);
                 if !duplicate {
                     let title = self
                         .chat
