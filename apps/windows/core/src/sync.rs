@@ -349,7 +349,8 @@ impl Machine {
                 let title = clip_title(&title);
                 let renaming = |r: &Request| matches!(r, Request::Rename { conv_id: id, .. } if *id == conv_id);
                 let outstanding = self.queue.iter().any(renaming)
-                    || self.flight.as_ref().is_some_and(|f| renaming(&f.request));
+                    || self.flight.as_ref().is_some_and(|f| renaming(&f.request))
+                    || self.renames.iter().any(|(id, _)| *id == conv_id);
                 let same = self
                     .list
                     .iter()
