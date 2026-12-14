@@ -322,6 +322,7 @@ fn core_machines_localize_xcstrings_keys_and_fall_back_for_desktop_only_text() {
     let sync_machine = yorozu_core::sync::Machine::default();
     let untitled = yorozu_core::model::Conversation {
         conv_id: "c1".into(),
+        rev: None,
         updated_at: 0,
         title: None,
         archived: false,

@@ -549,6 +549,7 @@ async fn remote_erase_cancels_attachment_uploads_and_prevents_journal_replay() {
         &mut host,
         &Envelope::ConvUpdate(Conversation {
             conv_id: CONV_A.into(),
+            rev: None,
             updated_at: 0,
             title: None,
             archived: false,
@@ -1148,6 +1149,7 @@ async fn failed_attachment_send_stays_visible_through_history_until_the_host_has
         &Envelope::ConvList(crate::events::ConvList {
             conversations: Some(vec![Conversation {
                 conv_id: CONVERSATION.into(),
+                rev: None,
                 updated_at: 1,
                 title: None,
                 archived: false,
@@ -1802,6 +1804,7 @@ async fn erasing_a_conversation_cancels_its_queued_direct_message() {
     }
     driver.execute(Effect::Chat(Envelope::ConvUpdate(Conversation {
         conv_id: OTHER.into(),
+        rev: None,
         updated_at: 0,
         title: None,
         archived: false,
@@ -2078,4 +2081,176 @@ async fn load_older_retries_failed_catch_up_on_shown_rows_then_pages_from_the_re
     assert_eq!(direct_history(&mut direct).before, Some(7));
     handle.command(Command::Quit).unwrap();
     task.await.unwrap();
+}
+
+#[tokio::test]
+async fn reconnect_requests_history_for_a_changed_closed_chat() {
+    use crate::events::{ConvList, HISTORY_REQUEST_ID};
+    let dir = TempDir::new("offline-unread");
+    let (handle, mut driver) = paired_driver(&dir.0);
+    let peer = peer_with(&[HISTORY_REQUEST_ID], None);
+    let (mut rx, mut host) = open_session(&mut driver, peer.clone());
+    let list = |rev| {
+        Envelope::ConvList(ConvList {
+            conversations: Some(vec![Conversation {
+                conv_id: CONV.into(),
+                rev: Some(rev),
+                updated_at: 10,
+                title: Some("Closed chat".into()),
+                archived: false,
+                deleted: false,
+            }]),
+            raw: 1,
+        })
+    };
+    let read = Envelope::ReadCursor(ReadCursor {
+        conv_id: CONV.into(),
+        message_id: CONV_A.into(),
+        ts: 10,
+        unread: false,
+    });
+    send_from_host(&mut driver, &mut host, &read);
+    send_from_host(&mut driver, &mut host, &list(1));
+    let mut old = crate::model::Item::live("agent", CONV_A, "Already read", 10);
+    old.seq = Some(1);
+    let mut seed = std::iter::from_fn(|| pop_envelope(&mut rx, &mut host))
+        .find_map(|event| match event {
+            Envelope::History(h) if h.conv_id == CONV => Some(h),
+            _ => None,
+        })
+        .expect("first connection must reconstruct the closed chat");
+    seed.items = Some(vec![old.clone()]);
+    send_from_host(&mut driver, &mut host, &Envelope::History(seed));
+    driver.publish();
+    assert_eq!(handle.unread(), 0);
+    assert!(handle.snapshot().open.is_none());
+
+    driver.drop_session();
+    let timer = driver.conn.timer_generations[Timer::Backoff.index()];
+    driver.conn_event(EventKind::Timer(Timer::Backoff), Some(timer));
+    let (mut rx, mut host) = open_session(&mut driver, peer.clone());
+    send_from_host(&mut driver, &mut host, &read);
+    send_from_host(&mut driver, &mut host, &list(3));
+    let mut page = std::iter::from_fn(|| pop_envelope(&mut rx, &mut host))
+        .find_map(|event| match event {
+            Envelope::History(h) if h.conv_id == CONV => Some(h),
+            _ => None,
+        })
+        .expect("reconnect must request the changed closed chat");
+    assert!(page.request_id.is_some());
+    assert!(page.before.is_none());
+    let mut first = crate::model::Item::live("agent", CONV_B, "While offline", 20);
+    first.seq = Some(2);
+    let mut newest = crate::model::Item::live("agent", CONV_C, "Later offline", 30);
+    newest.seq = Some(3);
+    page.more = true;
+    page.items = Some(vec![newest]);
+    let mut wrong_id = page.clone();
+    wrong_id.request_id = Some(b64([0; 16]));
+    send_from_host(&mut driver, &mut host, &Envelope::History(wrong_id));
+    driver.publish();
+    assert_eq!(handle.unread(), 0);
+
+    send_from_host(&mut driver, &mut host, &Envelope::History(page.clone()));
+    let mut older = std::iter::from_fn(|| pop_envelope(&mut rx, &mut host))
+        .find_map(|event| match event {
+            Envelope::History(h) if h.conv_id == CONV => Some(h),
+            _ => None,
+        })
+        .expect("reconnect must page through the closed chat");
+    assert_eq!(older.before, Some(3));
+    assert_ne!(older.request_id, page.request_id);
+    send_from_host(&mut driver, &mut host, &Envelope::History(page));
+    send_from_host(
+        &mut driver,
+        &mut host,
+        &Envelope::HistoryError {
+            request_id: older.request_id.clone().unwrap(),
+            error: ErrorInfo {
+                conv_id: Some(CONV.into()),
+                code: "internal".into(),
+                message: "Temporary history failure".into(),
+            },
+        },
+    );
+    let mut retry = std::iter::from_fn(|| pop_envelope(&mut rx, &mut host))
+        .find_map(|event| match event {
+            Envelope::History(h) if h.conv_id == CONV => Some(h),
+            _ => None,
+        })
+        .expect("retry the failed page once");
+    assert_eq!(retry.before, older.before);
+    assert_ne!(retry.request_id, older.request_id);
+    older.items = Some(vec![first.clone()]);
+    send_from_host(&mut driver, &mut host, &Envelope::History(older));
+    driver.publish();
+    assert_eq!(handle.unread(), 1);
+    retry.items = Some(vec![old, first]);
+    send_from_host(&mut driver, &mut host, &Envelope::History(retry));
+    driver.publish();
+    assert!(handle.snapshot().open.is_none());
+    assert_eq!(handle.unread(), 2);
+
+    let cursor = Envelope::ReadCursor(ReadCursor {
+        conv_id: CONV.into(),
+        message_id: CONV_B.into(),
+        ts: 20,
+        unread: false,
+    });
+    send_from_host(&mut driver, &mut host, &cursor);
+    driver.publish();
+    assert_eq!(handle.unread(), 1);
+
+    driver.drop_session();
+    let timer = driver.conn.timer_generations[Timer::Backoff.index()];
+    driver.conn_event(EventKind::Timer(Timer::Backoff), Some(timer));
+    let (mut rx, mut host) = open_session(&mut driver, peer.clone());
+    send_from_host(&mut driver, &mut host, &cursor);
+    send_from_host(&mut driver, &mut host, &list(3));
+    assert!(!std::iter::from_fn(|| pop_envelope(&mut rx, &mut host))
+        .any(|e| matches!(e, Envelope::History(h) if h.conv_id == CONV)));
+    driver.publish();
+    assert_eq!(handle.unread(), 1);
+
+    drop(driver);
+    let (restarted_handle, mut restarted) = new_driver(&dir.0);
+    restarted.launch();
+    assert_eq!(restarted_handle.unread(), 0);
+    let (mut rx, mut host) = open_session(&mut restarted, peer);
+    send_from_host(&mut restarted, &mut host, &list(3));
+    let mut closed = std::iter::from_fn(|| pop_envelope(&mut rx, &mut host))
+        .find_map(|event| match event {
+            Envelope::History(h) if h.conv_id == CONV => Some(h),
+            _ => None,
+        })
+        .expect("application restart must reconstruct the count");
+
+    restarted.sync_event(sync::Event::Open(Some(CONV_A.into())));
+    let mut interactive = std::iter::from_fn(|| pop_envelope(&mut rx, &mut host))
+        .find_map(|event| match event {
+            Envelope::History(h) if h.conv_id == CONV_A => Some(h),
+            _ => None,
+        })
+        .expect("opening a chat must not wait for the background request");
+    assert_ne!(interactive.request_id, closed.request_id);
+    let mut visible = crate::model::Item::live("agent", CONV_B, "Open chat", 40);
+    visible.seq = Some(1);
+    interactive.items = Some(vec![visible]);
+    send_from_host(&mut restarted, &mut host, &Envelope::History(interactive));
+    restarted.publish();
+    let opened = restarted_handle.snapshot().open.unwrap();
+    assert_eq!(opened.conv_id, CONV_A);
+    assert_eq!(opened.items[0].text, "Open chat");
+
+    let mut historical = crate::model::Item::live("agent", CONV_C, "Later offline", 30);
+    historical.seq = Some(3);
+    closed.items = Some(vec![historical]);
+    send_from_host(&mut restarted, &mut host, &Envelope::History(closed));
+    send_from_host(&mut restarted, &mut host, &cursor);
+    restarted.publish();
+    let opened = restarted_handle.snapshot().open.unwrap();
+    assert_eq!(opened.conv_id, CONV_A);
+    assert_eq!(opened.items.len(), 1);
+    assert_eq!(opened.items[0].text, "Open chat");
+    assert_eq!(restarted_handle.unread(), 1);
 }

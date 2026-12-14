@@ -13,6 +13,7 @@ const B: &str = "00000000-0000-4000-8000-00000000000b";
 fn conv(id: &str) -> Conversation {
     Conversation {
         conv_id: id.into(),
+        rev: None,
         updated_at: 1,
         title: None,
         archived: false,
