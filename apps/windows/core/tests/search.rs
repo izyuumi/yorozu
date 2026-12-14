@@ -1,5 +1,5 @@
 use yorozu_core::{
-    events::{ConvList, Envelope, History, Reply},
+    events::{ConvList, Envelope, History, Message, Reply},
     model::{Attachment, Conversation, Item},
     outbox, search,
     sync::{Event, Machine},
@@ -403,7 +403,7 @@ fn a_newest_page_refresh_keeps_older_cached_pages() {
     assert_eq!(older_request(&mut m, &o, 16), Some(7));
     m.step(older_page(vec![n(5, "e"), n(6, "f")], 7, true), &o, 17);
     assert_eq!(seqs(&m), vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
-    assert_eq!(older_request(&mut m, &o, 18), Some(1));
+    assert_eq!(older_request(&mut m, &o, 18), Some(5));
 }
 
 fn older_page(items: Vec<Item>, before: i64, more: bool) -> Event {
@@ -466,4 +466,68 @@ fn next_line_and_other_unicode_spaces_make_no_terms() {
     assert!(search::run(&m, "\u{85}").is_none());
     assert!(search::run(&m, " \u{85}\u{3000} ").is_none());
     assert_eq!(search::terms("\u{feff}"), vec!["\u{feff}"]);
+}
+
+#[test]
+fn legacy_pagination_crosses_cached_rows_before_the_second_gap() {
+    let (mut m, o) = online(vec![conv(A)]);
+    m.step(Event::Open(Some(A.into())), &o, 1);
+    let rows = |lo, hi| (lo..=hi).map(|i| n(i, "returning message")).collect();
+    m.step(newest(A, rows(1, 60), false), &o, 2);
+    for (tick, lo, hi) in [(3, 121, 180), (6, 241, 300)] {
+        m.step(Event::SessionLost, &o, tick);
+        m.step(Event::SessionOpened(false), &o, tick + 1);
+        m.step(
+            Event::Live(Envelope::ConvList(ConvList {
+                raw: 1,
+                conversations: Some(vec![conv(A)]),
+            })),
+            &o,
+            tick + 1,
+        );
+        m.step(newest(A, rows(lo, hi), true), &o, tick + 2);
+    }
+    assert_eq!(older_request(&mut m, &o, 9), Some(241));
+    m.step(older_page(rows(181, 240), 241, true), &o, 10);
+    assert_eq!(older_request(&mut m, &o, 11), Some(181));
+    m.step(older_page(rows(121, 180), 181, true), &o, 12);
+    assert_eq!(older_request(&mut m, &o, 13), Some(121));
+    m.step(older_page(rows(61, 120), 121, true), &o, 14);
+    assert_eq!(seqs(&m), (1..=300).collect::<Vec<_>>());
+    assert_eq!(older_request(&mut m, &o, 15), Some(61));
+    m.step(older_page(rows(1, 60), 61, false), &o, 16);
+    assert_eq!(older_request(&mut m, &o, 17), None);
+}
+
+#[test]
+fn empty_reconnect_reconciles_unlisted_history_without_losing_pending_input() {
+    for (listed, raw, old_hits) in [(false, 0, 0), (true, 1, 1), (false, 2000, 1), (false, 1, 1)] {
+        let (mut m, mut o) = online(vec![conv(A)]);
+        m.step(Event::Open(Some(A.into())), &o, 1);
+        m.step(page(A, vec![n(1, "removed cached reply")]), &o, 2);
+        m.step(Event::SessionLost, &o, 3);
+        let pending = Message {
+            conv_id: A.into(),
+            message_id: B.into(),
+            text: "pending offline draft".into(),
+            attachments: None,
+            reply_to: None,
+        };
+        o.step(outbox::Event::Send(pending.clone()));
+        m.step(Event::Outgoing(pending), &o, 4);
+        m.step(Event::SessionOpened(false), &o, 5);
+        m.step(
+            Event::Live(Envelope::ConvList(ConvList {
+                raw,
+                conversations: Some(if listed { vec![conv(A)] } else { vec![] }),
+            })),
+            &o,
+            6,
+        );
+        assert_eq!(hits(&m, "removed"), 1, "a list alone is not enough");
+        m.step(page(A, vec![]), &o, 7);
+        assert_eq!(hits(&m, "removed"), old_hits, "listed={listed} raw={raw}");
+        assert_eq!(hits(&m, "pending"), 1);
+        assert!(o.pending(A, Some(B)));
+    }
 }

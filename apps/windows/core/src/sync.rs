@@ -18,6 +18,7 @@ pub struct Machine {
     seen: HashMap<String, Vec<Item>>,
     floors: HashMap<String, i64>,
     hosted: HashSet<String>,
+    complete_list: bool,
     renames: Vec<(String, String)>,
     online: bool,
     history_ids: bool,
@@ -178,6 +179,7 @@ impl Machine {
                 self.owed.iter_mut().for_each(|d| d.alone = false);
                 self.rest();
                 self.hosted.clear();
+                self.complete_list = false;
                 self.queue.push_back(Request::List);
                 if let Some(o) = &self.open {
                     self.queue.push_back(Request::History {
@@ -391,6 +393,7 @@ impl Machine {
                 ) =>
                 {
                     let capped = raw.max(rows.len()) >= 2000;
+                    self.complete_list = !capped && raw == rows.len();
                     self.list.retain(|c| {
                         !rows.iter().any(|r| r.conv_id == c.conv_id)
                             && (capped
@@ -491,6 +494,12 @@ impl Machine {
                         false => selected && flight.is_some() && !stale,
                     };
                     let unsure = live && !merge && (debt.is_some() || flight.is_some());
+                    let missing = newest
+                        && sure
+                        && !more
+                        && items.is_empty()
+                        && self.complete_list
+                        && !self.hosted(&conv_id);
                     let mark = if self.history_ids {
                         flight.as_ref().map_or(0, |f| f.arrival)
                     } else {
@@ -524,7 +533,7 @@ impl Machine {
                             let again = std::mem::take(&mut self.requeued);
                             self.queue.retain(|r| !matches!(r, Request::History {conv_id:id,before} if *id==conv_id && (again || before.is_some())));
                             o.items.retain(|i| {
-                                i.seq.is_some()
+                                (!missing && i.seq.is_some())
                                     || (i.kind == "user"
                                         && (outbox.pending(&conv_id, Some(&i.id))
                                             || outbox.failed(&conv_id, &i.id)))
@@ -532,21 +541,19 @@ impl Machine {
                             });
                         }
                         let low = items.iter().filter_map(|i| i.seq).min();
-                        let cap = before.unwrap_or(i64::MAX);
-                        let joined = low.is_some_and(|l| {
-                            o.items
-                                .iter()
-                                .any(|i| i.seq.is_some_and(|s| s >= l && s < cap))
-                        });
                         let high = items.iter().filter_map(|i| i.seq).max();
                         match (low.zip(high), cursor) {
+                            _ if missing => {
+                                o.floor = None;
+                                o.older_more = false;
+                            }
                             _ if self.history_ids => {
                                 o.floor = low.or(before);
                                 o.older_more = more;
                             }
                             _ if !newest => {
                                 o.floor = match low {
-                                    Some(l) if more && !joined => Some(l),
+                                    Some(l) if more => Some(l),
                                     None if more => o.floor,
                                     _ => None,
                                 };
