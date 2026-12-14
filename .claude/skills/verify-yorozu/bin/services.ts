@@ -229,7 +229,7 @@ async function host(): Promise<{ port: number; control: number }> {
           throw new Error("--drop-reply-attachment requires a fresh paired fake-host run");
         }
         original ??= installReceipts();
-        const next = replay(fake, readTrace(trace), original, dropReply === true, peer, archived, dropRenameConfirmation === true,
+        const next = replay(fake, readTrace(trace, true), original, dropReply === true, peer, archived, dropRenameConfirmation === true,
           dropAgentReaction === true, dropReplyAttachment === true);
         const retiredTitle = completedReports?.retire();
         if (completedReports) say({ ev: completedReports.id === reactionBothWays ? "reaction-retired" : "attachment-retired",

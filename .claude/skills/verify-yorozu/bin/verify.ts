@@ -9,7 +9,7 @@ import { constants, tmpdir, userInfo } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { defaultTrace, fixedReply, loopback, model, turnPlan } from "./services.ts";
-import { type DriveStep as Step, reactionBothWays, readTrace, renameArchive, replaySteps, replyWithAttachment, traceIds } from "./replay.ts";
+import { type DriveStep as Step, reactionBothWays, readTrace, renameArchive, replaySteps, replyWithAttachment, reportBytes, traceIds } from "./replay.ts";
 
 const root = realpathSync(resolve(import.meta.dirname, "../../../.."));
 const runner = resolve(import.meta.dirname, "../runner");
@@ -1093,6 +1093,7 @@ export function collectDriveEvidence(exported: string | undefined, steps: Step[]
   const attachmentTrees: unknown[] = [];
   let attachmentScreens = 0;
   let reactionIndex = 0;
+  let uploadIndex = 0;
   if (exported) {
     const results = json<{ attachments: Attachment[] }[]>(join(exported, "manifest.json"));
     let index = 0;
@@ -1110,6 +1111,8 @@ export function collectDriveEvidence(exported: string | undefined, steps: Step[]
       } else if (label === "reaction-ui") {
         const name = prefix + "-" + String(++reactionIndex).padStart(2, "0") + "-reaction-ui.json";
         copyFileSync(source, join(evidence, name));
+      } else if (label === "upload-ui") {
+        copyFileSync(source, join(evidence, prefix + "-" + ++uploadIndex + "-upload-ui.json"));
       } else if (label === "attachment-ui" && attachmentStep) {
         attachmentTrees.push(json<unknown>(source));
         copyFileSync(source, join(evidence, prefix + "-attachment-ui.json"));
@@ -1136,6 +1139,9 @@ export function collectDriveEvidence(exported: string | undefined, steps: Step[]
   requireThat(screenshots.length > 0 && existsSync(join(evidence, prefix + "-ui.json")), "XCUITest did not export drive evidence");
   requireThat(reactionIndex === steps.filter(({ action }) => action === "trace-reaction-state").length,
     "XCUITest did not export every reaction checkpoint tree");
+  const uploadChecks = steps.filter(step => step.action === "trace-state" && step.fileLabel).length;
+  requireThat(uploadIndex === uploadChecks && (!uploadChecks || screenshots.length >= uploadChecks + 2),
+    "XCUITest did not export both upload checkpoints");
   const missingAttachment = attachmentStep && attachmentEvidence(attachmentStep, attachmentTrees, attachmentScreens);
   return { screenshots, clipboardCode, missingAttachment };
 }
@@ -1345,13 +1351,22 @@ async function drive([action, ...args]: string[]) {
           ", --drop-agent-reaction with " + reactionBothWays + " or --drop-reply-attachment with " + replyWithAttachment);
         const trace = subaction ?? defaultTrace;
         if (subaction) {
-          const fixture = readTrace(trace);
+          const fixture = readTrace(trace, !ci);
           const { title, retiredTitle } = await hostCall<{ title: string; retiredTitle?: string }>("/replay", {
             trace, dropReply: ci && trace === process.env.VERIFY_YOROZU_DROP_REPLY, dropRenameConfirmation, dropAgentReaction, dropReplyAttachment,
           });
           const target = "http://" + loopback + ":" + hostEndpoint().control;
           details.trace = trace;
           steps = replaySteps(fixture, title, target, dropReplyAttachment);
+          const upload = steps.find(step => step.action === "trace-upload");
+          if (upload) {
+            const container = await sim("get_app_container", udid, bundle, "data");
+            requireThat(isAbsolute(container) && container.includes("/" + udid + "/") && upload.fileName === "report.txt",
+              "Expected the owned simulator's app container and synthetic report");
+            const folder = mkdtempSync(join(container, "tmp", "yorozu-upload-"));
+            upload.target = join(folder, upload.fileName);
+            writeFileSync(upload.target, reportBytes, { flag: "wx", mode: 0o600 });
+          }
           if (retiredTitle !== undefined) steps.unshift({ action: "trace-retired", target: retiredTitle });
           break;
         }

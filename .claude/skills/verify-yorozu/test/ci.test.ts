@@ -230,6 +230,17 @@ test("vanilla smoke keeps its five ordered screenshots and ignores attachment-on
   assert.throws(() => collectDriveEvidence(dir, steps, evidence, "01-turn", original), error => error === original);
 });
 
+test("upload evidence retains separate warning and reply trees in order", t => {
+  const { dir, evidence, manifest } = exportedDrive(t);
+  const step = { action: "trace-state", fileLabel: "report.txt, 42 bytes" };
+  manifest({ "ui.json": "{}", "upload-ui_1.json": '{"tree":"warning"}', "upload-ui_2.json": '{"tree":"reply"}',
+    "screen_1.png": "draft", "screen_2.png": "warning", "screen_3.png": "reply", "screen_4.png": "final" });
+  const result = collectDriveEvidence(dir, [step, step], evidence, "01-turn");
+  assert.equal(result.screenshots.length, 4);
+  assert.equal(readFileSync(join(evidence, "01-turn-1-upload-ui.json"), "utf8"), '{"tree":"warning"}');
+  assert.equal(readFileSync(join(evidence, "01-turn-2-upload-ui.json"), "utf8"), '{"tree":"reply"}');
+});
+
 test("only exact missing-file evidence with one checkpoint tree and screenshot qualifies", t => {
   const { dir, evidence, manifest } = exportedDrive(t);
   const step = { action: "trace-attachment-state", fileName: "report.txt", dropReplyAttachment: true };
