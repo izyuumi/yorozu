@@ -102,6 +102,17 @@ pub fn change(app: &AppHandle, delta: Option<i32>) {
     }
 }
 
+#[tauri::command]
+pub fn zoom_in_from_keyboard(window: WebviewWindow) {
+    if cfg!(windows)
+        && matches!(window.label(), "main" | crate::settings::LABEL)
+        && window.is_focused().unwrap_or(false)
+        && step(window.app_handle()) < HIGHEST
+    {
+        change(window.app_handle(), Some(1));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

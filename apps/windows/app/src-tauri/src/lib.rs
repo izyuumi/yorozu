@@ -234,6 +234,7 @@ pub fn run() {
             conversations::erase_conversation,
             conversations::search_conversations,
             settings::open_settings,
+            zoom::zoom_in_from_keyboard,
             local_network::set_local_network,
             local_network::explain_local_network,
             local_network::open_local_network_settings,

@@ -35,6 +35,7 @@ fn main() {
         "erase_conversation",
         "search_conversations",
         "open_settings",
+        "zoom_in_from_keyboard",
         "set_local_network",
         "explain_local_network",
         "open_local_network_settings",
