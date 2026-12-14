@@ -77,8 +77,9 @@ if [ "$skip_signature" -eq 0 ]; then
     if ! grep -qE '^Authority=.*Developer ID Application' <<<"$sign_info"; then
       flag "codesign authority does not contain Developer ID Application"
     fi
-    if ! grep -qxF "TeamIdentifier=$expected_team_id" <<<"$sign_info"; then
-      flag "codesign TeamIdentifier must be $expected_team_id"
+    team_lines=$(awk '/^TeamIdentifier=/ { sub(/\r$/, ""); print }' <<<"$sign_info")
+    if [ "$team_lines" != "TeamIdentifier=$expected_team_id" ]; then
+      flag "codesign TeamIdentifier must be $expected_team_id and occur exactly once"
     fi
     if ! grep -qE 'flags=0x[0-9a-fA-F]+\(([^)]*,)?runtime(,[^)]*)?\)' <<<"$sign_info"; then
       flag "codesign signature does not enable hardened runtime"
@@ -87,9 +88,16 @@ if [ "$skip_signature" -eq 0 ]; then
 
   ent_err=$(mktemp)
   trap 'rm -f "${ent_err:-}"' EXIT
-  if ! ent_xml=$(codesign -d --entitlements :- "$app" 2>"$ent_err"); then
+  if ! ent_xml=$(codesign -d --entitlements - --xml "$app" 2>"$ent_err"); then
     flag "codesign --entitlements failed: $(cat "$ent_err")"
   else
+    if ! plutil -convert json -o - - <<<"$ent_xml" | jq -es '
+      . == [{
+        "com.apple.security.device.audio-input": true,
+        "com.apple.security.network.client": true
+      }]' >/dev/null; then
+      flag "entitlements must contain only audio-input and network.client, both Boolean true"
+    fi
     if grep -qE 'keychain-access-groups' <<<"$ent_xml"; then
       flag "entitlements contain forbidden keychain-access-groups"
     fi
