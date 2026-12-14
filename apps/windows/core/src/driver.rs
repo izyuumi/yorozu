@@ -1301,7 +1301,7 @@ impl Driver {
         if self.pairing != before {
             (self.notify)(Notification::Pairing(self.pairing.name()));
         }
-        let mut cleanup = None;
+        let mut cleanup = Vec::new();
         for effect in effects {
             match effect {
                 PairEffect::Create(link) => self.create_pairing(link),
@@ -1331,11 +1331,11 @@ impl Driver {
                     self.liveness.clear();
                     self.host_capabilities = None;
                     if liveness::Machine::wipe_file(&self.platform.data_dir()).is_err() {
-                        cleanup = Some(liveness::FORGET_FAILED);
+                        cleanup.push(i18n::lookup(self.locale, liveness::FORGET_FAILED));
                     }
                     self.transfers.wipe();
                     if self.host.forget().is_err() {
-                        cleanup = Some(host::FORGET_FAILED);
+                        cleanup.push(i18n::lookup(self.locale, host::FORGET_FAILED));
                     }
                     self.unread.clear();
                     self.open_read = None;
@@ -1347,11 +1347,11 @@ impl Driver {
                 }
                 PairEffect::Notice(text) => {
                     let message = pairing::text(self.locale, text);
-                    match cleanup.take() {
-                        Some(failed) => {
-                            self.notice(&format!("{message} {}", i18n::lookup(self.locale, failed)))
-                        }
-                        None => self.notice(message),
+                    if cleanup.is_empty() {
+                        self.notice(message);
+                    } else {
+                        self.notice(&format!("{message} {}", cleanup.join(" ")));
+                        cleanup.clear();
                     }
                 }
                 PairEffect::PersistKnown => {
@@ -1370,8 +1370,8 @@ impl Driver {
                 }
             }
         }
-        if let Some(failed) = cleanup {
-            self.notice_key(failed);
+        if !cleanup.is_empty() {
+            self.notice(&cleanup.join(" "));
         }
         #[cfg(target_os = "macos")]
         if let Some(url) = local_url {

@@ -1073,8 +1073,7 @@ impl Machine {
         let persisted = serde_json::from_slice::<PersistedLiveness>(&bytes)
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
         if persisted.pairing != pairing {
-            let _ = Self::wipe_file(dir);
-            return Ok(());
+            return Self::wipe_file(dir);
         }
         self.errors = persisted.errors;
         self.notices = persisted.notices;
