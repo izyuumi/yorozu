@@ -123,6 +123,8 @@ pub struct OpenConv {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub fresh: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub opening_refresh_unavailable: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub retry: bool,
 }
 
@@ -221,6 +223,7 @@ mod tests {
             awaiting: false,
             stalled: false,
             fresh: false,
+            opening_refresh_unavailable: false,
             retry: false,
         });
         let got = serde_json::to_string(&snapshot).unwrap();

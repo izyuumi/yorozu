@@ -33,7 +33,9 @@ export function App() {
   const act = (task: Promise<void>) => { void task.catch(e => setError(String(e))); };
   const search = useConversationSearch(act);
   const [target, setTarget] = useState<{ convId: string; messageId: string; nonce: number } | null>(null);
-  const reveal = (convId: string, messageId: string) => setTarget({ convId, messageId, nonce: Date.now() });
+  const searchSelection = useRef(0);
+  const reveal = (convId: string, messageId?: string) =>
+    setTarget(messageId ? { convId, messageId, nonce: ++searchSelection.current } : null);
   useEffect(() => {
     let active = true;
     let request = 0;

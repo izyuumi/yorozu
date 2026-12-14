@@ -42,3 +42,17 @@ test("seeking a hit waits for the newest page, then pages older until found or s
   assert.equal(seekStep({ ...base, olderMore: false }), "done");
   assert.equal(seekStep({ ...base, items: 0 }), "done");
 });
+
+test("a cached search hit centers once, then settles if refresh is unavailable", () => {
+  const pending = { items: 3, found: true, fresh: true, olderMore: false, loading: false, stalled: false };
+  assert.equal(seekStep({ ...pending, centered: true }), "wait");
+  assert.equal(seekStep({ ...pending, centered: true, abandoned: true }), "done");
+  assert.equal(seekStep({ ...pending, abandoned: true }), "scroll-done");
+  assert.equal(seekStep({ ...pending, found: false, abandoned: true }), "done");
+});
+
+test("a non-overlapping replacement can still page and center a newly mounted search hit", () => {
+  const page = { items: 3, found: false, fresh: false, olderMore: true, loading: false, stalled: false };
+  assert.equal(seekStep(page), "load");
+  assert.equal(seekStep({ ...page, found: true }), "scroll-done");
+});

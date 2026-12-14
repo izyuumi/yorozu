@@ -45,8 +45,12 @@ export function hitTime(ms: number, now = new Date(), locale?: string): string {
 
 export type SeekStep = "wait" | "scroll" | "scroll-done" | "done" | "load";
 
-export function seekStep(s: { items: number; found: boolean; fresh: boolean; olderMore: boolean; loading: boolean; stalled: boolean }): SeekStep {
-  if (s.found) return s.fresh ? "scroll" : "scroll-done";
+export function seekStep(s: { items: number; found: boolean; fresh: boolean; olderMore: boolean; loading: boolean; stalled: boolean; centered?: boolean; abandoned?: boolean }): SeekStep {
+  if (s.abandoned) return s.found && !s.centered ? "scroll-done" : "done";
+  if (s.found) {
+    if (s.centered) return s.fresh ? "wait" : "done";
+    return s.fresh ? "scroll" : "scroll-done";
+  }
   if (s.fresh || s.loading) return "wait";
   if (!s.items || !s.olderMore || s.stalled) return "done";
   return "load";

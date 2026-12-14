@@ -64,7 +64,7 @@ function Results({ found, activeId, open }: { found: SearchResults | undefined; 
 export function List({ conversations, activeId, act, automations, canPatch = false, search, field, reveal }: {
   conversations: Snapshot["list"]; activeId?: string; act: Act;
   automations?: { current: boolean; show: () => void };
-  canPatch?: boolean; search?: SearchResults; field?: SearchField; reveal?: (convId: string, messageId: string) => void;
+  canPatch?: boolean; search?: SearchResults; field?: SearchField; reveal?: (convId: string, messageId?: string) => void;
 }) {
   const { t } = useI18n();
   const id = useId();
@@ -74,7 +74,7 @@ export function List({ conversations, activeId, act, automations, canPatch = fal
   const [title, setTitle] = useState("");
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => { if (editing) dialog.current?.showModal(); }, [editing]);
-  const open = (convId: string) => act(command("open_conversation", { convId }));
+  const open = (convId: string, messageId?: string | null) => { reveal?.(convId, messageId ?? undefined); act(command("open_conversation", { convId })); };
   const searching = !!field && searchTerms(field.query).length > 0;
   const patchable = (conv: Conv) => canPatch && !!conversations.find(c => c.convId === conv.convId)?.renamable;
   const closeMenu = () => { menu?.from?.focus(); setMenu(null); };
@@ -90,7 +90,7 @@ export function List({ conversations, activeId, act, automations, canPatch = fal
     {field && <input type="search" className="conv-search" placeholder={t("Search Conversations")} aria-label={t("Search Conversations")} value={field.query}
       maxLength={SEARCH_MAX} onChange={e => field.setQuery(e.target.value)}
       onKeyDown={e => { if (e.key === "Escape" && field.query) { e.preventDefault(); field.setQuery(""); } }} />}
-    {searching ? <Results found={search} activeId={activeId} open={(convId, messageId) => { if (messageId) reveal?.(convId, messageId); open(convId); }} /> : <>
+    {searching ? <Results found={search} activeId={activeId} open={open} /> : <>
       <button className="new-chat" onClick={() => act(command("new_conversation"))}><span aria-hidden="true">＋</span> {t("New Conversation")}</button>
       {automations && <button className="automations" aria-current={automations.current ? "page" : undefined}
         onClick={automations.show}><CronIcon name="clock" />{t("Automations")}</button>}
