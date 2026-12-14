@@ -16,6 +16,36 @@ fn record() -> Pairing {
         [4; 32],
     )
 }
+#[test]
+fn direct_recovery_keeps_its_persisted_json_names() {
+    use serde_json::json;
+    use yorozu_core::store::DirectRecovery;
+
+    let mut pairing = record();
+    let legacy = serde_json::to_value(&pairing).unwrap();
+    assert!(legacy.get("directRecovery").is_none());
+    assert_eq!(
+        serde_json::from_value::<Pairing>(legacy.clone())
+            .unwrap()
+            .direct_recovery,
+        None
+    );
+
+    for (state, persisted) in [
+        (DirectRecovery::Attempted, "attempted"),
+        (DirectRecovery::HostAccepted, "hostAccepted"),
+        (DirectRecovery::AwaitingRelayVerdict, "awaitingRelayVerdict"),
+    ] {
+        let mut fixture = legacy.clone();
+        fixture["directRecovery"] = json!(persisted);
+        pairing.direct_recovery = Some(state);
+        assert_eq!(
+            serde_json::from_value::<Pairing>(fixture.clone()).unwrap(),
+            pairing
+        );
+        assert_eq!(serde_json::to_value(&pairing).unwrap(), fixture);
+    }
+}
 fn dir() -> std::path::PathBuf {
     std::env::temp_dir().join(format!("yorozu-store-{}", uuid::Uuid::new_v4()))
 }
