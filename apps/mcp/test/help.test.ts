@@ -20,7 +20,9 @@ test("the bundle covers the docs, settings, permissions and releases", () => {
   const ids = content.docs.map((d) => d.id);
   for (const id of ["readme", "setup", "release", "plugin", "help-mcp"]) assert.ok(ids.includes(id), id);
   assert.ok(content.settings.app.some((s) => s.key === "accent" && s.options?.length));
-  assert.ok(content.settings.host.some((s) => s.key === "channels.yorozu.agent"));
+  const manifest = JSON.parse(readFileSync(new URL("../../../plugins/openclaw-yorozu/openclaw.plugin.json", import.meta.url), "utf8"));
+  const keys = Object.keys(manifest.channelConfigs.yorozu.schema.properties);
+  assert.deepEqual(content.settings.host.map((s) => s.key).sort(), keys.map((key) => `channels.yorozu.${key}`).sort());
   assert.ok(content.permissions.ios.some((p) => p.key === "NSMicrophoneUsageDescription" && p.prompt));
   assert.ok(content.permissions.macos.some((p) => p.key === "com.apple.security.device.audio-input"));
   assert.match(content.releases[0].version, /^\d+\.\d+\.\d+$/);
