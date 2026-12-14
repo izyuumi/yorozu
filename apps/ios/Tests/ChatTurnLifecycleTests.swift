@@ -394,6 +394,28 @@ import YorozuWire
         #expect(!model.awaitingReply.contains(convId))
     }
 
+    @Test func aStalledToolTurnExpiresOfflineThirtySecondsAfterTheLastHostFrame() async throws {
+        let (model, transport) = try await running()
+        try await tool(transport, model, "a", .running)
+        pass(10)
+        try await lose(transport, model)
+        #expect(model.typingTimers[convId] != nil)
+        #expect(model.stallTimers[convId] != nil)
+        model.stallTimerFired(convId)
+
+        pass(19)
+        model.typingTimerFired(convId)
+        #expect(shown(model))
+        #expect(model.stalled.contains(convId))
+        pass(1)
+        model.typingTimerFired(convId)
+        #expect(model.state == .offline)
+        #expect(!shown(model))
+        #expect(!model.stalled.contains(convId))
+        #expect(model.typingTimers[convId] == nil)
+        #expect(model.stallTimers[convId] == nil)
+    }
+
     @Test func sessionsReopeningFasterThanTheDeadlineDoNotExtendTyping() async throws {
         let (model, transport) = try await running()
         try await tool(transport, model, "a", .running)
