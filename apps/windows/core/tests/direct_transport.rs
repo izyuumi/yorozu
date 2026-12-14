@@ -992,7 +992,7 @@ async fn peer_that_stops_reading_is_reported_lost_within_the_deadline() {
         false,
         PeerInfo::client("test-desktop"),
     );
-    config.ping_interval = Duration::from_millis(100);
+    config.ping_interval = Duration::from_secs(15);
     config.pong_timeout = Duration::from_millis(500);
     let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
     let (outgoing, task) = spawn_direct(
