@@ -54,12 +54,13 @@ Every key under `channels.yorozu` is optional:
 | Key | Default | Meaning |
 |---|---|---|
 | `channels.yorozu.enabled` | `true` | `false` stops the channel |
-| `channels.yorozu.agent` | `main` | The agent that answers every Yorozu conversation, and whose cron jobs the Automations tab lists |
+| `channels.yorozu.agent` | `main` | The default OpenClaw agent for Yorozu conversations. The Automations tab lists its cron jobs. |
 | `channels.yorozu.relayUrl` | `wss://relay.yumi.to` | The relay that the plugin and the apps meet on. It goes into the pairing link. |
 | `channels.yorozu.mediaMaxMb` | `agents.defaults.mediaMaxMb`, else 128 | Attachment size limit, both ways |
 | `channels.yorozu.textChunkLimit` | 4000 | Longest reply chunk, in characters |
 | `channels.yorozu.strictPq` | `false` | `true` refuses every classical (non post-quantum) handshake. Turn it on only once `openclaw yorozu devices` shows `pq1` for every device. |
 | `channels.yorozu.direct` | `{enabled: true, port: 8738, bonjour: true}` | The plugin's own listener for direct connections ([wire](ios-relay-contract.md#direct-path)), bound only to loopback and private addresses. `direct.enabled: false` turns it off; `direct.port` is an integer from 1024 to 65535. A Mac app on the same machine reaches it over loopback, on port 8738 only; LAN and Tailscale addresses take the port from the plugin's hints. `direct.bonjour: false` stops the `_yorozu._tcp` Bonjour advertisement |
+| `channels.yorozu.backends` | `{hermes: {enabled: false}}` | The Hermes test ends at the go/no-go decision or by 2026-12-31. Set `hermes.enabled` to `true` with a local Hermes server on `127.0.0.1:8652` and its API key in `~/.hermes-yorozu-test/yorozu-plugin.key` (mode `0600` or `0400`). OpenClaw stays the default. After the first message, send `/backend hermes` to switch just that conversation. `/new` or `/reset` resets the session and returns it to OpenClaw. |
 
 ```sh
 openclaw config set channels.yorozu.agent <agent id>
