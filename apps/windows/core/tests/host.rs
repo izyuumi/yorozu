@@ -487,9 +487,10 @@ mod driver {
     use yorozu_core::{
         driver::{Command, Driver, Notification, Options},
         host::FORGET_FAILED,
-        pairing::S7,
+        liveness,
+        pairing::{S10, S7},
         platform::Platform,
-        store::PlainProtector,
+        store::{FileStore, PlainProtector},
     };
     struct FakePlatform(std::path::PathBuf);
     impl Platform for FakePlatform {
@@ -510,9 +511,22 @@ mod driver {
         }
     }
     #[tokio::test]
-    async fn a_failed_dismissal_cleanup_survives_in_the_final_unpair_notice() {
+    async fn launch_reports_failed_cleanup_of_a_mismatched_liveness_file() {
         let dir = dir();
-        std::fs::create_dir_all(dir.join(DISMISS_FILE).join("x")).unwrap();
+        let mut pairing = record();
+        pairing.secret = None;
+        pairing.token = None;
+        pairing.standing = Standing::Known;
+        FileStore::new(&dir, Box::new(PlainProtector))
+            .save(&pairing)
+            .unwrap();
+        std::fs::write(
+            dir.join("liveness.json"),
+            br#"{"pairing":"a-different-account","errors":{},"notices":{}}"#,
+        )
+        .unwrap();
+        let blocked = dir.join("liveness.json.tmp");
+        std::fs::create_dir_all(&blocked).unwrap();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let (handle, driver) = Driver::new(
             Arc::new(FakePlatform(dir.clone())),
@@ -524,25 +538,88 @@ mod driver {
             },
         );
         let task = tokio::spawn(driver.run());
-        handle
-            .command(Command::SubmitLink(format!(
-                "yorozu://pair?relay=wss://relay.test&room={}&key={}&token=AQ&secret=Ag",
-                b64([1; 32]),
-                b64([2; 32])
-            )))
-            .unwrap();
-        handle.command(Command::Confirm).unwrap();
+        let mut notices = vec![];
         tokio::time::timeout(Duration::from_secs(2), async {
             while let Some(n) = rx.recv().await {
-                if matches!(n, Notification::File { .. }) {
+                match n {
+                    Notification::Notice { text, .. } => notices.push(text),
+                    Notification::Changed(_) => break,
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap();
+        handle.command(Command::Quit).unwrap();
+        task.await.unwrap();
+        assert!(blocked.is_dir());
+        assert!(!dir.join("liveness.json").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(notices, vec![liveness::LOAD_FAILED]);
+    }
+
+    #[tokio::test]
+    async fn a_failed_dismissal_cleanup_survives_in_the_final_unpair_notice() {
+        check_forget_notice(false).await;
+    }
+
+    #[tokio::test]
+    async fn forget_reports_both_failed_cleanups_in_one_notice() {
+        check_forget_notice(true).await;
+    }
+
+    async fn check_forget_notice(block_liveness: bool) {
+        let dir = dir();
+        std::fs::create_dir_all(dir.join(DISMISS_FILE).join("x")).unwrap();
+        if block_liveness {
+            std::fs::create_dir_all(dir.join("liveness.json.tmp")).unwrap();
+            let mut pairing = record();
+            pairing.secret = None;
+            pairing.token = None;
+            pairing.standing = Standing::Known;
+            FileStore::new(&dir, Box::new(PlainProtector))
+                .save(&pairing)
+                .unwrap();
+        }
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (handle, driver) = Driver::new(
+            Arc::new(FakePlatform(dir.clone())),
+            Box::new(PlainProtector),
+            Options::default(),
+            "test",
+            move |n| {
+                let _ = tx.send(n);
+            },
+        );
+        let task = tokio::spawn(driver.run());
+        if !block_liveness {
+            handle
+                .command(Command::SubmitLink(format!(
+                    "yorozu://pair?relay=wss://relay.test&room={}&key={}&token=AQ&secret=Ag",
+                    b64([1; 32]),
+                    b64([2; 32])
+                )))
+                .unwrap();
+            handle.command(Command::Confirm).unwrap();
+        }
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while let Some(n) = rx.recv().await {
+                if (block_liveness && matches!(n, Notification::Changed(_)))
+                    || (!block_liveness && matches!(n, Notification::File { .. }))
+                {
                     break;
                 }
             }
         })
         .await
         .unwrap();
-        handle.command(Command::Cancel).unwrap();
-        let expected = format!("{S7} {FORGET_FAILED}");
+        let expected = if block_liveness {
+            handle.command(Command::Forget).unwrap();
+            format!("{S10} {} {FORGET_FAILED}", liveness::FORGET_FAILED)
+        } else {
+            handle.command(Command::Cancel).unwrap();
+            format!("{S7} {FORGET_FAILED}")
+        };
         let mut notices = vec![];
         tokio::time::timeout(Duration::from_secs(2), async {
             while let Some(n) = rx.recv().await {
