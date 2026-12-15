@@ -65,20 +65,19 @@ test("one run can drop its reply while a concurrent replay delivers its own", as
   assert.deepEqual(dropped, []);
 });
 
-test("23 traces are runnable, with two named v2 skips", () => {
+test("24 traces are runnable, with the one remaining v2 skip", () => {
   const { runnable, skipped } = traceIds();
-  assert.deepEqual(skipped, [
-    "attachment-missing", "delete-survives-stale-list-and-reply",
-  ]);
+  assert.deepEqual(skipped, ["delete-survives-stale-list-and-reply"]);
+  assert.equal(runnable[0], attachmentMissing);
   assert.equal(runnable.filter(id => readTrace(id).version === 1).length, 20);
-  assert.deepEqual(runnable.filter(id => readTrace(id).version === 2), [reactionBothWays, renameArchive, replyWithAttachment]);
+  assert.deepEqual(runnable.filter(id => readTrace(id).version === 2), [attachmentMissing, reactionBothWays, renameArchive, replyWithAttachment]);
   assert.deepEqual(runnable, traces.filter(id => !skipped.includes(id)).sort());
   for (const id of runnable) replaySteps(readTrace(id), id, "http://127.0.0.1");
   for (const id of skipped) assert.throws(() => readTrace(id), /Invalid trace/);
 });
 
 test("focused missing-file replay checks the warning before releasing the reply and retains both rows", () => {
-  const trace = readTrace(attachmentMissing, true);
+  const trace = readTrace(attachmentMissing);
   const steps = replaySteps(trace, trace.id, "http://127.0.0.1");
   assert.deepEqual(steps.map(s => s.action === "host-step" ? s.index : s.action),
     ["open-trace", 0, "trace-upload", 1, 2, "delivery", 3, 4, "trace-state", 5, 6, 7, "trace-state"]);
@@ -92,7 +91,7 @@ test("focused missing-file replay checks the warning before releasing the reply 
 test("the synthetic upload completes through the spool before a message-scoped warning and live reply", async t => {
   const dir = mkdtempSync(resolve(tmpdir(), "report-upload-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const trace = readTrace(attachmentMissing, true);
+  const trace = readTrace(attachmentMissing);
   const wire: Event[] = [];
   type Fake = Parameters<typeof replay>[0];
   const store: Fake["store"] = new Map();
@@ -133,10 +132,27 @@ test("the synthetic upload completes through the spool before a message-scoped w
   const reply = wire[3];
   assert(reply.kind === "reply" && reply.data.convId === convId && reply.data.text === "Please attach the report again.");
   assert.deepEqual(store.get(convId)?.items, []);
+  assert.throws(() => run.restoreUploadTitle(), /completed upload/);
   assert.deepEqual(run.finish()?.transcript, [
     { kind: "user", id: messageId, seq: 1, ts: reply.data.ts - 2, text: message.text, attachments: [file] },
     { kind: "agent", id: reply.data.messageId, seq: 2, ts: reply.data.ts, text: reply.data.text },
   ]);
+  const saved = structuredClone(store.get(convId)!);
+  assert.equal(saved.title, "Reports");
+  const blocked = attachmentReplay({ store: structuredClone(store) });
+  await assert.rejects(blocked.run.step(0), /Another attachment trace conversation has title Reports/);
+  assert.deepEqual(blocked.wire, []);
+
+  assert.deepEqual(run.restoreUploadTitle(), { convId, previousTitle: "Reports", title: run.title, sessions: 1 });
+  assert.deepEqual(wire.slice(4), [{ kind: "conv_update", data: { convId, title: run.title } }]);
+  assert.throws(() => run.restoreUploadTitle(), /completed upload/);
+  const next = attachmentReplay({ store });
+  await next.run.step(0);
+  await next.run.step(1);
+  assert.equal(next.run.finish()?.conversation.title, "Reports");
+  assert.notEqual(next.run.convId, convId);
+  assert.deepEqual(store.get(convId), { ...saved, title: run.title });
+  assert.equal(store.size, 2);
 });
 
 test("trace discovery rejects unknown versions, unlisted v2 and stale skips", t => {
@@ -144,6 +160,7 @@ test("trace discovery rejects unknown versions, unlisted v2 and stale skips", t 
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const write = (id: string, version: number) => writeFileSync(resolve(dir, id + ".json"), JSON.stringify({ id, version }));
   for (const id of traceIds().skipped) write(id, 2);
+  write(attachmentMissing, 2);
   write(renameArchive, 2);
   write(reactionBothWays, 2);
   write(replyWithAttachment, 2);
@@ -152,11 +169,11 @@ test("trace discovery rejects unknown versions, unlisted v2 and stale skips", t 
   write("new-trace", 2);
   assert.throws(() => traceIds(dir), /Unlisted v2 trace new-trace/);
   write("new-trace", 1);
-  write("attachment-missing", 1);
-  assert.throws(() => traceIds(dir), /Stale v2 skip attachment-missing/);
-  rmSync(resolve(dir, "attachment-missing.json"));
-  assert.throws(() => traceIds(dir), /Stale v2 skip attachment-missing/);
-  write("attachment-missing", 2);
+  write("delete-survives-stale-list-and-reply", 1);
+  assert.throws(() => traceIds(dir), /Stale v2 skip delete-survives-stale-list-and-reply/);
+  rmSync(resolve(dir, "delete-survives-stale-list-and-reply.json"));
+  assert.throws(() => traceIds(dir), /Stale v2 skip delete-survives-stale-list-and-reply/);
+  write("delete-survives-stale-list-and-reply", 2);
   write(renameArchive, 1);
   assert.throws(() => traceIds(dir), /Expected v2 trace rename-archive-round-trip/);
   write(renameArchive, 2);

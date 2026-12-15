@@ -6,7 +6,7 @@ import { Server } from "node:net";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 
-import { reactionBothWays, readTrace, replay, replyWithAttachment } from "./replay.ts";
+import { attachmentMissing, reactionBothWays, readTrace, replay, replyWithAttachment } from "./replay.ts";
 import type { HubOptions } from "../../../../plugins/openclaw-yorozu/src/hub.ts";
 import type { Message, PeerInfo, Reply } from "../../../../plugins/openclaw-yorozu/src/envelope.ts";
 
@@ -110,6 +110,7 @@ async function host(): Promise<{ port: number; control: number }> {
   options.log = { info: line, warn: line };
   let active: ReturnType<typeof replay> | undefined;
   let completedReports: ReturnType<typeof replay> | undefined;
+  let completedUpload: ReturnType<typeof replay> | undefined;
   const dispatch = options.dispatch;
   const archived = new Set<string>();
   options.dispatch = async request => {
@@ -229,14 +230,17 @@ async function host(): Promise<{ port: number; control: number }> {
           throw new Error("--drop-reply-attachment requires a fresh paired fake-host run");
         }
         original ??= installReceipts();
-        const next = replay(fake, readTrace(trace, true), original, dropReply === true, peer, archived, dropRenameConfirmation === true,
+        const next = replay(fake, readTrace(trace), original, dropReply === true, peer, archived, dropRenameConfirmation === true,
           dropAgentReaction === true, dropReplyAttachment === true);
+        const restoredUpload = completedUpload?.restoreUploadTitle();
+        if (restoredUpload) say({ ev: "upload-title-restored", ...restoredUpload });
+        completedUpload = undefined;
         const retiredTitle = completedReports?.retire();
         if (completedReports) say({ ev: completedReports.id === reactionBothWays ? "reaction-retired" : "attachment-retired",
           convId: completedReports.convId, title: retiredTitle });
         completedReports = undefined;
         active = next;
-        answer = { title: active.title, retiredTitle };
+        answer = { title: active.title, retiredTitle, restoredUpload };
       } else if (request.method === "POST" && request.url === "/open" && active) {
         await active.open();
         answer = {};
@@ -255,6 +259,7 @@ async function host(): Promise<{ port: number; control: number }> {
           const outcome = active.finish();
           if (outcome) say({ ev: "trace-done", trace: active.id, convId: active.convId, ...outcome });
           if (active.id === reactionBothWays || active.id === replyWithAttachment) completedReports = active;
+          if (active.id === attachmentMissing) completedUpload = active;
           answer = outcome ?? {};
         } catch (error) {
           say({ ev: "finish-failed", trace: active.id, convId: active.convId, error: String(error) });

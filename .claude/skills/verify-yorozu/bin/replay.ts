@@ -15,11 +15,9 @@ export const reactionBothWays = "reaction-both-ways";
 export const replyWithAttachment = "reply-with-attachment";
 export const attachmentMissing = "attachment-missing";
 export const reportBytes = Buffer.from("Synthetic report for the Yorozu uploader.\n");
-const v2Runnable = [renameArchive, reactionBothWays, replyWithAttachment];
+const v2Runnable = [attachmentMissing, renameArchive, reactionBothWays, replyWithAttachment];
 
-const v2Skips = [
-  attachmentMissing, "delete-survives-stale-list-and-reply",
-];
+const v2Skips = ["delete-survives-stale-list-and-reply"];
 
 export function traceIds(dir = directory) {
   const runnable: string[] = [];
@@ -51,12 +49,12 @@ type Peer = { kind: "peer_info"; data: PeerInfo };
 type Step = { peerInfo?: Peer; op: string; ms?: number; message?: Message; event?: Event; state?: State; title?: string; archived?: boolean;
   messageId?: string; emoji?: string };
 
-export function readTrace(id: string, focused = false) {
+export function readTrace(id: string) {
   assert(/^[a-z0-9-]+$/.test(id), "Invalid trace id");
   const trace = JSON.parse(readFileSync(join(directory, id + ".json"), "utf8")) as {
     version: number; id: string; optionalSteps: string[]; start: { convId: string; clockMs: number; peerInfo: Peer }; steps: Step[]; end: { state: State };
   };
-  const v2 = v2Runnable.includes(id) || (focused && id === attachmentMissing);
+  const v2 = v2Runnable.includes(id);
   assert(trace.id === id && trace.version === (v2 ? 2 : 1), "Invalid trace " + id);
   return trace;
 }
@@ -364,9 +362,20 @@ export function replay(fake: Awaited<ReturnType<typeof fakeHost>>, trace: Return
     return transcript;
   };
   let completedTitle: string | undefined;
+  let uploadFinished = false;
   let historyRowsWithheld = 0;
   return {
     id, title, messages, convId, receipts,
+    restoreUploadTitle() {
+      assert(missing && uploadFinished, "Expected a completed upload before restoring its title");
+      conversationState(trace.end.state, "end");
+      attachmentSession();
+      const sessions = broadcast([{ kind: "conv_update", data: { convId, title } }]);
+      assert.equal(sessions, 1, "Expected exactly one simulator session");
+      fake.store.get(convId)!.title = title;
+      uploadFinished = false;
+      return { convId, previousTitle: missing.title, title, sessions };
+    },
     retire() {
       assert(completedTitle !== undefined, "Expected a completed trace proof before retiring its conversation");
       fake.update({ convId, deleted: true });
@@ -636,6 +645,7 @@ export function replay(fake: Awaited<ReturnType<typeof fakeHost>>, trace: Return
           { kind: "user", id: uploaded.messageId, seq: 1, ts: answer.ts - 2, text: uploaded.text, attachments: uploaded.attachments },
           { kind: "agent", id: answer.messageId, seq: 2, ts: answer.ts, text: answer.text });
         row.updatedAt = answer.ts;
+        uploadFinished = true;
         return { conversation, transcript: row.items };
       }
       if (reactions) {

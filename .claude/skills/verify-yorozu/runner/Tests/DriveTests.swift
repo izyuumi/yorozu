@@ -157,6 +157,7 @@ final class DriveTests: XCTestCase {
             try row(try XCTUnwrap(step.text), in: app).tap()
             try wait("composer.text", in: app, seconds: 10)
         case "trace-upload":
+            dismissNotificationPrompt()
             let file = URL(fileURLWithPath: try XCTUnwrap(step.target))
             let name = try XCTUnwrap(step.fileName)
             try expect(file.lastPathComponent == name, "Unexpected upload name")
