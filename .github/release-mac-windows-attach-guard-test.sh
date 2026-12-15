@@ -41,8 +41,9 @@ check_workflow() {
       if (/^    needs: release[[:space:]]*$/) needs_release = 1
       if (block == "env:" && $0 == "      TAG: ${{ needs.release.outputs.tag }}") uses_tag = 1
       if (block == "env:" && $0 == "      SHA: ${{ needs.release.outputs.sha }}") uses_sha = 1
+      if (block == "steps:" && /installer=\$\(bash \.github\/scripts\/beta-installer\.sh "\$TAG" "\$SHA"\) \|\| return \$\?/) exact = 1
       if (block == "steps:" && /^[[:space:]]+bash apps\/windows\/ci\/attach-beta\.sh[[:space:]]/ &&
-          / --tag "\$TAG"([[:space:]]|$)/ && / --artifact-sha "\$SHA"([[:space:]]|$)/ &&
+          / --tag "\$TAG"([[:space:]]|$)/ && / --file "\$installer"([[:space:]]|$)/ &&
           / --append-notes([[:space:]]|$)/) attaches = 1
       if (block == "steps:" && /^[[:space:]]+gh workflow run windows-installer\.yml([[:space:]]|$)/) dispatches = 1
     }
@@ -51,7 +52,7 @@ check_workflow() {
       exit !(publish && publish < attest && attest < verify && candidate != "" &&
              tag_output == "steps." candidate ".outputs.tag" &&
              sha_output == "steps." candidate ".outputs.sha" &&
-             needs_release && uses_tag && uses_sha && attaches && dispatches && !misplaced)
+             needs_release && uses_tag && uses_sha && exact && attaches && dispatches && !misplaced)
     }
   ' "$1"
 }
@@ -65,6 +66,7 @@ expect_failure() {
 }
 
 bash "$here/scripts/beta-train-test.sh"
+bash "$here/scripts/beta-installer-test.sh"
 bash "$here/scripts/release-mac-route-test.sh"
 
 expect_pass "$real" "Mac release publishes and attests before handing off to windows-beta"
@@ -77,6 +79,8 @@ expect_pass "$tmp/ok.yml" "a copy of the real workflow passes"
 attach=$(sed -n 's|^[[:space:]]*\(bash apps/windows/ci/attach-beta\.sh .*\)$|\1|p' "$real")
 sed 's|bash apps/windows/ci/attach-beta\.sh .*|:|' "$real" >"$tmp/no-attach.yml"
 expect_failure "$tmp/no-attach.yml" "missing attach-beta.sh"
+sed '/installer=\$(bash .*beta-installer.sh/d' "$real" >"$tmp/no-exact.yml"
+expect_failure "$tmp/no-exact.yml" "missing exact artifact check"
 
 awk -v attach="$attach" '
   /^      - name: Forget signing credentials$/ { print "      - run: " attach }

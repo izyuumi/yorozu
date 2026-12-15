@@ -169,6 +169,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: checkout
         with:
+          fetch-depth: 0
           persist-credentials: false
       - name: Attach the unsigned Windows installer to the beta prerelease
         run: |
@@ -180,7 +181,9 @@ jobs:
           }
 
           attach() {
-            bash apps/windows/ci/attach-beta.sh --tag "$TAG" --artifact-sha "$SHA" --append-notes
+            local installer
+            installer=$(bash .github/scripts/beta-installer.sh "$TAG" "$SHA") || return $?
+            bash apps/windows/ci/attach-beta.sh --tag "$TAG" --file "$installer" --append-notes
           }
 
           status=0
