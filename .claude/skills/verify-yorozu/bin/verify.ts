@@ -1105,7 +1105,7 @@ export function collectDriveEvidence(exported: string | undefined, steps: Step[]
       if (label === "drive-failure" && attachmentStep?.dropReplyAttachment) {
         attachmentTestFailed = true;
       } else if (label === "drive-failure" && steps.some(({ action }) =>
-        ["host-step", "offline-banner", "resend-after-reconnect", "conversations"].includes(action))) {
+        ["host-step", "offline-banner", "fast-flips", "resend-after-reconnect", "conversations"].includes(action))) {
         driveFailure = readFileSync(source, "utf8");
       } else if (label === "ui") {
         copyFileSync(source, join(evidence, prefix + "-ui.json"));
