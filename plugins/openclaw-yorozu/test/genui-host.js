@@ -239,3 +239,10 @@ export const attachmentAt = () => undefined;
 export const attachmentsOf = () => [];
 export const reactionsOf = (messageId) => host.reactions.get(messageId);
 export const forgetCursor = async () => {};
+
+export const createChannelApprovalCapability = capability => capability;
+export const createChannelApprovalNativeRuntimeAdapter = spec => spec;
+export const CHANNEL_APPROVAL_NATIVE_RUNTIME_CONTEXT_CAPABILITY = "approval.native";
+export const registerChannelRuntimeContext = () => null;
+export const resolveApprovalOverGateway = async () => { throw new Error("unexpected approval resolution in a legacy test"); };
+export const watchingApproval = () => false;

@@ -44,6 +44,7 @@ struct ChatView: View {
         let conversation = model.conversations[convId]
         let items = conversation?.transcript ?? []
         let typing = model.typing.contains(convId)
+        let approvals = model.approvals(in: convId)
         let latestReply = typing ? nil : items.last(where: { $0.kind == .agent })?.id
         ScrollView {
             LazyVStack(alignment: .leading, spacing: LayoutMetrics.stack) {
@@ -64,6 +65,12 @@ struct ChatView: View {
                         .modifier(MessageTimeBelow(item: item))
                         .readableRow()
                         .modifier(MessageTime(item: item, reveal: reveal, width: timesWidth * zoom))
+                }
+                ForEach(approvals, id: \.update.cardId) { card in
+                    ApprovalCardView(card: card, connected: model.approvalConnected(card.update.cardId)) { decision in
+                        model.decideApproval(decision, cardId: card.update.cardId, in: convId)
+                    }
+                    .readableRow()
                 }
                 pendingVoice
                 if typing {
@@ -131,6 +138,7 @@ struct ChatView: View {
             if items.contains(where: { $0.id == request.messageId }) { show(request.messageId) }
         }
         .onChange(of: typing) { if following && !restoringAnchor { scrollToEnd() } }
+        .onChange(of: approvals) { if following && !restoringAnchor { scrollToEnd() } }
         .onAppear {
             model.markRead(convId, explicit: true)
             model.setOnScreen(convId, true)
@@ -169,7 +177,7 @@ struct ChatView: View {
             .animation(.easeOut(duration: 0.15), value: atBottom && !isOpening)
         }
         .overlay {
-            if items.isEmpty && !typing {
+            if items.isEmpty && !typing && approvals.isEmpty {
                 ContentUnavailableView {
                     Label("New conversation", systemImage: "bubble.left.and.bubble.right").zoomedFont(.title3)
                 } description: {
