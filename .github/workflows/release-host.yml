@@ -15,7 +15,7 @@ concurrency:
     ${{ github.ref == 'refs/heads/main' &&
         (github.event_name != 'workflow_run' ||
          (github.event.workflow_run.head_repository.full_name == github.repository &&
-          ((github.event.workflow_run.name == 'Release Mac' && github.event.workflow_run.head_branch == 'main') ||
+          ((github.event.workflow_run.name == 'Release Mac' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.conclusion == 'success') ||
            (github.event.workflow_run.name == 'Promote' && github.event.workflow_run.head_branch == 'release'))))
         && 'release-host' || format('release-host-skipped-{0}', github.run_id) }}
   cancel-in-progress: false
@@ -28,7 +28,7 @@ jobs:
       github.ref == 'refs/heads/main' &&
       (github.event_name != 'workflow_run' ||
        (github.event.workflow_run.head_repository.full_name == github.repository &&
-        ((github.event.workflow_run.name == 'Release Mac' && github.event.workflow_run.head_branch == 'main') ||
+        ((github.event.workflow_run.name == 'Release Mac' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.conclusion == 'success') ||
          (github.event.workflow_run.name == 'Promote' && github.event.workflow_run.head_branch == 'release'))))
     runs-on: ubuntu-latest
     timeout-minutes: 30
