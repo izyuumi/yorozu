@@ -204,9 +204,12 @@ import YorozuWire
         let typingTimer = try #require(model.typingTimers[convId])
         let stallTimer = try #require(model.stallTimers[convId])
 
+        model.stallTimerFired(convId)
+        try #require(model.stalled.contains(convId))
         pass(5)
         _ = try await reply(transport, model, id: earlier)
         #expect(shown(model))
+        #expect(model.stalled.contains(convId))
         #expect(model.typingTimers[convId] == typingTimer)
         #expect(model.stallTimers[convId] == stallTimer)
         #expect(rows(model).map(\.id) == [messageId, earlier, current])
@@ -214,6 +217,11 @@ import YorozuWire
         let answer = try await reply(transport, model)
         #expect(ended(model))
         #expect(rows(model).map(\.id) == [messageId, earlier, current, answer])
+
+        pass(24)
+        #expect(model.hostWorking(convId))
+        pass(1)
+        #expect(!model.hostWorking(convId))
     }
 
     @Test func theReplyEndsTypingWhileAToolIsStillRunning() async throws {

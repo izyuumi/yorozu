@@ -152,6 +152,34 @@ import YorozuWire
         #expect(row(model, original)?.resent == true && row(model, original)?.offersResend == false)
     }
 
+    @Test func aSessionReportWithoutAReasonKeepsTheRestartMessagePlainAndAllowsResend() async throws {
+        let convId = harness.convId
+        let model = try await harness.openFirstSession(capabilities: [ErrorInfo.sessionReportCapability])
+        defer { model.unpair() }
+        let transport = try #require(harness.scripted)
+        await transport.setSendResult(true)
+        try #require(model.hostInfo?.capabilities == [ErrorInfo.sessionReportCapability])
+
+        model.send("Wait", in: convId, messageId: original)
+        try #require(await sentEventually(transport, id: original))
+        await transport.emit(.accepted(messageId: original))
+        try #require(await harness.settled { model.conversations[convId]?.items.last?.status == .sent })
+        try #require(model.awaitingReply.contains(convId))
+
+        let message = "interrupted by a host restart"
+        await fail(original, message: message, over: transport)
+        try #require(await harness.settled { row(model, original) != nil })
+        let item = try #require(row(model, original))
+        #expect(item.text == String(localized: "The agent run failed: \(message)"))
+        #expect(item.reason == nil && item.failureNote == nil)
+        #expect(!model.awaitingReply.contains(convId) && !model.typing.contains(convId))
+        try #require(item.offersResend && model.canResend(in: convId, originalMessageId: original))
+        #expect(await transport.messages.map(\.messageId) == [original])
+
+        model.resendUserMessage(in: convId, originalMessageId: original, collapsing: item.id)
+        #expect(await sentEventually(transport, id: WireEvent.resendId(of: original)))
+    }
+
     @Test func noRecognisedReasonKeepsTodaysTextAndResendOnlyOnRunFailed() async throws {
         let other = WireEvent.newId()
         let older = ChatItem(id: "error:\(other)", kind: .error, text: "old", ts: 3)
