@@ -312,6 +312,18 @@ fn pairing_key(record: &crate::store::Pairing) -> String {
         .collect()
 }
 
+fn host_sign_in_id(host_key: &str) -> String {
+    use sha1::{Digest as _, Sha1};
+    const NAMESPACE: uuid::Uuid = uuid::uuid!("6c48cdcf-7bf9-4ea1-91b7-458982784f56");
+    let mut hash = Sha1::new();
+    hash.update(NAMESPACE.as_bytes());
+    hash.update(host_key.as_bytes());
+    let bytes = hash.finalize();
+    uuid::Builder::from_sha1_bytes(bytes[..16].try_into().expect("16 bytes"))
+        .into_uuid()
+        .to_string()
+}
+
 pub struct Driver {
     platform: Arc<dyn Platform>,
     store: FileStore,
@@ -1802,7 +1814,12 @@ impl Driver {
                     .items(&r.conv_id)
                     .iter()
                     .any(|i| i.kind == "agent" && i.id == r.message_id);
-                if !duplicate {
+                if !duplicate
+                    && self
+                        .record
+                        .as_ref()
+                        .is_none_or(|record| host_sign_in_id(&record.host_key) != r.conv_id)
+                {
                     let title = self
                         .chat
                         .list
@@ -3159,6 +3176,47 @@ mod desktop_tests {
             },
         )));
         driver.publish();
+    }
+
+    #[tokio::test]
+    async fn host_sign_in_replies_skip_only_the_native_preview() {
+        const SIGN_IN: &str = "1a643426-acbe-5ade-97a6-91188fd6b61a";
+        const OTHER: &str = "1a643426-acbe-5ade-97a6-91188fd6b61b";
+        const NEXT_SIGN_IN: &str = "f5df6795-9ab1-5f4a-a748-80e5333a8022";
+        let (handle, mut driver) = driver();
+        let link = crate::link::Link {
+            relay: "wss://relay.example.invalid".into(),
+            room: b64([0; 32]),
+            host_key: std::array::from_fn(|i| i as u8),
+            token: String::new(),
+            secret: String::new(),
+            pq: false,
+            hints: None,
+        };
+        driver.record = Some(Pairing::new(&link, [0; 32], [0; 32]));
+        let (tx, mut previews) = mpsc::unbounded_channel();
+        driver.notify = Arc::new(move |event| {
+            if let Notification::Reply { conv_id, text, .. } = event {
+                tx.send((conv_id, text)).unwrap();
+            }
+        });
+
+        reply(&mut driver, SIGN_IN, "a1", 10);
+        assert_eq!(driver.chat.items(SIGN_IN)[0].id, "a1");
+        assert!(previews.is_empty());
+
+        reply(&mut driver, OTHER, "b1", 20);
+        reply(&mut driver, OTHER, "b1", 20);
+        assert_eq!(driver.chat.items(OTHER)[0].id, "b1");
+        assert_eq!(handle.unread(), 2);
+        assert_eq!(previews.try_recv().unwrap(), (OTHER.into(), "hi".into()));
+        assert!(previews.is_empty());
+
+        driver.record.as_mut().unwrap().host_key = b64([0xff; 32]);
+        reply(&mut driver, SIGN_IN, "a2", 30);
+        assert_eq!(previews.try_recv().unwrap().0, SIGN_IN);
+        reply(&mut driver, NEXT_SIGN_IN, "c1", 40);
+        assert!(previews.is_empty());
     }
 
     #[tokio::test]
