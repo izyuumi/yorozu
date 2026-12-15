@@ -445,6 +445,7 @@
   "The host removed this device. Pair again to keep chatting.": "El anfitrión eliminó este dispositivo. Vuelve a enlazarlo para seguir chateando.",
   "The host speaks a newer version. Update Yorozu.": "El anfitrión usa una versión más reciente. Actualiza Yorozu.",
   "The language couldn’t be downloaded. Try again.": "No se ha podido descargar el idioma. Inténtalo de nuevo.",
+  "The model couldn’t finish transcribing this recording. Try a shorter recording or choose another model.": "El modelo no pudo terminar de transcribir la grabación. Prueba con una grabación más corta o elige otro modelo.",
   "The model is %@ by %@, under the %@ license.": "El modelo es %1$@ de %2$@, con la licencia %3$@.",
   "The new device": "El nuevo dispositivo",
   "The new device shows it before pairing. Pair only if they match.": "El nuevo dispositivo la muestra antes de enlazar. Enlaza solo si coinciden.",
