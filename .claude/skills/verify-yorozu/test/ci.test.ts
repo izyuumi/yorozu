@@ -216,6 +216,26 @@ function exportedDrive(t: TestContext) {
   return { dir, evidence, manifest };
 }
 
+test("fast-flips reports the failed check and keeps the original error without a message or screenshot", t => {
+  const { dir, evidence, manifest } = exportedDrive(t);
+  const failure = new Error("xcodebuild failed");
+  const collect = () => collectDriveEvidence(dir, [{ action: "fast-flips" }], evidence, "01-fast-flips", failure);
+  for (const detail of [
+    "Two scene cycles took 1.000001 seconds, beyond the one-second window",
+    "App did not enter the background (last state: runningForeground)",
+    "Outage banner after two scene cycles",
+  ]) {
+    manifest({ "drive-failure.txt": detail, "screen.png": "synthetic", "ui.json": "{}" });
+    assert.throws(collect, { message: detail });
+  }
+  assert.ok(existsSync(join(evidence, "01-fast-flips-01-screen.png")));
+  assert.ok(existsSync(join(evidence, "01-fast-flips-ui.json")));
+  manifest({ "screen.png": "synthetic" });
+  assert.throws(collect, error => error === failure);
+  manifest({ "drive-failure.txt": "Incomplete export" });
+  assert.throws(collect, error => error === failure);
+});
+
 test("a missed typing check still fails and keeps the query interval and screenshot", t => {
   const { dir, evidence, manifest } = exportedDrive(t);
   const samples = [{ index: 29, expected: true, visible: false, earliestMs: 30200, latestMs: 30260 }];

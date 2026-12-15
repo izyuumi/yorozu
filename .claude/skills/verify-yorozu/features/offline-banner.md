@@ -25,7 +25,9 @@ Preconditions:
 - **Outage.** `bin/drive relay down`, then `bin/drive wait "Can’t reach the relay. Retrying…" 30`. The screenshot and `ui.json` show the banner.
 - **Recovery.** `bin/drive relay up`, then `bin/drive absent "Can’t reach the relay. Retrying…" 30`. The banner disappears once the app reconnects.
 - **No false banner.** With the relay up: `bin/drive background`, wait 2 s (past the 500 ms suspend delay), `bin/drive foreground`. No banner at any screenshot.
-- **Quick flips (standalone advisory).** Run `bin/drive fast-flips` to repeat background/foreground twice within one second. The runner checks the timing and that no banner appears. The formal model (`verify-yorozu-outage-memory`) found an order where two quick stops make one later stop count as an outage; report a banner here as that finding.
+- **Quick flips (standalone advisory).** Run `bin/drive fast-flips` on a paired fake host. One continuous clock runs from before the first foreground check through the second activation. Both Home presses, background state checks and activation calls share the one-second budget. Only if the cycles finish in time does the runner check once for either outage banner.
+
+Read the numbered action JSON, UI tree and screenshot in `evidence/offline-banner/`. An overrun leaves the banner check untested. A banner failure records what was visible after the second activation. Establishing the event order from the outage model requires separate evidence of transport stops and state delivery.
 
 ## Gotchas
 
