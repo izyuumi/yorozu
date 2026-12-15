@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { syncBuiltinESMExports } from "node:module";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -166,6 +167,48 @@ test("trace discovery rejects unknown versions, unlisted v2 and stale skips", t 
   write(reactionBothWays, 2);
   rmSync(resolve(dir, renameArchive + ".json"));
   assert.throws(() => traceIds(dir), /Missing v2 trace rename-archive-round-trip/);
+});
+
+test("session reopen keeps one typing origin even when the prior UI check runs past the deadline", async t => {
+  const fixture = readTrace("session-reopens-without-host-frames");
+  const plan = replaySteps(fixture, fixture.id, "http://127.0.0.1");
+  assert.deepEqual(plan.filter(step => step.typingAnchor).map(step => [step.action, step.index]), [["host-step", 5]]);
+  assert.deepEqual(plan.filter(step => step.typingAtMs !== undefined).map(step => [step.index, step.typingAtMs]),
+    [[27, 28_000], [29, 29_000]]);
+  assert.deepEqual(plan.filter(step => step.action === "trace-state").map(step => [step.index, step.typing]),
+    [[6, true], [15, true], [21, true], [27, true], [29, true], [31, false], [34, false], [undefined, false]]);
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.timers.reset(); syncBuiltinESMExports(); });
+  let overhead = 0;
+  t.mock.method(performance, "now", () => Date.now() + overhead);
+  for (const cost of [250.5, 2200]) {
+    const served = new Map();
+    const fake = { hub: { served }, close: async () => served.clear(), update() {},
+      reconnect: async () => served.set("device", { phase: "live" }) };
+    const run = replay(fake as unknown as Parameters<typeof replay>[0], fixture, () => served.size, false, {});
+    const messageId = crypto.randomUUID();
+    let anchor = 0;
+    await run.open();
+    run.messages.push({ convId: run.convId, messageId, text: fixture.steps[0].message!.text });
+    run.receipts.add(messageId);
+    for (const [index, step] of fixture.steps.entries()) {
+      const kind = step.event?.kind;
+      if (kind === "history" || kind === "conv_list") {
+        assert(run.query({ event: { kind, data: { convId: run.convId } }, reply() {} } as Request));
+      }
+      if (index === 27) overhead += cost;
+      const result = run.step(index);
+      if (step.op === "advance") t.mock.timers.runAll();
+      const record = await result;
+      if (index === 5) anchor = performance.now();
+      if (index === 28) assert.deepEqual(record, {
+        op: "advance", kind: undefined, targetMs: 29000, enteredMs: 28000 + cost, releasedMs: cost === 2200 ? 30200 : 29000.5,
+      });
+      if (index === 30) assert.equal(performance.now() - anchor, cost === 2200 ? 31000 : 31000.5);
+    }
+    run.finish();
+  }
 });
 
 test("a terminal advance watches for typing from the reply through the end checkpoint", () => {

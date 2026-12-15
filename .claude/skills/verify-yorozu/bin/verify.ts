@@ -1094,6 +1094,8 @@ export function collectDriveEvidence(exported: string | undefined, steps: Step[]
   let attachmentScreens = 0;
   let reactionIndex = 0;
   let uploadIndex = 0;
+  const timed = steps.some(step => step.typingAnchor);
+  let timingFiles = 0;
   if (exported) {
     const results = json<{ attachments: Attachment[] }[]>(join(exported, "manifest.json"));
     let index = 0;
@@ -1108,6 +1110,9 @@ export function collectDriveEvidence(exported: string | undefined, steps: Step[]
       } else if (label === "ui") {
         copyFileSync(source, join(evidence, prefix + "-ui.json"));
         copyFileSync(source, join(evidence, "ui.json"));
+      } else if (label === "typing-samples" && timed) {
+        copyFileSync(source, join(evidence, prefix + "-typing-samples.json"));
+        timingFiles++;
       } else if (label === "reaction-ui") {
         const name = prefix + "-" + String(++reactionIndex).padStart(2, "0") + "-reaction-ui.json";
         copyFileSync(source, join(evidence, name));
@@ -1135,6 +1140,22 @@ export function collectDriveEvidence(exported: string | undefined, steps: Step[]
   }
   if (testError && driveFailure && screenshots.length) throw new Error(driveFailure);
   if (testError) throw testError;
+  if (timed) {
+    requireThat(timingFiles === 1, "Expected one session-reopen timing record");
+    type Sample = { index: number; expected: boolean; visible: boolean; earliestMs: number; latestMs: number };
+    const samples = json<Sample[]>(join(evidence, prefix + "-typing-samples.json"));
+    const checks = steps.filter(step => step.typingAtMs !== undefined);
+    requireThat(checks.length === 2, "Expected both session-reopen checks before the typing deadline");
+    for (const [i, { index, typingAtMs }] of checks.entries()) {
+      const beforeMs = checks[i + 1]?.typingAtMs ?? 30_000;
+      const matches = samples.filter(sample => sample.index === index);
+      requireThat(matches.length === 1, "Expected one typing observation at step " + index);
+      const { expected, visible, earliestMs, latestMs } = matches[0];
+      requireThat(expected === true && visible === true && Number.isFinite(earliestMs) && Number.isFinite(latestMs)
+        && earliestMs >= typingAtMs! && earliestMs <= latestMs && latestMs < beforeMs,
+        `Trace step ${index} requires visible typing within [${typingAtMs}, ${beforeMs}) ms, saw ${visible} at [${earliestMs}, ${latestMs}] ms`);
+    }
+  }
   requireThat(!attachmentTestFailed, "XCUITest reported a failure during the attachment control");
   requireThat(screenshots.length > 0 && existsSync(join(evidence, prefix + "-ui.json")), "XCUITest did not export drive evidence");
   requireThat(reactionIndex === steps.filter(({ action }) => action === "trace-reaction-state").length,

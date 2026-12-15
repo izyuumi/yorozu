@@ -8,6 +8,8 @@ private struct Step: Decodable {
     var seconds: Double?
     var index: Int?
     var afterAdvance: Bool?
+    var typingAnchor: Bool?
+    var typingAtMs: UInt64?
     var labels: [String]?
     var resendButtons: Int?
     var typing: Bool?
@@ -22,6 +24,16 @@ private struct Step: Decodable {
 final class DriveTests: XCTestCase {
     private let bundleID = "to.yumi.yorozu.ios"
 
+    private struct TypingSample: Encodable {
+        let index: Int
+        let expected: Bool
+        let visible: Bool
+        let earliestMs: Double
+        let latestMs: Double
+    }
+    private var typingRequest: (start: UInt64, end: UInt64)?
+    private var samples: [TypingSample] = []
+
     private struct DriveError: LocalizedError {
         let detail: String
         var errorDescription: String? { detail }
@@ -34,6 +46,11 @@ final class DriveTests: XCTestCase {
         let steps = try JSONDecoder().decode([Step].self, from: Data(command.utf8))
         let app = XCUIApplication(bundleIdentifier: bundleID)
         let paste = steps.first?.action == "pair-paste-code"
+        defer {
+            if !samples.isEmpty, let data = try? JSONEncoder().encode(samples) {
+                attach(XCTAttachment(data: data, uniformTypeIdentifier: "public.json"), named: "typing-samples")
+            }
+        }
         do {
             for step in steps { try await perform(step, in: app) }
         } catch {
@@ -215,16 +232,30 @@ final class DriveTests: XCTestCase {
             let mark = matching(["Delivered", "Read"], in: app).element(boundBy: (step.index ?? 1) - 1)
             try expect(mark.waitForExistence(timeout: 10), "Missing delivery mark")
         case "host-step":
+            let anchor = step.typingAnchor == true ? DispatchTime.now().uptimeNanoseconds : nil
             async let played: Void = host(step, "/step", index: step.index)
             if let seconds = step.seconds {
                 try expect(!element("The agent is typing", in: app).waitForExistence(timeout: seconds),
                            "Typing returned during the quiet period")
             }
             try await played
+            if let anchor { typingRequest = (anchor, DispatchTime.now().uptimeNanoseconds) }
         case "trace-attachment-state":
             try attachmentState(step, in: app)
         case "trace-state", "trace-reaction-state":
-            if step.afterAdvance != true, let last = step.labels?.last { try wait(last, in: app, seconds: 5) }
+            if let target = step.typingAtMs {
+                let anchor = try XCTUnwrap(typingRequest)
+                let floor = anchor.end + target * 1_000_000
+                let now = DispatchTime.now().uptimeNanoseconds
+                if now < floor { try await Task.sleep(nanoseconds: floor - now) }
+            }
+            if step.afterAdvance != true, let last = step.labels?.last {
+                if step.typingAtMs != nil {
+                    try expect(element(last, in: app).exists, "Missing \(last)")
+                } else {
+                    try wait(last, in: app, seconds: 5)
+                }
+            }
             if step.fileLabel != nil {
                 let title = try XCTUnwrap(step.target)
                 if step.index == nil { try dismissTip(in: app, seconds: 2) }
@@ -235,7 +266,14 @@ final class DriveTests: XCTestCase {
             for (selector, expected) in [("The agent is typing", step.typing), ("The agent hasn’t responded in 5 minutes.", step.stalled)] {
                 if let expected {
                     let start = Date()
+                    let began = typingRequest == nil ? nil : DispatchTime.now().uptimeNanoseconds
                     let visible = element(selector, in: app).exists
+                    if let began, let anchor = typingRequest, let index = step.index, selector == "The agent is typing" {
+                        let ended = DispatchTime.now().uptimeNanoseconds
+                        samples.append(.init(index: index, expected: expected, visible: visible,
+                                             earliestMs: Double(began - anchor.end) / 1_000_000,
+                                             latestMs: Double(ended - anchor.start) / 1_000_000))
+                    }
                     if visible != expected {
                         let finish = Date()
                         let checkpoint = step.index.map { "step \($0)" } ?? "end"
@@ -255,7 +293,8 @@ final class DriveTests: XCTestCase {
                 } else {
                     app.scrollViews.firstMatch
                 }
-                try expect(transcript.waitForExistence(timeout: 5), "Trace transcript unavailable")
+                let present = step.typingAtMs != nil ? transcript.exists : transcript.waitForExistence(timeout: 5)
+                try expect(present, "Trace transcript unavailable")
                 var actual: [String] = []
                 var resendButtons = 0
                 func visit(_ node: any XCUIElementSnapshot) {
