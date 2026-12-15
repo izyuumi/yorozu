@@ -212,10 +212,7 @@ final class DriveTests: XCTestCase {
             let shown = app.descendants(matching: .any).matching(NSPredicate(
                 format: "identifier == %@ AND value == %@", "conversations.archived", "Shown"
             )).firstMatch
-            if shown.exists {
-                try showArchived(in: app)
-                try expect(shown.waitForNonExistence(timeout: 5), "Archived section did not close")
-            }
+            if shown.exists { try setArchived(shown: false, in: app) }
             if archived {
                 try expect(exactRow(title, in: app).waitForNonExistence(timeout: 10),
                            "Trace \(checkpoint): archived conversation still in the active list")
@@ -365,18 +362,20 @@ final class DriveTests: XCTestCase {
             let title = "Archived verification " + String(try XCTUnwrap(step.index))
             try rename(try row(text, in: app), to: title, in: app)
             let renamed = try row(title, in: app)
+            try expect(exactRow(title, in: app).isHittable, "Renamed row did not have the exact title " + title)
             shot()
             renamed.press(forDuration: 1)
             try tap("Archive", in: app)
-            try expect(renamed.waitForNonExistence(timeout: 5), "Archived row still in chat list")
+            try setArchived(shown: false, in: app)
+            try expect(exactRow(title, in: app).waitForNonExistence(timeout: 5), "Archived row still in the active chat list")
             try showArchived(in: app)
-            _ = try row(title, in: app)
+            _ = try conversationRow(title, archived: true, in: app)
             shot()
             app.terminate()
             app.launch()
             try list(app)
             try showArchived(in: app)
-            _ = try row(title, in: app)
+            _ = try conversationRow(title, archived: true, in: app)
             let search = app.searchFields.firstMatch
             for _ in 0..<12 where !search.isHittable { app.swipeDown() }
             try expect(search.waitForExistence(timeout: 5), "Conversation search field missing")
@@ -488,9 +487,20 @@ final class DriveTests: XCTestCase {
 
     @MainActor
     private func showArchived(in app: XCUIApplication) throws {
+        try setArchived(shown: true, in: app)
+    }
+
+    @MainActor
+    private func setArchived(shown: Bool, in app: XCUIApplication) throws {
+        let value = shown ? "Shown" : "Hidden"
         let archived = element("conversations.archived", in: app)
         for _ in 0..<12 where !archived.isHittable { app.swipeUp() }
-        try tap("conversations.archived", in: app)
+        try expect(archived.isHittable, "Archived section toggle unavailable")
+        if archived.value as? String != value { archived.tap() }
+        let matchingState = app.buttons.matching(NSPredicate(
+            format: "identifier == %@ AND value == %@", "conversations.archived", value
+        )).firstMatch
+        try expect(matchingState.waitForExistence(timeout: 5), "Archived section did not become " + value)
     }
 
     @MainActor
@@ -505,8 +515,13 @@ final class DriveTests: XCTestCase {
         field.tap()
         field.typeKey("a", modifierFlags: .command)
         field.typeText(title)
+        let submit = alert.buttons["Rename"]
+        try expect(submit.wait(for: \.isEnabled, toEqual: true, timeout: 5)
+                   && submit.wait(for: \.isHittable, toEqual: true, timeout: 5),
+                   "Rename button was not enabled and hittable before submission")
         try expect(field.value as? String == title, "Rename field did not contain the exact title")
-        alert.buttons["Rename"].tap()
+        submit.tap()
+        try expect(alert.waitForNonExistence(timeout: 5), "Rename Conversation alert stayed open after one Rename tap")
     }
 
     @MainActor
