@@ -6,7 +6,7 @@ import type { Event, Message } from "../src/envelope.ts";
 import type { HubOptions } from "../src/hub.ts";
 import "./genui-hooks.ts";
 import { host } from "./genui-host.js";
-import { host as makeHub } from "./hub-host.ts";
+import { host as makeHub, newDevice } from "./hub-host.ts";
 import { deferred } from "./conversation-owner-fixture.ts";
 
 const outbound = new URL("./genui-host.js", import.meta.url).href;
@@ -163,6 +163,7 @@ for (const id of ["plain-turn-host-stop", "tool-turn-done-reply-stop", "interim-
     const first = await submit();
     advance(200);
     await first.start();
+    let checkRecovery: (() => Promise<void>) | undefined;
     switch (id) {
       case "plain-turn-host-stop":
         advance(3000);
@@ -174,19 +175,46 @@ for (const id of ["plain-turn-host-stop", "tool-turn-done-reply-stop", "interim-
         first.tool("call-1", "search", true);
         advance(4000);
         break;
-      case "interim-reply-more-tools-final-reply":
+      case "interim-reply-more-tools-final-reply": {
+        const device = newDevice();
+        const other = await h.connect(device);
+        await other.send(start.peerInfo);
+        await other.send({ kind: "history", data: { convId } });
+        const [initial] = other.drain();
+        assert.ok(initial?.kind === "history" && "items" in initial.data);
+        assert.deepEqual(initial.data.items.map(row => row.id), [end.state.transcript[0]!.id]);
+        const after = initial.data.items[0]!.seq;
+        const agents = end.state.transcript.filter(row => row.kind === "agent");
         advance(1000);
         first.tool("call-1", "search");
         advance(2000);
         first.tool("call-1", "search", true);
         advance(1000);
         await first.reply("block");
+        const live = other.drain().filter(event => event.kind === "reply");
+        assert.deepEqual(live.map(event => event.data.messageId), [agents[0]!.id]);
         advance(1000);
         first.tool("call-2", "read");
         advance(5000);
         first.tool("call-2", "read", true);
+        assert.ok(other.drain().some(event => event.kind === "typing" && event.data.active && event.data.convId === convId));
+        h.hub.detach(other.link);
         advance(1000);
+        checkRecovery = async () => {
+          assert.deepEqual(other.drain(), []);
+          const back = await h.connect(device);
+          await back.send(start.peerInfo);
+          await back.send({ kind: "history", data: { convId, after } });
+          const [page, ...extra] = back.drain();
+          assert.deepEqual(extra, []);
+          assert.ok(page?.kind === "history" && "items" in page.data);
+          assert.equal(page.data.after, after);
+          assert.equal(page.data.more, false);
+          const recovered = page.data.items.flatMap(row => row.kind === "agent" ? [{ id: row.id, text: row.text }] : []);
+          assert.deepEqual(recovered, agents.map(({ id, text }) => ({ id, text })));
+        };
         break;
+      }
       case "follow-up-while-turn-runs": {
         advance(2000);
         const second = await submit(true);
@@ -222,6 +250,7 @@ for (const id of ["plain-turn-host-stop", "tool-turn-done-reply-stop", "interim-
       return [{ at, event: step.event }];
     });
     assert.deepEqual(observed, expected);
+    await checkRecovery?.();
 
     const reference = id === "plain-turn-host-stop" ? "background-foreground-answer-meanwhile"
       : id === "tool-turn-done-reply-stop" ? "final-reply-via-history-catch-up" : undefined;
