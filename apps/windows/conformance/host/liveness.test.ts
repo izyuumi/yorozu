@@ -73,7 +73,7 @@ type BootOptions = {
 };
 
 async function livenessHost(initial: BootOptions = {}) {
-  const relay = await startRelay(0);
+  const relay = await startRelay(0, "127.0.0.1");
   const signing = ed25519Keypair();
   const identity = {
     pub: b64u(signing.publicKey),

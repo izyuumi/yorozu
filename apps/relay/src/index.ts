@@ -181,7 +181,7 @@ function ackBuffer(room: Room, seq: number): void {
 
 export type Relay = { port: number; close: () => Promise<void> };
 
-export function startRelay(port = Number(process.env.PORT ?? 8787)): Promise<Relay> {
+export function startRelay(port = Number(process.env.PORT ?? 8787), host?: string): Promise<Relay> {
   const rooms = new Map<string, Room>();
   const phoneKeys = new WeakMap<WebSocket, string>();
   const maxConnections = positiveLimit(process.env.RELAY_MAX_CONNS_PER_IP, 32);
@@ -189,7 +189,7 @@ export function startRelay(port = Number(process.env.PORT ?? 8787)): Promise<Rel
   const notifyLimit = positiveLimit(process.env.RELAY_NOTIFY_PER_MINUTE, NOTIFY_PER_MINUTE);
   const trustedProxies = trustedHops(process.env.RELAY_TRUST_PROXY);
   const connections = new Map<string, number>();
-  const wss = new WebSocketServer({ port, maxPayload: MAX_PAYLOAD_BYTES });
+  const wss = new WebSocketServer({ port, ...(host === undefined ? {} : { host }), maxPayload: MAX_PAYLOAD_BYTES });
 
   const forget = (room: Room, pubkeys: readonly string[]): void => {
     const gone = new Set(pubkeys);
