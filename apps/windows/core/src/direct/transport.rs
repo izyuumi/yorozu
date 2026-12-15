@@ -98,6 +98,35 @@ pub enum DirectError {
     Protocol,
 }
 
+impl std::fmt::Display for DirectError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::InvalidUrl => "direct: invalid URL",
+            Self::Connect => "direct: connection failed",
+            Self::Timeout => "direct: connection timed out",
+            Self::ProbeFailed => "direct: probe failed",
+            Self::HandshakeFailed => "direct: handshake failed",
+            Self::PqFailed(_) => "direct: pq1 handshake failed",
+            Self::PqUpgradeRequired => "direct: pq1 upgrade required",
+            Self::UpdateRequired => "direct: update required",
+            Self::FrameTooLarge => "direct: frame too large",
+            Self::Closed { code, .. } => {
+                return write!(f, "direct: connection closed (code {code})");
+            }
+            Self::Protocol => "direct: protocol error",
+        })
+    }
+}
+
+impl std::error::Error for DirectError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::PqFailed(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DirectIncoming {
     Envelope(Envelope),
