@@ -156,6 +156,17 @@ fn lan_waits_for_local_network() {
 }
 
 #[test]
+fn vpn_interface_names_match_swift_prefixes_and_desktop_extras() {
+    let is_vpn = |name: &str| LocalInterface::new(name, "127.0.0.1", 8, true).is_vpn();
+
+    for name in ["utun4", "ipsec0", "ppp1", "tailscale0", "wg0", "tun1"] {
+        assert!(is_vpn(name), "{name}");
+        assert!(is_vpn(&name.to_ascii_uppercase()), "uppercase {name}");
+        assert!(!is_vpn(&format!("x{name}")), "embedded {name}");
+    }
+}
+
+#[test]
 fn tailscale_only_with_up_vpn_interface_in_range_and_name_last() {
     let hints = DirectHints::new(
         9000,
