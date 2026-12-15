@@ -122,6 +122,36 @@ import YorozuWire
         #expect(await sentMessages(transport, id: derived).count == 1)
     }
 
+    @Test func anOldHostKeepsPlainRunFailedTextAndResendsOnlyOnRequest() async throws {
+        let convId = harness.convId, text = "Plain failure"
+        let start: Int64 = 10_000
+        harness.seed([Conversation(id: convId, createdAt: start, updatedAt: start, items: [
+            ChatItem(id: original, kind: .user, text: text, ts: start, status: .delivered),
+        ])])
+        let model = try await harness.openFirstSession(capabilities: [UnversionedWire.capability])
+        defer { model.unpair() }
+        let transport = try #require(harness.scripted)
+        await transport.setSendResult(true)
+        try #require(model.hostInfo?.capabilities == [UnversionedWire.capability])
+        model.now = { start + 10 * 60 * 1000 }
+        #expect(model.awaitingReply.contains(convId))
+
+        await fail(original, message: "boom", over: transport)
+        try #require(await harness.settled { row(model, original) != nil })
+        let item = try #require(row(model, original))
+        #expect(item.text == String(localized: "The agent run failed: \("boom")"))
+        #expect(item.reason == nil && item.failureNote == nil)
+        #expect(!model.awaitingReply.contains(convId))
+        #expect(item.offersResend && model.canResend(in: convId, originalMessageId: original))
+        #expect(await transport.messages.isEmpty)
+
+        model.resendUserMessage(in: convId, originalMessageId: original, collapsing: item.id)
+        let derived = WireEvent.resendId(of: original)
+        try #require(await sentEventually(transport, id: derived))
+        #expect(await transport.messages == [Message(convId: convId, messageId: derived, text: text)])
+        #expect(row(model, original)?.resent == true && row(model, original)?.offersResend == false)
+    }
+
     @Test func noRecognisedReasonKeepsTodaysTextAndResendOnlyOnRunFailed() async throws {
         let other = WireEvent.newId()
         let older = ChatItem(id: "error:\(other)", kind: .error, text: "old", ts: 3)
