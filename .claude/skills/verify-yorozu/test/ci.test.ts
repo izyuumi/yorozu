@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { collectDriveEvidence, head } from "../bin/verify.ts";
+import { readTrace, replaySteps } from "../bin/replay.ts";
 
 function temp(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "verify-ci-"));
@@ -214,6 +215,37 @@ function exportedDrive(t: TestContext) {
   };
   return { dir, evidence, manifest };
 }
+
+test("a missed typing check still fails and keeps the query interval and screenshot", t => {
+  const { dir, evidence, manifest } = exportedDrive(t);
+  const samples = [{ index: 29, expected: true, visible: false, earliestMs: 30200, latestMs: 30260 }];
+  const failure = "Trace step 29 expected The agent is typing visible=true, saw false";
+  manifest({ "typing-samples.json": JSON.stringify(samples), "drive-failure.txt": failure, "screen.png": "synthetic" });
+  const steps = [{ action: "host-step", index: 5, typingAnchor: true }, { action: "trace-state", index: 29, typing: true }];
+  assert.throws(() => collectDriveEvidence(dir, steps, evidence, "01-turn", new Error("xcodebuild failed")),
+    { message: failure });
+  assert.deepEqual(JSON.parse(readFileSync(join(evidence, "01-turn-typing-samples.json"), "utf8")), samples);
+  assert.ok(existsSync(join(evidence, "01-turn-01-screen.png")));
+});
+
+test("session reopen requires a single in-window query even when typing is visible", t => {
+  const { dir, evidence, manifest } = exportedDrive(t);
+  const trace = readTrace("session-reopens-without-host-frames");
+  const steps = replaySteps(trace, trace.id, "http://127.0.0.1");
+  const observe = (earliestMs: number, latestMs: number, copies = 1, firstEnd = 28065) => {
+    const first = { index: 27, expected: true, visible: true, earliestMs: 28032, latestMs: firstEnd };
+    const last = { ...first, index: 29, earliestMs, latestMs };
+    manifest({ "ui.json": "{}", "screen.png": "synthetic",
+      "typing-samples.json": JSON.stringify([first, ...Array(copies).fill(last)]) });
+    collectDriveEvidence(dir, steps, evidence, "01-turn");
+  };
+  observe(29000, 29038);
+  assert.throws(() => observe(29000, 29038, 1, 29000), /step 27 requires visible typing within/);
+  for (const [start, end] of [[28999, 29038], [29990, 30000], [30390.74, 30429.34]]) {
+    assert.throws(() => observe(start, end), /step 29 requires visible typing within/);
+  }
+  for (const copies of [0, 2]) assert.throws(() => observe(29000, 29038, copies), /one typing observation at step 29/);
+});
 
 test("vanilla smoke keeps its five ordered screenshots and ignores attachment-only artifacts", t => {
   const { dir, evidence, manifest } = exportedDrive(t);

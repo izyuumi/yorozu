@@ -32,6 +32,10 @@ Preconditions:
 - **Host side.** The action's JSON lists `hostSent`: `run_started`, `typing true`, `tool running`, `tool done`, `typing true`, `reply`, and no `typing false`. The driver fails unless the fake host took exactly one message with the trace's text and every event reached exactly one session.
 - **Another trace.** `bin/drive turn plain-turn-host-stop` plays the named fixture and checks its screen checkpoints. See the [expanded fake-host run](README.md#expanded-fake-host-run). All 20 v1 traces passed in `run-K1dTbN`.
 
+To isolate the three reconnects on a fresh fake host, run `bin/doctor`, `bin/drive pair-paste-code` and `bin/drive turn session-reopens-without-host-frames`. Keep the numbered action, screenshots, UI, host log and `*-typing-samples.json` in `evidence/send-and-reply/`. Always release that run with `bin/down <run id>`.
+
+Step numbers are zero-based. Step 5 broadcasts the only active typing frame. The runner brackets that request and each typing query on one monotonic clock. `earliestMs` and `latestMs` bound the age of the broadcast at the query. Steps 27 and 29 check the unchanged transcript immediately and require visible typing at 28 and 29 seconds. The entire query must fit within its second, from 28 to just before 29 and from 29 to just before the 30-second deadline, even if typing stays visible. Step 31 requires it gone at 31 seconds. Compare the host’s `enteredMs` and `releasedMs` against `targetMs` at advances 28 and 30 to distinguish work before the wait from a late wake-up. These timings do not measure when the app received the frame.
+
 Isolated gateway (`bin/up`), the path for `send-once` and the host transcript:
 
 Preconditions:

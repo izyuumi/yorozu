@@ -8,6 +8,8 @@ import type { Request } from "../../../../plugins/openclaw-yorozu/src/hub.ts";
 import type { ConvPatch, Event, Message, PeerInfo, Reaction, Reactions, Reply } from "../../../../plugins/openclaw-yorozu/src/envelope.ts";
 
 const directory = join(import.meta.dirname, "../../../../testdata/chat-turn");
+const sessionReopen = "session-reopens-without-host-frames";
+const typingTargets = new Map([[27, 28_000], [29, 29_000]]);
 export const renameArchive = "rename-archive-round-trip";
 export const reactionBothWays = "reaction-both-ways";
 export const replyWithAttachment = "reply-with-attachment";
@@ -59,7 +61,7 @@ export function readTrace(id: string, focused = false) {
   return trace;
 }
 
-export type DriveStep = { action: string; target?: string; text?: string; seconds?: number; index?: number; afterAdvance?: boolean; labels?: string[]; resendButtons?: number; typing?: boolean; stalled?: boolean; archived?: boolean; chips?: string[]; fileName?: string; fileLabel?: string; dropReplyAttachment?: boolean };
+export type DriveStep = { action: string; target?: string; text?: string; seconds?: number; index?: number; afterAdvance?: boolean; labels?: string[]; resendButtons?: number; typing?: boolean; stalled?: boolean; archived?: boolean; chips?: string[]; fileName?: string; fileLabel?: string; dropReplyAttachment?: boolean; typingAnchor?: boolean; typingAtMs?: number };
 
 function conversation(state: State, id: string, end = false, trace = renameArchive) {
   const unsupported = "Unsupported screen expectation in " + trace;
@@ -277,8 +279,11 @@ export function replaySteps(fixture: ReturnType<typeof readTrace>, title: string
     const quiet = step.op === "advance" && typing === false && nextState?.typing === false;
     if (step.op === "expect") steps.push({
       ...stateStep(step.state!), index, afterAdvance: fixture.steps[index - 1]?.op === "advance",
+      ...(fixture.id === sessionReopen && typingTargets.has(index) ? { typingAtMs: typingTargets.get(index) } : {}),
     });
-    steps.push({ action: "host-step", index, target, seconds: quiet ? step.ms! / 1000 : undefined });
+    const host: DriveStep = { action: "host-step", index, target, seconds: quiet ? step.ms! / 1000 : undefined };
+    if (fixture.id === sessionReopen && step.event?.kind === "typing" && step.event.data.active) host.typingAnchor = true;
+    steps.push(host);
     if (step.state?.typing !== undefined) typing = step.state.typing;
     if (step.event?.kind === "typing") typing = step.event.data.active;
     if (step.event?.kind === "reply" && step.event.data.convId === fixture.start.convId) typing = false;
@@ -593,7 +598,17 @@ export function replay(fake: Awaited<ReturnType<typeof fakeHost>>, trace: Return
         }
         case "advance":
           elapsed += step.ms!;
-          await delay(Math.max(0, origin + elapsed - performance.now()));
+          if (id === sessionReopen) {
+            const enteredMs = performance.now() - origin;
+            let releasedMs = enteredMs;
+            while (releasedMs < elapsed) {
+              await delay(Math.ceil(elapsed - releasedMs));
+              releasedMs = performance.now() - origin;
+            }
+            observed = { targetMs: elapsed, enteredMs, releasedMs };
+          } else {
+            await delay(Math.max(0, origin + elapsed - performance.now()));
+          }
           break;
         case "background":
         case "foreground":
