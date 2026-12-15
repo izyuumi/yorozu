@@ -9,7 +9,7 @@ import { constants, tmpdir, userInfo } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { defaultTrace, fixedReply, loopback, model, turnPlan } from "./services.ts";
-import { type DriveStep as Step, reactionBothWays, readTrace, renameArchive, replaySteps, replyWithAttachment, reportBytes, traceIds } from "./replay.ts";
+import { type DriveStep as Step, attachmentMissing, reactionBothWays, readTrace, renameArchive, replaySteps, replyWithAttachment, reportBytes, traceIds } from "./replay.ts";
 
 const root = realpathSync(resolve(import.meta.dirname, "../../../.."));
 const runner = resolve(import.meta.dirname, "../runner");
@@ -1372,8 +1372,10 @@ async function drive([action, ...args]: string[]) {
           ", --drop-agent-reaction with " + reactionBothWays + " or --drop-reply-attachment with " + replyWithAttachment);
         const trace = subaction ?? defaultTrace;
         if (subaction) {
-          const fixture = readTrace(trace, !ci);
-          const { title, retiredTitle } = await hostCall<{ title: string; retiredTitle?: string }>("/replay", {
+          const fixture = readTrace(trace);
+          const { title, retiredTitle, restoredUpload } = await hostCall<{
+            title: string; retiredTitle?: string; restoredUpload?: { previousTitle: string; title: string };
+          }>("/replay", {
             trace, dropReply: ci && trace === process.env.VERIFY_YOROZU_DROP_REPLY, dropRenameConfirmation, dropAgentReaction, dropReplyAttachment,
           });
           const target = "http://" + loopback + ":" + hostEndpoint().control;
@@ -1389,6 +1391,10 @@ async function drive([action, ...args]: string[]) {
             writeFileSync(upload.target, reportBytes, { flag: "wx", mode: 0o600 });
           }
           if (retiredTitle !== undefined) steps.unshift({ action: "trace-retired", target: retiredTitle });
+          if (restoredUpload) steps.unshift(
+            { action: "trace-retired", target: restoredUpload.previousTitle },
+            { action: "trace-conversation", text: restoredUpload.title, archived: false },
+          );
           break;
         }
         const plan = turnPlan(trace);
@@ -1641,12 +1647,12 @@ if (import.meta.main) {
           "Usage: bin/up [--fake-host] [--simulator-prefix <lowercase letters, digits, hyphens>], or bin/ci [--all-traces] [--simulator-prefix <prefix>]");
         const traces = allTraces ? traceIds() : undefined;
         if (traces) {
-          console.log(`Skipped ${traces.skipped.length} v2 traces (https://github.com/izyuumi/yorozu/issues/955): ${traces.skipped.join(", ")}`);
+          console.log(`Skipped ${traces.skipped.length} v2 trace${traces.skipped.length === 1 ? "" : "s"} (https://github.com/izyuumi/yorozu/issues/955): ${traces.skipped.join(", ")}`);
           console.log("Skipping fast-flips: XCUITest transition latency over 1s");
         }
         if (process.env.VERIFY_YOROZU_DROP_REPLY !== undefined) {
           const trace = process.env.VERIFY_YOROZU_DROP_REPLY;
-          requireThat(traces?.runnable.includes(trace) && trace !== replyWithAttachment &&
+          requireThat(traces?.runnable.includes(trace) && trace !== replyWithAttachment && trace !== attachmentMissing &&
             readTrace(trace).steps.some(step => step.event?.kind === "reply"),
             "VERIFY_YOROZU_DROP_REPLY requires ci --all-traces and a trace with a wire reply");
         }
