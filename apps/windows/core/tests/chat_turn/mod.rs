@@ -1094,3 +1094,56 @@ async fn switching_chats_suppresses_only_replayed_reply_notifications() {
         vec![(CHAT.to_owned(), "second".to_owned())]
     );
 }
+
+#[tokio::test]
+async fn only_read_cursors_emit_timestamped_notifications_in_both_directions() {
+    const FIRST: &str = "00000000-0000-4000-8000-0000000000b1";
+    const NEXT: &str = "00000000-0000-4000-8000-0000000000b2";
+    for unread in [false, true] {
+        let (tx, mut reads) = mpsc::unbounded_channel();
+        let (_handle, mut driver) = empty_chat(move |event| {
+            if let Notification::Read {
+                conv_id,
+                read_up_to,
+            } = event
+            {
+                tx.send((conv_id, read_up_to)).unwrap();
+            }
+        });
+        driver.record = Some(paired_record());
+        driver.session = Some(Session::new(SID, TO_HOST, TO_CLIENT));
+        let mut host = Session::new(SID, TO_CLIENT, TO_HOST);
+        let mut writer = driver.outgoing.open();
+        driver.read_event(reads::Event::SessionOpened);
+        let expected = |ts| (!unread).then(|| (CHAT.to_owned(), Some(ts)));
+
+        wire(
+            &mut driver,
+            json!({"kind":"read_cursor","data":{
+                "convId":CHAT,"messageId":FIRST,"ts":10,"unread":unread
+            }}),
+        );
+        assert_eq!(reads.try_recv().ok(), expected(10));
+        assert!(reads.is_empty());
+        assert!(writer.try_recv_settled().is_none());
+
+        wire(
+            &mut driver,
+            json!({"kind":"reply","data":{
+                "convId":CHAT,"messageId":NEXT,"text":"hello","ts":20
+            }}),
+        );
+        let (packet, _) = writer.try_recv_settled().expect("outgoing read cursor");
+        let frame = Frame::decode(packet["payload"].as_str().unwrap()).unwrap();
+        let sent: Value = serde_json::from_slice(&host.open(&frame).unwrap()).unwrap();
+        assert_eq!(
+            sent,
+            json!({"kind":"read_cursor","data":{
+                "convId":CHAT,"messageId":NEXT,"ts":20,"unread":unread
+            }})
+        );
+        assert!(writer.try_recv_settled().is_none());
+        assert_eq!(reads.try_recv().ok(), expected(20));
+        assert!(reads.is_empty());
+    }
+}
