@@ -38,7 +38,7 @@ pub const PONG_TIMEOUT: Duration = Duration::from_secs(10);
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct DirectConfig {
     pub url: String,
     pub room: String,
@@ -52,6 +52,18 @@ pub struct DirectConfig {
     pub handshake_timeout: Duration,
     pub ping_interval: Duration,
     pub pong_timeout: Duration,
+}
+
+impl std::fmt::Debug for DirectConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DirectConfig")
+            .field("pq", &self.pq)
+            .field("connect_timeout", &self.connect_timeout)
+            .field("handshake_timeout", &self.handshake_timeout)
+            .field("ping_interval", &self.ping_interval)
+            .field("pong_timeout", &self.pong_timeout)
+            .finish_non_exhaustive()
+    }
 }
 
 impl DirectConfig {
