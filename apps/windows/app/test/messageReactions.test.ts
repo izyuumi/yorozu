@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
 import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer } from "vite";
+import { build, createServer } from "vite";
 import type { VisibleItem } from "../src/screens/transcript";
 
 test("attachment-only messages show React when supported, without enabling it for empty rows", async () => {
@@ -29,4 +30,35 @@ test("attachment-only messages show React when supported, without enabling it fo
   } finally {
     await vite.close();
   }
+});
+
+test("one Tab closes the reaction menu and focuses the next control", {
+  skip: !process.env.YOROZU_CHROMIUM_PATH && "Install apps/web/browser dependencies and set YOROZU_CHROMIUM_PATH",
+}, async t => {
+  const { chromium } = createRequire(new URL("../../../web/browser/package.json", import.meta.url))("playwright-core");
+  const bundle = await build({
+    configFile: false, logLevel: "silent",
+    build: { write: false, rollupOptions: { input: "test/reactionPicker.fixture.tsx", output: { format: "iife" } } },
+  });
+  assert.ok("output" in bundle);
+  const browser = await chromium.launch({ executablePath: process.env.YOROZU_CHROMIUM_PATH });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ offline: true });
+  page.setDefaultTimeout(5000);
+  for (const file of bundle.output) {
+    if (file.type === "asset" && file.fileName.endsWith(".css")) await page.addStyleTag({ content: file.source.toString() });
+    if (file.type === "chunk") await page.addScriptTag({ content: file.code });
+  }
+
+  const trigger = page.getByRole("button", { name: "React" });
+  await trigger.waitFor();
+  await page.keyboard.press("Tab");
+  assert.ok(await trigger.evaluate((el: Element) => el === document.activeElement));
+  await page.keyboard.press("Enter");
+  await page.locator('[role="menu"] [role="menuitemradio"]:focus').waitFor();
+  await page.keyboard.press("Tab");
+  await page.locator('[role="menu"]').waitFor({ state: "detached" });
+  assert.equal(await trigger.getAttribute("aria-expanded"), "false");
+  const next = page.getByRole("button", { name: "Next" });
+  assert.ok(await next.evaluate((el: Element) => el === document.activeElement), "Tab should leave focus on Next");
 });
