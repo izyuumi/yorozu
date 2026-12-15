@@ -11,7 +11,7 @@
         "test": "FailedTurnTests.anInterruptedTurnShowsTheRestartRowWithResendAndStopsAwaiting",
         "related": [
           "apps/ios/Tests/FailedTurnTests.swift::FailedTurnTests.resendSendsOneDerivedCopyAndCollapsesTheRow",
-          "apps/ios/Tests/AppModelTurnLivenessTests.swift::AppModelTurnLivenessTests.typingSurvivesAGapWhileNotReady",
+          "apps/ios/Tests/AppModelTurnLivenessTests.swift::AppModelTurnLivenessTests.typingLapsesThirtySecondsAfterTheLastHostFrameWhileNotReady",
           "packages/YorozuWire/Tests/YorozuWireTests/WireEventTolerantTests.swift::WireEventTolerantTests.resendIdMatchesItsVector"
         ]
       },
@@ -267,7 +267,7 @@
       "category": "typing-liveness",
       "swiftTest": {
         "file": "apps/ios/Tests/AppModelTurnLivenessTests.swift",
-        "test": "AppModelTurnLivenessTests.typingSurvivesAGapWhileNotReady",
+        "test": "AppModelTurnLivenessTests.typingLapsesThirtySecondsAfterTheLastHostFrameWhileNotReady",
         "related": [
           "apps/ios/Tests/AppModelTurnLivenessTests.swift::AppModelTurnLivenessTests.typingLapsesAfterAReadySessionStaysSilent"
         ]
