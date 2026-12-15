@@ -54,10 +54,12 @@ pub fn forget_pairing(core: State<'_, Core>) -> Result<(), String> {
 pub fn pair_again(core: State<'_, Core>) -> Result<(), String> {
     send(core, Command::PairAgain)
 }
+#[cfg(target_os = "macos")]
 #[tauri::command]
 pub fn import_pairing(core: State<'_, Core>) -> Result<(), String> {
     send(core, Command::ImportPairing)
 }
+#[cfg(target_os = "macos")]
 #[tauri::command]
 pub fn skip_import(core: State<'_, Core>) -> Result<(), String> {
     send(core, Command::SkipImport)
