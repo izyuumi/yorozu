@@ -19,7 +19,11 @@ check_train() {
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
   cd "$(dirname "$0")/../.."
-  if [[ $GITHUB_REF != refs/heads/main || $(git rev-parse HEAD) != "$GITHUB_SHA" ||
+  if [[ $GITHUB_REF != refs/heads/main && ! ( ${1:-} == --windows && $GITHUB_REF == "refs/tags/v$train-beta" ) ]]; then
+    echo "Unexpected beta ref" >&2
+    exit 1
+  fi
+  if [[ $(git rev-parse HEAD) != "$GITHUB_SHA" ||
         $(git rev-parse refs/remotes/origin/main) != "$GITHUB_SHA" ]]; then
     echo "Expected the current main checkout" >&2
     exit 1

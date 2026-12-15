@@ -37,6 +37,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+      - name: Check the beta train before building a release installer
+        if: github.event_name != 'pull_request'
+        shell: bash
+        run: bash .github/scripts/beta-train.sh --windows
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: apps/windows/app/package.json
@@ -143,10 +147,7 @@ jobs:
           TAG_NAME: ${{ github.event.release.tag_name }}
         run: |
           set -euo pipefail
-          if [ "$EVENT_NAME" = release ]; then
-            sha=$(gh api "repos/$REPO/commits/$TAG_NAME" --jq .sha)
-            bash apps/windows/ci/attach-beta.sh --tag "$TAG_NAME" --artifact-sha "$sha" --append-notes
-          else
-            v=$(bash apps/windows/ci/version.sh shared)
-            bash apps/windows/ci/attach-beta.sh --tag "v${v}-beta" --artifact-sha "$GITHUB_SHA" --append-notes
-          fi
+          v=$(bash .github/scripts/beta-train.sh --windows)
+          if [ "$EVENT_NAME" != release ]; then TAG_NAME="v${v}-beta"; fi
+          installer=$(bash .github/scripts/beta-installer.sh "$TAG_NAME" "$GITHUB_SHA")
+          bash apps/windows/ci/attach-beta.sh --tag "$TAG_NAME" --file "$installer" --append-notes
