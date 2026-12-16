@@ -12,14 +12,14 @@
   },
   "devDependencies": {
     "@cloudflare/vitest-pool-workers": "^0.23.0",
-    "@cloudflare/workers-types": "^5.20261129.1",
-    "@types/node": "^26.6.11",
+    "@cloudflare/workers-types": "^5.20261210.1",
+    "@types/node": "^26.6.12",
     "@types/ws": "^8.18.2",
     "typescript": "^5.9.2",
     "vitest": "^4.1.12",
-    "wrangler": "^4.169.1"
+    "wrangler": "^4.173.1"
   },
   "dependencies": {
-    "ws": "^8.23.1"
+    "ws": "^8.23.2"
   }
 }
