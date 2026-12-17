@@ -78,7 +78,6 @@ import YorozuWire
         #expect(s.model.conversations[s.id]?.transcript.map(\.id) == [sent.messageId, answer])
         #expect(!s.model.awaitingReply.contains(s.id))
 
-        // Prove the reconnected outbox is working, not merely silent.
         let followUp = WireEvent.newId()
         s.model.send("Follow-up", in: s.id, messageId: followUp)
         let next = try await s.nextMessage()
