@@ -50,6 +50,45 @@ import YorozuWire
         #expect(s.row(sent.messageId)?.text == back.text)
     }
 
+    @Test func reconnectRecoversAnAlreadyDeliveredAnswerWithoutResending() async throws {
+        let caps = [ErrorInfo.reasonCapability, ErrorInfo.sessionReportCapability]
+        let s = try await FlowSession(caps)
+        s.model.send("Finish before reconnect", in: s.id)
+        let sent = try await s.nextMessage()
+        await s.transport.emit(.accepted(messageId: sent.messageId))
+        try #require(await s.harness.settled { s.row(sent.messageId)?.status == .sent })
+        await s.transport.emit(.event(.delivered(MessageRef(convId: s.id, messageId: sent.messageId))))
+        try #require(await s.harness.settled { s.row(sent.messageId)?.status == .delivered })
+        #expect(s.model.awaitingReply.contains(s.id))
+        let sentAt = try #require(s.row(sent.messageId)?.ts)
+
+        await s.transport.emit(.state(.offline))
+        try #require(await s.harness.settled { s.model.state != .ready })
+        let before = s.model.sessionsOpened
+        await s.transport.emit(.state(.ready))
+        await s.transport.emit(.sessionOpen(PeerInfo(app: "test", capabilities: caps)))
+        try #require(await s.harness.settled { s.model.sessionsOpened > before })
+
+        let answer = WireEvent.newId()
+        await s.transport.emit(.event(.history(History(convId: s.id, items: [
+            HistoryItem(kind: .user, id: sent.messageId, seq: 1, ts: sentAt, text: sent.text),
+            HistoryItem(kind: .agent, id: answer, seq: 2, ts: sentAt + 1, text: "Done"),
+        ], more: false, rev: 2))))
+        try #require(await s.harness.settled { s.row(answer) != nil })
+        #expect(s.model.conversations[s.id]?.transcript.map(\.id) == [sent.messageId, answer])
+        #expect(!s.model.awaitingReply.contains(s.id))
+
+        let followUp = WireEvent.newId()
+        s.model.send("Follow-up", in: s.id, messageId: followUp)
+        let next = try await s.nextMessage()
+        #expect(next.messageId == followUp)
+        let sentIDs = await s.transport.all.compactMap { event -> String? in
+            if case .message(let value) = event { return value.messageId }
+            return nil
+        }
+        #expect(sentIDs == [sent.messageId, followUp])
+    }
+
     @Test func secondDeviceUnreadMarkRestoresTheBadgeOnAReadConversation() async throws {
         let read = ReadCursor(convId: WireEvent.newId(), messageId: target.id, ts: target.ts, unread: false)
         let receiver = try await FlowSession(items: [target], read: read)
