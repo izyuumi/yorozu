@@ -89,7 +89,8 @@ import YorozuWire
         #expect(sentIDs == [sent.messageId, followUp])
     }
 
-    @Test func lateDeliveryDoesNotReviveAnInterruptedTurn() async throws {
+    @Test(arguments: [true, false])
+    func deliveryAndInterruptionSettleAcrossHostRestarts(interruptedFirst: Bool) async throws {
         let caps = [ErrorInfo.reasonCapability, ErrorInfo.sessionReportCapability]
         let s = try await FlowSession(caps)
 
@@ -111,17 +112,23 @@ import YorozuWire
         #expect(replay.messageId == sent.messageId)
 
         let errorID = "error:\(sent.messageId)"
-        await s.transport.emit(.event(.error(ErrorInfo(code: "run_failed", message: "Restarted", convId: s.id,
-            messageId: sent.messageId, reason: "interrupted"))))
-        try #require(await s.harness.settled { s.row(errorID) != nil })
+        func interrupt() async throws {
+            await s.transport.emit(.event(.error(ErrorInfo(code: "run_failed", message: "Restarted", convId: s.id,
+                messageId: sent.messageId, reason: "interrupted"))))
+            try #require(await s.harness.settled { s.row(errorID) != nil })
+        }
+        if interruptedFirst { try await interrupt() }
         await s.transport.emit(.accepted(messageId: sent.messageId))
         let delivered = RelayConnection.Update.event(.delivered(MessageRef(convId: s.id, messageId: sent.messageId)))
         await s.transport.emit(delivered)
         try #require(await s.harness.settled { s.row(sent.messageId)?.status == .delivered })
-        #expect(!s.model.awaitingReply.contains(s.id))
-        #expect(!s.model.typing.contains(s.id))
-        await s.transport.emit(delivered)
+        #expect(s.model.awaitingReply.contains(s.id) != interruptedFirst)
+        if interruptedFirst {
+            #expect(!s.model.typing.contains(s.id))
+            await s.transport.emit(delivered)
+        }
         try await reconnect()
+        if !interruptedFirst { try await interrupt() }
         #expect(!s.model.awaitingReply.contains(s.id))
         #expect(!s.model.typing.contains(s.id))
         #expect(s.model.conversations[s.id]?.items.filter { $0.kind == .error }.map(\.id) == [errorID])
