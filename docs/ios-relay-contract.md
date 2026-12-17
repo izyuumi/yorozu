@@ -350,7 +350,7 @@ Capability `input-modes-1` (`INPUT_MODES`). A message sent while the agent is wo
   | `dropped` | Not run, and no `run_started` is sent for it. `reason` is `queue-full` when OpenClaw's queue refused it, or `queue-evicted` when OpenClaw pushed it out of the queue after it was reported `queued`. |
   | `handled` | The plugin answered the message itself and nothing ran: a backend command such as `/backend hermes`. |
 
-  A client ignores a `state` it does not know. A dispatch that fails sends [`error`](#error-codes) `run_failed` as before and no `input_state`. `dropped` is sent only after the plugin has recorded the message as finished in its run ledger, so a message called `dropped` never runs after a restart. When that write fails, a refused message is reported `accepted` and an evicted one stays `queued`: a restart hands either to OpenClaw again.
+  A client ignores a `state` it does not know. A dispatch that fails sends [`error`](#error-codes) `run_failed` as before and no `input_state`. `dropped` is sent only after the plugin has recorded the message as finished in its run ledger, so a message called `dropped` never runs after a restart. When that write fails, a refused message is reported `accepted` and an evicted one stays `queued`. On restart, the ledger sweep checks replay eligibility before handing either message back to OpenClaw; another handoff is not guaranteed.
 
   OpenClaw's own notices for these cases are not sent as a `reply`. The plugin tells them by structure, never by their text:
   - for any message with a `mode`: whatever OpenClaw delivers after it reported the queue full for that message, while no run of the message has started;
@@ -361,7 +361,7 @@ Capability `input-modes-1` (`INPUT_MODES`). A message sent while the agent is wo
   - OpenClaw run: the plugin aborts the signal the running message was dispatched with. `ok: false` means no run was live there. A stopped run sends no `run_failed`.
   - Hermes run: the plugin asks Hermes to stop that run. `ok: false` means Hermes refused or did not answer; nothing changed, and Stop can be sent again.
 - **Hermes** conversations ignore `mode`: every message runs in turn. A message that carried one is answered `input_state {state: "started", backend: "hermes"}` when its run starts. A backend command the plugin answers itself (`/backend hermes`, or a `/backend reset` it could not carry out) is answered `handled`.
-- **Restart**: unchanged. A message is recorded in the run ledger, with its `mode`, before it is handed to OpenClaw, and the restart sweep treats it as before.
+- **Restart**: unchanged. The host attempts to record the message and its `mode` in the run ledger before handoff to OpenClaw. An ordinary handoff waits only up to the existing deadline, not for a confirmed write. The restart sweep is unchanged.
 - **Known limits**: with OpenClaw's default `messages.queue.drop: "summarize"`, OpenClaw can fold overflowing queued messages into one turn. On an OpenClaw that does not announce the start of a `/followup` run, a status notice of such a run (its usage line, for one) can be withheld.
 
 #### Replies: `replyTo`
