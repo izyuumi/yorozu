@@ -112,15 +112,27 @@ import YorozuWire
         #expect(model.typingTimers[convId] == nil)
     }
 
-    @Test func aGapDoesNotExtendTypingAndASentMessageStillAwaitsItsReply() async throws {
+    @Test func reconnectToAnOldHostKeepsAwaitingUntilTheOriginalDeadline() async throws {
         let (model, transport) = try await startedThenLost(age: 0)
-        pass(30)
+        let start = self.start
+        pass(5)
+        model.now = { start + 5_000 }
+        try await reopen(transport, model)
+        #expect(model.typing.contains(convId))
+        pass(25)
+        model.now = { start + 30_000 }
         model.typingTimerFired(convId)
         #expect(!model.typing.contains(convId))
-        #expect(model.awaitingReply.contains(convId))
-        try await reopen(transport, model)
-        #expect(!model.typing.contains(convId))
         #expect(model.typingTimers[convId] == nil)
+        #expect(model.awaitingReply.contains(convId))
+
+        model.now = { start + 600_000 }
+        #expect(model.awaitingReply.contains(convId))
+        model.now = { start + 600_001 }
+        #expect(!model.awaitingReply.contains(convId))
+        let transcript = try #require(model.conversations[convId]?.transcript)
+        #expect(transcript.map(\.id) == [messageId])
+        #expect(transcript.first?.rejected == nil)
     }
 
     @Test func typingLapsesAfterAReadySessionStaysSilent() async throws {
