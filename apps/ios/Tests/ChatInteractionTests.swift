@@ -89,6 +89,52 @@ import YorozuWire
         #expect(sentIDs == [sent.messageId, followUp])
     }
 
+    @Test func lateDeliveryDoesNotReviveAnInterruptedTurn() async throws {
+        let caps = [ErrorInfo.reasonCapability, ErrorInfo.sessionReportCapability]
+        let s = try await FlowSession(caps)
+
+        func reconnect() async throws {
+            await s.transport.emit(.state(.offline))
+            try #require(await s.harness.settled { s.model.state != .ready })
+            let before = s.model.sessionsOpened
+            await s.transport.emit(.state(.ready))
+            await s.transport.emit(.sessionOpen(PeerInfo(app: "test", capabilities: caps)))
+            try #require(await s.harness.settled { s.model.sessionsOpened > before })
+        }
+
+        s.model.send("Run once", in: s.id)
+        let sent = try await s.nextMessage()
+        await s.transport.emit(.accepted(messageId: sent.messageId))
+        try #require(await s.harness.settled { s.row(sent.messageId)?.status == .sent })
+        try await reconnect()
+        let replay = try await s.nextMessage()
+        #expect(replay.messageId == sent.messageId)
+
+        let errorID = "error:\(sent.messageId)"
+        await s.transport.emit(.event(.error(ErrorInfo(code: "run_failed", message: "Restarted", convId: s.id,
+            messageId: sent.messageId, reason: "interrupted"))))
+        try #require(await s.harness.settled { s.row(errorID) != nil })
+        await s.transport.emit(.accepted(messageId: sent.messageId))
+        let delivered = RelayConnection.Update.event(.delivered(MessageRef(convId: s.id, messageId: sent.messageId)))
+        await s.transport.emit(delivered)
+        try #require(await s.harness.settled { s.row(sent.messageId)?.status == .delivered })
+        #expect(!s.model.awaitingReply.contains(s.id))
+        #expect(!s.model.typing.contains(s.id))
+        await s.transport.emit(delivered)
+        try await reconnect()
+        #expect(!s.model.awaitingReply.contains(s.id))
+        #expect(!s.model.typing.contains(s.id))
+        #expect(s.model.conversations[s.id]?.items.filter { $0.kind == .error }.map(\.id) == [errorID])
+        #expect(s.row(errorID)?.offersResend == true)
+        #expect(s.model.canResend(in: s.id, originalMessageId: sent.messageId))
+
+        let followUp = WireEvent.newId()
+        s.model.send("New turn", in: s.id, messageId: followUp)
+        let next = try await s.nextMessage()
+        #expect(next.messageId == followUp)
+        #expect(await s.transport.messages.map(\.messageId) == [sent.messageId, sent.messageId, followUp])
+    }
+
     @Test func secondDeviceUnreadMarkRestoresTheBadgeOnAReadConversation() async throws {
         let read = ReadCursor(convId: WireEvent.newId(), messageId: target.id, ts: target.ts, unread: false)
         let receiver = try await FlowSession(items: [target], read: read)
