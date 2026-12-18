@@ -57,6 +57,34 @@ test("downgrade strips replyTo and reactions from history items, each by its own
   assert.deepEqual(downgrade(request, peer), request, "a history request has no items to strip");
 });
 
+test("a history-only resend can recover its quote only on a session that lists replies", async () => {
+  const quoted = { kind: "agent", id: otherId, seq: 1, ts: 1, text: "quoted" } as const;
+  const original = { kind: "user", id: messageId, seq: 2, ts: 2, text: "Follow up", replyTo } as const;
+  const history: Event = { kind: "history", data: { convId, items: [quoted, original], more: false, rev: 2 } };
+  const h = host({ dispatch: async ({ reply }) => reply([history]) });
+  const legacy = await h.connect();
+  const capable = await h.connect(newDevice());
+  await legacy.send(hello);
+  await capable.send(helloWith(REPLIES));
+
+  const request: Event = { kind: "history", data: { convId } };
+  await legacy.send(request);
+  await capable.send(request);
+  const { replyTo: _, ...legacyOriginal } = original;
+  assert.deepEqual(legacy.wire(), [{ kind: "history", data: { ...history.data, items: [quoted, legacyOriginal] } }]);
+  const [page] = capable.drain();
+  assert.deepEqual(page, history);
+  assert.ok(page?.kind === "history" && "items" in page.data);
+  const recovered = page.data.items[1];
+  assert.ok(recovered?.kind === "user");
+
+  const resendId = "66666666-6666-4666-8666-666666666666";
+  await capable.send({ kind: "message", data: {
+    convId, messageId: resendId, text: recovered.text, replyTo: recovered.replyTo,
+  } });
+  assert.deepEqual(h.messages, [{ convId, messageId: resendId, text: original.text, replyTo }]);
+});
+
 test("broadcast sends a reaction only to peers with reactions", async () => {
   const h = host();
   const plain = await h.connect();
