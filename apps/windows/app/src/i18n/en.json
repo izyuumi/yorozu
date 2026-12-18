@@ -481,6 +481,7 @@
   "The host restarted during this reply.": "The host restarted during this reply.",
   "The host speaks a newer version. Update Yorozu.": "The host speaks a newer version. Update Yorozu.",
   "The language couldn’t be downloaded. Try again.": "The language couldn’t be downloaded. Try again.",
+  "The model couldn’t finish transcribing this recording. Try a shorter recording or choose another model.": "The model couldn’t finish transcribing this recording. Try a shorter recording or choose another model.",
   "The model is %@ by %@, under the %@ license.": "The model is %@ by %@, under the %@ license.",
   "The model is busy or unavailable right now. Wait a minute, then tap Resend.": "The model is busy or unavailable right now. Wait a minute, then tap Resend.",
   "The new device": "The new device",
