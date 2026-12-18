@@ -520,7 +520,7 @@ impl Harness {
                         }
                         if let Some(notice) = expect_notice {
                             assert_eq!(
-                                self.liveness.notice(&msg.message_id),
+                                self.liveness.notice(&msg.conv_id, &msg.message_id),
                                 Some(notice.as_str()),
                                 "{scenario_id} step {idx}: resend notice mismatch"
                             );
@@ -749,7 +749,7 @@ impl Harness {
         }
         if let Some(expected) = &check.notice {
             assert_eq!(
-                self.liveness.notice(&expected.message_id),
+                self.liveness.notice(conv, &expected.message_id),
                 expected.text.as_deref(),
                 "{scenario_id} step {idx}: notice mismatch for {}",
                 expected.message_id
