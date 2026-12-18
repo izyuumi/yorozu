@@ -213,7 +213,9 @@ pub fn run() {
             commands::cancel_pairing,
             commands::forget_pairing,
             commands::pair_again,
+            #[cfg(target_os = "macos")]
             commands::import_pairing,
+            #[cfg(target_os = "macos")]
             commands::skip_import,
             commands::pair_with_this_mac,
             commands::retry_connection,
