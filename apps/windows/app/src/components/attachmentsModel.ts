@@ -256,7 +256,7 @@ export type AttachmentDisplayState = {
 export function attachmentDisplayState(
   attachment: Attachment,
   transfer: TransferView | undefined,
-  isLocal: boolean,
+  isLocal: boolean | undefined,
   attachmentsAvailable: boolean,
   labels: AttachmentLabels = defaultLabels,
 ): AttachmentDisplayState {
@@ -297,6 +297,7 @@ export function attachmentDisplayState(
         };
       }
       case "completed":
+        if (isLocal === false) break;
         return {
           kind: "local",
           detail: size,
