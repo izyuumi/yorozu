@@ -36,7 +36,7 @@ pub const NOTICE_UNAVAILABLE: &str =
 pub const NOTICE_DENIED: &str =
     "Keychain access was denied. You can pair as a new device or try again later.";
 pub const NOTICE_TIMEOUT: &str =
-    "Timed out waiting for Keychain access. You can pair as a new device or try again.";
+    "Timed out waiting for Keychain access. If a macOS Keychain dialog is still open, dismiss it before retrying the import or pairing as a new device.";
 pub const NOTICE_REVOKED: &str =
     "Your host no longer accepts the pairing this app copied from the Yorozu Mac app, so the copy was removed. The Mac app may have to pair again too. Pair this app as a new device.";
 pub const NOTICE_FORGOTTEN: &str =

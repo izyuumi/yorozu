@@ -236,7 +236,7 @@ fn replaced_status_and_mac_pairing_notices_resolve_through_the_catalogs_in_engli
         desktop_only.extend([
             (m::NOTICE_UNAVAILABLE, "Couldn't import a pairing from the Yorozu Mac app. You can pair as a new device instead."),
             (m::NOTICE_DENIED, "Keychain access was denied. You can pair as a new device or try again later."),
-            (m::NOTICE_TIMEOUT, "Timed out waiting for Keychain access. You can pair as a new device or try again."),
+            (m::NOTICE_TIMEOUT, "Timed out waiting for Keychain access. If a macOS Keychain dialog is still open, dismiss it before retrying the import or pairing as a new device."),
             (m::NOTICE_REVOKED, "Your host no longer accepts the pairing this app copied from the Yorozu Mac app, so the copy was removed. The Mac app may have to pair again too. Pair this app as a new device."),
             (m::NOTICE_FORGOTTEN, "This app forgot its copy of the Yorozu Mac app's pairing. The Mac app is still paired and still listed on your host; removing that device there signs out the Mac app too."),
             (m::NOTICE_BUSY, "This Mac hasn't finished the earlier Keychain request, so this link isn't paired yet. Confirm again in a moment; if a macOS Keychain dialog is open, dismiss it first."),
