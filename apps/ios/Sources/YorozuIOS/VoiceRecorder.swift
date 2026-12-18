@@ -13,7 +13,7 @@ final class VoiceRecorder {
     private(set) var levels: [Float] = []
     private(set) var seconds: Double = 0
     @ObservationIgnored private lazy var engine = AVAudioEngine()
-    private let clip = Clip()
+    @ObservationIgnored private(set) var clip = Clip()
     private let cap: Int
 
     init(limit: Double = VoiceRecorder.maxSeconds) {
@@ -21,13 +21,14 @@ final class VoiceRecorder {
     }
 
     func start() throws {
-        clip.reset()
+        let clip = Clip()
+        self.clip = clip
         levels = []
         seconds = 0
         #if DEBUG
-        if PreviewScene.transcript != nil {
+        if let syntheticAudio {
             capture = .running
-            return play(PreviewScene.voiceClip())
+            return play(syntheticAudio)
         }
         #endif
         #if os(iOS)
@@ -44,7 +45,7 @@ final class VoiceRecorder {
         converter.downmix = true
         input.installTap(onBus: 0, bufferSize: 4_096, format: format,
             block: Self.tap(converter: converter, target: target, clip: clip, limit: cap) { [weak self] level, total in
-                Task { @MainActor in self?.update(level: level, total: total) }
+                Task { @MainActor in self?.update(clip, level: level, total: total) }
             })
         engine.prepare()
         do {
@@ -57,24 +58,27 @@ final class VoiceRecorder {
     }
 
     func stop() -> [Float] {
+        let running = capture == .running
         capture = .idle
         #if DEBUG
         if let player {
             player.cancel()
             self.player = nil
-            return clip.samples()
+            return clip.finish()
         }
         #endif
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
+        if running {
+            engine.inputNode.removeTap(onBus: 0)
+            engine.stop()
+        }
         #if os(iOS)
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         #endif
-        return clip.samples()
+        return clip.finish()
     }
 
-    private func update(level: Float, total: Int) {
-        guard capture == .running else { return }
+    private func update(_ clip: Clip, level: Float, total: Int) {
+        guard clip === self.clip, capture == .running else { return }
         show(level: level, total: total)
         if total >= cap {
             engine.inputNode.removeTap(onBus: 0)
@@ -95,6 +99,7 @@ final class VoiceRecorder {
     }
 
     #if DEBUG
+    @ObservationIgnored var syntheticAudio: [Float]? = PreviewScene.transcript == nil ? nil : PreviewScene.voiceClip()
     @ObservationIgnored private var player: Task<Void, Never>?
 
     private func play(_ source: [Float]) {
@@ -137,16 +142,45 @@ final class VoiceRecorder {
         }
     }
 
-    private final class Clip: Sendable {
-        private let buffer = Mutex<[Float]>([])
+    final class Clip: Sendable {
+        private struct State {
+            var samples: [Float] = []
+            var feed: AsyncStream<[Float]>.Continuation?
+            var finished = false
+        }
 
-        func reset() { buffer.withLock { $0 = [] } }
-        func samples() -> [Float] { buffer.withLock { $0 } }
+        private let buffer = Mutex(State())
+
+        func stream() -> AsyncStream<[Float]> {
+            let (audio, feed) = AsyncStream<[Float]>.makeStream()
+            buffer.withLock {
+                if !$0.samples.isEmpty { feed.yield($0.samples) }
+                if $0.finished { feed.finish() } else { $0.feed = feed }
+            }
+            return audio
+        }
+
+        func finish() -> [Float] {
+            buffer.withLock {
+                $0.finished = true
+                $0.feed?.finish()
+                $0.feed = nil
+                return $0.samples
+            }
+        }
 
         func append(_ samples: UnsafeBufferPointer<Float>, limit: Int) -> Int {
             buffer.withLock {
-                $0.append(contentsOf: samples.prefix(max(0, limit - $0.count)))
-                return $0.count
+                guard !$0.finished else { return $0.samples.count }
+                let accepted = samples.prefix(max(0, limit - $0.samples.count))
+                $0.samples.append(contentsOf: accepted)
+                if !accepted.isEmpty { $0.feed?.yield(Array(accepted)) }
+                if $0.samples.count >= limit {
+                    $0.finished = true
+                    $0.feed?.finish()
+                    $0.feed = nil
+                }
+                return $0.samples.count
             }
         }
     }

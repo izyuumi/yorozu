@@ -15,19 +15,36 @@ final class VoiceSession {
         let deliver: (String) -> Void
     }
 
+    private struct Recording {
+        let loading: Task<any SpeechEngine, Error>?
+        let live: Task<String?, Error>?
+        let updates: Task<Void, Never>?
+
+        func cancel() {
+            updates?.cancel()
+            live?.cancel()
+            loading?.cancel()
+        }
+    }
+
     private enum State {
         case idle
-        case recording(loading: Task<any SpeechEngine, Error>?)
+        case recording(Recording)
         case transcribing(attempt: UUID, job: Task<Void, Never>)
         case failed(String, Take?)
     }
 
     private var state = State.idle
+    private(set) var preview = ""
     var micDenied = false
     let recorder: VoiceRecorder
+    private let load: @MainActor () -> Task<any SpeechEngine, Error>
+    private var permissionRequest: UUID?
 
-    init(recorder: VoiceRecorder? = nil) {
+    init(recorder: VoiceRecorder? = nil,
+         load: @escaping @MainActor () -> Task<any SpeechEngine, Error> = { VoiceSetup.shared.load() }) {
         self.recorder = recorder ?? VoiceRecorder()
+        self.load = load
     }
 
     var phase: Phase {
@@ -42,51 +59,100 @@ final class VoiceSession {
     var capped: Bool { phase == .recording && recorder.capture == .capped }
 
     func start() async {
-        guard case .idle = state else { return }
+        guard case .idle = state, permissionRequest == nil else { return }
         var permission = AVAudioApplication.shared.recordPermission
         #if DEBUG
-        if PreviewScene.transcript != nil { permission = .granted }
+        if recorder.syntheticAudio != nil { permission = .granted }
         #endif
         switch permission {
         case .granted: break
         case .undetermined:
-            guard await AVAudioApplication.requestRecordPermission() else { return }
+            let request = UUID()
+            permissionRequest = request
+            let granted = await AVAudioApplication.requestRecordPermission()
+            guard permissionRequest == request else { return }
+            permissionRequest = nil
+            guard granted, !Task.isCancelled else { return }
         default:
             micDenied = true
             return
         }
         do {
             try recorder.start()
-            state = .recording(loading: VoiceSetup.shared.load())
+            #if DEBUG
+            if PreviewScene.transcript != nil {
+                state = .recording(Recording(loading: nil, live: nil, updates: nil))
+                return
+            }
+            #endif
+            state = .recording(beginRecognition())
         } catch {
             _ = recorder.stop()
             state = .failed(error.localizedDescription, nil)
         }
     }
 
+    private func beginRecognition() -> Recording {
+        let loading = load()
+        let clip = recorder.clip
+        let language = VoiceClip.language
+        let dictionary = VoiceDictionary.stored
+        let (snapshots, output) = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let live = Task.detached(priority: .userInitiated) { () throws -> String? in
+            defer { output.finish() }
+            guard let engine = try await loading.value as? any StreamingSpeechEngine,
+                  engine.supportsStreaming else { return nil }
+            try Task.checkCancellation()
+            let final = try await engine.transcribeStream(clip.stream(), language: language, hints: dictionary.hints) {
+                output.yield($0)
+            }
+            try Task.checkCancellation()
+            return dictionary.apply(to: final)
+        }
+        let updates = Task { [weak self] in
+            for await text in snapshots {
+                guard let self, !Task.isCancelled, self.phase == .recording, self.recorder.clip === clip else { return }
+                self.preview = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        return Recording(loading: loading, live: live, updates: updates)
+    }
+
     func finish(_ deliver: @escaping (String) -> Void) {
-        guard case .recording(let loading) = state else { return }
-        transcribe(Take(samples: recorder.stop(), deliver: deliver), loading: loading)
+        guard let clip = handOff() else { return }
+        transcribe(clip, deliver: deliver)
     }
 
     func handOff() -> VoiceClip? {
-        guard case .recording(let loading) = state else { return nil }
-        let handed = VoiceClip(samples: recorder.stop(), loading: loading)
+        guard case .recording(let recording) = state else { return nil }
+        recording.updates?.cancel()
+        preview = ""
+        let samples = recorder.stop()
         state = .idle
-        return handed.samples.isEmpty ? nil : handed
+        guard !samples.isEmpty else {
+            recording.cancel()
+            return nil
+        }
+        return VoiceClip(samples: samples, loading: recording.loading, live: recording.live)
     }
 
     func retry() {
         guard case .failed(_, let take) = state else { return }
         guard let take else { return cancel() }
-        transcribe(take, loading: nil)
+        transcribe(VoiceClip(samples: take.samples, loading: load()), deliver: take.deliver)
+    }
+
+    func interrupt() {
+        if permissionRequest != nil || (phase == .recording && !capped) { cancel() }
     }
 
     func cancel() {
+        permissionRequest = nil
+        preview = ""
         switch state {
-        case .recording(let loading):
+        case .recording(let recording):
+            recording.cancel()
             _ = recorder.stop()
-            loading?.cancel()
         case .transcribing(_, let job):
             job.cancel()
         case .idle, .failed:
@@ -95,23 +161,17 @@ final class VoiceSession {
         state = .idle
     }
 
-    private func transcribe(_ take: Take, loading: Task<any SpeechEngine, Error>?) {
-        guard !take.samples.isEmpty else {
-            loading?.cancel()
-            state = .idle
-            return
-        }
+    private func transcribe(_ clip: VoiceClip, deliver: @escaping (String) -> Void) {
         let attempt = UUID()
-        let clip = VoiceClip(samples: take.samples, loading: loading)
         let job = Task {
             let result = await clip.transcribe()
             guard case .transcribing(let current, _) = state, current == attempt else { return }
             switch result {
             case .success(let text):
                 state = .idle
-                take.deliver(text)
+                deliver(text)
             case .failure(let error):
-                state = .failed(error.localizedDescription, take)
+                state = .failed(error.localizedDescription, Take(samples: clip.samples, deliver: deliver))
             }
         }
         state = .transcribing(attempt: attempt, job: job)
@@ -121,6 +181,11 @@ final class VoiceSession {
 struct VoiceClip {
     let samples: [Float]
     var loading: Task<any SpeechEngine, Error>?
+    var live: Task<String?, Error>?
+
+    static var language: String? {
+        VoiceLanguage(rawValue: UserDefaults.standard.string(forKey: VoiceModel.languageKey) ?? "")?.code
+    }
 
     @MainActor func transcribe() async -> Result<String, Error> {
         #if DEBUG
@@ -129,19 +194,25 @@ struct VoiceClip {
             return .success(transcript)
         }
         #endif
-        let language = VoiceLanguage(rawValue: UserDefaults.standard.string(forKey: VoiceModel.languageKey) ?? "") ?? .automatic
+        let language = Self.language
         let dictionary = VoiceDictionary.stored
         let loading = loading ?? VoiceSetup.shared.load()
         let samples = samples
         let work = Task.detached(priority: .userInitiated) { () -> Result<String, Error> in
             do {
-                let text = try await loading.value.transcribe(samples, language: language.code, hints: dictionary.hints)
+                if let text = try await live?.value { return .success(text) }
+                try Task.checkCancellation()
+                let text = try await loading.value.transcribe(samples, language: language, hints: dictionary.hints)
                 return .success(dictionary.apply(to: text))
             } catch {
                 return .failure(error)
             }
         }
-        let result = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+        let result = await withTaskCancellationHandler { await work.value } onCancel: {
+            work.cancel()
+            live?.cancel()
+            loading.cancel()
+        }
         if case .success(let text) = result, text.isEmpty { return .failure(VoiceModel.Failure(String(localized: "No speech was recognized."))) }
         return result
     }
@@ -182,7 +253,7 @@ final class VoiceSends {
 
     func add(_ clip: VoiceClip, in convId: String, send: @escaping (String) -> Void) {
         let id = UUID()
-        let (loading, step) = transcribe(id, samples: clip.samples, loading: clip.loading, in: convId)
+        let (loading, step) = transcribe(id, samples: clip.samples, loading: clip.loading, live: clip.live, in: convId)
         items[convId, default: []].append(Item(id: id, samples: clip.samples, loading: loading, send: send, step: step))
     }
 
@@ -201,10 +272,11 @@ final class VoiceSends {
         item.loading?.cancel()
     }
 
-    private func transcribe(_ id: UUID, samples: [Float], loading: Task<any SpeechEngine, Error>?, in convId: String)
+    private func transcribe(_ id: UUID, samples: [Float], loading: Task<any SpeechEngine, Error>?,
+                            live: Task<String?, Error>? = nil, in convId: String)
         -> (Task<any SpeechEngine, Error>, Step) {
         let loading = loading ?? VoiceSetup.shared.load()
-        let clip = VoiceClip(samples: samples, loading: loading)
+        let clip = VoiceClip(samples: samples, loading: loading, live: live)
         let attempt = UUID()
         let job = Task {
             let result = await clip.transcribe()
@@ -285,6 +357,22 @@ struct VoiceBar: View {
     private let sendCircle = LayoutMetrics.controlCircle
 
     var body: some View {
+        VStack(spacing: 0) {
+            if !session.preview.isEmpty {
+                Text(verbatim: session.preview)
+                    .textStyle(.body)
+                    .lineLimit(3)
+                    .truncationMode(.head)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, LayoutMetrics.stack)
+                    .padding(.top, LayoutMetrics.inner)
+                    .accessibilityIdentifier("composer.voice.preview")
+            }
+            controls
+        }
+    }
+
+    private var controls: some View {
         HStack(spacing: 0) {
             icon("xmark", label: String(localized: "Cancel")) { session.cancel() }
                 .keyboardShortcut(.cancelAction)

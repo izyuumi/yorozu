@@ -220,6 +220,33 @@ import YorozuWire
         #expect(row(model, original)?.rawMessage == "SqliteIntegrityError")
     }
 
+    @Test(arguments: [true, false])
+    func interruptedErrorOnlyStopsTheMatchingActiveResend(isDuplicate: Bool) async throws {
+        seed()
+        let (model, transport) = try await open()
+        defer { model.unpair() }
+        let conv = harness.convId
+        await fail(original, message: "interrupted by a host restart", reason: "interrupted", over: transport)
+        try #require(await harness.settled { row(model, original)?.offersResend == true })
+        model.resendUserMessage(in: conv, originalMessageId: original, collapsing: "error:\(original)")
+
+        let derived = WireEvent.resendId(of: original)
+        try #require(await sentEventually(transport, id: derived))
+        await transport.emit(.event(.runStarted(MessageRef(convId: conv, messageId: derived))))
+        try #require(await harness.settled { model.typing.contains(conv) && model.awaitingReply.contains(conv) })
+
+        await fail(isDuplicate ? original : derived, reason: "interrupted", over: transport)
+        let marker = ReadCursor(convId: conv, messageId: derived, ts: 3, unread: true)
+        await transport.emit(.event(.readCursor(marker)))
+        try #require(await harness.settled { model.conversations[conv]?.read == marker })
+
+        #expect(row(model, original)?.resent == true)
+        #expect(row(model, derived)?.offersResend == (isDuplicate ? nil : true))
+        #expect(model.typing.contains(conv) == isDuplicate)
+        #expect(model.awaitingReply.contains(conv) == isDuplicate)
+        #expect(await sentMessages(transport, id: derived).count == 1)
+    }
+
     @Test func resendSendsOneDerivedCopyAndCollapsesTheRow() async throws {
         seed()
         let (model, transport) = try await open()
