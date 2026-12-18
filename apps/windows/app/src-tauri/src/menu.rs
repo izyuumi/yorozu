@@ -9,15 +9,19 @@ use yorozu_core::i18n::{self, Locale};
 const SETTINGS: &str = "settings";
 const QUIT: &str = "quit";
 const ZOOM_IN: &str = "zoom_in";
+#[cfg(not(windows))]
 const ZOOM_IN_EQUALS: &str = "zoom_in_equals";
 const ZOOM_OUT: &str = "zoom_out";
 const ACTUAL_SIZE: &str = "actual_size";
 
 pub const ZOOM_IN_PLUS: &str = "CmdOrCtrl+Shift+Equal";
+#[cfg(not(windows))]
 pub const ZOOM_IN_ALIAS: &str = "CmdOrCtrl+Equal";
 
 pub struct ZoomItems {
-    zoom_in: [MenuItem<Wry>; 2],
+    zoom_in: MenuItem<Wry>,
+    #[cfg(not(windows))]
+    zoom_in_alias: MenuItem<Wry>,
     zoom_out: MenuItem<Wry>,
     actual_size: MenuItem<Wry>,
 }
@@ -134,10 +138,15 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     )?;
 
     let items = ZoomItems {
-        zoom_in: [
-            MenuItem::with_id(app, ZOOM_IN, text.zoom_in, true, Some(ZOOM_IN_PLUS))?,
-            MenuItem::with_id(app, ZOOM_IN_EQUALS, text.zoom_in, true, Some(ZOOM_IN_ALIAS))?,
-        ],
+        zoom_in: MenuItem::with_id(app, ZOOM_IN, text.zoom_in, true, Some(ZOOM_IN_PLUS))?,
+        #[cfg(not(windows))]
+        zoom_in_alias: MenuItem::with_id(
+            app,
+            ZOOM_IN_EQUALS,
+            text.zoom_in,
+            true,
+            Some(ZOOM_IN_ALIAS),
+        )?,
         zoom_out: MenuItem::with_id(app, ZOOM_OUT, text.zoom_out, true, Some("CmdOrCtrl+-"))?,
         actual_size: MenuItem::with_id(
             app,
@@ -152,8 +161,9 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         text.view,
         true,
         &[
-            &items.zoom_in[0],
-            &items.zoom_in[1],
+            &items.zoom_in,
+            #[cfg(not(windows))]
+            &items.zoom_in_alias,
             &items.zoom_out,
             &items.actual_size,
         ],
@@ -187,14 +197,13 @@ pub fn sync(app: &AppHandle, step: i32) {
         return;
     };
     let want = enabled(step);
-    let results = items
-        .zoom_in
-        .iter()
-        .map(|item| item.set_enabled(want.zoom_in))
-        .chain([
-            items.zoom_out.set_enabled(want.zoom_out),
-            items.actual_size.set_enabled(want.actual_size),
-        ]);
+    let results = [
+        items.zoom_in.set_enabled(want.zoom_in),
+        #[cfg(not(windows))]
+        items.zoom_in_alias.set_enabled(want.zoom_in),
+        items.zoom_out.set_enabled(want.zoom_out),
+        items.actual_size.set_enabled(want.actual_size),
+    ];
     for result in results {
         if let Err(error) = result {
             eprintln!("Yorozu could not update the View menu: {error}");
@@ -206,7 +215,9 @@ pub fn handle(app: &AppHandle, event: MenuEvent) {
     match event.id().as_ref() {
         SETTINGS => crate::settings::open(app),
         QUIT => app.exit(0),
-        ZOOM_IN | ZOOM_IN_EQUALS => crate::zoom::change(app, Some(1)),
+        ZOOM_IN => crate::zoom::change(app, Some(1)),
+        #[cfg(not(windows))]
+        ZOOM_IN_EQUALS => crate::zoom::change(app, Some(1)),
         ZOOM_OUT => crate::zoom::change(app, Some(-1)),
         ACTUAL_SIZE => crate::zoom::change(app, None),
         _ => {}
@@ -219,12 +230,9 @@ mod tests {
     use muda::accelerator::{Accelerator, Modifiers};
 
     #[test]
-    fn zoom_in_takes_the_plus_chord_and_the_equals_alias() {
+    fn native_zoom_in_keeps_the_plus_chord() {
         let plus: Accelerator = ZOOM_IN_PLUS.parse().unwrap();
-        let equals: Accelerator = ZOOM_IN_ALIAS.parse().unwrap();
-        assert_eq!(plus.key(), equals.key());
         assert!(plus.modifiers().contains(Modifiers::SHIFT));
-        assert!(!equals.modifiers().contains(Modifiers::SHIFT));
     }
 
     #[test]

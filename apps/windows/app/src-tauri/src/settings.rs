@@ -70,6 +70,8 @@ pub fn open(app: &AppHandle) {
             if !keep {
                 return window.close();
             }
+            #[cfg(windows)]
+            crate::zoom::install_alias(&window)?;
             crate::zoom::apply(&window)
         });
         if let Err(error) = ready {
