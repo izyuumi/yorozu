@@ -35,6 +35,11 @@ export function removeTurn(message: Message, owner: Turn): void {
   if (!runs.size) turns.delete(message.convId);
 }
 
+export function discardTurn(message: Message): void {
+  const turn = turns.get(message.convId)?.get(message.messageId);
+  if (turn) removeTurn(message, turn);
+}
+
 function runOwner(convId: string): Turn | undefined {
   const runs = turns.get(convId);
   return runs && [...runs.values()].findLast(run => !!run.route);

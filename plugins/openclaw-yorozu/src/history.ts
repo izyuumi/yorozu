@@ -19,7 +19,9 @@ import {
   type HistoryTool,
   type ToolStatus,
 } from "./envelope.js";
+import { deletedNow, deletesLoaded, exclusive, gone, settle } from "./deleted.js";
 import { cardKeys, cardTextKeys, storedCard, storedCardText } from "./presentations.js";
+import type { GenerationHost } from "./generation-host.js";
 import { reactionsOf } from "./reactions.js";
 import { replyOf } from "./replies.js";
 import { sessionEntries, sessionEntry, transcriptEvents, transcriptStats, type SessionEntry } from "./session-store.js";
@@ -57,10 +59,32 @@ export async function answerRequest(
   agent: string,
   request: Event,
   log?: ChannelGatewayContext["log"],
-): Promise<Event | undefined> {
+  reply?: (events: Event[]) => void,
+  generations?: GenerationHost,
+  versioned = false,
+): Promise<Event | Event[] | undefined> {
+  const out = (...events: Event[]): Event | Event[] => {
+    if (!reply) return events.length === 1 ? events[0]! : events;
+    reply(events);
+    return [];
+  };
   try {
-    if (request.kind === "conv_list") return { kind: "conv_list", data: await listConversations(agent) };
-    if (request.kind === "history") return { kind: "history", data: await historyPage(cfg, agent, request.data, log) };
+    if (request.kind === "conv_list") {
+      if (versioned && generations) return out(await generations.read(cfg, request));
+      const { conversations } = await listConversations(agent);
+      return out({ kind: "conv_list", data: { conversations: conversations.filter(({ convId }) => !deletedNow(convId)) } });
+    }
+    if (request.kind === "history") {
+      const { convId } = request.data;
+      return await exclusive(convId, async () => {
+        const state = await settle(convId);
+        if (state !== "pending" && versioned && generations) return out(await generations.read(cfg, request));
+        if (state === "deleted") return out({ kind: "history", data: emptyPage(request.data) }, gone(convId));
+        if (state === "pending") return out({ kind: "error", data: { code: "internal", message: "the conversation is being deleted; try again", convId, ...answering(request) } });
+        const page = () => historyPage(cfg, agent, request.data, log);
+        return out({ kind: "history", data: await (generations ? generations.serial(page) : page()) });
+      });
+    }
   } catch (error) {
     log?.warn(`yorozu: ${request.kind} failed: ${String(error)}`);
     const convId = request.kind === "history" ? request.data.convId : undefined;
@@ -89,18 +113,19 @@ export async function materializedConversations(agent: string) {
   const start = prefix(agent);
   for (const { sessionKey, entry } of await sessionEntries(agent)) {
     const convId = sessionKey.startsWith(start) ? sessionKey.slice(start.length) : "";
-    if (!isId(convId) || !entry.sessionId) continue;
+    if (!isId(convId) || !entry.sessionId || deletedNow(convId)) continue;
     const item = await materializedConversation(agent, convId, entry);
     if (item) rows.push(item);
   }
-  return rows;
+  return rows.filter(({ summary }) => !deletedNow(summary.convId));
 }
 
 export async function listConversations(agent: string): Promise<ConvList> {
   const start = prefix(agent);
+  await deletesLoaded();
   const entries = (await sessionEntries(agent)).flatMap(({ sessionKey, entry }) => {
     const convId = sessionKey.startsWith(start) ? sessionKey.slice(start.length) : "";
-    return isId(convId) && entry.sessionId ? [{ convId, sessionKey, entry, sessionId: entry.sessionId }] : [];
+    return isId(convId) && entry.sessionId && !deletedNow(convId) ? [{ convId, sessionKey, entry, sessionId: entry.sessionId }] : [];
   });
   const conversations = new Array<ConvSummary>(entries.length);
   let next = 0;
@@ -121,8 +146,11 @@ export async function listConversations(agent: string): Promise<ConvList> {
     }
   }));
   conversations.sort((a, b) => b.updatedAt - a.updatedAt);
-  return { conversations: conversations.slice(0, LIST_MAX) };
+  return { conversations: conversations.filter(({ convId }) => !deletedNow(convId)).slice(0, LIST_MAX) };
 }
+
+const emptyPage = ({ convId, before, after, requestId }: HistoryRequest): History =>
+  ({ convId, items: [], more: false, rev: 0, ...(before !== undefined ? { before } : {}), ...(after !== undefined ? { after } : {}), ...(requestId !== undefined ? { requestId } : {}) });
 
 export async function historyPage(
   cfg: OpenClawConfig,
@@ -131,11 +159,9 @@ export async function historyPage(
   log?: ChannelGatewayContext["log"],
   generationSnapshot = false,
 ): Promise<History> {
-  const { convId, before, after, requestId } = request;
-  const empty: History = {
-    convId, items: [], more: false, rev: 0,
-    ...(before !== undefined ? { before } : {}), ...(after !== undefined ? { after } : {}), ...(requestId !== undefined ? { requestId } : {}),
-  };
+  const { convId, before, after } = request;
+  const empty = emptyPage(request);
+  if (generationSnapshot && deletedNow(convId)) return empty;
   const built = await itemsOf(cfg, agent, convId, generationSnapshot);
   if (!built) return empty;
   const { rev } = built;

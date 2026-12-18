@@ -28,10 +28,11 @@ import { runFailed } from "./failures.js";
 import { isTemporary, park } from "./retry.js";
 import { currentLedger } from "./runs.js";
 import { yorozuRuntime } from "./runtime.js";
-import { maybeTitle } from "./sessions.js";
+import { maybeTitle, retireIfDeleted } from "./sessions.js";
+import { fencedNow } from "./deleted.js";
 import { isSignInStop, loginHeading, redactLoginCompletion, rewriteLoginHeading, SIGN_IN_BUSY, signIns, type SignInAnswer, type SignInClaim, type SignInRecord } from "./signin.js";
 import { PEER } from "./target.js";
-import { dispatchTurn, registerTurn, removeTurn, runningTurn, type TurnEnd } from "./turns.js";
+import { discardTurn, dispatchTurn, registerTurn, removeTurn, runningTurn, type TurnEnd } from "./turns.js";
 
 export { liveTurn } from "./turns.js";
 
@@ -213,7 +214,7 @@ async function sendDelivery(convId: string, events: Event[]) {
 
 function saveDeliveryCard(convId: string, key: string, card: Parameters<typeof storeCard>[2], keepText = false, log?: ChannelGatewayContext["log"]) {
   const origin = deliveryOrigin(convId);
-  const put = () => saveCard(convId, key, card, keepText, log);
+  const put = () => fencedNow(convId) ? Promise.resolve() : saveCard(convId, key, card, keepText, log);
   return origin ? origin.host.effect(origin.message, put) : put();
 }
 
@@ -229,6 +230,7 @@ async function saveCard(convId: string, key: string, card: Parameters<typeof sto
 
 function turnEmitter(ctx: ConversationContext, message: Message) {
   return (events: Event[], final = false, send: (events: Event[]) => void = broadcast) => {
+    if (fencedNow(message.convId)) return Promise.resolve();
     if (!ctx.generations) { send(events); return Promise.resolve(); }
     return ctx.generations.emit(message, events, final, send).catch((error: unknown) =>
       ctx.log?.warn(`yorozu: turn event failed: ${errorTag(error)}`));
@@ -250,14 +252,24 @@ export async function signInIsRunning(ctx: ConversationContext, convId: string):
   }
 }
 
+export function dropTurn(message: Message): void {
+  const { convId, messageId } = message;
+  discardTurn(message);
+  currentLedger()?.turnEnded(messageId, convId, { parked: false, queued: false });
+  activityTurn(convId, { kind: "gone" });
+}
+
 export async function handleMessage(
-  ctx: ConversationContext, message: Message, attempt = 0, answer: (events: Event[]) => void = broadcast,
+  ctx: ConversationContext, message: Message, attempt = 0, answer: (events: Event[]) => void = broadcast, handed: () => void = () => {},
 ): Promise<void> {
   const login = isSignIn(message.text);
   const ledger = login ? undefined : currentLedger();
   const { convId, messageId } = message;
-  const current = () => !ctx.generations || ctx.generations.current(message);
-  if (!current()) return;
+  const current = () => !fencedNow(convId) && (!ctx.generations || ctx.generations.current(message));
+  if (!current()) {
+    handed();
+    return;
+  }
   const emit = turnEmitter(ctx, message);
   const send = (...events: Event[]) => void emit(events);
   let typing = false;
@@ -271,7 +283,10 @@ export async function handleMessage(
   };
   const turn = dispatchTurn(message, ledger, attempt, (kind) => {
     setTyping(false);
-    if (kind !== "retrying" && current()) activityTurn(convId, { kind });
+    if (kind !== "retrying") {
+      if (fencedNow(convId)) activityTurn(convId, { kind: "gone" });
+      else if (current()) activityTurn(convId, { kind });
+    }
   });
   let ended: TurnEnd = "settled";
   let deferred: "followup" | "steer" | undefined;
@@ -398,7 +413,9 @@ export async function handleMessage(
     });
 
     let headingSent: string | undefined;
+    const dispatch = yorozuRuntime.getRuntime().channel.reply.dispatchReplyFromConfig;
     const onRunStart = () => {
+      handed();
       if (!current()) return;
       turn.start({ messageId, agentId: route.agentId, sessionKey }, () => {
         stop.abort();
@@ -432,7 +449,10 @@ export async function handleMessage(
             accountId: route.accountId,
             route: { agentId: route.agentId, dmScope: "per-channel-peer", sessionKey },
             ctxPayload,
-            dispatchReplyFromConfig: yorozuRuntime.getRuntime().channel.reply.dispatchReplyFromConfig,
+            dispatchReplyFromConfig: (...args: Parameters<typeof dispatch>) => {
+              handed();
+              return dispatch(...args);
+            },
             record: { onRecordError: (error) => log?.warn(`yorozu: session record failed: ${errorMessage(error)}`) },
             dispatcherOptions: { typingCallbacks },
             delivery: {
@@ -522,13 +542,16 @@ export async function handleMessage(
       if (!retrying && !stopped) send(runFailed(login ? detail : error, detail.slice(0, 500), convId, messageId));
       ended = retrying ? "retrying" : stopped ? "gone" : "failed";
     }
-    if (!login && current()) void maybeTitle(cfg, route.agentId, convId, log);
+    handed();
+    const retired = await retireIfDeleted(route.agentId, convId, log);
+    if (!login && !retired && current()) void maybeTitle(cfg, route.agentId, convId, log);
   } catch (error) {
     const detail = errorMessage(error);
     ctx.log?.warn(`yorozu: run failed before start: ${detail}`);
     ended = "failed";
     send(runFailed(login ? detail : error, detail.slice(0, 500), convId, messageId));
   } finally {
+    handed();
     if (deferred && !runningTurn(convId)) setTyping(false);
     const settled = turn.dispatchReturned(deferred, firstReply ? "done" : ended);
     if (full) {
@@ -562,7 +585,7 @@ export function externalTurn(ctx: ConversationContext, message: Message, attempt
   const { convId, messageId } = message;
   const emit = turnEmitter(ctx, message);
   const send = (...events: Event[]) => void emit(events);
-  const current = () => !ctx.generations || ctx.generations.current(message);
+  const current = () => !fencedNow(convId) && (!ctx.generations || ctx.generations.current(message));
   const calls = new Set<string>();
   let ended = false;
   let started = false;
@@ -672,6 +695,7 @@ async function deliveryKey(
 export async function sendConversationText(params: Delivery & { threadId?: string | number | null; text: string; replyTo?: ReplyTo }): Promise<string> {
   const convId = deliveryConv(params.threadId);
   const messageId = randomUUID();
+  if (fencedNow(convId)) return messageId;
   const reply: Event = { kind: "reply", data: { convId, messageId, text: params.text, ts: Date.now(), ...quoted(messageId, params.replyTo) } };
   const card = { reply: replyChunks([reply]), mirrorText: params.text };
   const warn = (error: unknown) => params.log?.warn(`yorozu: a text reply was not stored (${errorTag(error)}); history will not show it`);
@@ -679,6 +703,7 @@ export async function sendConversationText(params: Delivery & { threadId?: strin
   const host = generationHost(route.agentId);
   if (host && !deliveryOrigin(convId)) {
     return host.serial(async () => {
+      if (fencedNow(convId)) return messageId;
       const row = await host.refresh(convId);
       const sessionId = host.journal.observed(convId)?.sessionId;
       if (row?.state !== "live" || !sessionId) throw new Error("conversation is not live");
@@ -745,6 +770,7 @@ export async function sendConversationMedia(params: {
   const { attachments, failures } = await stageOutbound(urls, params.maxBytes, params.access);
   const text = [params.text ?? "", ...failures].filter((line) => line.trim()).join("\n\n");
   const messageId = randomUUID();
+  if (fencedNow(convId)) return messageId;
   const reply: Event = {
     kind: "reply",
     data: { convId, messageId, text, ts: Date.now(), ...(attachments.length ? { attachments } : {}), ...quoted(messageId, params.replyTo) },
@@ -796,6 +822,7 @@ export async function sendConversationPayload(params: {
   const turn = runningTurn(convId);
   const { attachments, failures } = await stageOutbound(params.mediaUrls, params.maxBytes, params.access);
   const text = [card.text, ...failures].filter((line) => line.trim()).join("\n\n");
+  if (fencedNow(convId)) return "";
   const replies = replyEvents(params.cfg, convId, text, params.accountId, undefined, attachments, replyTo, card.presentation);
   await sendDelivery(convId, replies);
   const sessionId = turn && (await liveSessionId(turn.agentId, turn.sessionKey));

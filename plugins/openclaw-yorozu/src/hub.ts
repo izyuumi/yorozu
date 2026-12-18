@@ -68,11 +68,12 @@ export type HubOptions = {
   authHealth?: () => AuthHealth | undefined;
   checkPluginUpdate?: (minimum: string) => Promise<void>;
   onPeer?: (request: Request) => Promise<void>;
+  admit?: (message: Message, accept: (reopen?: () => Promise<void>) => Promise<boolean>) => Promise<"live" | "pending" | "deleted">;
   claim?: (message: Message, deviceKey: string) => Claim | Promise<Claim>;
   bind?: (message: Message) => Promise<boolean>;
   report?: (deviceKey: string) => Promise<Event[]>;
   reported?: (messageIds: string[]) => void;
-  onMessage: (message: Message, reply: Request["reply"]) => void;
+  onMessage: (message: Message, reply: Request["reply"]) => void | Promise<void>;
   dispatch: (request: Request) => Promise<boolean>;
   log?: Log;
 };
@@ -380,39 +381,22 @@ export class Hub {
       if (entry.browser && (Object.keys(event.data).length !== 3 || !event.data.text.trim() || event.data.text.length > 60_000)) {
         return refuse({ code: "unsupported", message: "browser messages accept only text", convId: event.data.convId, messageId: event.data.messageId });
       }
-      const { convId, messageId } = event.data;
-      if (!(entry.phase === "live" && entry.peer.capabilities.includes(INPUT_MODES) && isInputMode(event.data.mode))) delete event.data.mode;
-      if (this.opts.bind) {
-        try {
-          if (!await this.opts.bind(event.data)) return refuse({
-            code: "bad_request", message: "conversation generation changed", convId, messageId,
-            generation: event.data.generation, turnId: event.data.turnId,
-          });
-        } catch {
-          return refuse({ code: "internal", message: "conversation could not be recorded", convId, messageId,
-            generation: event.data.generation, turnId: event.data.turnId });
-        }
+      const message = event.data;
+      if (!(entry.phase === "live" && entry.peer.capabilities.includes(INPUT_MODES) && isInputMode(message.mode))) delete message.mode;
+      const { convId, messageId } = message;
+      const accept = (reopen?: () => Promise<void>) => this.accept(message, deviceKey, reply, refuse, reopen);
+      if (!this.opts.admit) return void (await accept());
+      const verdict = await this.opts.admit(message, accept);
+      const stamp = { ...(message.generation !== undefined && { generation: message.generation }), ...(message.turnId && { turnId: message.turnId }) };
+      if (verdict === "deleted") {
+        reply([
+          { kind: "error", data: { code: "bad_request", message: "this conversation was deleted", messageId, ...stamp } },
+          { kind: "conv_update", data: { convId, deleted: true } },
+        ]);
+      } else if (verdict === "pending") {
+        reply([{ kind: "error", data: { code: "internal", message: "this conversation is being deleted; try again", messageId, ...stamp } }]);
       }
-      const claimed = this.opts.claim?.(event.data, deviceKey);
-      const claim = claimed instanceof Promise ? await claimed : claimed;
-      this.broadcast([{ kind: "delivered", data: { convId, messageId,
-        ...(event.data.generation !== undefined && { generation: event.data.generation }),
-        ...(event.data.turnId && { turnId: event.data.turnId }),
-      } }]);
-      if (claim) {
-        if (claim === "unavailable") return refuse({ code: "run_failed", message: "Sign-in could not be recorded. Try again.", convId, messageId,
-          generation: event.data.generation, turnId: event.data.turnId });
-        if (claim === "fresh") this.opts.onMessage(event.data, reply);
-        return;
-      }
-      const now = Date.now();
-      if (this.taken.has(messageId)) return;
-      for (const [id, at] of this.taken) {
-        if (at > now - TAKEN_MS && this.taken.size < TAKEN_MAX) break;
-        this.taken.delete(id);
-      }
-      this.taken.set(messageId, now);
-      return this.opts.onMessage(event.data, reply);
+      return;
     }
     if (event.kind === "foreground") {
       if (this.served.get(deviceKey) !== entry) return;
@@ -428,6 +412,48 @@ export class Hub {
       return refuse({ code: "unsupported", message: "a preview key needs a pq1 session" });
     }
     if (!(await this.opts.dispatch(request))) refuse({ code: "unsupported", message: `a device cannot send "${event.kind}"`, ...answering(event) });
+  }
+
+  private async accept(
+    message: Message, deviceKey: string, reply: Request["reply"], refuse: Request["refuse"], reopen?: () => Promise<void>,
+  ): Promise<boolean> {
+    const { convId, messageId } = message;
+    const bind = async () => {
+      const context = { convId, messageId, generation: message.generation, turnId: message.turnId };
+      try {
+        if (!this.opts.bind || await this.opts.bind(message)) return true;
+        refuse({ code: "bad_request", message: "conversation generation changed", ...context });
+      } catch {
+        refuse({ code: "internal", message: "conversation could not be recorded", ...context });
+      }
+      return false;
+    };
+    if (!reopen && !await bind()) return true;
+    const claimed = this.opts.claim?.(message, deviceKey);
+    const claim = claimed instanceof Promise ? await claimed : claimed;
+    if (reopen) {
+      if (claim ? claim !== "fresh" : this.taken.has(messageId)) return false;
+      if (!await bind()) return true;
+      await reopen();
+    }
+    this.broadcast([{ kind: "delivered", data: { convId, messageId,
+      ...(message.generation !== undefined && { generation: message.generation }),
+      ...(message.turnId && { turnId: message.turnId }),
+    } }]);
+    if (claim) {
+      if (claim === "unavailable") refuse({ code: "run_failed", message: "Sign-in could not be recorded. Try again.", convId, messageId, generation: message.generation, turnId: message.turnId });
+      else if (claim === "fresh") await this.opts.onMessage(message, reply);
+      return true;
+    }
+    const now = Date.now();
+    if (this.taken.has(messageId)) return true;
+    for (const [id, at] of this.taken) {
+      if (at > now - TAKEN_MS && this.taken.size < TAKEN_MAX) break;
+      this.taken.delete(id);
+    }
+    this.taken.set(messageId, now);
+    await this.opts.onMessage(message, reply);
+    return true;
   }
 
   broadcast(events: Event[], generationOnly = false): number {

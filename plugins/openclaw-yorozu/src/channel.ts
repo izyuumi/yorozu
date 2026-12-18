@@ -20,6 +20,7 @@ import { hermesKeys, hermesSection, openHermesState, resolveHermesBackend, warnB
 import { channelCard, MESSAGE_TOOL_HINTS, PRESENTATION_CAPABILITIES, renderedPayload } from "./cards.js";
 import {
   DEFAULT_CHUNK_LIMIT,
+  dropTurn,
   handleMessage,
   hostModes,
   liveTurn,
@@ -38,6 +39,7 @@ import { inputModes, isId } from "./envelope.js";
 import { answerRequest } from "./history.js";
 import { GenerationHost } from "./generation-host.js";
 import { listCronJobs } from "./cron.js";
+import { deletesLoaded, fencedNow, keepReopenable, resumeDeletes } from "./deleted.js";
 import { DIRECT_PORT } from "./direct.js";
 import { hermesClients, routedRerun, routeMessage, type HermesDeps } from "./hermes-turn.js";
 import { loadHostKeys } from "./keys.js";
@@ -115,6 +117,7 @@ async function startAccount(ctx: ChannelGatewayContext<YorozuAccount>): Promise<
   const route = resolveOwnerRoute(ctx.cfg, account.agent, account.accountId);
   const agent = route.agentId;
   setThreadBase(agent, route.sessionKey);
+  await deletesLoaded();
   const generations = await GenerationHost.open(agent);
   try {
     await serveAccount(ctx, route, agent, generations);
@@ -127,6 +130,8 @@ async function serveAccount(ctx: ChannelGatewayContext<YorozuAccount>, route: Re
   const { account, abortSignal } = ctx;
   const keys = await loadHostKeys();
   const signInConvId = hostSignInConversationId(b64u(keys.static.publicKey));
+  keepReopenable(signInConvId);
+  await resumeDeletes(ctx.log);
   const { sessionKey: signInSessionKey } = resolveThreadSessionKeys({ baseSessionKey: route.sessionKey, threadId: signInConvId });
   await loadAttachmentIndex().catch((error: unknown) => ctx.log?.warn?.(`yorozu: attachment index failed: ${String(error)}`));
   await loadMessageTimes().catch((error: unknown) => ctx.log?.warn?.(`yorozu: message times failed: ${String(error)}`));
@@ -137,7 +142,7 @@ async function serveAccount(ctx: ChannelGatewayContext<YorozuAccount>, route: Re
   const maxBytes = mediaMaxBytes(ctx.cfg, account.accountId);
   ctx.log?.info?.(`[${account.accountId}] yorozu started (agent ${agent}, room ${keys.room})`);
   ctx.setStatus({ accountId: account.accountId, running: true, connected: false, lifecycle: "starting" });
-  watchSessions(agent, abortSignal, ctx.log);
+  await watchSessions(agent, abortSignal, ctx.log);
   const turn = { cfg: ctx.cfg, accountId: account.accountId, log: ctx.log, agent, mediaMaxBytes: maxBytes, presentationSdk, checkAuthHealth: requestAuthHealthCheck, generations };
   const hermesCfg = hermesSection(ctx.cfg);
   const hermes = resolveHermesBackend(ctx.cfg, ctx.log);
@@ -148,9 +153,9 @@ async function serveAccount(ctx: ChannelGatewayContext<YorozuAccount>, route: Re
     ? { client: hermesClients.create(hermes), apiKey: hermes.key, state, keys: hermesKeyStore, turn, park, log: ctx.log }
     : undefined;
   runParked(abortSignal, (message, attempt) => outboundTurn.run({ host: generations, message }, () =>
-    void (hermesKeyStore
-      ? routedRerun({ keys: hermesKeyStore, turn, deps, log: ctx.log }, message, attempt)
-      : handleMessage(turn, message, attempt))), message => generations.bind(message));
+    new Promise<void>((handed) => void (hermesKeyStore
+      ? routedRerun({ keys: hermesKeyStore, turn, deps, log: ctx.log }, message, attempt, handed)
+      : handleMessage(turn, message, attempt, undefined, handed)).then(handed, handed))), dropTurn, message => generations.bind(message));
   void announceGatewayState(turn, agent).catch((error: unknown) => ctx.log?.warn?.(`yorozu: gateway notice failed: ${String(error)}`));
   const runtime = yorozuRuntime.getRuntime();
   const authHealth = await prepareAuthHealth({
@@ -186,7 +191,12 @@ async function serveAccount(ctx: ChannelGatewayContext<YorozuAccount>, route: Re
         return generations.serial(async () => {
           const current = [];
           for (const event of events) {
-            if ((event.kind === "error" || event.kind === "input_state") && event.data.generation !== undefined && event.data.convId) {
+            if ((event.kind === "error" || event.kind === "input_state") && event.data.convId) {
+              if (fencedNow(event.data.convId)) continue;
+              if (event.data.generation === undefined) {
+                current.push(event);
+                continue;
+              }
               const row = await generations.refresh(event.data.convId);
               if (row?.state !== "live" || row.generation !== event.data.generation) {
                 if (event.kind === "error" && event.data.messageId) reported([event.data.messageId]);
@@ -199,13 +209,14 @@ async function serveAccount(ctx: ChannelGatewayContext<YorozuAccount>, route: Re
         });
       },
       reported,
-      onMessage: (message, reply) => outboundTurn.run({ host: generations, message }, () => {
-        const native = () => handleMessage(turn, message, 0, reply);
-        if (!deps || isSignIn(message.text)) return void native();
-        if (!isSignInStop(message.text)) return void routeMessage(deps, message);
-        if (message.convId === signInConvId) return void native();
-        void signInIsRunning(turn, message.convId).then((running) => running ? native() : routeMessage(deps, message));
-      }),
+      onMessage: (message, reply) => outboundTurn.run({ host: generations, message }, () => new Promise<void>((handed) => {
+        const native = () => handleMessage(turn, message, 0, reply, handed);
+        if (!deps || isSignIn(message.text)) return void native().then(handed, handed);
+        const routed = () => routeMessage(deps, message, handed);
+        if (!isSignInStop(message.text)) return void routed().then(handed, handed);
+        if (message.convId === signInConvId) return void native().then(handed, handed);
+        void signInIsRunning(turn, message.convId).then((running) => running ? native() : routed()).then(handed, handed);
+      })),
       liveTurn,
       ...(modes.length > 0 && { inputModes: inputModes(modes, !!deps) }),
       onStop: stopTurn,
@@ -213,10 +224,10 @@ async function serveAccount(ctx: ChannelGatewayContext<YorozuAccount>, route: Re
         const { sessionKey } = resolveThreadSessionKeys({ baseSessionKey: route.sessionKey, threadId: reaction.convId });
         userReaction(reaction, { agentId: route.agentId, sessionKey });
       },
-      onRequest: async (event, versioned) => {
-        if (event.kind === "conv_list" || event.kind === "history") return versioned
-          ? generations.read(ctx.cfg, event)
-          : generations.serial(() => answerRequest(ctx.cfg, agent, event, ctx.log));
+      onRequest: async (event, reply, versioned) => {
+        if (event.kind === "conv_list" || event.kind === "history") {
+          return answerRequest(ctx.cfg, agent, event, ctx.log, reply, generations, versioned);
+        }
         if (event.kind === "conv_patch") return applyPatch(agent, event.data, ctx.log);
         if (event.kind !== "cron_list") return undefined;
         try {

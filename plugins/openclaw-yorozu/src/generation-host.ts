@@ -4,12 +4,15 @@ import path from "node:path";
 import { acquireFileLock } from "openclaw/plugin-sdk/file-lock";
 import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/channel-core";
+import { deletedNow, fencedNow } from "./deleted.js";
 import { answering, type ConvPatch, type Event, type Message } from "./envelope.js";
 import { GenerationJournal, type PatchIntent } from "./generation.js";
 import { historyPage, materializedConversation, materializedConversations } from "./history.js";
 import { mutateSession, publishCommitted, writeGeneratedTitle } from "./sessions.js";
 import { forgetCards } from "./presentations.js";
 import { invalidateTurns } from "./turns.js";
+
+const pendingDelete = (convId: string) => fencedNow(convId) && !deletedNow(convId);
 
 const hosts = new Map<string, GenerationHost>();
 export const generationHost = (agent: string) => hosts.get(agent);
@@ -33,7 +36,7 @@ export class GenerationHost {
       retries: { retries: 0, factor: 1, minTimeout: 10, maxTimeout: 10 }, staleRecovery: "remove-if-definitely-stale" });
     let journal: GenerationJournal | undefined;
     try {
-      journal = new GenerationJournal(dir, await materializedConversations(agent));
+      journal = new GenerationJournal(dir, await materializedConversations(agent), pendingDelete);
       const host = new GenerationHost(agent, journal, () => lock.release());
       await host.cleanCards();
       if (journal.pending) {
@@ -58,7 +61,11 @@ export class GenerationHost {
 
   async refresh(convId: string) {
     const previous = this.journal.state(convId);
-    const row = this.journal.observe(convId, await materializedConversation(this.agent, convId, undefined, this.journal.observed(convId)));
+    if (pendingDelete(convId)) return previous;
+    const item = deletedNow(convId) ? undefined
+      : await materializedConversation(this.agent, convId, undefined, this.journal.observed(convId));
+    if (pendingDelete(convId)) return previous;
+    const row = this.journal.observe(convId, deletedNow(convId) ? undefined : item);
     await this.cleanCards();
     if (row && row !== previous) {
       if (row.generation !== previous?.generation) invalidateTurns(convId, row.state === "live" ? row.generation : undefined);
@@ -86,7 +93,7 @@ export class GenerationHost {
   }
 
   current(message: Pick<Message, "convId" | "generation">) {
-    if (this.stopping) return false;
+    if (this.stopping || fencedNow(message.convId)) return false;
     const row = this.journal.state(message.convId);
     const generation = row?.state === "live" ? row.generation : (row?.generation ?? 0) + 1;
     return message.generation === generation;
@@ -166,7 +173,9 @@ export class GenerationHost {
         if (error || JSON.stringify(pending.patch) === JSON.stringify(patch)) return error;
       }
       const current = await materializedConversation(this.agent, patch.convId);
-      this.journal.observe(patch.convId, current);
+      if (!deletedNow(patch.convId) && !(pendingDelete(patch.convId) && this.journal.state(patch.convId))) {
+        this.journal.observe(patch.convId, current);
+      }
       const intent = { patch, sessionId: current?.sessionId };
       this.journal.begin(intent);
       return this.apply(intent);
@@ -177,7 +186,7 @@ export class GenerationHost {
     return this.serial(async (): Promise<Event> => {
       if (event.kind === "conv_list") {
         if (event.data.journalThrough === undefined) {
-          this.journal.reconcile(await materializedConversations(this.agent));
+          this.journal.reconcile(await materializedConversations(this.agent), pendingDelete);
           await this.cleanCards();
         }
         const data = this.journal.page(event.data.journalAfter ?? 0, event.data.journalThrough);
@@ -211,7 +220,7 @@ export class GenerationHost {
     await this.tail;
     try {
       const rows = await materializedConversations(this.agent);
-      this.journal.reconcile(rows);
+      this.journal.reconcile(rows, pendingDelete);
       await this.cleanCards();
       this.journal.close(rows);
     } finally {

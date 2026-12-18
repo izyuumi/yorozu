@@ -2,13 +2,14 @@ import type { ChannelGatewayContext } from "openclaw/plugin-sdk/channel-contract
 import type { OpenClawConfig } from "openclaw/plugin-sdk/channel-core";
 import { generateConversationLabel } from "openclaw/plugin-sdk/reply-runtime";
 import { deleteSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
+import { deletedNow, exclusive, fencedNow, finishDeletesWith, gone, life, markDeleting, settle } from "./deleted.js";
 import { isId, type ConvPatch, type ConvUpdate, type Event, type JournalRow } from "./envelope.js";
 import { forgetCards } from "./presentations.js";
 import { generationHost } from "./generation-host.js";
 import { forgetCursor } from "./reads.js";
 import { broadcast } from "./relay.js";
 import { yorozuRuntime } from "./runtime.js";
-import { patchEntry, sessionEntry, transcriptEvents, type SessionEntry } from "./session-store.js";
+import { patchEntry, sessionEntries, sessionEntry, transcriptEvents, type SessionEntry } from "./session-store.js";
 
 const bases = new Map<string, string>();
 export function setThreadBase(agent: string, baseSessionKey: string): void {
@@ -41,6 +42,7 @@ const stateOf = (convId: string, entry: Entry | undefined): ConvUpdate => {
 
 const sent = new Map<string, { legacy: string; versioned: string }>();
 const SENT_MAX = 4000;
+const known = new Set<string>();
 
 export async function announce(agent: string, convId: string): Promise<void> {
   const host = generationHost(agent);
@@ -59,6 +61,7 @@ export function publishCommitted(agent: string, row: JournalRow) {
 
 function publish(agent: string, update: ConvUpdate) {
   const convId = prefix(agent) + update.convId;
+  if (fencedNow(update.convId) && !(deletedNow(update.convId) && update.deleted)) return;
   const versioned = JSON.stringify(update);
   const previous = sent.get(convId);
   if (previous?.versioned === versioned) return;
@@ -68,6 +71,12 @@ function publish(agent: string, update: ConvUpdate) {
   sent.set(convId, { legacy, versioned });
   for (const old of sent.keys()) if (sent.size > SENT_MAX) sent.delete(old);
   broadcast([{ kind: "conv_update", data: update }], previous?.legacy === legacy);
+}
+
+async function announceGone(agent: string, convId: string): Promise<void> {
+  sent.delete(prefix(agent) + convId);
+  if (generationHost(agent)) await announce(agent, convId);
+  else publish(agent, { convId, deleted: true });
 }
 
 let watchedAgent: string | undefined;
@@ -82,24 +91,19 @@ export async function conversationTitle(convId: string): Promise<string | undefi
   }
 }
 
-export function watchSessions(agent: string, signal: AbortSignal, log?: ChannelGatewayContext["log"]): void {
+export function watchSessions(agent: string, signal: AbortSignal, log?: ChannelGatewayContext["log"]): Promise<void> {
   watchedAgent = agent;
   const start = prefix(agent);
-  const pending = new Map<string, Promise<void>>();
+  const warn = (error: unknown) => log?.warn(`yorozu: session change not sent: ${String(error)}`);
   let unsubscribe: (() => void) | undefined;
   try {
     unsubscribe = yorozuRuntime.getRuntime().gateway.subscribeSessionChanges(({ agentId, sessionKey }) => {
       if (agentId !== agent || !sessionKey.startsWith(start)) return;
       const convId = sessionKey.slice(start.length);
       if (!isId(convId)) return;
-      const previous = pending.get(convId) ?? Promise.resolve();
-      const job = previous.then(async () => {
-        if (!signal.aborted) await announce(agent, convId);
-      }).catch((error: unknown) => log?.warn(`yorozu: session change not sent: ${String(error)}`));
-      pending.set(convId, job);
-      void job.finally(() => {
-        if (pending.get(convId) === job) pending.delete(convId);
-      });
+      void exclusive(convId, async () => {
+        if (!signal.aborted) await observe(agent, convId);
+      }).catch(warn);
     });
   } catch (error) {
     log?.warn(`yorozu: session changes unavailable: ${String(error)}`);
@@ -108,19 +112,95 @@ export function watchSessions(agent: string, signal: AbortSignal, log?: ChannelG
     unsubscribe?.();
     if (watchedAgent === agent) watchedAgent = undefined;
   }, { once: true });
+  return sessionEntries(agent).then(async (rows) => {
+    for (const { sessionKey } of rows) {
+      const convId = sessionKey.startsWith(start) ? sessionKey.slice(start.length) : "";
+      if (!isId(convId)) continue;
+      if (fencedNow(convId)) await exclusive(convId, () => retireNow(agent, convId)).catch(warn);
+      else known.add(sessionKey);
+    }
+  }, warn);
 }
+
+async function observe(agent: string, convId: string): Promise<void> {
+  const entry = await sessionEntry({ agentId: agent, sessionKey: prefix(agent) + convId });
+  if ((await life(convId)) !== "live") {
+    await retireNow(agent, convId);
+    return;
+  }
+  if (entry) {
+    known.add(prefix(agent) + convId);
+    return generationHost(agent) ? announce(agent, convId) : publish(agent, stateOf(convId, entry));
+  }
+  if (!known.delete(prefix(agent) + convId) && !generationHost(agent)?.journal.state(convId)) return announce(agent, convId);
+  await markDeleting(agent, convId);
+  await settle(convId);
+}
+
+async function purge(agent: string, convId: string): Promise<boolean> {
+  const sessionKey = prefix(agent) + convId;
+  const entry = await sessionEntry({ agentId: agent, sessionKey });
+  const patch = { convId, deleted: true as const };
+  const host = generationHost(agent);
+  const error = host ? await host.patch(patch) : await mutateSession(agent, patch);
+  if (error) throw new Error(error.data.message);
+  if (await sessionEntry({ agentId: agent, sessionKey })) throw new Error("session changed during deletion");
+  known.delete(sessionKey);
+  return !!entry;
+}
+
+finishDeletesWith({ purge, gone: announceGone });
+
+async function retireNow(agent: string, convId: string): Promise<boolean> {
+  const state = await settle(convId);
+  if (state === "live") return false;
+  if (state === "deleted" && (await sessionEntry({ agentId: agent, sessionKey: prefix(agent) + convId }))) {
+    await purge(agent, convId);
+    await announceGone(agent, convId);
+  }
+  return true;
+}
+
+export async function retireIfDeleted(agent: string, convId: string, log?: ChannelGatewayContext["log"]): Promise<boolean> {
+  if (!fencedNow(convId)) return false;
+  try {
+    return await exclusive(convId, () => retireNow(agent, convId));
+  } catch (error) {
+    log?.warn(`yorozu: deleted conversation not retired: ${String(error)}`);
+    return true;
+  }
+}
+
+const failed = (convId: string, message: string): Event => ({ kind: "error", data: { code: "internal", message: message.slice(0, 500), convId } });
 
 export async function applyPatch(agent: string, patch: ConvPatch, log?: ChannelGatewayContext["log"]): Promise<Event | undefined> {
   try {
-    const host = generationHost(agent);
-    const error = host ? await host.patch(patch) : await mutateSession(agent, patch);
-    if (error) return error;
-    await announce(agent, patch.convId);
-    return undefined;
+    return await exclusive(patch.convId, () => patchNow(agent, patch));
   } catch (error) {
     log?.warn(`yorozu: conv_patch failed: ${String(error)}`);
-    return { kind: "error", data: { code: "internal", message: String(error).slice(0, 500), convId: patch.convId } };
+    return failed(patch.convId, String(error));
   }
+}
+
+async function patchNow(agent: string, patch: ConvPatch): Promise<Event | undefined> {
+  const { convId } = patch;
+  if (patch.deleted) {
+    await markDeleting(agent, convId);
+    if ((await life(convId)) === "deleted") {
+      await purge(agent, convId);
+      await announceGone(agent, convId);
+      return undefined;
+    }
+    return (await settle(convId)) === "deleted" ? undefined : failed(convId, "the conversation could not be deleted yet; try again");
+  }
+  const state = await settle(convId);
+  if (state === "deleted") return gone(convId);
+  if (state === "pending") return failed(convId, "the conversation is being deleted; try again");
+  const host = generationHost(agent);
+  const error = host ? await host.patch(patch) : await mutateSession(agent, patch);
+  if (error) return error;
+  await announce(agent, convId);
+  return undefined;
 }
 
 export async function mutateSession(agent: string, patch: ConvPatch, expectedSessionId?: string | null): Promise<Extract<Event, {kind: "error"}> | undefined> {
@@ -129,7 +209,7 @@ export async function mutateSession(agent: string, patch: ConvPatch, expectedSes
   const entry = await sessionEntry({ agentId: agent, sessionKey });
   if (!entry) {
     if (patch.deleted) {
-      await forgetCards(convId, expectedSessionId ?? undefined);
+      await forgetCards(convId, fencedNow(convId) ? undefined : expectedSessionId ?? undefined);
       await forgetCursor(convId);
     }
     sent.delete(sessionKey);
@@ -184,7 +264,7 @@ const titling = new Set<string>();
 export async function maybeTitle(cfg: OpenClawConfig, agent: string, convId: string, log?: ChannelGatewayContext["log"]): Promise<void> {
   const sessionKey = prefix(agent) + convId;
   const host = generationHost(agent);
-  if (titling.has(sessionKey)) return;
+  if (fencedNow(convId) || titling.has(sessionKey)) return;
   titling.add(sessionKey);
   try {
     const entry = await sessionEntry({ agentId: agent, sessionKey });
@@ -214,7 +294,7 @@ export async function maybeTitle(cfg: OpenClawConfig, agent: string, convId: str
 
 export function writeGeneratedTitle(agent: string, convId: string, sessionId: string, title: string) {
   return patchEntry({ agentId: agent, sessionKey: prefix(agent) + convId,
-    change: entry => entry.sessionId === sessionId && !titleOf(entry) ? { displayName: title } : null });
+    change: entry => !fencedNow(convId) && entry.sessionId === sessionId && !titleOf(entry) ? { displayName: title } : null });
 }
 
 const clip = (text: string) => [...text].slice(0, TITLE_MAX).join("");

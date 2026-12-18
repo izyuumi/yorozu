@@ -1,13 +1,20 @@
 import type { ChannelGatewayContext } from "openclaw/plugin-sdk/channel-contract";
 import type { HermesBackend, HermesState, KeyRecord } from "./backends.js";
 import { errorTag, type Keyed } from "./cards.js";
-import { externalTurn, handleMessage, reportInput, type ConversationContext, type ExternalTurn } from "./conversation.js";
+import { dropTurn, externalTurn, handleMessage, reportInput, type ConversationContext, type ExternalTurn } from "./conversation.js";
+import { exclusive, fencedNow, handOff } from "./deleted.js";
 import type { Message } from "./envelope.js";
-import { mirrorUser, sendText, threadSession, timer } from "./external.js";
+import { mirrorUser as mirrorNow, sendText as sendNow, threadSession, timer } from "./external.js";
 import { createHermesClient, HermesError, mapRunUsage, type HermesClient, type RunEvent, type RunStatus } from "./hermes-client.js";
 import { liveSessionId } from "./history.js";
 import { isTemporary } from "./retry.js";
 import { currentLedger } from "./runs.js";
+
+const sendText = (ctx: ConversationContext, convId: string, text: string, mirror: boolean) =>
+  exclusive(convId, async () => fencedNow(convId) ? "deleted" : sendNow(ctx, convId, text, mirror));
+
+const mirrorUser = (ctx: ConversationContext, message: Message) =>
+  exclusive(message.convId, async () => fencedNow(message.convId) ? "deleted" : mirrorNow(ctx, message));
 
 type Log = ChannelGatewayContext["log"];
 
@@ -503,11 +510,16 @@ async function delegate(deps: HermesDeps, message: Message, retryAttempt: number
       finish("store", KEY_NOT_STORED);
       return;
     }
-    if ((await mirrorUser(deps.turn, message)) === "timeout") {
+    const mirrored = await mirrorUser(deps.turn, message);
+    if (mirrored === "timeout") {
       log?.warn(`yorozu: hermes mirror timed out ${messageId}`);
       finish("mirror_timeout", MIRROR_TIMED_OUT);
       return;
     }
+  }
+  if (fencedNow(convId)) {
+    t.done();
+    return;
   }
 
   const key = `${messageId}:${record.keyAttempt}`;
@@ -529,6 +541,10 @@ async function delegate(deps: HermesDeps, message: Message, retryAttempt: number
   };
 
   await t.handing();
+  if (fencedNow(convId)) {
+    t.done();
+    return;
+  }
   let created;
   try {
     created = await client.createRun({ key, body });
@@ -603,14 +619,18 @@ async function resetRoute(raw: HermesDeps, message: Message): Promise<void> {
     return;
   }
   deps.log?.info(`yorozu: hermes route dropped ${convId}`);
-  await handleMessage(deps.turn, message);
+  await native(deps.turn, message);
   await notice(deps, message, RESET_OFF, { user: false, ledger: false });
 }
 
+const native = (ctx: ConversationContext, message: Message, attempt = 0) =>
+  handOff(message.convId, (handed) => handleMessage(ctx, message, attempt, undefined, handed), () => dropTurn(message));
+
 async function routed(deps: HermesDeps, message: Message): Promise<void> {
   try {
+    if (fencedNow(message.convId)) return dropTurn(message);
     if (isOptIn(message.text)) return await optIn(deps, message);
-    if (!deps.state.routedToHermes(message.convId)) return await handleMessage(deps.turn, message);
+    if (!deps.state.routedToHermes(message.convId)) return await native(deps.turn, message);
     if (isReset(message.text)) return await resetRoute(deps, message);
     await hermesTurn(deps, message);
   } catch (error) {
@@ -618,15 +638,19 @@ async function routed(deps: HermesDeps, message: Message): Promise<void> {
   }
 }
 
-export async function routeMessage(deps: HermesDeps, message: Message): Promise<void> {
+export async function routeMessage(deps: HermesDeps, message: Message, handed: () => void = () => {}): Promise<void> {
   try {
     const { convId } = message;
     if (!isOptIn(message.text) && !deps.state.routedToHermes(convId) && !queued.has(convId)) {
-      return await handleMessage(deps.turn, message);
+      return await handleMessage(deps.turn, message, 0, undefined, handed);
     }
-    await enqueue(deps.state, convId, () => routed(deps, message));
+    const run = enqueue(deps.state, convId, () => routed(deps, message));
+    handed();
+    await run;
   } catch (error) {
     crashed(deps.turn, deps.log, message, 0, error);
+  } finally {
+    handed();
   }
 }
 
@@ -634,6 +658,7 @@ export async function routedRerun(
   r: { keys: Keyed<KeyRecord>; turn: ConversationContext; deps?: HermesDeps; log?: Log },
   message: Message,
   retryAttempt: number,
+  handed: () => void = () => {},
 ): Promise<void> {
   const { convId, messageId } = message;
   try {
@@ -645,18 +670,23 @@ export async function routedRerun(
       end(r.log, messageId, externalTurn(r.turn, message, retryAttempt), {}, "store", KEY_NOT_READ);
       return;
     }
-    if (!record) return await handleMessage(r.turn, message, retryAttempt);
+    if (!record) return await handleMessage(r.turn, message, retryAttempt, undefined, handed);
     if (record.ended) return;
     const { deps } = r;
     if (!deps) {
       end(r.log, messageId, externalTurn(r.turn, message, retryAttempt), {}, "off", BACKEND_OFF);
       return;
     }
-    await enqueue(deps.state, convId, async () => {
+    const run = enqueue(deps.state, convId, async () => {
+      if (fencedNow(convId)) return dropTurn(message);
       if (deps.state.routedToHermes(convId)) return hermesTurn(deps, message, retryAttempt);
       end(deps.log, messageId, externalTurn(deps.turn, message, retryAttempt), {}, "off", BACK_ON_OPENCLAW);
     });
+    handed();
+    await run;
   } catch (error) {
     crashed(r.turn, r.log, message, retryAttempt, error);
+  } finally {
+    handed();
   }
 }

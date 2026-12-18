@@ -35,6 +35,8 @@ export const host = {
   skillCommands: undefined,
   pluginMatch: undefined,
   claimThrows: false,
+  record: undefined,
+  listing: undefined,
   runStart: undefined,
   skillCalls: [],
   skillPrepare: undefined,
@@ -105,7 +107,11 @@ export const getSessionEntryAsync = async (params) => {
   await host.beforeSessionRead?.(params.sessionKey);
   return entry;
 };
-export const listSessionEntriesAsync = async (params) => listSessionEntries(params);
+export const listSessionEntriesAsync = async (params) => {
+  const rows = listSessionEntries(params);
+  if (host.listing) await host.listing();
+  return rows;
+};
 export const loadTranscriptEvents = async (params) => loadTranscriptEventsSync(params);
 export const readTranscriptStatsAsync = async ({ sessionId }) => ({ maxSeq: (host.transcripts.get(sessionId) ?? []).length, sizeBytes: Buffer.byteLength(JSON.stringify(host.transcripts.get(sessionId) ?? [])) });
 export const prepareSessionEntryPatch = ({ prepare, ...params }) => patchSessionEntry({ ...params, update: prepare });
@@ -127,6 +133,10 @@ export const createTypingCallbacks = ({ start, stop }) => ({ onReplyStart: start
 export const runChannelInboundEvent = async ({ adapter }) => {
   if (!host.dispatched) return { dispatched: false };
   const turn = adapter.resolveTurn();
+  if (host.record) {
+    await host.record(turn);
+    await turn.dispatchReplyFromConfig({});
+  }
   host.calls?.push({ kind: "dispatch", messageId: turn.ctxPayload.messageId });
   const options = turn.replyOptions ?? {};
   const prepared = () => options.onPreparedAgentRunStart?.({ runId: "run", transcriptStart: null });
@@ -161,12 +171,13 @@ export const checkPluginUpdate = async () => {};
 export const setPluginUpdateRoot = () => {};
 export const announceGatewayState = async () => {};
 export const runRelayHost = async (options) => {
+  host.relayMessage = options.onMessage;
   host.relay = { ...options, onMessage: async (message, reply) => {
-    if (!options.bind || await options.bind(message)) options.onMessage(message, reply);
+    if (!options.bind || await options.bind(message)) return options.onMessage(message, reply);
   } };
   if (host.holdRelay) await new Promise(resolve => options.signal.addEventListener("abort", resolve, { once: true }));
 };
-export const runParked = (_signal, run, prepare) => {
+export const runParked = (_signal, run, _discard, prepare) => {
   host.rerun = async (message, attempt) => {
     if (!prepare || await prepare(message)) run(message, attempt);
   };
@@ -218,7 +229,7 @@ export const loadMessageTimes = async () => {};
 export const loadReactions = async () => {};
 export const reactionActions = {};
 export const userReaction = () => {};
-export const yorozuRuntime = { getRuntime: () => ({ state: { openKeyedStore }, channel: { reply: {} }, gateway: { subscribeSessionChanges: (listener) => { host.sessionChange = listener; return () => { delete host.sessionChange; }; } } }) };
+export const yorozuRuntime = { getRuntime: () => ({ state: { openKeyedStore }, channel: { reply: { dispatchReplyFromConfig: async () => {} } }, gateway: { subscribeSessionChanges: (listener) => { host.sessionChange = listener; return () => { delete host.sessionChange; }; } } }) };
 export const broadcast = (events) => host.sent.push(...events);
 export const activityTurn = (convId, change) => host.calls?.push({ kind: "activity", convId, change });
 export const requestAuthHealthCheck = () => {};
@@ -239,3 +250,6 @@ export const attachmentAt = () => undefined;
 export const attachmentsOf = () => [];
 export const reactionsOf = (messageId) => host.reactions.get(messageId);
 export const forgetCursor = async () => {};
+export const listCursors = async () => [];
+export const cursorOf = async () => undefined;
+export const mergeCursor = async (cursor) => cursor;
