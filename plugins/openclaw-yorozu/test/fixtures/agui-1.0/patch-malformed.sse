@@ -1,0 +1,8 @@
+data: {"type":"RUN_STARTED","threadId":"t1","runId":"r1"}
+
+data: {"type":"STATE_SNAPSHOT","snapshot":{"n":1}}
+
+data: {"type":"STATE_DELTA","delta":[{"op":"replace","path":"/n","value":2},{"op":"add","path":"/m"}]}
+
+data: {"type":"RUN_FINISHED","threadId":"t1","runId":"r1"}
+

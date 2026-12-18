@@ -1,0 +1,30 @@
+data: {"type":"RUN_STARTED","threadId":"t1","runId":"r0"}
+
+data: {"type":"TEXT_MESSAGE_START","messageId":"old1"}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"old1","delta":"An earlier answer."}
+
+data: {"type":"TEXT_MESSAGE_END","messageId":"old1"}
+
+data: {"type":"TOOL_CALL_START","toolCallId":"oldc","toolCallName":"history_tool"}
+
+data: {"type":"TOOL_CALL_END","toolCallId":"oldc"}
+
+data: {"type":"TOOL_CALL_RESULT","messageId":"oldr","toolCallId":"oldc","content":"ok"}
+
+data: {"type":"STATE_SNAPSHOT","snapshot":{"turns":1}}
+
+data: {"type":"RUN_FINISHED","threadId":"t1","runId":"r0"}
+
+data: {"type":"RUN_STARTED","threadId":"t1","runId":"r1"}
+
+data: {"type":"STATE_DELTA","delta":[{"op":"replace","path":"/turns","value":2}]}
+
+data: {"type":"TEXT_MESSAGE_START","messageId":"new1"}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"new1","delta":"The live answer."}
+
+data: {"type":"TEXT_MESSAGE_END","messageId":"new1"}
+
+data: {"type":"RUN_FINISHED","threadId":"t1","runId":"r1"}
+

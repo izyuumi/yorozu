@@ -1,0 +1,8 @@
+data: {"type":"RUN_STARTED","threadId":"t1","runId":"r1"}
+
+data: {"type":"MESSAGES_SNAPSHOT","messages":[{"id":"u1","role":"user","content":"What is two plus two?"},{"id":"a1","role":"assistant","content":"Four."}]}
+
+data: {"type":"MESSAGES_SNAPSHOT","messages":[{"id":"u1","role":"user","content":"What is two plus two?"},{"id":"a1","role":"assistant","content":"Four."}]}
+
+data: {"type":"RUN_FINISHED","threadId":"t1","runId":"r1"}
+

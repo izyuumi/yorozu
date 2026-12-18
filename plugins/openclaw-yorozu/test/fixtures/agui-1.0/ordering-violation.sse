@@ -1,0 +1,6 @@
+data: {"type":"RUN_STARTED","threadId":"t1","runId":"r1"}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"m1","delta":"content before start"}
+
+data: {"type":"RUN_FINISHED","threadId":"t1","runId":"r1"}
+
