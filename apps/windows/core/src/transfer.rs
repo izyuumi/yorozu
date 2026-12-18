@@ -17,6 +17,7 @@ use std::{
 };
 
 pub const CAPABILITY: &str = "attachments";
+pub(crate) const FORGET_FAILED: &str = "Couldn't remove cached attachments from this PC.";
 pub const RESUME_CAPABILITY: &str = "resume";
 pub const CHUNK_BYTES: usize = 160 * 1024;
 pub const DEFAULT_MAX_BYTES: u64 = 128 * 1024 * 1024;
@@ -1112,7 +1113,7 @@ impl Machine {
                 .is_some_and(|d| now >= d.deadline_ms)
     }
 
-    pub fn wipe(&mut self) {
+    pub(crate) fn wipe(&mut self) -> io::Result<()> {
         self.online = false;
         self.host_attachments = None;
         self.resumable = false;
@@ -1122,7 +1123,10 @@ impl Machine {
         self.wanted_downloads.clear();
         self.active_download = None;
         self.views.clear();
-        let _ = fs::remove_dir_all(&self.dir);
+        match fs::remove_dir_all(&self.dir) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
     }
 
     pub fn stage_file(

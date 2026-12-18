@@ -31,6 +31,7 @@
   "Copy the Link": "Copy the Link",
   "Couldn't import a pairing from the Yorozu Mac app. You can pair as a new device instead.": "Couldn't import a pairing from the Yorozu Mac app. You can pair as a new device instead.",
   "Couldn't read the agent's failed-turn state saved on this PC.": "Couldn't read the agent's failed-turn state saved on this PC.",
+  "Couldn't remove cached attachments from this PC.": "Couldn't remove cached attachments from this PC.",
   "Couldn't remove the agent's failed-turn state from this PC.": "Couldn't remove the agent's failed-turn state from this PC.",
   "Couldn't remove the sign-in warning's dismissal from this PC.": "Couldn't remove the sign-in warning's dismissal from this PC.",
   "Couldn't save the agent's failed-turn state on this PC.": "Couldn't save the agent's failed-turn state on this PC.",
