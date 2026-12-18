@@ -39,6 +39,7 @@ export const CONVERSATION_GENERATION = "conversation-generation";
 export const INPUT_MODES = "input-modes-1";
 export const HISTORY_REQUEST_ID = "history-request-id";
 export const HISTORY_REPAIR = "history-repair";
+export const REMOTE_CONTROL = "remote-control";
 
 export const PEER_INFO: PeerInfo = {
   protocolMin: PROTOCOL_VERSION,
@@ -123,6 +124,21 @@ export type CronList = { jobs?: CronJob[]; error?: string };
 export type PushToken = { token: string };
 export type PushPreviewKey = { key: string };
 
+export type RemoteState = "pending" | "live" | "ended" | "failed" | "locked";
+export type RemoteSession = {
+  convId: string;
+  sessionId: string;
+  state?: RemoteState;
+  action?: "start" | "end";
+  token?: string;
+  expiresAt?: number;
+  thumbnail?: string;
+  width?: number;
+  height?: number;
+  reason?: string;
+};
+export type RemoteSignal = { sessionId: string; type: "offer" | "answer" | "ice"; sdp?: string; candidate?: string; sdpMid?: string; sdpMLineIndex?: number };
+
 export type DirectHints = { port: number; lan: { address: string; prefix: number }[]; tailscale: { address: string }[]; magicDNS?: string };
 
 export type Event =
@@ -157,11 +173,19 @@ export type Event =
   | { kind: "chunk"; data: Chunk }
   | { kind: "live_activity"; data: ActivityReport }
   | { kind: "push_token"; data: PushToken }
-  | { kind: "push_preview_key"; data: PushPreviewKey };
+  | { kind: "push_preview_key"; data: PushPreviewKey }
+  | { kind: "remote_session"; data: RemoteSession }
+  | { kind: "remote_signal"; data: RemoteSignal };
 
 export type Invalid = { kind: "invalid"; name: string; convId?: string; messageId?: string; attachmentId?: string; requestId?: string };
 export type Received = Event | Invalid | { kind: "unknown"; name: string };
 
+const THUMBNAIL_MAX = 512 * 1024;
+const SIGNAL_MAX = 64 * 1024;
+const REMOTE_TOKEN = /^[A-Za-z0-9_-]{43}$/;
+export const isRemoteToken = (value: unknown): value is string => typeof value === "string" && REMOTE_TOKEN.test(value);
+const remoteState = (value: unknown): value is RemoteState =>
+  value === "pending" || value === "live" || value === "ended" || value === "failed" || value === "locked";
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export const isId = (value: unknown): value is string => typeof value === "string" && ID.test(value);
 const REQUEST_ID = /^[A-Za-z0-9_-]{22}$/;
@@ -254,6 +278,13 @@ const valid: Record<Event["kind"], (d: Fields) => boolean> = {
   live_activity: validReport,
   push_token: (d) => str(d.token) && d.token.length > 0 && d.token.length <= 1024 && /^(?:[0-9a-f]{2})+$/i.test(d.token),
   push_preview_key: (d) => str(d.key) && /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(d.key),
+  remote_session: (d) => isId(d.convId) && isId(d.sessionId) &&
+    (d.action === "start" || d.action === "end" ? d.state === undefined : remoteState(d.state) && d.action === undefined) &&
+    (d.token === undefined || isRemoteToken(d.token)) && (d.thumbnail === undefined || (str(d.thumbnail) && d.thumbnail.length <= THUMBNAIL_MAX)) &&
+    optInt(d.expiresAt) && optInt(d.width) && optInt(d.height) && (d.reason === undefined || label(d.reason, 64)),
+  remote_signal: (d) => isId(d.sessionId) &&
+    (d.type === "ice" ? label(d.candidate, SIGNAL_MAX) && (d.sdpMid === undefined || label(d.sdpMid, 64)) && optInt(d.sdpMLineIndex)
+      : (d.type === "offer" || d.type === "answer") && label(d.sdp, SIGNAL_MAX)),
 };
 
 export const LIMITS = "at most 32 attachments; names and types of 1 to 255 characters; device ids up to 64 characters; emoji up to 32";

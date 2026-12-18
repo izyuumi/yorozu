@@ -42,6 +42,12 @@ On 2026-10-15 the owner replaced the secretary system with Yorozu as an OpenClaw
 - Transcripts on the Mac stay plaintext in OpenClaw's state (same trust model as every OpenClaw channel). (2026-10-15)
 - Yorozu chats act as an OpenClaw owner: the owner's host lists `yorozu:owner` in `commands.ownerAllowFrom`, so every Yorozu turn and every paired device gets OpenClaw's owner-only commands and agent tools; the owner accepted the prompt-injection and lost-device risks. Chat login is the only owner action the app starts itself. ([ADR 0037](docs/adr/0037-yorozu-chats-as-openclaw-owner.md)) (2026-11-30)
 
+## Remote control
+
+- On-demand, ephemeral control of the host Mac from the iPhone and iPad app ([#1120](https://github.com/izyuumi/yorozu/issues/1120), [contract](docs/ios-relay-contract.md#remote-control-remote_session-and-remote_signal)). When the agent stalls, the conversation gets a bubble with a 480p thumbnail of the Mac's main display and a single-use token valid for 120 s; tapping the thumbnail is the consent and opens the session at once (main display only, 1080p at 30 fps, no audio, no redaction; mouse, scroll, keys and text). Pairing stays as it is; no media connection exists before the tap, and every end (the user, a lost peer, a lock, a timeout) tears down the peer connection, the capture and the token. The Mac shows no Yorozu UI during a session. (2026-12-18)
+- A locked Mac or the login window shows "Mac locked" and offers nothing; a lock during a session ends it. Input goes through the HID event tap (`.cghidEventTap`), clicks included, after the Secure Input spike. No fallback for now: no Screen Sharing tunnel, no privileged helper. Out of scope: file sync, audio, more than one display, a dedicated TURN server. (2026-12-18)
+- Exception to "clients only; no host role anywhere in Swift": the Mac helper `yorozu-remote-host` (`packages/YorozuRemoteHost`: ScreenCaptureKit, CoreGraphics, BSD-licensed WebRTC from stasel/WebRTC 159.0.0) is a short-lived Swift process the plugin starts for one probe or one session and stops with it; it is not a background service. (2026-12-18)
+
 ## Transport
 
 - Direct path with automatic fallback to the relay, for latency, working without internet, less relay load and less metadata on a third party ([#532](https://github.com/izyuumi/yorozu/issues/532); replaces "relay only" of 2026-10-15). (2026-10-28)

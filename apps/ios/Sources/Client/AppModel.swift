@@ -17,6 +17,8 @@ final class AppModel {
     private var approvalCards: [String: SystemApprovalCard] = [:]
     private var confirmedApprovalCards: Set<String> = []
     private static let approvalsCapability = "system_approval_v1"
+    private(set) var remote = RemoteControlStore()
+    @ObservationIgnored private var remoteSignals: ((RemoteSignal) -> Void)?
     private var outageMemory = OutageMemory()
     var outage: RelayConnection.State? { outageMemory.outage }
     private(set) var stalled: Set<String> = []
@@ -129,6 +131,7 @@ final class AppModel {
     private static let connectionLog = Logger(subsystem: "to.yumi.yorozu", category: "Connection")
 
     @ObservationIgnored var typingTimeout: Duration = .seconds(30)
+    @ObservationIgnored var remoteConnectTimeout: Duration = .seconds(35)
     @ObservationIgnored var stallTimeout: Duration = .seconds(5 * 60)
     @ObservationIgnored var awaitingWindow: Int64 = 10 * 60 * 1000
     @ObservationIgnored var now: () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) }
@@ -511,6 +514,8 @@ final class AppModel {
     }
 
     private func resetTransientState() {
+        remote = RemoteControlStore()
+        remoteSignals = nil
         approvalCards.removeAll()
         confirmedApprovalCards.removeAll()
         clearTurns()
@@ -546,7 +551,7 @@ final class AppModel {
     private func connect() {
         guard !isDemo, let pairing else { return }
         #if os(iOS)
-        let approvalCapabilities = [Self.approvalsCapability]
+        let approvalCapabilities = [Self.approvalsCapability, RemoteSession.capability]
         #else
         let approvalCapabilities: [String] = []
         #endif
@@ -621,6 +626,7 @@ final class AppModel {
         if let connection { Task { await connection.stop() } }
         connection = nil
         state = .offline
+        remoteLost()
         outageMemory.reset()
         route = nil
         routeChangedAt = nil
@@ -792,6 +798,7 @@ final class AppModel {
             Self.connectionLog.info("state \(String(describing: new), privacy: .public)")
             state = new
             if new != .ready {
+                remoteLost()
                 runStarts.removeAll()
                 confirmedApprovalCards.removeAll()
                 clearHistoryRepair()
@@ -824,6 +831,7 @@ final class AppModel {
             if pairing?.unversionedWire != unversionedWire { updatePairing { $0.unversionedWire = unversionedWire } }
             if host.capabilities.contains(PQKex.capability), pairing?.pairing.pq != true { updatePairing { $0.pairing.pq = true } }
             hostInfo = host
+            remote.expire(now: now())
             confirmedApprovalCards.removeAll()
             syncApprovals(in: visible)
             signIn.sessionLost()
@@ -1205,10 +1213,70 @@ final class AppModel {
             guard hostInfo?.capabilities.contains(AuthHealth.capability) == true else { return }
             signIn.receive(health)
             refreshSignIn()
+        case .remoteSession(let session):
+            guard remoteAvailable else { return }
+            remote.receive(session, now: now())
+            if remote.viewing == nil { remoteSignals = nil }
+        case .remoteSignal(let signal):
+            remote.confirm(signal.sessionId)
+            guard remote.mediaAllowed(signal.sessionId) else { return }
+            if let remoteSignals { remoteSignals(signal) } else { remote.queue(signal) }
         case .peerInfo, .message, .upload, .uploadStatus, .download, .foreground, .historyRequest, .convPatch, .devicePatch, .liveActivity, .pushToken,
              .pushPreviewKey, .directHints, .unknown:
             break
         }
+    }
+
+    var remoteAvailable: Bool { !isDemo && hostInfo?.capabilities.contains(RemoteSession.capability) == true }
+
+    func remoteBubbles(in convId: String) -> [RemoteBubble] { remote.bubbles(in: convId) }
+
+    func startRemote(_ sessionId: String) {
+        guard state == .ready, remoteAvailable, let connection, let event = remote.tap(sessionId, now: now()) else { return }
+        let generation = connectionGeneration
+        let timeout = remoteConnectTimeout
+        Task { [weak self] in
+            let sent = generation == self?.connectionGeneration ? await connection.send(.remoteSession(event)) : false
+            guard let self else { return }
+            guard sent else { return self.remoteFailed(sessionId, reason: "disconnected") }
+            try? await Task.sleep(for: timeout)
+            self.remoteFailed(sessionId, reason: "connect_timeout")
+        }
+    }
+
+    private func remoteFailed(_ sessionId: String, reason: String) {
+        guard remote.bubbles[sessionId]?.phase == .connecting else { return }
+        if remote.viewing == sessionId { remoteSignals = nil }
+        remote.connectFailed(sessionId, reason: reason)
+    }
+
+    private func remoteLost() {
+        remote.sessionLost()
+        remoteSignals = nil
+    }
+
+    func viewRemote(_ sessionId: String) {
+        remote.view(sessionId)
+    }
+
+    func endRemote(_ sessionId: String) {
+        if remote.viewing == sessionId {
+            remoteSignals = nil
+            remote.stopViewing()
+        }
+        guard let event = remote.end(sessionId) else { return }
+        transmit(.remoteSession(event))
+    }
+
+    func sendRemoteSignal(_ signal: RemoteSignal) {
+        guard remote.mediaAllowed(signal.sessionId) else { return }
+        transmit(.remoteSignal(signal))
+    }
+
+    func attachRemote(_ sessionId: String, signals: @escaping (RemoteSignal) -> Void) -> [RemoteSignal] {
+        guard remote.mediaAllowed(sessionId) else { return [] }
+        remoteSignals = signals
+        return remote.drain(sessionId)
     }
 
     func open(_ convId: String) {
@@ -1610,6 +1678,7 @@ final class AppModel {
 
     private func forget(_ convId: String) {
         drafts.remove(convId)
+        remote.forget(convId: convId)
         runStarts[convId] = nil
         historyRepairs[convId] = nil
         historyRepaired.remove(convId)

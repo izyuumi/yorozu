@@ -30,6 +30,7 @@ let project = Project(
         .local(path: "../../packages/YorozuWire"),
         .local(path: "../../packages/YorozuVoice"),
         .remote(url: "https://github.com/sparkle-project/Sparkle", requirement: .upToNextMajor(from: "2.9.0")),
+        .remote(url: "https://github.com/stasel/WebRTC", requirement: .exact("159.0.0")),
     ] + (voiceInput ? [.local(path: "../../packages/Llama")] : []),
     targets: [
         .target(
@@ -117,6 +118,7 @@ let project = Project(
                 .package(product: "VoiceText"),
                 .package(product: "SpeechEngines"),
                 .package(product: "Sparkle", condition: .when([.macos])),
+                .package(product: "WebRTC", condition: .when([.ios])),
                 .target(name: "YorozuNotificationService", condition: .when([.ios])),
                 .target(name: "YorozuShare", condition: .when([.ios])),
                 .target(name: "YorozuAssets", condition: .when([.ios])),
@@ -238,7 +240,7 @@ let project = Project(
                 "Sources/Client/ConnectionRoute.swift", "Sources/Client/LocalPairingFile.swift", "Sources/Client/PairingEntry.swift",
                 "Sources/Client/SceneLifecycle.swift", "Sources/Client/RequestQueue.swift", "Sources/Client/ConversationActions.swift",
                 "Sources/Client/ComposerFocus.swift", "Sources/Client/OutageMemory.swift", "Sources/Client/ConversationSearch.swift",
-                "Sources/Client/SignInHealth.swift", "Sources/Client/ComposerDraftStore.swift",
+                "Sources/Client/SignInHealth.swift", "Sources/Client/ComposerDraftStore.swift", "Sources/Client/RemoteControlStore.swift",
                 "Sources/WidgetShared/Model/**", "Sources/WidgetShared/Interface/WidgetLink.swift",
                 "Sources/WidgetShared/Interface/Launcher.swift", "Sources/YorozuIOS/LaunchColumns.swift", "Sources/YorozuIOS/ChatPair.swift",
                 "Sources/YorozuIOS/ComposerCursor.swift", "Sources/YorozuIOS/ChatMarkdown.swift",

@@ -36,6 +36,13 @@ export function registerYorozuCli(program: Program): void {
     },
   );
 
+  addGatewayClientOptions(
+    yorozu.command("remote-stall <convId>").description("Offer a remote session of this Mac in a conversation, as when the agent stalls"),
+  ).action(async (convId: string, opts: GatewayRpcOpts) => {
+    const { sessionId, state } = await call<{ sessionId: string; state: string }>("yorozu.remote.stall", opts, { convId });
+    print(state === "locked" ? "The Mac is locked: the conversation shows Mac locked." : `Remote session ${sessionId} offered (${state}); tap its thumbnail in Yorozu within 2 minutes.`);
+  });
+
   const devices = addGatewayClientOptions(yorozu.command("devices").description("List paired devices")).action(
     async (opts: GatewayRpcOpts) => {
       const { devices } = await call<{ devices: DeviceRow[] }>("yorozu.devices.list", opts);

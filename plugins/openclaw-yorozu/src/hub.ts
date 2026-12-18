@@ -16,6 +16,7 @@ import {
   SESSION_REPORT,
   PROTOCOL_VERSION,
   REACTIONS,
+  REMOTE_CONTROL,
   REPLIES,
   rejection,
   type ErrorInfo,
@@ -64,6 +65,7 @@ export type HubOptions = {
     authorize: (accepted: AcceptedHandshake, wasKnown: boolean, stillPending: () => boolean) => Promise<boolean>;
   };
   refused?: (deviceKey: string) => void;
+  gone?: (deviceKey: string) => void;
   directHints?: () => DirectHints | undefined;
   authHealth?: () => AuthHealth | undefined;
   checkPluginUpdate?: (minimum: string) => Promise<void>;
@@ -166,6 +168,7 @@ export class Hub {
     this.bySid.delete(b64u(old.session.sid));
     this.served.delete(deviceKey);
     if (close) old.link.close?.(close.code, close.reason);
+    this.opts.gone?.(deviceKey);
   }
 
   revoke(deviceKey: string): void {
@@ -437,6 +440,8 @@ export class Hub {
       event.kind === "direct_hints" ? !browser && !!this.opts.directHints?.() && peer.capabilities.includes(DIRECT) :
         event.kind === "auth_health" ? !browser && peer.capabilities.includes(AUTH_HEALTH) :
         event.kind === "input_state" ? peer.capabilities.includes(INPUT_MODES) :
+        event.kind === "remote_session" ? !browser && peer.capabilities.includes(REMOTE_CONTROL) :
+        event.kind === "remote_signal" ? false :
         event.kind !== "reaction" || peer.capabilities.includes(REACTIONS);
     const out = new Map<Link, string[]>();
     for (const event of events) {
@@ -458,6 +463,18 @@ export class Hub {
     return live.length;
   }
 
+  sendTo(deviceKey: string, events: Event[]): boolean {
+    const entry = this.served.get(deviceKey);
+    if (entry?.phase !== "live" || entry.browser) return false;
+    entry.link.send(events.map((event) => seal(entry.session, downgrade(event, entry.peer))));
+    return true;
+  }
+
+  peers(capability: string): string[] {
+    return [...this.served].filter(([, entry]) => entry.phase === "live" && !entry.browser && entry.peer.capabilities.includes(capability))
+      .map(([key]) => key);
+  }
+
   watching(convId: string): Set<string> {
     return new Set(
       [...this.served].filter(([, entry]) => entry.phase === "live" && (entry.active || entry.foreground === convId)).map(([key]) => key),
@@ -474,10 +491,11 @@ export class Hub {
   }
 
   relayGone(): void {
-    for (const entry of this.served.values()) {
+    for (const [key, entry] of this.served) {
       if (entry.phase !== "live" || entry.link.path !== "relay") continue;
       entry.foreground = undefined;
       entry.active = undefined;
+      this.opts.gone?.(key);
     }
   }
 }

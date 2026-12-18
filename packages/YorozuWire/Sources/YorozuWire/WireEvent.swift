@@ -33,6 +33,8 @@ public enum WireEvent: Equatable, Sendable {
     case pushPreviewKey(PushPreviewKey)
     case directHints(DirectHints)
     case authHealth(AuthHealth)
+    case remoteSession(RemoteSession)
+    case remoteSignal(RemoteSignal)
     case unknown(kind: String, data: JSONValue?)
 
     public var kind: String {
@@ -67,6 +69,8 @@ public enum WireEvent: Equatable, Sendable {
         case .pushPreviewKey: "push_preview_key"
         case .directHints: "direct_hints"
         case .authHealth: "auth_health"
+        case .remoteSession: "remote_session"
+        case .remoteSignal: "remote_signal"
         case .unknown(let kind, _): kind
         }
     }
@@ -1180,6 +1184,10 @@ extension WireEvent: Codable {
             if let v = data(DirectHints.self) { self = .directHints(v); return }
         case "auth_health":
             if let v = data(AuthHealth.self) { self = .authHealth(v); return }
+        case "remote_session":
+            if let v = data(RemoteSession.self), v.valid { self = .remoteSession(v); return }
+        case "remote_signal":
+            if let v = data(RemoteSignal.self), v.valid { self = .remoteSignal(v); return }
         default:
             break
         }
@@ -1220,6 +1228,8 @@ extension WireEvent: Codable {
         case .pushPreviewKey(let v): try c.encode(v, forKey: .data)
         case .directHints(let v): try c.encode(v, forKey: .data)
         case .authHealth(let v): try c.encode(v, forKey: .data)
+        case .remoteSession(let v): try c.encode(v, forKey: .data)
+        case .remoteSignal(let v): try c.encode(v, forKey: .data)
         case .unknown(_, let v): try c.encodeIfPresent(v, forKey: .data)
         }
     }
