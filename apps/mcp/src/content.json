@@ -948,7 +948,8 @@
      "lfm",
      "whisper-large-v3-turbo",
      "whisper-small",
-     "nemotron-3.5-asr"
+     "nemotron-3.5-asr",
+     "cohere-transcribe-2-nano"
     ],
     "source": [
      "apps/ios/Sources/YorozuIOS/VoiceSettings.swift"
@@ -984,7 +985,8 @@
      "portuguese",
      "spanish",
      "swedish",
-     "turkish"
+     "turkish",
+     "vietnamese"
     ],
     "source": [
      "apps/ios/Sources/YorozuIOS/VoiceSettings.swift"

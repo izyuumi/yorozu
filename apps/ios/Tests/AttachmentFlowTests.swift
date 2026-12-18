@@ -115,12 +115,12 @@ final class AttachmentFlowTests: XCTestCase {
         XCTAssertTrue(sent.isEmpty)
     }
 
-    func testDownloadMakesCompleteReplyAttachmentReadable() async throws {
+    func testAgentVideoBecomesReadableOnlyAfterTheCompleteDownload() async throws {
         let s = try await FlowSession([Attachment.capability])
         let head = Data(repeating: 0x44, count: Attachment.chunkBytes)
         let tail = Data([0x45, 0x46])
         let bytes = head + tail
-        let wire = Attachment(id: WireEvent.newId(), name: "answer.bin", mime: "application/octet-stream", size: bytes.count)
+        let wire = Attachment(id: WireEvent.newId(), name: "agent-video.mp4", mime: "video/mp4", size: bytes.count)
         let reply = Reply(convId: s.id, messageId: WireEvent.newId(), text: "Result", ts: 2, attachments: [wire])
         await s.transport.emit(.event(.reply(reply)))
         let arrived = await s.harness.settled { s.row(reply.messageId)?.attachments?.first != nil }
@@ -140,6 +140,9 @@ final class AttachmentFlowTests: XCTestCase {
         let finished = await s.harness.settled { AttachmentFiles.local(file) != nil }
         XCTAssertTrue(finished)
         let url = try XCTUnwrap(AttachmentFiles.local(file))
+        XCTAssertTrue(file.isVideo)
+        XCTAssertFalse(file.isImage)
+        XCTAssertEqual(url.lastPathComponent, "agent-video.mp4")
         XCTAssertEqual(try Data(contentsOf: url), bytes)
         XCTAssertNil(s.model.transfers.failures[file.id])
     }

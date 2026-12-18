@@ -221,6 +221,7 @@ struct AttachmentList: View {
     }
 
     @State private var previewed: Previewed?
+    @State private var pendingVideo: ChatAttachment?
     @Namespace private var zoom
     #endif
 
@@ -245,6 +246,13 @@ struct AttachmentList: View {
             }
         }
         #if os(iOS)
+        .onChange(of: pendingVideo.flatMap { video in
+            model.transfers.progress[video.id] == nil ? AttachmentFiles.local(video) : nil
+        }) { _, url in
+            guard let url, let video = pendingVideo, attachments.contains(where: { $0.id == video.id }) else { return }
+            pendingVideo = nil
+            previewed = Previewed(id: video.id, url: url)
+        }
         .fullScreenCover(item: $previewed) { item in
             QuickLookPreview(url: item.url) { previewed = nil }
                 .ignoresSafeArea()
@@ -259,7 +267,12 @@ struct AttachmentList: View {
             model.fetch(attachment)
         }
         #else
-        guard let url = AttachmentFiles.local(attachment) else { return model.fetch(attachment) }
+        pendingVideo = nil
+        guard let url = AttachmentFiles.local(attachment) else {
+            if attachment.isVideo { pendingVideo = attachment }
+            model.fetch(attachment)
+            return
+        }
         previewed = Previewed(id: attachment.id, url: url)
         #endif
     }
@@ -346,7 +359,12 @@ private struct FileAttachment: View {
         case .moving(let progress): ProgressView(value: progress).progressViewStyle(.circular).controlSize(.small)
         case .failed, .refused: Image(systemName: "exclamationmark.triangle").foregroundStyle(YorozuPalette.warning)
         case .remote: Image(systemName: "arrow.down.circle")
-        case .local(let url): FileThumbnail(url: url, side: thumbnailSide * zoom)
+        case .local(let url):
+            if attachment.isVideo {
+                Image(systemName: "play.rectangle")
+            } else {
+                FileThumbnail(url: url, side: thumbnailSide * zoom)
+            }
         }
     }
 

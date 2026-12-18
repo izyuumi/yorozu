@@ -180,6 +180,7 @@ struct ChatAttachment: Codable, Equatable, Identifiable {
             .map { ChatAttachment(id: $0.id, name: $0.name, mime: $0.mime, size: $0.size, uploaded: uploaded) }
     }
     var isImage: Bool { mime.hasPrefix("image/") }
+    var isVideo: Bool { mime.lowercased().hasPrefix("video/") }
 }
 
 extension ChatItem {

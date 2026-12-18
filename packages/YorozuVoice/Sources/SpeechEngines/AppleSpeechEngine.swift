@@ -4,45 +4,77 @@ import Foundation
 import Speech
 
 @available(iOS 26, macOS 26, *)
-public final class AppleSpeechEngine: SpeechEngine {
+public final class AppleSpeechEngine: StreamingSpeechEngine {
+    public let supportsStreaming: Bool
     private let locale: Locale
 
     public init(locale: Locale) async throws {
         guard await AppleSpeech.status(for: locale) == .installed else { throw SpeechEngineError.languageUnavailable }
         self.locale = locale
+        let live = SpeechTranscriber(locale: locale, preset: .timeIndexedProgressiveTranscription)
+        let status = await AssetInventory.status(forModules: [live])
+        supportsStreaming = SpeechTranscriber.isAvailable && status == .installed
     }
 
     public func transcribe(_ samples: [Float], language: String?, hints: [String]) async throws -> String {
-        let transcriber = SpeechTranscriber(locale: locale, preset: .transcription)
+        let (audio, source) = AsyncStream<[Float]>.makeStream()
+        source.yield(samples)
+        source.finish()
+        return try await recognize(audio, hints: hints, partial: nil)
+    }
+
+    public func transcribeStream(_ audio: AsyncStream<[Float]>, language: String?, hints: [String],
+                                 partial: @escaping @Sendable (String) -> Void) async throws -> String {
+        guard supportsStreaming else { throw SpeechEngineError.languageUnavailable }
+        return try await recognize(audio, hints: hints, partial: partial)
+    }
+
+    private func recognize(_ audio: AsyncStream<[Float]>, hints: [String],
+                           partial: (@Sendable (String) -> Void)?) async throws -> String {
+        let transcriber = SpeechTranscriber(locale: locale, preset: partial == nil ? .transcription : .timeIndexedProgressiveTranscription)
         let analyzer = SpeechAnalyzer(modules: [transcriber])
         if !hints.isEmpty {
             let context = AnalysisContext()
             context.contextualStrings[.general] = hints
             try await analyzer.setContext(context)
         }
-        guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]),
-              let buffer = Self.buffer(samples, in: format) else { throw SpeechEngineError.modelUnavailable }
+        guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) else {
+            throw SpeechEngineError.modelUnavailable
+        }
         let collected = Task {
-            var text = ""
-            for try await result in transcriber.results where result.isFinal {
-                text += String(result.text.characters)
+            var finalized = ""
+            var preview = AttributedString()
+            for try await result in transcriber.results {
+                try Task.checkCancellation()
+                if result.isFinal { finalized += String(result.text.characters) }
+                guard let partial else { continue }
+                if let range = preview.rangeOfAudioTimeRangeAttributes(intersecting: result.range) {
+                    preview.replaceSubrange(range, with: result.text)
+                } else {
+                    preview.append(result.text)
+                }
+                partial(String(preview.characters))
             }
-            return text
+            return finalized
         }
         let (input, feed) = AsyncStream<AnalyzerInput>.makeStream()
-        feed.yield(AnalyzerInput(buffer: buffer))
-        feed.finish()
         do {
-            if let end = try await analyzer.analyzeSequence(input) {
-                try await analyzer.finalizeAndFinish(through: end)
-            } else {
-                await analyzer.cancelAndFinishNow()
+            try await analyzer.start(inputSequence: input)
+            for await samples in audio {
+                try Task.checkCancellation()
+                guard let buffer = Self.buffer(samples, in: format) else { throw SpeechEngineError.modelUnavailable }
+                feed.yield(AnalyzerInput(buffer: buffer))
             }
+            feed.finish()
+            try Task.checkCancellation()
+            try await analyzer.finalizeAndFinishThroughEndOfInput()
+            return try await collected.value.trimmingCharacters(in: .whitespacesAndNewlines)
         } catch {
+            feed.finish()
             collected.cancel()
+            await analyzer.cancelAndFinishNow()
             throw error
         }
-        return try await collected.value.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func buffer(_ samples: [Float], in format: AVAudioFormat) -> AVAudioPCMBuffer? {
