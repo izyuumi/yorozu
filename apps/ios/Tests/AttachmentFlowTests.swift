@@ -64,21 +64,33 @@ final class AttachmentFlowTests: XCTestCase {
         XCTAssertEqual(indices, [0, 1, 1])
     }
 
-    func testTooLargeKeepsRefusalOnAttachmentAndSendsCaptionAlone() async throws {
+    func testTooLargeKeepsRefusalOnAttachmentAndSendsCaptionWithoutStoppingTheActiveTurn() async throws {
         let s = try await FlowSession([Attachment.capability])
+        s.model.send("First request", in: s.id)
+        let active = try await s.nextMessage()
+        await s.transport.emit(.event(.runStarted(MessageRef(convId: s.id, messageId: active.messageId))))
+        let started = await s.harness.settled { s.model.typing.contains(s.id) && s.model.hostWorking(s.id) }
+        XCTAssertTrue(started)
+        let typingTimer = try XCTUnwrap(s.model.typingTimers[s.id])
+
         let file = try stage(Data([1, 2]))
         defer { AttachmentFiles.remove(file) }
         let id = WireEvent.newId()
         s.model.send("Caption", attachments: [file], in: s.id, messageId: id)
         let upload = try await chunk(s)
         XCTAssertEqual(upload.attachmentId, file.id)
-        let error = ErrorInfo(code: "too_large", message: "Over host limit", attachmentId: file.id)
+        let error = ErrorInfo(code: "too_large", message: "Over host limit", convId: s.id, attachmentId: file.id)
         await s.transport.emit(.event(.error(error)))
         let message = try await s.nextMessage()
         XCTAssertEqual(message.messageId, id)
         XCTAssertEqual(message.text, "Caption")
         XCTAssertNil(message.attachments)
         XCTAssertEqual(s.row(id)?.attachments?.first?.failure, "Over host limit")
+        XCTAssertTrue(s.model.typing.contains(s.id))
+        XCTAssertTrue(s.model.hostWorking(s.id))
+        XCTAssertTrue(s.model.awaitingReply.contains(s.id))
+        XCTAssertEqual(s.model.typingTimers[s.id], typingTimer)
+        XCTAssertFalse(s.model.conversations[s.id]?.transcript.contains { $0.kind == .error } ?? true)
     }
 
     func testHashMismatchRestartsFromZeroOnceThenShowsSecondRefusal() async throws {
