@@ -73,7 +73,7 @@ struct RemoteSessionBubbleView: View {
                 status
                 if bubble.mine, bubble.phase == .connecting || bubble.phase == .live {
                     HStack {
-                        Button("View", action: view)
+                        Button("View screen", action: view)
                             .buttonStyle(.borderedProminent)
                             .accessibilityIdentifier("remote.view")
                         Button("End", role: .destructive, action: end)
