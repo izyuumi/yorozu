@@ -2353,7 +2353,6 @@ impl Machine {
         let length = match sync_and_len(&active.part_path) {
             Ok(len) => len,
             Err(err) => {
-                self.discard_download_files(&active.attachment.id);
                 self.wanted_downloads.pop_front();
                 let transfer_err = TransferError::Io(err.to_string());
                 self.set_view_failed(&active.attachment.id, transfer_err.to_string());
@@ -2390,7 +2389,6 @@ impl Machine {
             return;
         }
         if let Err(err) = atomic_replace(&active.part_path, &active.final_path) {
-            self.discard_download_files(&active.attachment.id);
             self.wanted_downloads.pop_front();
             let transfer_err = TransferError::Io(err.to_string());
             self.set_view_failed(&active.attachment.id, transfer_err.to_string());
