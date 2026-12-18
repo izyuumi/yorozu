@@ -492,6 +492,32 @@ fn resend_guards_offline_missing_original_empty_payload_and_observed_derived_id(
         None,
     );
     m.on_error(CONV, &bare_err, 20);
+    let visible_can_resend = |machine: &Machine, item: &model::Item| {
+        machine
+            .merge_open_items(CONV, vec![], std::slice::from_ref(item), &[], true)
+            .into_iter()
+            .filter_map(|item| item.failure)
+            .find(|f| f.original_message_id == item.id && f.offers_resend)
+            .unwrap()
+            .can_resend
+    };
+    assert!(!visible_can_resend(&m, &bare));
+    assert!(visible_can_resend(&m, &original));
+
+    let mut text_only = Machine::with_locale(Locale::En);
+    text_only.on_error(CONV, &err, 10);
+    let ResendOutcome::Send(text_sent) = text_only.prepare_resend(
+        CONV,
+        MSG,
+        &format!("error:{MSG}"),
+        true,
+        std::slice::from_ref(&original),
+        &[],
+    ) else {
+        panic!("expected text-only resend");
+    };
+    assert_eq!(text_sent.text, "Hello");
+    assert!(text_sent.attachments.is_none());
     assert_eq!(
         m.prepare_resend(
             CONV,
@@ -522,6 +548,7 @@ fn resend_guards_offline_missing_original_empty_payload_and_observed_derived_id(
         None,
     );
     m.on_error(CONV, &multi_err, 30);
+    assert!(visible_can_resend(&m, &multi));
     let ResendOutcome::Send(sent) = m.prepare_resend(
         CONV,
         multi_id,
@@ -532,6 +559,8 @@ fn resend_guards_offline_missing_original_empty_payload_and_observed_derived_id(
     ) else {
         panic!("expected resend");
     };
+    assert_eq!(sent.text, "Keep text");
+    assert!(sent.attachments.is_none());
     assert_eq!(
         m.notice(&sent.message_id),
         Some("2 attachments weren’t resent")
