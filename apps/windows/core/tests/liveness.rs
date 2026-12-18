@@ -422,7 +422,67 @@ fn resend_creates_fresh_derived_id_keeps_payload_and_collapses_row() {
         }])
     );
     assert_eq!(sent.reply_to, Some(stored_reply));
-    assert_eq!(m.notice(&derived), Some("1 attachment wasn’t resent"));
+    let other = chat_error(
+        Some(CONV_OTHER),
+        Some(MSG),
+        RUN_FAILED_CODE,
+        "failed",
+        None,
+        None,
+    );
+    m.on_error(CONV_OTHER, &other, 100);
+    let intact = user_item(
+        MSG,
+        "All files present",
+        2,
+        vec![uploaded_attachment()],
+        None,
+    );
+    let ResendOutcome::Send(other_sent) = m.prepare_resend(
+        CONV_OTHER,
+        MSG,
+        &format!("error:{MSG}"),
+        true,
+        &[intact],
+        &[],
+    ) else {
+        panic!("expected resend in second conversation");
+    };
+    assert_eq!(other_sent.message_id, derived);
+    let shown_notice = |machine: &Machine, conv: &str| {
+        let item = yorozu_core::Item {
+            id: derived.clone(),
+            kind: "user".into(),
+            text: "Resent text".into(),
+            tools: vec![],
+            mark: None,
+            run_failed: false,
+            notice: None,
+            failure: None,
+            presentation: None,
+            reaction_pending: false,
+            reactions: None,
+            attachments: vec![],
+        };
+        machine
+            .merge_open_items(conv, vec![item], &[], &[], true)
+            .into_iter()
+            .find(|row| row.id == derived)
+            .unwrap()
+            .notice
+    };
+    let dir = temp_dir();
+    m.save_file(&dir, "k").unwrap();
+    let mut reloaded = Machine::with_locale(Locale::En);
+    reloaded.load_file(&dir, "k").unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    for machine in [&m, &reloaded] {
+        assert_eq!(
+            shown_notice(machine, CONV).as_deref(),
+            Some("1 attachment wasn’t resent")
+        );
+        assert_eq!(shown_notice(machine, CONV_OTHER), None);
+    }
 
     let row = m.error_row(CONV, MSG).unwrap();
     assert!(row.resent);
@@ -533,7 +593,7 @@ fn resend_guards_offline_missing_original_empty_payload_and_observed_derived_id(
         panic!("expected resend");
     };
     assert_eq!(
-        m.notice(&sent.message_id),
+        m.notice(CONV, &sent.message_id),
         Some("2 attachments weren’t resent")
     );
 
