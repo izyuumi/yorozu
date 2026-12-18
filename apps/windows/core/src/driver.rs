@@ -1369,7 +1369,9 @@ impl Driver {
                     if liveness::Machine::wipe_file(&self.platform.data_dir()).is_err() {
                         cleanup.push(i18n::lookup(self.locale, liveness::FORGET_FAILED));
                     }
-                    self.transfers.wipe();
+                    if self.transfers.wipe().is_err() {
+                        cleanup.push(i18n::lookup(self.locale, transfer::FORGET_FAILED));
+                    }
                     if self.host.forget().is_err() {
                         cleanup.push(i18n::lookup(self.locale, host::FORGET_FAILED));
                     }
@@ -3077,6 +3079,42 @@ mod search_tests {
             deleted: false,
         });
     }
+    #[tokio::test]
+    async fn forgetting_the_pairing_warns_if_attachment_cleanup_fails() {
+        for blocked in [false, true] {
+            let dir = std::env::temp_dir().join(format!("yorozu-forget-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir(&dir).unwrap();
+            let cache = dir.join("attachments");
+            if blocked {
+                std::fs::write(&cache, b"fixture").unwrap();
+            }
+            let notices = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let observed = Arc::clone(&notices);
+            let (_, mut driver) = Driver::new(
+                Arc::new(SystemPlatform { dir: dir.clone() }),
+                Box::new(Unused),
+                Options::default(),
+                "test",
+                move |event| {
+                    if let Notification::Notice { text, .. } = event {
+                        observed.lock().unwrap().push(text);
+                    }
+                },
+            );
+            driver.pairing = pairing::State::Paired;
+            driver.pair_event(PairEvent::Forget);
+
+            std::fs::remove_dir_all(dir).unwrap();
+            assert_eq!(driver.pairing, pairing::State::Unpaired);
+            assert_eq!(
+                notices.lock().unwrap().iter().any(|text| {
+                    text.contains("Couldn't remove cached attachments from this PC.")
+                }),
+                blocked,
+            );
+        }
+    }
+
     #[tokio::test]
     async fn forgetting_the_pairing_clears_the_search_before_the_next_host() {
         let dir = std::env::temp_dir().join(format!("yorozu-search-{}", uuid::Uuid::new_v4()));
