@@ -26,6 +26,60 @@ import YorozuWire
         return false
     }
 
+    @Test func staleHistoryCannotDropAnActiveResendBeforeItsLiveReply() async throws {
+        let id = harness.convId
+        let original = WireEvent.newId()
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        let errorID = "error:\(original)"
+        var conversation = Conversation(id: id, createdAt: now - 2, updatedAt: now - 2, rev: 1)
+        conversation.items = [ChatItem(id: original, kind: .user, text: "Run again", ts: now - 2, status: .delivered)]
+        harness.seed([conversation])
+        let transport = ScriptedTransport(trackConsumption: true)
+        await transport.setSendResult(true)
+        harness.transports.fails = false
+        harness.transports.scripted = transport
+        let model = harness.makeModel()
+        defer { model.unpair() }
+        model.now = { now }
+
+        try #require(await transport.emitAndWait(.state(.ready)))
+        try #require(await transport.emitAndWait(.sessionOpen(PeerInfo(app: "test", capabilities: [ErrorInfo.reasonCapability]))))
+        try #require(await sent(.convList(ConvList()), over: transport))
+        let summary = ConvSummary(convId: id, updatedAt: now - 1, rev: 2)
+        try #require(await transport.emitAndWait(.event(.convList(ConvList(conversations: [summary])))))
+        model.open(id)
+        try #require(await sent(.historyRequest(HistoryRequest(convId: id)), over: transport))
+        model.setActive(true)
+        model.setOnScreen(id, true)
+
+        let interruption = ErrorInfo(code: "run_failed", message: "Restarted", convId: id, messageId: original, reason: "interrupted")
+        try #require(await transport.emitAndWait(.event(.error(interruption))))
+        try #require(!model.awaitingReply.contains(id))
+        try #require(model.canResend(in: id, originalMessageId: original))
+        model.resendUserMessage(in: id, originalMessageId: original, collapsing: errorID)
+        let retry = WireEvent.resendId(of: original)
+        try #require(await harness.settled { model.conversations[id]?.items.last?.status == .sending })
+        let sentRetry = Message(convId: id, messageId: retry, text: "Run again")
+        try #require(await transport.messages == [sentRetry])
+        try #require(await transport.emitAndWait(.event(.delivered(MessageRef(convId: id, messageId: retry)))))
+        try #require(model.awaitingReply.contains(id))
+
+        let stale = History(convId: id, items: [
+            HistoryItem(kind: .user, id: original, seq: 1, ts: now - 2, text: "Run again"),
+        ], more: false, rev: 2)
+        try #require(await transport.emitAndWait(.event(.history(stale))))
+        #expect(model.conversations[id]?.rev == 2)
+        #expect(model.conversations[id]?.transcript.filter { $0.kind == .user }.map(\.id) == [original, retry])
+        #expect(model.conversations[id]?.transcript.first { $0.id == errorID }?.resent == true)
+        #expect(model.awaitingReply.contains(id))
+
+        let answer = Reply(convId: id, messageId: WireEvent.newId(), text: "Done", ts: now + 1)
+        try #require(await transport.emitAndWait(.event(.reply(answer))))
+        #expect(model.conversations[id]?.transcript.last?.id == answer.messageId)
+        #expect(!model.awaitingReply.contains(id))
+        #expect(await transport.messages == [sentRetry])
+    }
+
     @Test func duplicateDeliveryForAPagedOlderMessageDoesNotReopenAnAnsweredTurn() async throws {
         let id = harness.convId
         let older = WireEvent.newId(), previousReply = WireEvent.newId()
