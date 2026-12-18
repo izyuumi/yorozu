@@ -287,12 +287,14 @@ export function attachmentDisplayState(
       }
       case "paused": {
         const pct = formatPercent(transfer.progress);
+        const canDownload = transfer.direction === "download" && attachmentsAvailable;
+        const status = pct > 0 ? `${labels.paused} ${pct}%` : labels.paused;
         return {
           kind: "paused",
-          detail: pct > 0 ? `${size} · ${labels.paused} ${pct}%` : `${size} · ${labels.paused}`,
+          detail: canDownload ? `${size} · ${status} · ${labels.tryAgain}` : `${size} · ${status}`,
           progress: transfer.progress,
           canOpen: false,
-          canDownload: false,
+          canDownload,
           canSaveAs: attachmentsAvailable,
         };
       }
