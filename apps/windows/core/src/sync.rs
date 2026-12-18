@@ -130,18 +130,21 @@ pub enum Effect {
     },
 }
 impl Machine {
+    pub(crate) fn title_hint(&self, conv: &Conversation) -> Option<String> {
+        conv.title.clone().or_else(|| {
+            self.items(&conv.conv_id)
+                .iter()
+                .find(|i| i.kind == "user")
+                .and_then(|i| i.text.lines().next())
+                .map(str::to_owned)
+        })
+    }
+
     pub fn title_for(&self, locale: Locale, conv: &Conversation) -> String {
-        conv.title
-            .clone()
-            .or_else(|| {
-                self.items(&conv.conv_id)
-                    .iter()
-                    .find(|i| i.kind == "user")
-                    .and_then(|i| i.text.lines().next())
-                    .map(str::to_owned)
-            })
+        self.title_hint(conv)
             .unwrap_or_else(|| i18n::lookup(locale, "New conversation").to_owned())
     }
+
     pub fn title(&self, conv: &Conversation) -> String {
         self.title_for(Locale::system(), conv)
     }
