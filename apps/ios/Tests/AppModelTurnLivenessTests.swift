@@ -114,6 +114,43 @@ import YorozuWire
         expectNoTurns(model)
     }
 
+    @Test func aHistoryRepairRefusalDoesNotStopTheActiveTurn() async throws {
+        let id = convId
+        let user = ChatItem(HistoryItem(kind: .user, id: messageId, seq: 3, ts: start, text: "Keep working"))
+        harness.seed([Conversation(id: id, createdAt: start, updatedAt: start, items: [user], newestSeq: 3)])
+        let transport = ScriptedTransport(trackConsumption: true)
+        await transport.setSendResult(true)
+        harness.transports.fails = false
+        harness.transports.scripted = transport
+        let model = harness.makeModel()
+        await transport.emit(.state(.ready))
+        await transport.emit(.sessionOpen(PeerInfo(app: "test", capabilities: [HistoryRequest.repairCapability])))
+        try #require(await harness.settled { model.hostInfo != nil })
+        try await started(model, transport)
+        let timer = try #require(model.typingTimers[id])
+
+        func latestRepair() async throws -> HistoryRequest {
+            model.open(id)
+            await model.waitForTransportEffects()
+            return try #require(await transport.all.reversed().compactMap {
+                if case .historyRequest(let request) = $0, request.requestId != nil { request } else { nil }
+            }.first)
+        }
+        let first = try await latestRepair()
+        let requestID = try #require(first.requestId)
+        try #require(await transport.emitAndWait(.event(.error(ErrorInfo(
+            code: "unsupported", message: "Could not load history", convId: id, requestId: requestID
+        )))))
+        #expect(model.typing.contains(id))
+        #expect(model.hostWorking(id))
+        #expect(model.awaitingReply.contains(id))
+        #expect(model.typingTimers[id] == timer)
+        #expect(model.conversations[id]?.transcript.map(\.id) == [messageId])
+        let retry = try await latestRepair()
+        #expect(retry.before == first.before)
+        #expect(retry.requestId != requestID)
+    }
+
     @Test func runStartedRaisesTypingAndItLapsesThirtySecondsLater() async throws {
         let (model, transport) = try await opened()
         try await started(model, transport)
