@@ -47,7 +47,8 @@ extension VoiceSessionTests {
             #expect((sends.pending[conv] ?? []).isEmpty)
         }
 
-        @Test func aFailureThenRetrySendsOnceAndClearsTheRow() async throws {
+        @Test(arguments: [SpeechEngineError.modelUnavailable, .transcriptionTruncated])
+        func aFailureThenRetrySendsOnceAndClearsTheRow(_ error: SpeechEngineError) async throws {
             PreviewScene.transcript = nil
             let engine = HeldEngine()
             let sends = VoiceSends()
@@ -55,8 +56,11 @@ extension VoiceSessionTests {
 
             sends.add(clip(engine), in: conv) { sent.append($0) }
             #expect(await engine.reaches(1))
-            await engine.answer(.failure(SpeechEngineError.modelUnavailable))
+            await engine.answer(.failure(error))
             #expect(await eventually { sends.pending[conv]?.first?.failure != nil })
+            if error == .transcriptionTruncated {
+                #expect(sends.pending[conv]?.first?.failure == String(localized: "The model couldn’t finish transcribing this recording. Try a shorter recording or choose another model."))
+            }
             #expect(sent.isEmpty)
 
             let id = try #require(sends.pending[conv]?.first?.id)
