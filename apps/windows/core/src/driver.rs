@@ -3086,7 +3086,6 @@ mod search_tests {
             std::fs::create_dir(&dir).unwrap();
             let cache = dir.join("attachments");
             if blocked {
-                // A plain file in place of the cache directory makes directory removal fail.
                 std::fs::write(&cache, b"fixture").unwrap();
             }
             let notices = Arc::new(std::sync::Mutex::new(Vec::new()));
