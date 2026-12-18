@@ -70,6 +70,50 @@ import YorozuWire
         #expect(model.stalled.isEmpty)
     }
 
+    @Test func settlingOneChatDoesNotInterruptTheOtherChatsTurn() async throws {
+        let otherConv = WireEvent.newId(), otherMessage = WireEvent.newId()
+        let conversations = [(convId, messageId), (otherConv, otherMessage)].map { conv, id in
+            Conversation(id: conv, createdAt: start, updatedAt: start,
+                         items: [ChatItem(id: id, kind: .user, text: "Hello", ts: start, status: .delivered)])
+        }
+        harness.seed(conversations)
+        let model = try await harness.openFirstSession()
+        let transport = try #require(harness.scripted)
+        let start = self.start
+        model.now = { start }
+        model.clock = { [ticks] in ticks.now }
+        model.setActive(true)
+        model.setOnScreen(convId, true)
+        model.setOnScreen(otherConv, true)
+        try await started(model, transport)
+        await transport.emit(.event(.runStarted(MessageRef(convId: otherConv, messageId: otherMessage))))
+        try #require(await harness.settled { model.typing.contains(otherConv) })
+        let otherTimer = try #require(model.typingTimers[otherConv])
+
+        let answer = WireEvent.newId()
+        await transport.emit(.event(.reply(Reply(convId: convId, messageId: answer, text: "First done", ts: start + 1))))
+        try #require(await harness.settled { model.conversations[convId]?.transcript.last?.id == answer })
+        #expect(!model.typing.contains(convId))
+        #expect(model.typing.contains(otherConv))
+
+        await transport.emit(.event(.typing(Typing(convId: convId, active: false))))
+        try #require(await harness.settled { !model.hostWorking(convId) })
+        #expect(!model.awaitingReply.contains(convId))
+        #expect(model.typing.contains(otherConv))
+        #expect(model.hostWorking(otherConv))
+        #expect(model.awaitingReply.contains(otherConv))
+        #expect(model.typingTimers[otherConv] == otherTimer)
+        #expect(model.conversations[otherConv]?.transcript.map(\.id) == [otherMessage])
+
+        let otherAnswer = WireEvent.newId()
+        await transport.emit(.event(.reply(Reply(convId: otherConv, messageId: otherAnswer, text: "Second done", ts: start + 2))))
+        await transport.emit(.event(.typing(Typing(convId: otherConv, active: false))))
+        try #require(await harness.settled { model.conversations[otherConv]?.transcript.last?.id == otherAnswer && !model.hostWorking(otherConv) })
+        #expect(!model.awaitingReply.contains(otherConv))
+        #expect(model.conversations[convId]?.transcript.map(\.id) == [messageId, answer])
+        expectNoTurns(model)
+    }
+
     @Test func runStartedRaisesTypingAndItLapsesThirtySecondsLater() async throws {
         let (model, transport) = try await opened()
         try await started(model, transport)
