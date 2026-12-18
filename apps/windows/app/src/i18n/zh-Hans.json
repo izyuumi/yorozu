@@ -437,6 +437,7 @@
   "The host removed this device. Pair again to keep chatting.": "主机已移除此设备。请重新配对以继续聊天。",
   "The host speaks a newer version. Update Yorozu.": "主机使用的是更新的版本。请更新 Yorozu。",
   "The language couldn’t be downloaded. Try again.": "无法下载该语言。请重试。",
+  "The model couldn’t finish transcribing this recording. Try a shorter recording or choose another model.": "模型未能转录完整段录音。请缩短录音或选择其他模型。",
   "The model is %@ by %@, under the %@ license.": "模型是 %2$@ 的 %1$@，采用 %3$@ 许可证。",
   "The new device": "新设备",
   "The new device shows it before pairing. Pair only if they match.": "新设备会在配对前显示它。仅当两者一致时才配对。",

@@ -437,6 +437,7 @@
   "The host removed this device. Pair again to keep chatting.": "호스트가 이 기기를 제거했습니다. 계속 채팅하려면 다시 페어링하십시오.",
   "The host speaks a newer version. Update Yorozu.": "호스트가 더 새로운 버전을 사용합니다. Yorozu를 업데이트하십시오.",
   "The language couldn’t be downloaded. Try again.": "언어를 다운로드할 수 없습니다. 다시 시도하세요.",
+  "The model couldn’t finish transcribing this recording. Try a shorter recording or choose another model.": "모델이 녹음 전체를 텍스트로 변환하지 못했습니다. 더 짧게 녹음하거나 다른 모델을 선택하세요.",
   "The model is %@ by %@, under the %@ license.": "모델은 %2$@의 %1$@이며 %3$@ 라이선스를 따릅니다.",
   "The new device": "새 기기",
   "The new device shows it before pairing. Pair only if they match.": "새 기기는 페어링 전에 이를 표시합니다. 일치할 때만 페어링하십시오.",

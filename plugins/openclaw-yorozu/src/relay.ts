@@ -19,6 +19,7 @@ import {
   LIVE_ACTIVITY_PUSH,
   PUSH_PROXY,
   PEER_INFO,
+  SYSTEM_APPROVALS,
   type DirectHints,
   type DeviceList,
   type DevicePatch,
@@ -63,6 +64,7 @@ export type RelayHostOptions = {
   liveTurn?: (convId: string) => Readonly<{ steps: number; startedAt: number }> | undefined;
   onReaction: (reaction: Reaction) => void;
   onRequest?: (event: Event, generation: boolean) => Promise<Event | undefined>;
+  onApproval?: (request: Request & { event: Extract<Event, { kind: "system_approval_sync" | "system_approval_decision" }> }) => Promise<void>;
   onStop?: (convId: string) => boolean | Promise<boolean>;
   inputModes?: PeerInfo["inputModes"];
   mediaMaxBytes: number;
@@ -102,11 +104,16 @@ let host: {
   broadcast: (events: Event[], generationOnly?: boolean) => number;
   notify: ((convId: string, messageId: string, text: string) => Promise<void>) | null;
   activityTurn: (convId: string, change: OwnerTurnChange) => void;
+  watchingApproval: (convId: string) => boolean;
   authHealth?: ReturnType<typeof watchAuthHealth>;
 } | null = null;
 
 export function broadcast(events: Event[], generationOnly = false): number {
   return host?.broadcast(events, generationOnly) ?? 0;
+}
+
+export function watchingApproval(convId: string): boolean {
+  return host?.watchingApproval(convId) ?? false;
 }
 
 export function activityTurn(convId: string, change: OwnerTurnChange): void {
@@ -249,6 +256,11 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
 
   async function dispatch({ deviceKey, event, reply, refuse, generation }: Request): Promise<boolean> {
     switch (event.kind) {
+      case "system_approval_sync":
+      case "system_approval_decision":
+        if (!opts.onApproval) return false;
+        await opts.onApproval({ deviceKey, event, reply, refuse, generation });
+        return true;
       case "reaction":
         opts.onReaction(event.data);
         return true;
@@ -326,6 +338,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
       ...peerInfo,
       capabilities: [
         ...peerInfo.capabilities,
+        ...(opts.onApproval ? [SYSTEM_APPROVALS] : []),
         ...(browserEnabled() ? [BROWSER_INVITE] : []),
         ...(activities.liveActivity ? [LIVE_ACTIVITY_PUSH] : []),
         ...(direct?.listening ? [DIRECT] : []),
@@ -398,6 +411,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
     mint: null,
     hints: () => direct?.listening ? hints : undefined,
     broadcast: (events, generationOnly) => hub.broadcast(events, generationOnly),
+    watchingApproval: (convId) => hub.watchingApproval(convId),
     notify: null,
     forget: (deviceKeys) => {
       for (const key of deviceKeys) {

@@ -1,4 +1,6 @@
 import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/account-id";
+import { CHANNEL_APPROVAL_NATIVE_RUNTIME_CONTEXT_CAPABILITY } from "openclaw/plugin-sdk/approval-handler-runtime";
+import { registerChannelRuntimeContext } from "openclaw/plugin-sdk/channel-runtime-context";
 import type { ChannelGatewayContext } from "openclaw/plugin-sdk/channel-contract";
 import {
   buildThreadAwareOutboundSessionRoute,
@@ -42,6 +44,7 @@ import { DIRECT_PORT } from "./direct.js";
 import { hermesClients, routedRerun, routeMessage, type HermesDeps } from "./hermes-turn.js";
 import { loadHostKeys } from "./keys.js";
 import { isSignIn } from "./ledger.js";
+import { answerSystemApproval, systemApprovalCapability } from "./native-system-approvals.js";
 import { notifyReply, requestAuthHealthCheck, runRelayHost } from "./relay.js";
 import { loadMessageTimes } from "./activity.js";
 import { loadReactions, reactionActions, userReaction } from "./reactions.js";
@@ -67,6 +70,7 @@ type YorozuConfig = {
   textChunkLimit?: number;
   direct?: { enabled?: boolean; port?: number; bonjour?: boolean };
   strictPq?: boolean;
+  systemApprovalCards?: boolean;
 };
 
 export type YorozuAccount = {
@@ -78,6 +82,7 @@ export type YorozuAccount = {
   directPort: number | null;
   directBonjour: boolean;
   strictPq: boolean;
+  systemApprovalCards: boolean;
 };
 
 const port = (value: unknown): number =>
@@ -95,6 +100,7 @@ function resolveAccount(cfg: OpenClawConfig): YorozuAccount {
     directBonjour: section.direct?.bonjour !== false,
     directPort: section.direct?.enabled === false ? null : port(section.direct?.port),
     strictPq: section.strictPq === true,
+    systemApprovalCards: section.systemApprovalCards === true,
   };
 }
 
@@ -116,9 +122,18 @@ async function startAccount(ctx: ChannelGatewayContext<YorozuAccount>): Promise<
   const agent = route.agentId;
   setThreadBase(agent, route.sessionKey);
   const generations = await GenerationHost.open(agent);
+  const approvals = account.systemApprovalCards ? registerChannelRuntimeContext({
+    channelRuntime: ctx.channelRuntime,
+    channelId: CHANNEL_ID,
+    accountId: account.accountId,
+    capability: CHANNEL_APPROVAL_NATIVE_RUNTIME_CONTEXT_CAPABILITY,
+    context: { accountId: account.accountId },
+    abortSignal: ctx.abortSignal,
+  }) : null;
   try {
     await serveAccount(ctx, route, agent, generations);
   } finally {
+    approvals?.dispose();
     await generations.close();
   }
 }
@@ -209,6 +224,10 @@ async function serveAccount(ctx: ChannelGatewayContext<YorozuAccount>, route: Re
       liveTurn,
       ...(modes.length > 0 && { inputModes: inputModes(modes, !!deps) }),
       onStop: stopTurn,
+      ...(account.systemApprovalCards && { onApproval: async ({ event, reply }) => {
+        const latest = (runtime.config?.current?.() as OpenClawConfig | undefined) ?? ctx.cfg;
+        reply(await answerSystemApproval(latest, event));
+      } }),
       onReaction: (reaction) => {
         const { sessionKey } = resolveThreadSessionKeys({ baseSessionKey: route.sessionKey, threadId: reaction.convId });
         userReaction(reaction, { agentId: route.agentId, sessionKey });
@@ -262,6 +281,7 @@ export const yorozuPlugin: ChannelPlugin<YorozuAccount> = createChatChannelPlugi
     capabilities: { chatTypes: ["direct"], media: true, reply: true, reactions: true, reactionSlots: "single" },
     gateway: { startAccount },
     actions: reactionActions,
+    approvalCapability: systemApprovalCapability,
     agentPrompt: { messageToolHints: () => [...MESSAGE_TOOL_HINTS] },
     messaging: {
       normalizeTarget: () => PEER,

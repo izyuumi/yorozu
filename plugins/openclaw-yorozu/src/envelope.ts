@@ -1,3 +1,4 @@
+import type { ApprovalCard, ApprovalDecision } from "./system-approvals.js";
 import { isPluginVersion } from "./plugin-version.js";
 import { validReport, type ActivityReport } from "./liveactivity.js";
 import type { AuthHealth } from "./authhealth.js";
@@ -5,6 +6,7 @@ import type { Presentation } from "./presentation.js";
 import type { SignIn } from "./signin.js";
 
 export const PROTOCOL_VERSION = 3;
+export const SYSTEM_APPROVALS = "system_approval_v1";
 
 export type PeerInfo = {
   protocolMin: number;
@@ -126,6 +128,9 @@ export type PushPreviewKey = { key: string };
 export type DirectHints = { port: number; lan: { address: string; prefix: number }[]; tailscale: { address: string }[]; magicDNS?: string };
 
 export type Event =
+  | { kind: "system_approval"; data: ApprovalCard }
+  | { kind: "system_approval_sync"; data: { convId: string } }
+  | { kind: "system_approval_decision"; data: { convId: string; cardId: string; decision: ApprovalDecision } }
   | { kind: "direct_hints"; data: DirectHints }
   | { kind: "auth_health"; data: AuthHealth }
   | { kind: "peer_info"; data: PeerInfo }
@@ -197,6 +202,10 @@ const replyTo = (v: unknown): boolean =>
   v === undefined || (typeof v === "object" && v !== null && isId((v as Fields).messageId) && optStr((v as Fields).text));
 
 const valid: Record<Event["kind"], (d: Fields) => boolean> = {
+  system_approval: () => false,
+  system_approval_sync: (d) => Object.keys(d).length === 1 && isId(d.convId),
+  system_approval_decision: (d) => Object.keys(d).length === 3 && isId(d.convId) && isId(d.cardId) &&
+    (d.decision === "allow-once" || d.decision === "deny"),
   auth_health: (d) => Array.isArray(d.providers),
   direct_hints: (d) => int(d.port) && d.port > 0 && d.port <= 65535 && optStr(d.magicDNS) &&
     Array.isArray(d.lan) && d.lan.every((i) => i && str(i.address) && nat(i.prefix) && i.prefix <= 128) &&

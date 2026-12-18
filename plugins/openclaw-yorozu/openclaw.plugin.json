@@ -25,6 +25,7 @@
           "relayUrl": { "type": "string", "default": "wss://relay.yumi.to" },
           "mediaMaxMb": { "type": "number" },
           "textChunkLimit": { "type": "integer" },
+          "systemApprovalCards": { "type": "boolean", "default": false },
           "strictPq": {
             "type": "boolean",
             "default": false,

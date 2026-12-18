@@ -14,6 +14,9 @@ final class AppModel {
     private(set) var state = RelayConnection.State.offline
     private(set) var conversations: [String: Conversation] = [:]
     private(set) var typing: Set<String> = []
+    private var approvalCards: [String: SystemApprovalCard] = [:]
+    private var confirmedApprovalCards: Set<String> = []
+    private static let approvalsCapability = "system_approval_v1"
     private var outageMemory = OutageMemory()
     var outage: RelayConnection.State? { outageMemory.outage }
     private(set) var stalled: Set<String> = []
@@ -508,6 +511,8 @@ final class AppModel {
     }
 
     private func resetTransientState() {
+        approvalCards.removeAll()
+        confirmedApprovalCards.removeAll()
         clearTurns()
         inFlightTimer?.cancel()
         inFlightTimer = nil
@@ -540,10 +545,15 @@ final class AppModel {
 
     private func connect() {
         guard !isDemo, let pairing else { return }
+        #if os(iOS)
+        let approvalCapabilities = [Self.approvalsCapability]
+        #else
+        let approvalCapabilities: [String] = []
+        #endif
         let local = PeerInfo(app: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0",
             name: DeviceModel.name, capabilities: [Attachment.capability, Devices.capability, ReplyTo.capability, Reaction.capability,
                 Attachment.resumeCapability, Direct.capability, UnversionedWire.capability, Presentation.capability,
-                AuthHealth.capability, AuthHealth.loginCapability, ErrorInfo.reasonCapability, ErrorInfo.sessionReportCapability, HistoryRequest.repairCapability],
+                AuthHealth.capability, AuthHealth.loginCapability, ErrorInfo.reasonCapability, ErrorInfo.sessionReportCapability, HistoryRequest.repairCapability] + approvalCapabilities,
             minPluginVersion: PeerInfo.requiredPluginVersion)
         let connection: any ClientTransport
         do {
@@ -693,6 +703,7 @@ final class AppModel {
     func setVisible(_ convId: String?, leaving: String? = nil) {
         if convId == nil, let leaving, visible != leaving { return }
         visible = convId
+        syncApprovals(in: convId)
         updateForeground()
         if !isDemo, let convId { removeDelivered(convId, nil) }
     }
@@ -782,6 +793,7 @@ final class AppModel {
             state = new
             if new != .ready {
                 runStarts.removeAll()
+                confirmedApprovalCards.removeAll()
                 clearHistoryRepair()
                 transfers.sessionLost()
                 signIn.sessionLost()
@@ -812,6 +824,8 @@ final class AppModel {
             if pairing?.unversionedWire != unversionedWire { updatePairing { $0.unversionedWire = unversionedWire } }
             if host.capabilities.contains(PQKex.capability), pairing?.pairing.pq != true { updatePairing { $0.pairing.pq = true } }
             hostInfo = host
+            confirmedApprovalCards.removeAll()
+            syncApprovals(in: visible)
             signIn.sessionLost()
             refreshSignIn()
             sessionsOpened += 1
@@ -996,7 +1010,58 @@ final class AppModel {
         transfers.fetch(attachment)
     }
 
+    func approvals(in convId: String) -> [SystemApprovalCard] {
+        approvalCards.values.filter { $0.update.convId == convId }.sorted {
+            ($0.update.expiresAtMs, $0.update.cardId) < ($1.update.expiresAtMs, $1.update.cardId)
+        }
+    }
+
+    func approvalConnected(_ cardId: String) -> Bool {
+        state == .ready && confirmedApprovalCards.contains(cardId)
+            && hostInfo?.capabilities.contains(Self.approvalsCapability) == true
+    }
+
+    func decideApproval(_ decision: SystemApprovalDecision, cardId: String, in convId: String) {
+        guard visible == convId, var card = approvalCards[cardId], card.update.convId == convId,
+              let event = card.select(decision, at: now(), connected: approvalConnected(cardId))
+        else { return }
+        approvalCards[cardId] = card
+        transmit(event)
+    }
+
+    private func syncApprovals(in convId: String?) {
+        guard !isDemo, let convId, WireEvent.isId(convId),
+              hostInfo?.capabilities.contains(Self.approvalsCapability) == true
+        else { return }
+        transmit(.unknown(kind: "system_approval_sync", data: .object(["convId": .string(convId)])))
+    }
+
+    private func receiveApproval(_ event: WireEvent) {
+        guard hostInfo?.capabilities.contains(Self.approvalsCapability) == true,
+              let update = SystemApprovalUpdate.decode(event)
+        else { return }
+        if var previous = approvalCards[update.cardId] {
+            guard update.convId == previous.update.convId, update.revision >= previous.update.revision else { return }
+            previous.receive(update)
+            approvalCards[update.cardId] = previous
+        } else {
+            if approvalCards.count >= 64 {
+                guard let oldest = approvalCards.values.filter({
+                    ![.pending, .applying].contains($0.update.status)
+                }).min(by: { $0.update.expiresAtMs < $1.update.expiresAtMs }) else { return }
+                approvalCards.removeValue(forKey: oldest.update.cardId)
+                confirmedApprovalCards.remove(oldest.update.cardId)
+            }
+            approvalCards[update.cardId] = SystemApprovalCard(update)
+        }
+        confirmedApprovalCards.insert(update.cardId)
+    }
+
     private func receive(_ event: WireEvent) {
+        if case .unknown("system_approval", _) = event {
+            receiveApproval(event)
+            return
+        }
         switch event {
         case .delivered(let ref):
             mark(ref.messageId, .delivered, in: ref.convId)

@@ -14,6 +14,7 @@ import {
   PRESENTATION,
   PQ_KEX,
   SESSION_REPORT,
+  SYSTEM_APPROVALS,
   PROTOCOL_VERSION,
   REACTIONS,
   REPLIES,
@@ -40,7 +41,7 @@ export type Path = "relay" | "direct";
 export type Link = { path: Path; send: (payloads: string[]) => void; close?: (code: number, reason: string) => void };
 export type DeviceSession = { browser?: true } & (
   | { phase: "awaitingPeer"; offeredGeneration?: boolean; session: Session; link: Link }
-  | { phase: "live"; session: Session; link: Link; peer: PeerInfo; foreground?: string; active?: boolean; authHealthKey?: string });
+  | { phase: "live"; session: Session; link: Link; peer: PeerInfo; foreground?: string; active?: boolean; authHealthKey?: string; approvalConversation?: string });
 export type Opened = { deviceKey: string; entry: DeviceSession; plain: Buffer };
 export type Request = {
   generation: boolean;
@@ -311,7 +312,11 @@ export class Hub {
         if (answer.kind === "history") return [{ kind: "history", data: untagged(answer.data) }];
         return [answer];
       });
-      const allowed = now.browser ? answers.flatMap(browserOutput) : answers.map((answer) => downgrade(answer, now.peer));
+      const scoped = answers.filter(answer => answer.kind !== "system_approval" || (
+        now.session === entry.session && now.approvalConversation === answer.data.convId &&
+        now.peer.capabilities.includes(SYSTEM_APPROVALS)
+      ));
+      const allowed = now.browser ? scoped.flatMap(browserOutput) : scoped.map((answer) => downgrade(answer, now.peer));
       if (allowed.length) now.link.send(allowed.map((answer) => seal(now.session, answer)));
       for (const answer of allowed) {
         if (answer.kind === "auth_health") now.authHealthKey = JSON.stringify(answer.data);
@@ -375,6 +380,16 @@ export class Hub {
     }
     if (entry.browser && !["message", "history", "conv_list", "foreground", "peer_info"].includes(event.kind)) {
       return refuse({ code: "unsupported", message: "browser devices can only chat" });
+    }
+    if (event.kind === "system_approval_sync" || event.kind === "system_approval_decision") {
+      if (entry.browser || !entry.peer.capabilities.includes(SYSTEM_APPROVALS)
+        || !this.opts.peerInfo().capabilities.includes(SYSTEM_APPROVALS)) {
+        return refuse({ code: "unsupported", message: "this session does not support approval cards" });
+      }
+      if (event.kind === "system_approval_sync") entry.approvalConversation = event.data.convId;
+      else if (entry.approvalConversation !== event.data.convId) {
+        return refuse({ code: "bad_request", message: "this conversation is not subscribed to approval cards" });
+      }
     }
     if (event.kind === "message") {
       if (entry.browser && (Object.keys(event.data).length !== 3 || !event.data.text.trim() || event.data.text.length > 60_000)) {
@@ -441,6 +456,8 @@ export class Hub {
     const out = new Map<Link, string[]>();
     for (const event of events) {
       for (const entry of live) {
+        if (event.kind === "system_approval" && (entry.browser
+          || entry.approvalConversation !== event.data.convId || !entry.peer.capabilities.includes(SYSTEM_APPROVALS))) continue;
         if (!takes(event, entry.peer, entry.browser)) continue;
         const payloads = out.get(entry.link) ?? [];
         const allowed = entry.browser ? browserOutput(event) : [downgrade(event, entry.peer)];
@@ -456,6 +473,11 @@ export class Hub {
     }
     for (const [link, payloads] of out) link.send(payloads);
     return live.length;
+  }
+
+  watchingApproval(convId: string): boolean {
+    return [...this.served.values()].some(entry => entry.phase === "live" && !entry.browser
+      && entry.approvalConversation === convId && entry.peer.capabilities.includes(SYSTEM_APPROVALS));
   }
 
   watching(convId: string): Set<string> {
