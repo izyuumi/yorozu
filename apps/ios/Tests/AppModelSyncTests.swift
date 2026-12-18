@@ -26,6 +26,64 @@ import YorozuWire
         return false
     }
 
+    @Test func duplicateDeliveryForAPagedOlderMessageDoesNotReopenAnAnsweredTurn() async throws {
+        let id = harness.convId
+        let older = WireEvent.newId(), previousReply = WireEvent.newId()
+        let newer = WireEvent.newId(), reply = WireEvent.newId()
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        harness.seed([Conversation(id: id, createdAt: now, updatedAt: now, rev: 1)])
+        let transport = ScriptedTransport(trackConsumption: true)
+        await transport.setSendResult(true)
+        harness.transports.fails = false
+        harness.transports.scripted = transport
+        let model = harness.makeModel()
+        defer { model.unpair() }
+        model.now = { now }
+
+        try #require(await transport.emitAndWait(.state(.ready)))
+        try #require(await transport.emitAndWait(.sessionOpen(PeerInfo(app: "test"))))
+        try #require(await sent(.convList(ConvList()), over: transport))
+        let summary = ConvSummary(convId: id, updatedAt: now, rev: 4)
+        try #require(await transport.emitAndWait(.event(.convList(ConvList(conversations: [summary])))))
+        model.open(id)
+        try #require(await sent(.historyRequest(HistoryRequest(convId: id)), over: transport))
+        let newest = History(convId: id, items: [
+            HistoryItem(kind: .agent, id: previousReply, seq: 3, ts: now - 1, text: "Older answer"),
+        ], more: true, rev: 4)
+        try #require(await transport.emitAndWait(.event(.history(newest))))
+        try #require(model.conversations[id]?.transcript.map(\.id) == [previousReply])
+
+        model.setActive(true)
+        model.setOnScreen(id, true)
+        model.send("Recent question", in: id, messageId: newer)
+        let sentMessage = Message(convId: id, messageId: newer, text: "Recent question")
+        try #require(await harness.settled { model.conversations[id]?.items.last?.status == .sending })
+        try #require(await transport.messages == [sentMessage])
+        try #require(await transport.emitAndWait(.event(.delivered(MessageRef(convId: id, messageId: newer)))))
+        try #require(model.awaitingReply.contains(id))
+        let response = Reply(convId: id, messageId: reply, text: "Recent answer", ts: now + 1)
+        try #require(await transport.emitAndWait(.event(.reply(response))))
+        try #require(!model.awaitingReply.contains(id))
+
+        model.loadOlder(id)
+        try #require(await sent(.historyRequest(HistoryRequest(convId: id, before: 3)), over: transport))
+        let prior = History(convId: id, before: 3, items: [
+            HistoryItem(kind: .user, id: older, seq: 2, ts: now - 3, text: "Older question"),
+        ], more: false, rev: 4)
+        try #require(await transport.emitAndWait(.event(.history(prior))))
+        let transcript = [older, previousReply, newer, reply]
+        try #require(model.conversations[id]?.transcript.map(\.id) == transcript)
+        try #require(!model.awaitingReply.contains(id))
+
+        let receipt = MessageRef(convId: id, messageId: older)
+        for _ in 0..<2 {
+            try #require(await transport.emitAndWait(.event(.delivered(receipt))))
+            #expect(model.conversations[id]?.transcript.map(\.id) == transcript)
+            #expect(!model.awaitingReply.contains(id))
+            #expect(!model.typing.contains(id))
+        }
+    }
+
     @Test func aLateHistoryAnswerIsAppliedWithoutAdvancingTheNextRequest() async throws {
         let ids = [harness.convId, WireEvent.newId(), WireEvent.newId()]
         harness.seed(ids.map { Conversation(id: $0, createdAt: 1, updatedAt: 1, rev: 1) })
