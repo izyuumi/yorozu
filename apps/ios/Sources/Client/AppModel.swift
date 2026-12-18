@@ -1064,6 +1064,11 @@ final class AppModel {
             if ["internal", "bad_request", "unsupported"].contains(error.code),
                 error.messageId.map({ queue.fail(messageId: $0) }) ?? queue.fail() { settle() }
             guard let convId = error.convId, WireEvent.isId(convId), let messageId = error.messageId else { return }
+            if error.code == ChatItem.runFailed, error.reason == "interrupted",
+               runStarts[convId]?.current == WireEvent.resendId(of: messageId),
+               conversations[convId]?.items.contains(where: { $0.id == "error:\(messageId)" && $0.resent == true }) == true {
+                return
+            }
             reject(messageId, in: convId, error.message)
             if error.code == ChatItem.runFailed {
                 upsertFailure(ChatItem.failedRow(error, messageId: messageId, ts: now()), in: convId)
@@ -1071,7 +1076,9 @@ final class AppModel {
                 append(ChatItem(id: "error:\(messageId)", kind: .error, text: String(localized: "The host couldn’t handle this: \(error.message)"),
                     ts: now(), errorCode: error.code, rawMessage: error.message), to: convId)
             }
-            setTyping(convId, false)
+            if error.code != ChatItem.runFailed || runStarts[convId]?.previous != messageId {
+                setTyping(convId, false)
+            }
         case .convList(let list):
             guard let summaries = list.conversations else { return }
             if queue.finish(answering: event) { settle() }

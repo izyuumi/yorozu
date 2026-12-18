@@ -166,6 +166,37 @@ import YorozuWire
         #expect(ended(model))
     }
 
+    @Test(arguments: [false, true])
+    func anExplicitlyPreviousFailureLeavesTheCurrentTurnWorking(previousStartObserved: Bool) async throws {
+        let old = WireEvent.newId()
+        let earlier = ChatItem(id: old, kind: .user, text: "Earlier", ts: start - 10, status: .delivered)
+        let current = ChatItem(id: messageId, kind: .user, text: "Current", ts: start, status: .delivered)
+        harness.seed([Conversation(id: convId, createdAt: start, updatedAt: start, items: [earlier, current])])
+        let model = try await harness.openFirstSession()
+        let transport = try #require(harness.scripted)
+        if previousStartObserved {
+            try await runStarted(transport, model, old)
+        }
+        try await runStarted(transport, model, messageId)
+        let timer = model.typingTimers[convId]
+
+        await transport.emit(.event(.error(ErrorInfo(code: ChatItem.runFailed, message: "Earlier failed",
+            convId: convId, messageId: old, reason: "timed_out"))))
+        try #require(await harness.settled { model.conversations[convId]?.transcript.contains { $0.id == "error:\(old)" } == true })
+        #expect(model.typing.contains(convId) == previousStartObserved)
+        #expect(model.hostWorking(convId) == previousStartObserved)
+        if previousStartObserved {
+            #expect(model.awaitingReply.contains(convId))
+            #expect(model.typingTimers[convId] == timer)
+        }
+
+        await transport.emit(.event(.error(ErrorInfo(code: ChatItem.runFailed, message: "Current failed",
+            convId: convId, messageId: messageId, reason: "timed_out"))))
+        try #require(await harness.settled { model.conversations[convId]?.transcript.contains { $0.id == "error:\(messageId)" } == true })
+        #expect(ended(model))
+        #expect(!model.awaitingReply.contains(convId))
+    }
+
     @Test func aLateRunningToolAfterAnErrorDoesNotRaiseTyping() async throws {
         let (model, transport) = try await running()
         try await tool(transport, model, "a", .running)
