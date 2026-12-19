@@ -11,13 +11,13 @@ reject() {
   fi
 }
 
-[[ $(check_train 0.18.1 0.19.0 "$train") == 0.19.0 ]]
-reject 0.18.1 0.18.2 "$train"
-reject 0.18.1 0.20.0 "$train"
-reject 0.19.0 0.19.0 "$train"
-reject 0.20.0 0.19.0 "$train"
-for invalid in '' 0.019.0 0.100.0 0.19.100 v0.19.0 0.19.0-beta '0.19.0 ' $'0.19.0\nBUILD=2'; do
-  reject 0.18.1 "$invalid" "$invalid"
-  reject "$invalid" 0.19.0 "$train"
+[[ $(check_train 0.19.0 0.20.0 "$train") == 0.20.0 ]]
+reject 0.19.0 0.19.1 "$train"
+reject 0.19.0 0.21.0 "$train"
+reject 0.20.0 0.20.0 "$train"
+reject 0.21.0 0.20.0 "$train"
+for invalid in '' 0.020.0 0.100.0 0.20.100 v0.20.0 0.20.0-beta '0.20.0 ' $'0.20.0\nBUILD=2'; do
+  reject 0.19.0 "$invalid" "$invalid"
+  reject "$invalid" 0.20.0 "$train"
 done
 echo "Beta train checks passed"
