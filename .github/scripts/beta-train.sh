@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-train=0.19.0
+train=0.20.0
 
 check_train() {
   local stable=$1 resolved=$2 active=$3 v
