@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.20.0
+
+### Features
+
+- on-demand Mac remote screen and input session (#1120) (#1122)
+
 ## 0.19.0
 
 ### Features
