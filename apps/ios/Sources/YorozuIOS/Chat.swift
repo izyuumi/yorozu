@@ -48,6 +48,7 @@ struct ChatView: View {
         let items = conversation?.transcript ?? []
         let typing = model.typing.contains(convId)
         let approvals = model.approvals(in: convId)
+        let remotes = model.remoteBubbles(in: convId)
         let latestReply = typing ? nil : items.last(where: { $0.kind == .agent })?.id
         ScrollView {
             LazyVStack(alignment: .leading, spacing: LayoutMetrics.stack) {
@@ -75,6 +76,7 @@ struct ChatView: View {
                     }
                     .readableRow()
                 }
+                RemoteSessionRows(model: model, bubbles: remotes)
                 pendingVoice
                 if typing {
                     TypingIndicator().readableRow().id("typing")
@@ -180,7 +182,7 @@ struct ChatView: View {
             .animation(.easeOut(duration: 0.15), value: atBottom && !isOpening)
         }
         .overlay {
-            if items.isEmpty && !typing && approvals.isEmpty {
+            if items.isEmpty && !typing && approvals.isEmpty && remotes.isEmpty {
                 ContentUnavailableView {
                     Label("New conversation", systemImage: "bubble.left.and.bubble.right").zoomedFont(.title3)
                 } description: {
@@ -189,6 +191,7 @@ struct ChatView: View {
             }
         }
         .yorozuBottomBar { composer }
+        .modifier(RemoteViewerPresenter(model: model, convId: convId) { if following && !restoringAnchor { scrollToEnd() } })
         .dropDestination(for: URL.self) { urls, _ in
             guard model.attachmentsAvailable else { return false }
             return attach(urls)

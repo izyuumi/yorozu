@@ -95,6 +95,8 @@ jobs:
         run: env -u SDKROOT swift test --package-path packages/YorozuVoice --scratch-path .build/voice
       - name: Wire package tests
         run: env -u SDKROOT swift test --package-path packages/YorozuWire --scratch-path .build/wire
+      - name: Remote host package tests
+        run: env -u SDKROOT swift test --package-path packages/YorozuRemoteHost --scratch-path .build/remote-host
 
   plugin:
     needs: changes

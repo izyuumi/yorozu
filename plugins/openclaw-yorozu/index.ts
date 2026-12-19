@@ -5,7 +5,7 @@ import { yorozuPlugin } from "./src/channel.js";
 import { listDevices } from "./src/devices.js";
 import { isId } from "./src/envelope.js";
 import { prepareToolPresentation } from "./src/presentation.js";
-import { beginPairing, modelCallEnded, unpairDevice } from "./src/relay.js";
+import { beginPairing, modelCallEnded, remoteStall, unpairDevice } from "./src/relay.js";
 import { yorozuRuntime } from "./src/runtime.js";
 import { prefix } from "./src/sessions.js";
 import { setPluginUpdateRoot } from "./src/updates.js";
@@ -74,6 +74,14 @@ export default defineChannelPluginEntry({
         if (matches.length > 1) throw new Error(`${query} matches ${matches.length} devices; give more of the id`);
         const key = matches[0]?.signingPub;
         return { removed: key && (await unpairDevice(key)) ? key : null };
+      }),
+      admin,
+    );
+    api.registerGatewayMethod(
+      "yorozu.remote.stall",
+      method(async ({ convId }) => {
+        if (!isId(convId)) throw new Error("convId must be a conversation id");
+        return remoteStall(convId);
       }),
       admin,
     );

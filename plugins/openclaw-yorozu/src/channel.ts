@@ -43,6 +43,7 @@ import { hermesClients, routedRerun, routeMessage, type HermesDeps } from "./her
 import { loadHostKeys } from "./keys.js";
 import { isSignIn } from "./ledger.js";
 import { notifyReply, requestAuthHealthCheck, runRelayHost } from "./relay.js";
+import { helperDriver } from "./remote-control.js";
 import { loadMessageTimes } from "./activity.js";
 import { loadReactions, reactionActions, userReaction } from "./reactions.js";
 import { loadReplies } from "./replies.js";
@@ -179,6 +180,7 @@ async function serveAccount(ctx: ChannelGatewayContext<YorozuAccount>, route: Re
       ...(account.directPort !== null && { directPort: account.directPort }),
       directBonjour: account.directBonjour,
       strictPq: account.strictPq,
+      ...(process.platform === "darwin" && { remoteHost: helperDriver() }),
       claim,
       bind: message => generations.bind(message),
       report: async deviceKey => {

@@ -19,12 +19,14 @@ import {
   LIVE_ACTIVITY_PUSH,
   PUSH_PROXY,
   PEER_INFO,
+  REMOTE_CONTROL,
   type DirectHints,
   type DeviceList,
   type DevicePatch,
   type Event,
   type Reaction,
   type PeerInfo,
+  type RemoteSession,
 } from "./envelope.js";
 import { Hub, type HubOptions, type Link, type Request } from "./hub.js";
 import { inOrderAcks, keyedQueue } from "./keyed-queue.js";
@@ -35,6 +37,7 @@ import type { OwnerTurnChange } from "./liveactivity.js";
 import { LocalPairingFile, localPairingPath } from "./localpair.js";
 import { Announcer, mintCode, pairer, pairingQuery, PendingPairings } from "./pairing.js";
 import { RelaySession } from "./relay-session.js";
+import { dispatchRemote, RemoteControl, type RemoteHostDriver } from "./remote-control.js";
 import { devicePreviewKey, firstLine, previewPlaintext, pushTitle, sealPreview, threadRef } from "./push.js";
 import { listCursors, mergeCursor } from "./reads.js";
 import { b64u, decodeFrame, fingerprint, signFrame } from "./wire.js";
@@ -74,6 +77,7 @@ export type RelayHostOptions = {
   directPort?: number;
   directBonjour?: boolean;
   strictPq?: boolean;
+  remoteHost?: RemoteHostDriver;
 };
 
 export type Pairing = {
@@ -103,10 +107,17 @@ let host: {
   notify: ((convId: string, messageId: string, text: string) => Promise<void>) | null;
   activityTurn: (convId: string, change: OwnerTurnChange) => void;
   authHealth?: ReturnType<typeof watchAuthHealth>;
+  remote?: RemoteControl;
 } | null = null;
 
 export function broadcast(events: Event[], generationOnly = false): number {
   return host?.broadcast(events, generationOnly) ?? 0;
+}
+
+export async function remoteStall(convId: string): Promise<Pick<RemoteSession, "convId" | "sessionId" | "state">> {
+  if (!host?.remote) throw new Error("remote control is unavailable: the yorozu channel is not running on a Mac with the remote host helper");
+  const { sessionId, state } = await host.remote.stall(convId);
+  return { convId, sessionId, state };
 }
 
 export function activityTurn(convId: string, change: OwnerTurnChange): void {
@@ -247,6 +258,14 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
     relaySession.send?.(JSON.stringify({ type: "notify", class: "sync", threadRef: threadRef(convId), devices }));
   };
 
+  const remote = opts.remoteHost && new RemoteControl({
+    driver: opts.remoteHost,
+    broadcast: (events) => void hub.broadcast(events),
+    sendTo: (deviceKey, events) => hub.sendTo(deviceKey, events),
+    peers: () => hub.peers(REMOTE_CONTROL),
+    log,
+  });
+
   async function dispatch({ deviceKey, event, reply, refuse, generation }: Request): Promise<boolean> {
     switch (event.kind) {
       case "reaction":
@@ -281,6 +300,9 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
       case "error":
         log?.info(`yorozu: device error ${event.data.code}`);
         return true;
+      case "remote_session":
+      case "remote_signal":
+        return dispatchRemote(remote, { deviceKey, event, reply }, log);
       case "input_stop":
         reply([{ kind: "input_stop", data: { convId: event.data.convId, ok: await stopRun(opts.onStop, event.data.convId, log) } }]);
         return true;
@@ -331,6 +353,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
         ...(direct?.listening ? [DIRECT] : []),
         ...(relaySession.pushProxy ? [PUSH_PROXY] : []),
         ...healthCapabilities,
+        ...(remote ? [REMOTE_CONTROL] : []),
       ],
     }),
     directHints: () => direct?.listening ? hints : undefined,
@@ -372,6 +395,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
       }),
     } : undefined,
     refused: (deviceKey) => relaySession.send?.(JSON.stringify({ type: "revoke", pubkey: deviceKey })),
+    gone: (deviceKey) => remote?.gone(deviceKey),
     onPeer: async ({ deviceKey, event, reply }) => {
       if (event.kind !== "peer_info") return;
       const name = event.data.name?.trim().slice(0, 64);
@@ -407,6 +431,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
       }
     },
     activityTurn: (convId, change) => activities.turn(convId, change),
+    remote,
   });
 
   if (opts.authHealth) {
@@ -642,6 +667,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
         if (registered) {
           relaySession.closed();
           hub.browserRelayDown(relayLink);
+          for (const [key, entry] of hub.served) if (entry.link === relayLink) remote?.gone(key);
           activities.relayDown();
           me.mint = null;
           me.notify = null;
@@ -667,6 +693,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
   }
   } finally {
     me?.authHealth?.stop();
+    me?.remote?.stop();
     for (const close of [() => activities.stop(), () => stopWatching?.(), () => bonjour?.close(),
       () => direct?.close(), () => closeLocal?.()]) {
       try { await close(); } catch (error) {
