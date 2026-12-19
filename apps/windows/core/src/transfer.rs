@@ -1632,8 +1632,22 @@ impl Machine {
             .active_download
             .as_ref()
             .is_some_and(|d| d.attachment.id == attachment.id)
-            || self.wanted_downloads.iter().any(|a| a.id == attachment.id)
         {
+            return Ok(());
+        }
+        if self.wanted_downloads.iter().any(|a| a.id == attachment.id) {
+            if self
+                .wanted_downloads
+                .front()
+                .is_some_and(|a| a.id == attachment.id)
+                && self.views.iter().any(|view| {
+                    view.attachment_id == attachment.id
+                        && view.direction == TransferDirection::Download
+                        && view.status == TransferStatus::Paused
+                })
+            {
+                self.pump_downloads(now, effects);
+            }
             return Ok(());
         }
         let total = chunk_count(attachment.size);

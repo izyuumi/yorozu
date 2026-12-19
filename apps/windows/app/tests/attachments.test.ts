@@ -168,6 +168,21 @@ test("attachmentDisplayState covers remote, transferring, failed, unsupported an
   assert.equal(failed.canDownload, true);
 });
 
+test("a paused download offers a retry only when attachment transfers are supported", () => {
+  const att = { id: "file", name: "report.txt", mime: "text/plain", size: 3072 };
+  const paused = {
+    attachmentId: att.id, name: att.name, mime: att.mime, size: att.size,
+    direction: "download", status: { state: "paused" }, doneChunks: 1, totalChunks: 2, progress: 0.5,
+  } as const;
+  const ready = attachmentDisplayState(att, paused, false, true, enLabels);
+  assert.equal(ready.canDownload, true);
+  assert.equal(ready.canOpen, false);
+  assert.equal(ready.detail, "3 KB · Paused 50% · Click to try again.");
+  const unsupported = attachmentDisplayState(att, paused, false, false, enLabels);
+  assert.equal(unsupported.canDownload, false);
+  assert.equal(unsupported.canSaveAs, false);
+});
+
 test("extractPastedImages accepts screenshots, copied images and image files, while keeping styled text as text", () => {
   const png = { name: "image.png", type: "image/png", size: 120 };
   const screenshot = extractPastedImages({

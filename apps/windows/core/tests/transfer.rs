@@ -1368,6 +1368,67 @@ fn machine_capability_gating_old_host_sees_no_change() {
 }
 
 #[test]
+fn fetching_a_paused_download_retries_its_missing_chunk_without_reconnecting() {
+    let dir = TempDir::new("retry-paused-download");
+    let attachment = Attachment {
+        id: FILE_ID.into(),
+        name: "report.txt".into(),
+        mime: "text/plain".into(),
+        size: CHUNK_BYTES as u64 + 1,
+        failure: None,
+        uploaded: None,
+    };
+    let request = |index| {
+        Effect::Send(Envelope::Download(Download {
+            attachment_id: FILE_ID.into(),
+            index,
+        }))
+    };
+    let mut m = Machine::new(dir.path()).with_ack_timeout_ms(100);
+    m.step(
+        Event::SessionOpened {
+            attachments: true,
+            resumable: true,
+            media_max_bytes: DEFAULT_MAX_BYTES,
+        },
+        0,
+    );
+    assert_eq!(
+        m.step(Event::Fetch(attachment.clone()), 10),
+        vec![request(0)]
+    );
+    let first = Chunk {
+        attachment_id: FILE_ID.into(),
+        index: 0,
+        count: 2,
+        data: encode_chunk_data(&vec![b'x'; CHUNK_BYTES]).unwrap(),
+    };
+    assert_eq!(m.step(Event::Chunk(first), 20), vec![request(1)]);
+    let mut other = attachment.clone();
+    other.id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee".into();
+    assert!(m.step(Event::Fetch(attachment.clone()), 30).is_empty());
+    assert!(m.step(Event::Fetch(other.clone()), 35).is_empty());
+    assert!(m.step(Event::Tick, 120).is_empty());
+    assert_eq!(m.views()[0].status, TransferStatus::Paused);
+    assert!(m.step(Event::Fetch(other.clone()), 125).is_empty());
+    assert_eq!(m.views()[1].status, TransferStatus::Queued);
+    assert_eq!(m.step(Event::Fetch(attachment), 130), vec![request(1)]);
+    let effects = m.step(
+        Event::Chunk(Chunk {
+            attachment_id: FILE_ID.into(),
+            index: 1,
+            count: 2,
+            data: encode_chunk_data(b"y").unwrap(),
+        }),
+        140,
+    );
+    assert!(effects.contains(&Effect::Send(Envelope::Download(Download {
+        attachment_id: other.id,
+        index: 0,
+    }))));
+}
+
+#[test]
 fn machine_resumable_download_out_of_order_relaunch_and_errors() {
     let dir = TempDir::new("resume-dl");
     let data = pattern_bytes(4 * CHUNK_BYTES + 77);
