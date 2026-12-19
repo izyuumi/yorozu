@@ -50,7 +50,8 @@ import YorozuWire
         #expect(s.row(sent.messageId)?.text == back.text)
     }
 
-    @Test func reconnectRecoversAnAlreadyDeliveredAnswerWithoutResending() async throws {
+    @Test(arguments: [true, false])
+    func reconnectSettlesADeliveredTurnWithoutResending(answerFromHistory: Bool) async throws {
         let caps = [ErrorInfo.reasonCapability, ErrorInfo.sessionReportCapability]
         let s = try await FlowSession(caps)
         s.model.send("Finish before reconnect", in: s.id)
@@ -70,13 +71,26 @@ import YorozuWire
         try #require(await s.harness.settled { s.model.sessionsOpened > before })
 
         let answer = WireEvent.newId()
-        await s.transport.emit(.event(.history(History(convId: s.id, items: [
-            HistoryItem(kind: .user, id: sent.messageId, seq: 1, ts: sentAt, text: sent.text),
-            HistoryItem(kind: .agent, id: answer, seq: 2, ts: sentAt + 1, text: "Done"),
-        ], more: false, rev: 2))))
+        if answerFromHistory {
+            await s.transport.emit(.event(.history(History(convId: s.id, items: [
+                HistoryItem(kind: .user, id: sent.messageId, seq: 1, ts: sentAt, text: sent.text),
+                HistoryItem(kind: .agent, id: answer, seq: 2, ts: sentAt + 1, text: "Done"),
+            ], more: false, rev: 2))))
+        } else {
+            let ref = MessageRef(convId: s.id, messageId: sent.messageId)
+            await s.transport.emit(.event(.runStarted(ref)))
+            try #require(await s.harness.settled { s.row(sent.messageId)?.status == .read })
+            #expect(s.model.typing.contains(s.id))
+            #expect(s.model.awaitingReply.contains(s.id))
+            await s.transport.emit(.event(.reply(Reply(convId: s.id, messageId: answer, text: "Done", ts: sentAt + 1))))
+            await s.transport.emit(.event(.typing(Typing(convId: s.id, active: false))))
+            try #require(await s.harness.settled { !s.model.hostWorking(s.id) })
+        }
         try #require(await s.harness.settled { s.row(answer) != nil })
         #expect(s.model.conversations[s.id]?.transcript.map(\.id) == [sent.messageId, answer])
         #expect(!s.model.awaitingReply.contains(s.id))
+        #expect(!s.model.typing.contains(s.id))
+        #expect(s.model.conversations[s.id]?.items.contains { $0.kind == .error } == false)
 
         let followUp = WireEvent.newId()
         s.model.send("Follow-up", in: s.id, messageId: followUp)
