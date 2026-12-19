@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.19.0
+
+### Features
+
+- **ios:** open agent videos after download (#1118)
+
+### Fixes
+
+- **ios:** ignore late stall progress from the previous turn (#1058)
+
 ## 0.18.1
 
 ### Fixes
