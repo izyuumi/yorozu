@@ -168,6 +168,24 @@ test("attachmentDisplayState covers remote, transferring, failed, unsupported an
   assert.equal(failed.canDownload, true);
 });
 
+test("a completed download with known missing local bytes offers download again, not Open", () => {
+  const att = { id: "file", name: "report.pdf", mime: "application/pdf", size: 3072 };
+  const completed = {
+    attachmentId: att.id, name: att.name, mime: att.mime, size: att.size,
+    direction: "download", status: { state: "completed" }, doneChunks: 1, totalChunks: 1, progress: 1,
+  } as const;
+  for (const local of [undefined, true]) {
+    assert.equal(attachmentDisplayState(att, completed, local, false).canOpen, true);
+  }
+  const missing = attachmentDisplayState(att, completed, false, true);
+  assert.equal(missing.canOpen, false);
+  assert.equal(missing.canDownload, true);
+  assert.equal(missing.canSaveAs, true);
+  const unsupported = attachmentDisplayState(att, completed, false, false);
+  assert.equal(unsupported.canOpen, false);
+  assert.equal(unsupported.canSaveAs, false);
+});
+
 test("extractPastedImages accepts screenshots, copied images and image files, while keeping styled text as text", () => {
   const png = { name: "image.png", type: "image/png", size: 120 };
   const screenshot = extractPastedImages({

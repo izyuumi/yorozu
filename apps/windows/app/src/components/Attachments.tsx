@@ -224,7 +224,7 @@ function FileAttachmentRow({
   knownLocal?: boolean;
 }) {
   const { t } = useI18n();
-  const [local, setLocal] = useState(knownLocal ?? false);
+  const [local, setLocal] = useState(knownLocal);
   const statusKey = transfer?.status.state ?? "none";
 
   useEffect(() => {
