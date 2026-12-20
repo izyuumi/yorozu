@@ -5836,6 +5836,8 @@ dependencies = [
  "tokio",
  "unicode-segmentation",
  "uuid",
+ "webview2-com",
+ "windows",
  "yorozu-core",
 ]
 
