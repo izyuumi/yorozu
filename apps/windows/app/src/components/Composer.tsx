@@ -4,12 +4,13 @@ import {
   discardStagedAttachment,
   pickAttachments,
   sendAttachments,
-  stagePastedAttachment,
+  stagePastedAttachments,
   type StageBatchResult,
   type StagedAttachment,
   type TransferView,
 } from "../api";
 import { useI18n } from "../i18n";
+import { isMac, sendWithCtrlEnter, subscribeSendShortcut } from "../sendShortcut";
 import type { ConversationMemory } from "../screens/Conversation";
 import { AutomationChip } from "../screens/Crons";
 import { subscribeDraft } from "../screens/automation";
@@ -21,12 +22,12 @@ import {
   attachmentLabels,
   bytesToBase64,
   composerAttachmentState,
-  extractPastedImages,
+  extractPastedFiles,
   formatTooLarge,
   formatTooMany,
   formatUnreadable,
   pastedImageLabel,
-  pastedImageName,
+  pastedFileName,
   removeStagedAttachment,
   submitComposerMessage,
   updateComposerDraft,
@@ -52,6 +53,7 @@ export function Composer({
   act: (task: Promise<void>) => void;
 }) {
   const { t } = useI18n();
+  const ctrlEnter = useSyncExternalStore(subscribeSendShortcut, sendWithCtrlEnter, sendWithCtrlEnter);
   const labels = attachmentLabels(t);
   const subscribe = (listener: () => void) => subscribeDraft(memory, listener);
   const text = useSyncExternalStore(subscribe, () => memory.draft);
@@ -73,10 +75,11 @@ export function Composer({
   const uploads = activeUploadTransfers(transfers, dismissedUploads, convId);
 
   const applyBatch = (result: StageBatchResult) => applyAttachmentBatch(memory, result, mediaMaxBytes, t, discardStagedAttachment);
+  const remainingSlots = () => Math.max(0, MAX_ATTACHMENTS - (memory.attachments?.length ?? 0));
 
   const onPick = () => {
     if (picking || sending || !attachmentsAvailable) return;
-    const remaining = Math.max(0, MAX_ATTACHMENTS - (memory.attachments?.length ?? 0));
+    const remaining = remainingSlots();
     if (remaining === 0) {
       updateComposerDraft(memory, { attachmentError: formatTooMany(MAX_ATTACHMENTS, t) });
       return;
@@ -89,41 +92,48 @@ export function Composer({
       .finally(() => setPicking(false));
   };
 
+  const pasteClipboardFiles = () => {
+    if (isMac || !attachmentsAvailable || sending) return;
+    void stagePastedAttachments({ kind: "clipboard", remaining: remainingSlots() }).then(result => {
+      if (result.staged.length || result.errors.length) applyBatch(result);
+    }, error => updateComposerDraft(memory, { attachmentError: String(error) }));
+  };
+
   const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     if (!attachmentsAvailable || sending) return;
-    const images = extractPastedImages(event.clipboardData);
-    if (images.length === 0) return;
+    if (!event.clipboardData) return pasteClipboardFiles();
+    const files = extractPastedFiles(event.clipboardData);
+    if (!files.length) {
+      if (!event.clipboardData.getData("text/plain")) pasteClipboardFiles();
+      return;
+    }
     event.preventDefault();
     void (async () => {
+      let remaining = remainingSlots();
       const staged: StagedAttachment[] = [];
       const errors: string[] = [];
-      let remaining = Math.max(0, MAX_ATTACHMENTS - (memory.attachments?.length ?? 0));
-      let overflowed = false;
-      for (let i = 0; i < images.length; i++) {
+      for (const [index, file] of files.entries()) {
         if (remaining <= 0) {
-          overflowed = true;
+          errors.push(formatTooMany(MAX_ATTACHMENTS, t));
           break;
         }
-        const file = images[i];
-        const name = pastedImageName(file, i, images.length);
+        const name = pastedFileName(file, index, files.length);
         if (file.size > mediaMaxBytes) {
           errors.push(formatTooLarge(pastedImageLabel(name, labels.pastedImage), file.size, mediaMaxBytes, t));
           continue;
         }
         try {
           const bytes = new Uint8Array(await file.arrayBuffer());
-          const item = await stagePastedAttachment(
-            name,
-            file.type || "image/png",
-            bytesToBase64(bytes),
-          );
-          staged.push(item);
-          remaining -= 1;
+          const result = await stagePastedAttachments({
+            kind: "file", name, mime: file.type || "application/octet-stream", dataBase64: bytesToBase64(bytes),
+          });
+          staged.push(...result.staged);
+          errors.push(...result.errors);
+          remaining -= result.staged.length;
         } catch (error) {
           errors.push(error instanceof Error ? error.message : String(error) || formatUnreadable(name, t));
         }
       }
-      if (overflowed) errors.push(formatTooMany(MAX_ATTACHMENTS, t));
       applyBatch({ staged, errors });
     })();
   };
@@ -166,6 +176,7 @@ export function Composer({
     </div>}
     <LocalizedShared><ComposerFields
       rows={1}
+      ctrlEnterOnly={isMac || ctrlEnter}
       label={t("Message")}
       sendLabel={t("Send")}
       value={text}
@@ -174,6 +185,7 @@ export function Composer({
       limit={state.limitMessage}
       onChange={e => updateComposerDraft(memory, { draft: e.target.value })}
       onPaste={onPaste}
+      onMissingPaste={pasteClipboardFiles}
       onSubmit={e => {
         e.preventDefault();
         const task = submitComposerMessage(

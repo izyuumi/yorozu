@@ -298,7 +298,7 @@ test("screens render in English, Japanese and French with English fallback for d
       "export const saveAttachmentAs = () => Promise.resolve('cancelled');",
       "export const pickAttachments = () => Promise.resolve({ staged: [], errors: [] });",
       "export const stageDroppedAttachments = () => Promise.resolve({ staged: [], errors: [] });",
-      "export const stagePastedAttachment = () => Promise.resolve({});",
+      "export const stagePastedAttachments = () => Promise.resolve({ staged: [], errors: [] });",
       "export const discardStagedAttachment = () => Promise.resolve();",
       "export const sendAttachments = () => Promise.resolve();",
       "export const onAttachmentDrag = () => () => {};",
@@ -409,6 +409,7 @@ test("screens render in English, Japanese and French with English fallback for d
       [/from "react\/jsx-runtime"/g, `from "${jsxUrl}"`],
       [/from "react"/g, `from "${reactUrl}"`],
       [/from "\.\.\/i18n"/g, `from "${i18nUrl}"`],
+      [/from "\.\.\/sendShortcut"/g, `from "${new URL("../sendShortcut.ts", import.meta.url).href}"`],
       [/import\.meta\.url/g, JSON.stringify(settingsFileUrl.href)],
     ],
   );
@@ -453,7 +454,7 @@ test("screens render in English, Japanese and French with English fallback for d
   assert.match(enHtml, /Automations/);
   assert.match(enHtml, /New Conversation/);
   assert.match(enHtml, /Paired Devices/);
-  assert.match(enHtml, /General settings will appear here\./);
+  assert.match(enHtml, /Send with Ctrl\+Enter/);
   assert.match(enHtml, /No sign-in problems found\./);
 
   const jaHtml = renderAll("ja");
@@ -463,7 +464,7 @@ test("screens render in English, Japanese and French with English fallback for d
   assert.match(jaHtml, /ペアリング済みのデバイス/);
   assert.match(jaHtml, /サインインの問題は見つかりませんでした。/);
   assert.match(jaHtml, /Connect to your Mac/);
-  assert.match(jaHtml, /General settings will appear here\./);
+  assert.match(jaHtml, /Send with Ctrl\+Enter/);
 
   const frHtml = renderAll("fr");
   assert.match(frHtml, /Scanner le code QR/);

@@ -1,4 +1,4 @@
-import type { ChangeEvent, ClipboardEvent, FormEvent, ReactNode } from "react";
+import { useRef, type ChangeEvent, type ClipboardEvent, type FormEvent, type ReactNode } from "react";
 import { useSharedLabels } from "./labels";
 
 type PairBoxProps = {
@@ -69,6 +69,8 @@ export function ChatHeader({ title, titleId, navigation, status, actions }: {
 }
 
 type ComposerProps = {
+  ctrlEnterOnly?: boolean;
+  onMissingPaste?: () => void;
   formId?: string; buttonId?: string; label: string; sendLabel: string; wide?: boolean;
   value?: string; onChange?: (event: ChangeEvent<HTMLTextAreaElement>) => void;
   onPaste?: (event: ClipboardEvent<HTMLTextAreaElement>) => void;
@@ -84,6 +86,7 @@ export function fitComposer(field: HTMLTextAreaElement | null) {
 
 export function ComposerFields(props: ComposerProps) {
   const labels = useSharedLabels();
+  const waitingForPaste = useRef(false);
   return <form id={props.formId} className={props.leading ? "composer has-leading" : "composer"} onSubmit={props.onSubmit}>
     {props.leading}
     <label className="visually-hidden" htmlFor="message">{props.label}</label>
@@ -91,13 +94,26 @@ export function ComposerFields(props: ComposerProps) {
       value={props.value} aria-invalid={!!props.limit}
       aria-describedby={props.limit ? "message-limit" : undefined}
       onChange={event => { fitComposer(event.currentTarget); props.onChange?.(event); }}
-      onPaste={props.onPaste}
+      onPaste={event => {
+        waitingForPaste.current = false;
+        props.onPaste?.(event);
+      }}
+      onBlur={() => { waitingForPaste.current = false; }}
+      onKeyUp={e => {
+        if (waitingForPaste.current && e.key.toLowerCase() === "v") {
+          waitingForPaste.current = false;
+          props.onMissingPaste?.();
+        }
+      }}
       maxLength={props.wide ? 60_000 : undefined} required={props.wide}
       onKeyDown={e => {
-        if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) {
-          e.preventDefault();
-          e.currentTarget.form?.requestSubmit();
-        }
+        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+        if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === "v") waitingForPaste.current = true;
+        if (e.key !== "Enter") return;
+        const plainSend = !props.ctrlEnterOnly && !e.shiftKey && !e.altKey && !e.currentTarget.value.includes("\n");
+        if (!e.ctrlKey && !e.metaKey && !plainSend) return;
+        e.preventDefault();
+        if (!props.disabled) e.currentTarget.form?.requestSubmit();
       }} />
     <button className="primary-button send-button" id={props.buttonId} disabled={props.disabled} type="submit" aria-label={props.sendLabel} title={props.sendLabel}>
       <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 19V5m-6 6 6-6 6 6" /></svg>

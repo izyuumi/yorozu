@@ -241,7 +241,7 @@ pub fn run() {
             local_network::open_local_network_settings,
             attachments::pick_attachments,
             attachments::stage_dropped_attachments,
-            attachments::stage_pasted_attachment,
+            attachments::stage_pasted_attachments,
             attachments::discard_staged_attachment,
             attachments::send_attachments,
             attachments::fetch_attachment,
