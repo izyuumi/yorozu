@@ -115,7 +115,7 @@ jobs:
       always() &&
       (
         (
-          (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+          github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
           && needs.installer.result == 'success'
           && needs.attach-beta-test.result == 'success'
         ) ||
