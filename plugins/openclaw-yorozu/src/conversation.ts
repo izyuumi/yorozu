@@ -24,7 +24,7 @@ import { storeCard, storeCardText } from "./presentations.js";
 import { noteReply } from "./replies.js";
 import { noteFirstMessage } from "./push.js";
 import { activityTurn, broadcast, notifyReply } from "./relay.js";
-import { runFailed } from "./failures.js";
+import { failureReason, runFailed } from "./failures.js";
 import { isTemporary, park } from "./retry.js";
 import { currentLedger } from "./runs.js";
 import { yorozuRuntime } from "./runtime.js";
@@ -74,6 +74,26 @@ export async function hostModes(cfg: OpenClawConfig, accountId?: string | null):
   if (!(await commandsAllowed(cfg, accountId))) return [];
   return queueOverride() ? ["steer", "queue"] : ["steer"];
 }
+
+const TOO_LARGE_TEXT =
+  "Earlier attachments in this conversation exceeded the model's request limit. If the Yorozu attachment budget hook is not enabled, send /new to reset this conversation.";
+
+const OTHER_CAUSE = /exceed the model's context window before chat history|message exceeds the model's context window on its own/i;
+
+function tooLarge(error: unknown): boolean {
+  try {
+    if (OTHER_CAUSE.test(String(error))) return false;
+    const { reason } = failureReason(error);
+    return reason === "context_overflow" || reason === "request_too_large";
+  } catch {
+    return false;
+  }
+}
+
+const failText = (error: unknown, detail: string) => (tooLarge(error) ? `${TOO_LARGE_TEXT} ${detail}` : detail).slice(0, 500);
+
+const errorReplyText = (text: string | undefined, isError: boolean | undefined) =>
+  isError === true && text && tooLarge(text) ? `${text}\n\n${TOO_LARGE_TEXT}` : text;
 
 const survivesCommand = (text: string) => !!text && text === text.trim() && !/^[/!:]/.test(text) && !text.includes("\\n");
 
@@ -444,7 +464,9 @@ export async function handleMessage(
                 const heading = login ? loginHeading(payload, headingSent) : undefined;
                 if (heading && headingSent === heading) return;
                 if (heading) headingSent = heading;
-                const replyText = heading ?? (login && payload.text ? rewriteLoginHeading(redactLoginCompletion(payload.text)) : payload.text);
+                const replyText = heading ?? (login && payload.text
+                  ? rewriteLoginHeading(redactLoginCompletion(payload.text))
+                  : info.kind === "final" ? errorReplyText(payload.text, payload.isError) : payload.text);
                 const codeForReply = signInClaim && replyText ? signInState?.remember(convId, signInClaim, replyText) : undefined;
                 const card = payloadCard({ text: replyText, presentation: heading || codeForReply ? undefined : payload.presentation }, ctx.presentationSdk, log);
                 if (!card.text.trim() && !urls.length && !card.presentation) return;
@@ -519,7 +541,7 @@ export async function handleMessage(
       const retrying = !stopped && !login && !firstReply && !toolRan && isTemporary(error) && (await park(message, attempt, current).catch(() => false));
       const detail = errorMessage(error);
       log?.warn(`yorozu: run ${stopped ? "stopped" : "failed"}${retrying ? ` (retry ${attempt + 1} queued)` : ""}: ${detail}`);
-      if (!retrying && !stopped) send(runFailed(login ? detail : error, detail.slice(0, 500), convId, messageId));
+      if (!retrying && !stopped) send(runFailed(login ? detail : error, failText(login ? detail : error, detail), convId, messageId));
       ended = retrying ? "retrying" : stopped ? "gone" : "failed";
     }
     if (!login && current()) void maybeTitle(cfg, route.agentId, convId, log);
@@ -527,7 +549,7 @@ export async function handleMessage(
     const detail = errorMessage(error);
     ctx.log?.warn(`yorozu: run failed before start: ${detail}`);
     ended = "failed";
-    send(runFailed(login ? detail : error, detail.slice(0, 500), convId, messageId));
+    send(runFailed(login ? detail : error, failText(login ? detail : error, detail), convId, messageId));
   } finally {
     if (deferred && !runningTurn(convId)) setTyping(false);
     const settled = turn.dispatchReturned(deferred, firstReply ? "done" : ended);

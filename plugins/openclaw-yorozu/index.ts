@@ -1,5 +1,6 @@
 import { defineChannelPluginEntry } from "openclaw/plugin-sdk/channel-core";
 import { ErrorCodes, errorShape, type GatewayRequestHandlerOptions } from "openclaw/plugin-sdk/gateway-runtime";
+import { attachmentBudget } from "./src/attachment-budget.js";
 import { CARD_GUIDANCE } from "./src/cards.js";
 import { yorozuPlugin } from "./src/channel.js";
 import { listDevices } from "./src/devices.js";
@@ -90,6 +91,11 @@ export default defineChannelPluginEntry({
       api.on("model_call_ended", modelCallEnded);
     } catch {
       api.logger.warn("yorozu: model call hook unavailable");
+    }
+    try {
+      api.on("before_model_request", attachmentBudget(ownSession));
+    } catch {
+      api.logger.warn("yorozu: model request hook unavailable");
     }
   },
 });
