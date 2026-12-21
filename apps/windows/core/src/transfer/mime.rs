@@ -1,0 +1,180 @@
+use super::wire_name;
+use std::path::Path;
+
+const TYPES: &[(&str, &[&str])] = &[
+    (
+        "text/plain",
+        &[
+            "txt",
+            "log",
+            "ini",
+            "cfg",
+            "conf",
+            "env",
+            "properties",
+            "dockerfile",
+            "gitignore",
+            "editorconfig",
+        ],
+    ),
+    ("text/markdown", &["md", "markdown", "mdown"]),
+    ("text/csv", &["csv"]),
+    ("text/tab-separated-values", &["tsv"]),
+    ("text/x-python", &["py", "pyw", "pyi"]),
+    ("text/x-rust", &["rs"]),
+    ("text/x-go", &["go"]),
+    ("text/javascript", &["js", "mjs", "cjs"]),
+    ("text/typescript", &["ts", "tsx", "mts", "cts"]),
+    ("text/jsx", &["jsx"]),
+    ("text/x-java-source", &["java"]),
+    ("text/x-kotlin", &["kt", "kts"]),
+    ("text/x-c", &["c", "h"]),
+    ("text/x-c++", &["cpp", "cc", "cxx", "hpp", "hh", "hxx"]),
+    ("text/x-csharp", &["cs"]),
+    ("text/x-ruby", &["rb"]),
+    ("application/x-httpd-php", &["php"]),
+    ("text/x-swift", &["swift"]),
+    ("text/x-objective-c", &["m"]),
+    ("text/x-objective-c++", &["mm"]),
+    ("text/x-scala", &["scala"]),
+    ("text/x-lua", &["lua"]),
+    ("text/x-r-source", &["r"]),
+    ("text/x-perl", &["pl", "pm"]),
+    ("application/x-sh", &["sh", "bash", "zsh"]),
+    ("text/x-powershell", &["ps1"]),
+    ("application/x-bat", &["bat", "cmd"]),
+    ("application/sql", &["sql"]),
+    ("application/yaml", &["yaml", "yml"]),
+    ("application/toml", &["toml"]),
+    ("application/xml", &["xml", "xsd", "xsl"]),
+    ("text/html", &["html", "htm"]),
+    ("text/css", &["css"]),
+    ("text/x-scss", &["scss"]),
+    ("text/x-sass", &["sass"]),
+    ("text/less", &["less"]),
+    ("application/json", &["json"]),
+    ("application/jsonc", &["jsonc"]),
+    ("application/x-ndjson", &["ndjson", "jsonl"]),
+    ("application/geo+json", &["geojson"]),
+    ("application/vnd.sqlite3", &["sqlite", "sqlite3"]),
+    ("application/vnd.apache.parquet", &["parquet"]),
+    ("text/x-diff", &["diff", "patch"]),
+    ("application/x-tex", &["tex"]),
+    ("application/x-subrip", &["srt"]),
+    ("text/vtt", &["vtt"]),
+    ("application/graphql", &["graphql", "gql"]),
+    ("text/x-protobuf", &["proto"]),
+    ("application/pdf", &["pdf"]),
+    ("application/rtf", &["rtf"]),
+    ("application/msword", &["doc"]),
+    (
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        &["docx"],
+    ),
+    ("application/vnd.ms-excel", &["xls"]),
+    (
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        &["xlsx"],
+    ),
+    ("application/vnd.ms-powerpoint", &["ppt"]),
+    (
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        &["pptx"],
+    ),
+    ("application/vnd.oasis.opendocument.text", &["odt"]),
+    ("application/vnd.oasis.opendocument.spreadsheet", &["ods"]),
+    ("application/vnd.oasis.opendocument.presentation", &["odp"]),
+    ("application/vnd.apple.pages", &["pages"]),
+    ("application/vnd.apple.numbers", &["numbers"]),
+    ("application/vnd.apple.keynote", &["key"]),
+    ("application/epub+zip", &["epub"]),
+    ("application/x-mobipocket-ebook", &["mobi"]),
+    ("application/zip", &["zip"]),
+    ("application/x-tar", &["tar"]),
+    ("application/gzip", &["gz", "tgz"]),
+    ("application/x-bzip2", &["bz2", "tbz2"]),
+    ("application/x-xz", &["xz", "txz"]),
+    ("application/x-7z-compressed", &["7z"]),
+    ("application/vnd.rar", &["rar"]),
+    ("application/zstd", &["zst", "zstd"]),
+    ("audio/mpeg", &["mp3"]),
+    ("audio/wav", &["wav"]),
+    ("audio/ogg", &["ogg", "oga"]),
+    ("audio/opus", &["opus"]),
+    ("audio/flac", &["flac"]),
+    ("audio/aac", &["aac"]),
+    ("audio/mp4", &["m4a", "m4b"]),
+    ("audio/x-ms-wma", &["wma"]),
+    ("audio/aiff", &["aiff", "aif"]),
+    ("audio/midi", &["mid", "midi"]),
+    ("video/mp4", &["mp4", "m4v"]),
+    ("video/quicktime", &["mov"]),
+    ("video/x-matroska", &["mkv"]),
+    ("video/x-msvideo", &["avi"]),
+    ("video/webm", &["webm"]),
+    ("video/x-ms-wmv", &["wmv"]),
+    ("video/x-flv", &["flv"]),
+    ("video/mpeg", &["mpeg", "mpg"]),
+    ("video/ogg", &["ogv"]),
+    ("image/png", &["png"]),
+    ("image/jpeg", &["jpg", "jpeg", "jpe", "jfif"]),
+    ("image/gif", &["gif"]),
+    ("image/webp", &["webp"]),
+    ("image/bmp", &["bmp"]),
+    ("image/tiff", &["tiff", "tif"]),
+    ("image/vnd.microsoft.icon", &["ico"]),
+    ("image/svg+xml", &["svg"]),
+    ("image/heic", &["heic"]),
+    ("image/heif", &["heif"]),
+    ("image/avif", &["avif"]),
+    ("message/rfc822", &["eml"]),
+    ("application/vnd.ms-outlook", &["msg"]),
+    ("text/calendar", &["ics"]),
+    ("text/vcard", &["vcf"]),
+    ("font/ttf", &["ttf"]),
+    ("font/otf", &["otf"]),
+    ("font/woff", &["woff"]),
+    ("font/woff2", &["woff2"]),
+    ("font/collection", &["ttc"]),
+    ("application/vnd.ms-fontobject", &["eot"]),
+];
+
+pub fn extension_mime(name: &str) -> Option<&'static str> {
+    let ext = match Path::new(name).extension() {
+        Some(ext) => ext.to_str()?.to_ascii_lowercase(),
+        None if name.eq_ignore_ascii_case("Dockerfile") => return Some("text/plain"),
+        None => name.strip_prefix('.')?.to_ascii_lowercase(),
+    };
+    TYPES
+        .iter()
+        .find(|(_, extensions)| extensions.contains(&ext.as_str()))
+        .map(|(mime, _)| *mime)
+}
+
+pub fn ensure_extension(name: &str, mime: &str) -> String {
+    if Path::new(name).extension().is_some() || extension_mime(name).is_some() {
+        return name.to_owned();
+    }
+    let mime = mime
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let ext = match mime.as_str() {
+        "image/jpg" => "jpg",
+        "image/x-icon" => "ico",
+        "text/rtf" => "rtf",
+        "text/xml" => "xml",
+        "text/yaml" | "application/x-yaml" => "yaml",
+        "application/x-rar-compressed" => "rar",
+        "application/x-zip-compressed" => "zip",
+        "audio/x-wav" => "wav",
+        "audio/x-m4a" => "m4a",
+        _ => match TYPES.iter().find(|(kind, _)| *kind == mime) {
+            Some((_, extensions)) => extensions[0],
+            None => return name.to_owned(),
+        },
+    };
+    wire_name(&format!("{name}.{ext}"))
+}

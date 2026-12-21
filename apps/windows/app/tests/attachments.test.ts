@@ -10,14 +10,14 @@ import {
   attachmentLabels,
   bytesToBase64,
   composerAttachmentState,
-  extractPastedImages,
+  extractPastedFiles,
   formatBytes,
   formatTooLarge,
   formatTooMany,
   formatUnreadable,
   mergeStagedAttachments,
   pastedImageLabel,
-  pastedImageName,
+  pastedFileName,
   removeStagedAttachment,
   submitComposerMessage,
   updateComposerDraft,
@@ -168,16 +168,19 @@ test("attachmentDisplayState covers remote, transferring, failed, unsupported an
   assert.equal(failed.canDownload, true);
 });
 
-test("extractPastedImages accepts screenshots, copied images and image files, while keeping styled text as text", () => {
+test("extractPastedFiles accepts files from either clipboard list and keeps styled text as text", () => {
+  const pdf = { name: "report.pdf", type: "application/pdf", size: 42 };
+  assert.deepEqual(extractPastedFiles({ files: [pdf] }), [pdf]);
+  assert.deepEqual(extractPastedFiles({ items: [{ kind: "file", getAsFile: () => pdf }] }), [pdf]);
   const png = { name: "image.png", type: "image/png", size: 120 };
-  const screenshot = extractPastedImages({
+  const screenshot = extractPastedFiles({
     items: [{ kind: "file", type: "image/png", getAsFile: () => png }],
     types: ["Files"],
     getData: () => "",
   });
   assert.deepEqual(screenshot, [png]);
 
-  const browserImg = extractPastedImages({
+  const browserImg = extractPastedFiles({
     items: [{ kind: "file", type: "image/png", getAsFile: () => png }],
     types: ["text/html", "Files"],
     getData: fmt => (fmt === "text/html" ? "<img src=x>" : ""),
@@ -185,14 +188,14 @@ test("extractPastedImages accepts screenshots, copied images and image files, wh
   assert.deepEqual(browserImg, [png]);
 
   const finderImg = { name: "cat.png", type: "image/png", size: 400 };
-  const finderCopy = extractPastedImages({
+  const finderCopy = extractPastedFiles({
     items: [{ kind: "file", type: "image/png", getAsFile: () => finderImg }],
     types: ["text/plain", "Files"],
     getData: fmt => (fmt === "text/plain" ? "cat.png" : ""),
   });
   assert.deepEqual(finderCopy, [finderImg]);
 
-  const styledText = extractPastedImages({
+  const styledText = extractPastedFiles({
     items: [
       { kind: "string", type: "text/plain", getAsFile: () => null },
       { kind: "file", type: "image/png", getAsFile: () => png },
@@ -203,10 +206,10 @@ test("extractPastedImages accepts screenshots, copied images and image files, wh
   assert.deepEqual(styledText, []);
 });
 
-test("pastedImageName and bytesToBase64 handle anonymous and large binary payloads", () => {
-  assert.equal(pastedImageName({ name: "image.png", type: "image/png" }, 0, 1), "Pasted image.png");
-  assert.equal(pastedImageName({ name: "", type: "image/jpeg" }, 1, 2), "Pasted image 2.jpg");
-  assert.equal(pastedImageName({ name: "diagram.webp", type: "image/webp" }, 0, 1), "diagram.webp");
+test("pastedFileName and bytesToBase64 handle anonymous and large binary payloads", () => {
+  assert.equal(pastedFileName({ name: "image.png", type: "image/png" }, 0, 1), "Pasted image.png");
+  assert.equal(pastedFileName({ name: "", type: "image/jpeg" }, 1, 2), "Pasted image 2.jpg");
+  assert.equal(pastedFileName({ name: "diagram.webp", type: "image/webp" }, 0, 1), "diagram.webp");
 
   const payload = new Uint8Array(70_000);
   for (let i = 0; i < payload.length; i++) payload[i] = i & 0xff;
@@ -219,7 +222,7 @@ test("attachment labels and formatters translate in Japanese and fall back to En
   const ja = createTranslator("ja");
   const jaLabels = attachmentLabels(ja);
   assert.notEqual(jaLabels.pastedImage, enLabels.pastedImage);
-  const wireName = pastedImageName({ name: "", type: "image/png" }, 0, 1);
+  const wireName = pastedFileName({ name: "", type: "image/png" }, 0, 1);
   assert.equal(wireName, "Pasted image.png");
   assert.equal(pastedImageLabel(wireName, jaLabels.pastedImage), `${ja("Pasted image")}.png`);
   assert.equal(pastedImageLabel("Pasted image 2.jpg", jaLabels.pastedImage), `${ja("Pasted image")} 2.jpg`);

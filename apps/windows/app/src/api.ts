@@ -97,7 +97,8 @@ export function onNotificationOpen(callback: () => void): () => void {
 }
 export const pickAttachments = (remaining: number) => invoke<StageBatchResult>("pick_attachments", { remaining });
 export const stageDroppedAttachments = (dropId: string, remaining: number) => invoke<StageBatchResult>("stage_dropped_attachments", { dropId, remaining });
-export const stagePastedAttachment = (name: string, mime: string, dataBase64: string) => invoke<StagedAttachment>("stage_pasted_attachment", { name, mime, dataBase64 });
+type PasteSource = { kind: "clipboard"; remaining: number } | { kind: "file"; name: string; mime: string; dataBase64: string };
+export const stagePastedAttachments = (source: PasteSource) => invoke<StageBatchResult>("stage_pasted_attachment", { source });
 export const discardStagedAttachment = (id: string) => invoke<void>("discard_staged_attachment", { id });
 export const sendAttachments = (convId: string, text: string, stagedIds: string[]) => invoke<void>("send_attachments", { convId, text, stagedIds });
 export const fetchAttachment = (attachment: Attachment) => invoke<void>("fetch_attachment", { attachment });

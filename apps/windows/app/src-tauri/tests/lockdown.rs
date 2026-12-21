@@ -156,7 +156,7 @@ fn navigation_stays_in_the_app_origin() {
 }
 
 #[test]
-fn ui_uses_no_storage_and_no_network() {
+fn ui_uses_no_network_and_stores_only_the_send_shortcut() {
     let banned = [
         "localStorage",
         "sessionStorage",
@@ -165,7 +165,8 @@ fn ui_uses_no_storage_and_no_network() {
         "WebSocket",
     ];
     let mut files = 0;
-    let mut dirs = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("../src")];
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../src");
+    let mut dirs = vec![src.clone()];
     while let Some(dir) = dirs.pop() {
         for entry in fs::read_dir(&dir).unwrap() {
             let path = entry.unwrap().path();
@@ -174,7 +175,13 @@ fn ui_uses_no_storage_and_no_network() {
                 continue;
             }
             files += 1;
-            let text = fs::read_to_string(&path).unwrap();
+            let mut text = fs::read_to_string(&path).unwrap();
+            if path == src.join("sendShortcut.ts") {
+                assert!(text.contains(r#"const key = "yorozu.sendWithCtrlEnter";"#));
+                text = text
+                    .replacen("window.localStorage.getItem(key)", "", 1)
+                    .replacen("window.localStorage.setItem(key, String(enabled))", "", 1);
+            }
             for word in banned {
                 assert!(!text.contains(word), "{} uses {word}", path.display());
             }

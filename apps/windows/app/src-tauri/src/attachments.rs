@@ -20,8 +20,8 @@ use yorozu_core::{
     i18n::{self, Arg, Locale},
     model::{valid_id, Attachment},
     transfer::{
-        safe_name, valid_attachment, wire_mime, wire_name, OutgoingFile, DEFAULT_MAX_BYTES,
-        MAX_PER_MESSAGE, MAX_TEXT_UTF16,
+        cache_name, cached_path, ensure_extension, extension_mime, safe_name, valid_attachment,
+        wire_mime, wire_name, OutgoingFile, DEFAULT_MAX_BYTES, MAX_PER_MESSAGE, MAX_TEXT_UTF16,
     },
 };
 
@@ -225,7 +225,6 @@ impl AttachmentBridge {
         let id = uuid::Uuid::new_v4().to_string();
         let folder = self.staged_root().join(&id);
         create_private_dir(&folder).map_err(|_| format_unreadable_for(self.locale, &name))?;
-        let dest = folder.join(safe_name(&name));
         let tmp = folder.join(format!("{}.tmp", safe_name(&name)));
 
         let copy_result = copy_bounded(path, &tmp, limit);
@@ -240,12 +239,14 @@ impl AttachmentBridge {
                 return Err(format_unreadable_for(self.locale, &name));
             }
         };
+        let mime = detect_mime(&name, None, &head);
+        let name = ensure_extension(&name, &mime);
+        let dest = folder.join(safe_name(&name));
         if replace_file(&tmp, &dest).is_err() {
             let _ = fs::remove_dir_all(&folder);
             return Err(format_unreadable_for(self.locale, &name));
         }
 
-        let mime = detect_mime(&name, None, &head);
         let is_image = is_image_mime(&mime);
         let preview_url = build_preview_url(&dest, &mime, size);
         let entry = StagedEntry {
@@ -407,10 +408,10 @@ pub fn local_attachment_path(data_dir: &Path, attachment: &Attachment) -> Option
     if !valid_attachment(attachment) {
         return None;
     }
-    let path = data_dir
-        .join("attachments")
-        .join(&attachment.id)
-        .join(safe_name(&attachment.name));
+    let path = cached_path(
+        &data_dir.join("attachments").join(&attachment.id),
+        attachment,
+    );
     let meta = fs::metadata(&path).ok()?;
     if !meta.is_file() {
         return None;
@@ -514,89 +515,18 @@ fn sniff_image_mime(head: &[u8]) -> Option<&'static str> {
     None
 }
 
-fn extension_mime(name: &str) -> Option<&'static str> {
-    let ext = Path::new(name)
-        .extension()
-        .and_then(|e| e.to_str())?
-        .to_ascii_lowercase();
-    match ext.as_str() {
-        "png" => Some("image/png"),
-        "jpg" | "jpeg" => Some("image/jpeg"),
-        "gif" => Some("image/gif"),
-        "webp" => Some("image/webp"),
-        "bmp" => Some("image/bmp"),
-        "tif" | "tiff" => Some("image/tiff"),
-        "heic" => Some("image/heic"),
-        "heif" => Some("image/heif"),
-        "avif" => Some("image/avif"),
-        "svg" => Some("image/svg+xml"),
-        "pdf" => Some("application/pdf"),
-        "txt" | "log" => Some("text/plain"),
-        "md" | "markdown" => Some("text/markdown"),
-        "csv" => Some("text/csv"),
-        "json" => Some("application/json"),
-        "xml" => Some("application/xml"),
-        "html" | "htm" => Some("text/html"),
-        "css" => Some("text/css"),
-        "js" | "mjs" => Some("text/javascript"),
-        "ts" | "tsx" => Some("text/typescript"),
-        "zip" => Some("application/zip"),
-        "gz" => Some("application/gzip"),
-        "tar" => Some("application/x-tar"),
-        "mp3" => Some("audio/mpeg"),
-        "wav" => Some("audio/wav"),
-        "m4a" => Some("audio/mp4"),
-        "ogg" => Some("audio/ogg"),
-        "mp4" => Some("video/mp4"),
-        "mov" => Some("video/quicktime"),
-        "webm" => Some("video/webm"),
-        "doc" => Some("application/msword"),
-        "docx" => Some("application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
-        "xls" => Some("application/vnd.ms-excel"),
-        "xlsx" => Some("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
-        "ppt" => Some("application/vnd.ms-powerpoint"),
-        "pptx" => Some("application/vnd.openxmlformats-officedocument.presentationml.presentation"),
-        _ => None,
-    }
-}
-
-fn mime_extension(mime: &str) -> Option<&'static str> {
-    match mime.trim().to_ascii_lowercase().as_str() {
-        "image/png" => Some("png"),
-        "image/jpeg" | "image/jpg" => Some("jpg"),
-        "image/gif" => Some("gif"),
-        "image/webp" => Some("webp"),
-        "image/bmp" => Some("bmp"),
-        "image/tiff" => Some("tiff"),
-        "image/heic" => Some("heic"),
-        "image/avif" => Some("avif"),
-        _ => None,
-    }
-}
-
 fn detect_mime(name: &str, hint: Option<&str>, head: &[u8]) -> String {
-    if let Some(sniffed) = sniff_image_mime(head) {
-        return sniffed.to_owned();
-    }
-    if let Some(hint) = hint.map(str::trim).filter(|m| !m.is_empty()) {
-        if !hint.eq_ignore_ascii_case("application/octet-stream") {
-            return wire_mime(hint);
+    let known = extension_mime(name);
+    let sniff = match known {
+        Some(mime) => mime.starts_with("image/"),
+        None => Path::new(name).extension().is_none(),
+    };
+    if sniff {
+        if let Some(sniffed) = sniff_image_mime(head) {
+            return sniffed.to_owned();
         }
     }
-    if let Some(ext) = extension_mime(name) {
-        return ext.to_owned();
-    }
-    "application/octet-stream".to_owned()
-}
-
-fn ensure_extension(name: &str, mime: &str) -> String {
-    if Path::new(name).extension().is_some() {
-        return name.to_owned();
-    }
-    match mime_extension(mime) {
-        Some(ext) => wire_name(&format!("{name}.{ext}")),
-        None => name.to_owned(),
-    }
+    wire_mime(known.or(hint).unwrap_or_default())
 }
 
 fn build_preview_url(path: &Path, mime: &str, size: u64) -> Option<String> {
@@ -1013,25 +943,98 @@ pub async fn stage_dropped_attachments(
     .map_err(|_| i18n::t("Couldn’t read dropped files.").to_owned())
 }
 
-#[tauri::command]
-pub async fn stage_pasted_attachment(
+#[cfg(windows)]
+fn clipboard_paths() -> Vec<PathBuf> {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+    use windows::Win32::{
+        System::{
+            DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard},
+            Ole::CF_HDROP,
+        },
+        UI::Shell::{DragQueryFileW, HDROP},
+    };
+
+    struct Clipboard;
+    impl Drop for Clipboard {
+        fn drop(&mut self) {
+            let _ = unsafe { CloseClipboard() };
+        }
+    }
+
+    if unsafe { OpenClipboard(None) }.is_err() {
+        return Vec::new();
+    }
+    let _clipboard = Clipboard;
+    let Ok(handle) = (unsafe { GetClipboardData(CF_HDROP.0.into()) }) else {
+        return Vec::new();
+    };
+    let drop = HDROP(handle.0);
+    let count = unsafe { DragQueryFileW(drop, u32::MAX, None) };
+    let mut paths = Vec::new();
+    for index in 0..count.min(MAX_PER_MESSAGE as u32 + 1) {
+        let len = unsafe { DragQueryFileW(drop, index, None) };
+        if !(1..32768).contains(&len) {
+            continue;
+        }
+        let mut buffer = vec![0; len as usize + 1];
+        let copied = unsafe { DragQueryFileW(drop, index, Some(&mut buffer)) };
+        if copied == len && buffer[len as usize] == 0 {
+            paths.push(PathBuf::from(OsString::from_wide(&buffer[..len as usize])));
+        }
+    }
+    paths
+}
+
+#[cfg(not(windows))]
+fn clipboard_paths() -> Vec<PathBuf> {
+    Vec::new()
+}
+
+#[derive(serde::Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum PasteSource {
+    Clipboard {
+        remaining: usize,
+    },
+    File {
+        name: String,
+        mime: String,
+        data_base64: String,
+    },
+}
+
+#[tauri::command(rename = "stage_pasted_attachment")]
+pub async fn stage_pasted_attachments(
     app: AppHandle,
     core: State<'_, Core>,
-    name: String,
-    mime: String,
-    data_base64: String,
-) -> Result<StagedAttachmentView, String> {
+    source: PasteSource,
+) -> Result<StageBatchResult, String> {
     let (available, limit) = host_limits(&core)?;
     if !available {
         return Err(i18n::t(UNSUPPORTED_MESSAGE).into());
     }
-    let app_handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let state = app_handle.state::<AttachmentBridge>();
-        state.stage_bytes(&name, &mime, &data_base64, limit)
+        let state = app.state::<AttachmentBridge>();
+        match source {
+            PasteSource::Clipboard { remaining } => {
+                Ok(state.stage_paths(clipboard_paths(), limit, remaining))
+            }
+            PasteSource::File {
+                name,
+                mime,
+                data_base64,
+            } => Ok(StageBatchResult {
+                staged: vec![state.stage_bytes(&name, &mime, &data_base64, limit)?],
+                errors: Vec::new(),
+            }),
+        }
     })
     .await
-    .map_err(|_| i18n::t("Couldn’t stage pasted image.").to_owned())?
+    .map_err(|_| i18n::t("Couldn’t stage pasted files.").to_owned())?
 }
 
 #[tauri::command]
@@ -1213,7 +1216,7 @@ pub async fn save_attachment_as(
             return Err(format_too_large(&attachment.name, attachment.size, limit));
         }
     }
-    let default_name = safe_name(&attachment.name);
+    let default_name = cache_name(&attachment);
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.dialog()
         .file()
@@ -1467,6 +1470,95 @@ mod tests {
     }
 
     #[test]
+    fn detects_file_types_and_restores_extensions() {
+        for (ext, mime) in [
+            ("py", "text/x-python"),
+            ("rs", "text/x-rust"),
+            ("go", "text/x-go"),
+            ("yaml", "application/yaml"),
+            ("toml", "application/toml"),
+            ("sh", "application/x-sh"),
+            ("sql", "application/sql"),
+            ("txt", "text/plain"),
+            ("csv", "text/csv"),
+            ("md", "text/markdown"),
+            ("json", "application/json"),
+            ("pdf", "application/pdf"),
+            ("rtf", "application/rtf"),
+            ("odt", "application/vnd.oasis.opendocument.text"),
+            ("ods", "application/vnd.oasis.opendocument.spreadsheet"),
+            ("odp", "application/vnd.oasis.opendocument.presentation"),
+            ("pages", "application/vnd.apple.pages"),
+            ("numbers", "application/vnd.apple.numbers"),
+            ("epub", "application/epub+zip"),
+            ("zip", "application/zip"),
+            ("7z", "application/x-7z-compressed"),
+            ("rar", "application/vnd.rar"),
+            ("flac", "audio/flac"),
+            ("mp3", "audio/mpeg"),
+            ("mp4", "video/mp4"),
+            ("mkv", "video/x-matroska"),
+            ("avi", "video/x-msvideo"),
+            ("eml", "message/rfc822"),
+            ("ics", "text/calendar"),
+            ("vcf", "text/vcard"),
+            ("woff2", "font/woff2"),
+        ] {
+            let name = format!("sample.{ext}");
+            assert_eq!(detect_mime(&name, None, &[]), mime);
+            assert_eq!(ensure_extension("sample", mime), name);
+            assert_eq!(ensure_extension("sample.other", mime), "sample.other");
+        }
+        assert_eq!(
+            detect_mime("test.YML", Some("text/plain"), &[]),
+            "application/yaml"
+        );
+        assert_eq!(detect_mime(".env", None, b"BM"), "text/plain");
+        assert_eq!(
+            ensure_extension("sample", "Text/Plain; charset=utf-8"),
+            "sample.txt"
+        );
+        assert_eq!(
+            ensure_extension("sample", "application/octet-stream"),
+            "sample"
+        );
+    }
+
+    #[test]
+    fn only_extensionless_and_image_files_use_image_signatures() {
+        for (head, image) in [
+            (b"BM".as_slice(), "image/bmp"),
+            (b"II*\0", "image/tiff"),
+            (b"MM\0*", "image/tiff"),
+            (b"\x89PNG\r\n\x1a\n", "image/png"),
+            (b"\xff\xd8\xff", "image/jpeg"),
+        ] {
+            assert_eq!(detect_mime("note.txt", Some(image), head), "text/plain");
+            assert_eq!(detect_mime("data.csv", None, head), "text/csv");
+            assert_eq!(detect_mime("readme.md", None, head), "text/markdown");
+            assert_eq!(
+                detect_mime("data.unknown", None, head),
+                "application/octet-stream"
+            );
+            assert_eq!(detect_mime("screenshot", None, head), image);
+            assert_eq!(detect_mime("picture.PNG", None, head), image);
+        }
+    }
+
+    #[test]
+    fn pasted_files_get_safe_cache_names_and_keep_their_bytes() {
+        let dir = TempDir::new("paste-files");
+        let bridge = AttachmentBridge::new(dir.0.clone());
+        let staged = bridge
+            .stage_bytes("CON", "application/pdf", "YWJj", 100)
+            .unwrap();
+        assert_eq!(staged.name, "CON.pdf");
+        assert!(!staged.is_image);
+        let path = bridge.staged_root().join(staged.id).join("_CON.pdf");
+        assert_eq!(fs::read(path).unwrap(), b"abc");
+    }
+
+    #[test]
     fn staging_pasted_image_sniffs_png_builds_preview_and_rejects_oversize() {
         let dir = TempDir::new("paste");
         let bridge = AttachmentBridge::with_locale(dir.0.clone(), Locale::En);
@@ -1575,6 +1667,15 @@ mod tests {
         };
         assert_eq!(local_attachment_path(&dir.0, &att), Some(file.clone()));
         assert!(is_attachment_file_inside(&dir.0, valid_att_id, &file));
+
+        let extensionless = Attachment {
+            name: "report".into(),
+            ..att.clone()
+        };
+        assert_eq!(
+            local_attachment_path(&dir.0, &extensionless),
+            Some(file.clone())
+        );
 
         let bad_id = Attachment {
             id: "../outside".into(),
