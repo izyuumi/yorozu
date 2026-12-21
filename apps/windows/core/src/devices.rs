@@ -62,6 +62,8 @@ impl<'de> Deserialize<'de> for DeviceList {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DevicePatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub push: Option<bool>,
@@ -216,6 +218,7 @@ pub enum Event {
     Answer(Envelope),
     Refresh,
     SetPush { id: String, push: bool },
+    Rename { id: String, name: String },
     Remove(String),
     RequestInvite(u64),
     InviteTimeout(u64),
@@ -376,9 +379,26 @@ impl Machine {
                     effects.push(Effect::Send(Envelope::DeviceList(DeviceList::default())));
                 }
             }
+            Event::Rename { id, name } => {
+                let name = name.trim();
+                if open
+                    && self.available()
+                    && valid_id(&id)
+                    && valid_id(name)
+                    && self.devices.iter().flatten().any(|d| d.id == id)
+                {
+                    effects.push(Effect::Send(Envelope::DevicePatch(DevicePatch {
+                        id,
+                        name: Some(name.to_owned()),
+                        push: None,
+                        removed: None,
+                    })));
+                }
+            }
             Event::SetPush { id, push } => {
                 if open && self.available() && valid_id(&id) {
                     effects.push(Effect::Send(Envelope::DevicePatch(DevicePatch {
+                        name: None,
                         id,
                         push: Some(push),
                         removed: None,
@@ -398,6 +418,7 @@ impl Machine {
                 }
                 if open {
                     effects.push(Effect::Send(Envelope::DevicePatch(DevicePatch {
+                        name: None,
                         id,
                         push: None,
                         removed: Some(true),
@@ -450,6 +471,7 @@ impl Machine {
                         self.revoke = Some(Revoke::Pending(generation));
                         effects.push(Effect::Changed);
                         effects.push(Effect::Send(Envelope::DevicePatch(DevicePatch {
+                            name: None,
                             id,
                             push: None,
                             removed: Some(true),

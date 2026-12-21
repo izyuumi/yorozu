@@ -373,6 +373,12 @@ test("screens render in English, Japanese and French with English fallback for d
     ],
   );
   const searchUrl = new URL("../screens/search.ts", import.meta.url).href;
+  const groupsUrl = new URL("../screens/threadGroups.ts", import.meta.url).href;
+  const filterUrl = transpileDataUrl(new URL("../screens/ThreadFilter.tsx", import.meta.url), [
+    [/from "react\/jsx-runtime"/g, `from "${jsxUrl}"`],
+    [/from "\.\.\/i18n"/g, `from "${i18nUrl}"`],
+    [/from "\.\/threadGroups"/g, `from "${groupsUrl}"`],
+  ]);
   const listUrl = transpileDataUrl(
     new URL("../screens/List.tsx", import.meta.url),
     [
@@ -384,6 +390,8 @@ test("screens render in English, Japanese and French with English fallback for d
       [/from "\.\.\/formatLocale"/g, `from "${formatLocaleUrl}"`],
       [/from "\.\/Crons"/g, `from "${cronsUrl}"`],
       [/from "\.\/search"/g, `from "${searchUrl}"`],
+      [/from "\.\/threadGroups"/g, `from "${groupsUrl}"`],
+      [/from "\.\/ThreadFilter"/g, `from "${filterUrl}"`],
     ],
   );
   const addDeviceUrl = new URL("../screens/addDevice.ts", import.meta.url).href;

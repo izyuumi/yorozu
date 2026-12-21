@@ -14,6 +14,61 @@ import YorozuWire
         return try JSONDecoder().decode([DeviceInfo].self, from: Data(json.utf8))
     }
 
+    @Test func sectionsOriginsAndMessageSenders() throws {
+        let devices = try list()
+        let a = ChatItem(HistoryItem(kind: .user, id: "a", seq: 1, ts: 1, senderDeviceId: "tablet", senderDeviceName: "Old"))
+        let b = ChatItem(HistoryItem(kind: .user, id: "b", seq: 2, ts: 2, senderDeviceId: "desktop"))
+        let legacy = ChatItem(id: "c", kind: .user, text: "", ts: 3)
+        let thread = Conversation(id: "1", createdAt: 1, updatedAt: 3, items: [a, b, legacy], section: "Work", originDeviceId: "tablet")
+        let other = Conversation(id: "2", createdAt: 2, updatedAt: 2)
+        let rows = [thread, other]
+        #expect(devices.badge(for: a) == "Tablet")
+        #expect([devices[0]].badge(for: a) == nil)
+        #expect(devices.badge(for: legacy) == nil)
+        #expect(ThreadViewMode.all.threads(rows, devices: devices).first?.rows == rows)
+        #expect(ThreadViewMode.sections.threads(rows, devices: devices).compactMap(\.title) == ["Work", "Other / Unattributed"])
+        #expect(ThreadViewMode.devices.threads(rows, devices: devices).compactMap(\.title) == ["Tablet", "Other / Unattributed"])
+        #expect(ThreadViewMode.devices.messages(thread.items, devices: devices).last?.title == "Other / Unattributed")
+        var mode = ThreadViewMode.only(["desktop"])
+        #expect(mode.threads(rows, devices: devices).first?.rows.isEmpty == true)
+        #expect(mode.messages(thread.items, devices: devices).first?.rows == [b])
+        mode.toggle("tablet")
+        #expect(mode.threads(rows, devices: devices).first?.rows == [thread])
+        #expect(mode.messages(thread.items, devices: devices).first?.rows == [a, b])
+    }
+
+    @Test func renameAndOrganize() async throws {
+        let s = try await FlowSession([Devices.capability, "thread-sections"])
+        #expect(s.model.canOrganize)
+        let devices = try list()
+        await s.transport.emit(.event(.deviceList(DeviceList(devices: devices))))
+        try #require(await s.harness.settled { s.model.devices == devices })
+        let id = s.model.newConversationId()
+        s.model.send("Start", in: id)
+        #expect(s.model.conversations[id]?.originDeviceId == "desktop")
+        #expect(s.model.conversations[id]?.items.first?.senderDeviceName == "Desktop")
+        s.model.renameDevice("tablet", to: "  New  ")
+        let rename: DevicePatch = try await s.next("rename") {
+            if case .devicePatch(let patch) = $0 { patch } else { nil }
+        }
+        #expect(rename.name == "New")
+        s.model.setSection(s.id, to: " Work ")
+        let section: ConvPatch = try await s.next("section") {
+            if case .convPatch(let patch) = $0 { patch } else { nil }
+        }
+        #expect(section == ConvPatch(convId: s.id, section: "Work"))
+        await s.transport.emit(.event(.convUpdate(ConvUpdate(convId: s.id, section: "Home", originDeviceId: "tablet"))))
+        try #require(await s.harness.settled { s.model.conversations[s.id]?.section == "Home" })
+        s.model.send("Follow up", in: s.id)
+        #expect(s.model.conversations[s.id]?.originDeviceId == "tablet")
+        #expect(s.model.conversations[s.id]?.items.last?.senderDeviceId == "desktop")
+        s.model.setSection(s.id, to: " ")
+        let clear: ConvPatch = try await s.next("clear") {
+            if case .convPatch(let patch) = $0 { patch } else { nil }
+        }
+        #expect(clear == ConvPatch(convId: s.id, section: .some(nil)))
+    }
+
     @Test func revokeAnotherDeviceUpdatesTheListAndKeepsThisPairing() async throws {
         let s = try await FlowSession([Devices.capability])
         s.model.refreshDevices()

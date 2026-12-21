@@ -5,6 +5,7 @@ import { deleteSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { isId, type ConvPatch, type ConvUpdate, type Event, type JournalRow } from "./envelope.js";
 import { forgetCards } from "./presentations.js";
 import { generationHost } from "./generation-host.js";
+import { threadMetadata, setSection, forgetThread } from "./attribution.js";
 import { forgetCursor } from "./reads.js";
 import { broadcast } from "./relay.js";
 import { yorozuRuntime } from "./runtime.js";
@@ -49,7 +50,8 @@ export async function announce(agent: string, convId: string): Promise<void> {
     if (!row) return publish(agent, { convId, deleted: true });
     publishCommitted(agent, row);
   });
-  publish(agent, stateOf(convId, await sessionEntry({ agentId: agent, sessionKey: prefix(agent) + convId })));
+  const update = stateOf(convId, await sessionEntry({ agentId: agent, sessionKey: prefix(agent) + convId }));
+  publish(agent, update.deleted ? update : { ...update, ...await threadMetadata(convId) });
 }
 
 export function publishCommitted(agent: string, row: JournalRow) {
@@ -130,6 +132,7 @@ export async function mutateSession(agent: string, patch: ConvPatch, expectedSes
   if (!entry) {
     if (patch.deleted) {
       await forgetCards(convId, expectedSessionId ?? undefined);
+      await forgetThread(convId);
       await forgetCursor(convId);
     }
     sent.delete(sessionKey);
@@ -140,7 +143,10 @@ export async function mutateSession(agent: string, patch: ConvPatch, expectedSes
     if (entry.archivedAt === undefined) await archive(agent, sessionKey, true, entry.sessionId);
     await forgetCards(convId, expectedSessionId ?? undefined);
     const removed = await deleteSessionEntry({ agentId: agent, sessionKey, archiveTranscript: true, expectedSessionId: entry.sessionId });
-    if (removed !== false || !await sessionEntry({ agentId: agent, sessionKey })) await forgetCursor(convId);
+    if (removed !== false || !await sessionEntry({ agentId: agent, sessionKey })) {
+      await forgetThread(convId);
+      await forgetCursor(convId);
+    }
   } else {
     if (patch.title !== undefined) {
       const label = clip(patch.title.trim());
@@ -153,6 +159,7 @@ export async function mutateSession(agent: string, patch: ConvPatch, expectedSes
       }
       await pin(agent, sessionKey, patch.pinned, entry.sessionId);
     }
+    if (patch.section !== undefined) await setSection(convId, patch.section);
   }
   return undefined;
 }

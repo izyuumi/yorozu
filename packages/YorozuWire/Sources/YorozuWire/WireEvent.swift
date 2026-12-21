@@ -672,14 +672,21 @@ public struct ConvSummary: Codable, Equatable, Sendable {
     public var title: String?
     public var archived: Bool?
     public var pinnedAt: Int64?
+    public var section: String?
+    public var originDeviceId: String?
+    public var originDeviceName: String?
 
-    public init(convId: String, updatedAt: Int64, rev: Int, title: String? = nil, archived: Bool? = nil, pinnedAt: Int64? = nil) {
+    public init(convId: String, updatedAt: Int64, rev: Int, title: String? = nil, archived: Bool? = nil, pinnedAt: Int64? = nil,
+        section: String? = nil, originDeviceId: String? = nil, originDeviceName: String? = nil) {
         self.convId = convId
         self.updatedAt = updatedAt
         self.rev = rev
         self.title = title
         self.archived = archived
         self.pinnedAt = pinnedAt
+        self.section = section
+        self.originDeviceId = originDeviceId
+        self.originDeviceName = originDeviceName
     }
 }
 
@@ -750,8 +757,14 @@ public struct HistoryItem: Codable, Equatable, Sendable {
     public var reactions: Reactions?
     public var presentation: Presentation?
 
+    public var senderDeviceId: String?
+    public var senderDeviceName: String?
+
     public init(kind: Kind, id: String, seq: Int, ts: Int64, text: String? = nil, tools: [Call]? = nil,
-        attachments: [Attachment]? = nil, replyTo: ReplyTo? = nil, reactions: Reactions? = nil, presentation: Presentation? = nil) {
+        attachments: [Attachment]? = nil, replyTo: ReplyTo? = nil, reactions: Reactions? = nil, presentation: Presentation? = nil,
+        senderDeviceId: String? = nil, senderDeviceName: String? = nil) {
+        self.senderDeviceId = senderDeviceId
+        self.senderDeviceName = senderDeviceName
         self.kind = kind
         self.id = id
         self.seq = seq
@@ -771,6 +784,8 @@ public struct HistoryItem: Codable, Equatable, Sendable {
         seq = try c.decode(Int.self, forKey: .seq)
         ts = try c.decode(Int64.self, forKey: .ts)
         text = try c.decodeIfPresent(String.self, forKey: .text)
+        senderDeviceId = try c.decodeIfPresent(String.self, forKey: .senderDeviceId)
+        senderDeviceName = try c.decodeIfPresent(String.self, forKey: .senderDeviceName)
         tools = try c.decodeIfPresent([Lossy<Call>].self, forKey: .tools)?.compactMap(\.value)
         attachments = try c.decodeIfPresent([Attachment].self, forKey: .attachments)
         replyTo = try c.decodeIfPresent(ReplyTo.self, forKey: .replyTo)
@@ -835,7 +850,10 @@ public struct DevicePatch: Codable, Equatable, Sendable {
     public var push: Bool?
     public var removed: Bool?
 
-    public init(id: String, push: Bool? = nil, removed: Bool? = nil) {
+    public var name: String?
+
+    public init(id: String, push: Bool? = nil, removed: Bool? = nil, name: String? = nil) {
+        self.name = name
         self.id = id
         self.push = push
         self.removed = removed
@@ -1080,7 +1098,23 @@ public struct ConvPatch: Codable, Equatable, Sendable {
     public var pinned: Bool?
     public var deleted: Bool?
 
-    public init(convId: String, title: String? = nil, archived: Bool? = nil, pinned: Bool? = nil, deleted: Bool? = nil) {
+    public var section: String??
+
+    private enum CodingKeys: String, CodingKey { case convId, title, archived, pinned, deleted, section }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        convId = try values.decode(String.self, forKey: .convId)
+        title = try values.decodeIfPresent(String.self, forKey: .title)
+        archived = try values.decodeIfPresent(Bool.self, forKey: .archived)
+        pinned = try values.decodeIfPresent(Bool.self, forKey: .pinned)
+        deleted = try values.decodeIfPresent(Bool.self, forKey: .deleted)
+        if values.contains(.section) { section = .some(try values.decodeIfPresent(String.self, forKey: .section)) }
+    }
+
+    public init(convId: String, title: String? = nil, archived: Bool? = nil, pinned: Bool? = nil,
+        deleted: Bool? = nil, section: String?? = nil) {
+        self.section = section
         self.convId = convId
         self.title = title
         self.archived = archived
@@ -1094,13 +1128,20 @@ public struct ConvUpdate: Codable, Equatable, Sendable {
     public var title: String?
     public var archived: Bool?
     public var pinnedAt: Int64?
+    public var section: String?
+    public var originDeviceId: String?
+    public var originDeviceName: String?
     public var deleted: Bool?
 
-    public init(convId: String, title: String? = nil, archived: Bool? = nil, pinnedAt: Int64? = nil, deleted: Bool? = nil) {
+    public init(convId: String, title: String? = nil, archived: Bool? = nil, pinnedAt: Int64? = nil, deleted: Bool? = nil,
+        section: String? = nil, originDeviceId: String? = nil, originDeviceName: String? = nil) {
         self.convId = convId
         self.title = title
         self.archived = archived
         self.pinnedAt = pinnedAt
+        self.section = section
+        self.originDeviceId = originDeviceId
+        self.originDeviceName = originDeviceName
         self.deleted = deleted
     }
 }

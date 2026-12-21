@@ -667,6 +667,8 @@ fn session_report_outside_open_conversation_attention_merge_and_persistence() {
     let base_items: Vec<yorozu_core::Item> = raw_items
         .iter()
         .map(|i| yorozu_core::Item {
+            sender_device_id: None,
+            sender_device_name: None,
             id: i.id.clone(),
             kind: i.kind.clone(),
             text: i.display_text(),

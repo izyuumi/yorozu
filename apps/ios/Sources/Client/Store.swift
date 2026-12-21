@@ -16,6 +16,9 @@ struct Conversation: Codable, Identifiable, Equatable {
     var title: String?
     var archived: Bool?
     var pinnedAt: Int64?
+    var section: String?
+    var originDeviceId: String?
+    var originDeviceName: String?
 
     var olderHistoryCursor: Int? { historyBefore ?? oldestSeq }
 
@@ -146,6 +149,8 @@ struct ChatItem: Codable, Identifiable, Equatable {
     var resent: Bool?
     var notice: String?
     var signIn: SignInCode?
+    var senderDeviceId: String?
+    var senderDeviceName: String?
 
     struct SignInCode: Codable, Equatable {
         var url: String
@@ -188,7 +193,8 @@ extension ChatItem {
         switch item.kind {
         case .user:
             self.init(id: item.id, kind: .user, text: item.text ?? "", ts: item.ts, status: .read,
-                attachments: ChatAttachment.list(item.attachments, uploaded: true), seq: item.seq, replyTo: item.replyTo, reactions: item.reactions)
+                attachments: ChatAttachment.list(item.attachments, uploaded: true), seq: item.seq, replyTo: item.replyTo, reactions: item.reactions,
+                senderDeviceId: item.senderDeviceId, senderDeviceName: item.senderDeviceName)
         case .agent:
             self.init(id: item.id, kind: .agent, text: item.text ?? "", ts: item.ts,
                 attachments: ChatAttachment.list(item.attachments), seq: item.seq, replyTo: item.replyTo, reactions: item.reactions,

@@ -10,6 +10,7 @@ pub const REMOVED: &str = "This conversation was archived or deleted on another 
 pub const RENAME_FAILED: &str = "The host couldn’t rename this conversation.";
 #[derive(Default)]
 pub struct Machine {
+    pub current_device: Option<(String, Option<String>)>,
     pub list: Vec<Conversation>,
     pub open: Option<Open>,
     pub erased: Vec<(u64, String)>,
@@ -104,6 +105,7 @@ pub enum Event {
     Outgoing(Message),
     Retried { conv_id: String, message_id: String },
     Rename { conv_id: String, title: String },
+    Section { conv_id: String, section: String },
     Live(Envelope),
     Tick,
 }
@@ -235,6 +237,9 @@ impl Machine {
                             &row.message.text,
                             now as i64,
                         );
+                        if let Some(device) = &self.current_device {
+                            item.set_sender(device);
+                        }
                         item.attachments = row
                             .message
                             .attachments
@@ -272,14 +277,7 @@ impl Machine {
                 }
             }
             Event::New(id) => {
-                self.upsert(Conversation {
-                    conv_id: id.clone(),
-                    rev: None,
-                    updated_at: now as i64,
-                    title: None,
-                    archived: false,
-                    deleted: false,
-                });
+                self.ensure_draft(&id, now);
                 effects.extend(self.step(Event::Open(Some(id)), outbox, now));
             }
             Event::Older(id) => {
@@ -308,17 +306,22 @@ impl Machine {
                 }
             }
             Event::Outgoing(message) => {
-                if !self.list.iter().any(|c| c.conv_id == message.conv_id) {
-                    self.upsert(Conversation {
-                        conv_id: message.conv_id.clone(),
-                        rev: None,
-                        updated_at: now as i64,
-                        title: None,
-                        archived: false,
-                        deleted: false,
-                    });
-                }
+                self.ensure_draft(&message.conv_id, now);
                 let mut item = Item::live("user", &message.message_id, &message.text, now as i64);
+                if let Some(device) = &self.current_device {
+                    item.set_sender(device);
+                }
+                if let Some(c) = self
+                    .list
+                    .iter_mut()
+                    .find(|c| c.conv_id == message.conv_id && c.local_draft)
+                {
+                    c.local_draft = false;
+                    if c.origin_device_id.is_none() {
+                        c.origin_device_id.clone_from(&item.sender_device_id);
+                        c.origin_device_name.clone_from(&item.sender_device_name);
+                    }
+                }
                 item.attachments = message
                     .attachments
                     .unwrap_or_default()
@@ -345,6 +348,20 @@ impl Machine {
             Event::Erase(id) => {
                 if self.hosted(&id) {
                     self.enqueue(Request::Erase(id));
+                }
+            }
+            Event::Section { conv_id, section } => {
+                let section = section.trim();
+                if self.online
+                    && self.hosted(&conv_id)
+                    && section.encode_utf16().take(65).count() <= 64
+                {
+                    effects.push(Effect::Send(Envelope::ConvPatch(ConvPatch {
+                        conv_id,
+                        section: Some((!section.is_empty()).then(|| section.to_owned())),
+                        title: None,
+                        deleted: None,
+                    })));
                 }
             }
             Event::Rename { conv_id, title } => {
@@ -759,6 +776,7 @@ impl Machine {
                             title: None,
                             archived: false,
                             deleted: false,
+                            ..Default::default()
                         });
                     }
                     self.add(&r.conv_id, item);
@@ -837,6 +855,7 @@ impl Machine {
                     }),
                     Request::Erase(id) => Envelope::ConvPatch(ConvPatch {
                         conv_id: id.clone(),
+                        section: None,
                         deleted: Some(true),
                         title: None,
                     }),
@@ -1087,6 +1106,16 @@ impl Machine {
                 .flight
                 .as_ref()
                 .is_some_and(|f| f.request == *request && !f.obsolete)
+    }
+    fn ensure_draft(&mut self, id: &str, now: u64) {
+        if !self.list.iter().any(|c| c.conv_id == id) {
+            self.list.push(Conversation {
+                conv_id: id.to_owned(),
+                local_draft: !self.hosted(id),
+                updated_at: now as i64,
+                ..Default::default()
+            });
+        }
     }
     fn upsert(&mut self, conv: Conversation) {
         self.list.retain(|c| c.conv_id != conv.conv_id);

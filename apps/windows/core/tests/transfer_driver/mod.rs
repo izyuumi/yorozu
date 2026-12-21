@@ -556,6 +556,7 @@ async fn remote_erase_cancels_attachment_uploads_and_prevents_journal_replay() {
             title: None,
             archived: false,
             deleted: true,
+            ..Default::default()
         }),
     );
     send_from_host(
@@ -1156,6 +1157,7 @@ async fn failed_attachment_send_stays_visible_through_history_until_the_host_has
                 title: None,
                 archived: false,
                 deleted: false,
+                ..Default::default()
             }]),
             raw: 1,
         }),
@@ -1978,6 +1980,7 @@ async fn erasing_a_conversation_cancels_its_queued_direct_message() {
         title: None,
         archived: false,
         deleted: true,
+        ..Default::default()
     })));
     driver.direct.stop();
     let mut written = Vec::new();
@@ -2268,6 +2271,7 @@ async fn reconnect_requests_history_for_a_changed_closed_chat() {
                 title: Some("Closed chat".into()),
                 archived: false,
                 deleted: false,
+                ..Default::default()
             }]),
             raw: 1,
         })

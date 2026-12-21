@@ -1,9 +1,17 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::Write;
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Conversation {
+    #[serde(skip)]
+    pub local_draft: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin_device_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin_device_name: Option<String>,
     pub conv_id: String,
     #[serde(default)]
     pub updated_at: i64,
@@ -94,6 +102,10 @@ pub(crate) fn decode_attachments(value: Value) -> Option<Vec<Attachment>> {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Item {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sender_device_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sender_device_name: Option<String>,
     pub kind: String,
     pub id: String,
     pub seq: Option<i64>,
@@ -124,6 +136,8 @@ impl Item {
         Self {
             kind: kind.into(),
             id: id.into(),
+            sender_device_id: None,
+            sender_device_name: None,
             seq: None,
             ts,
             text: text.into(),
@@ -135,6 +149,10 @@ impl Item {
             arrival: 0,
             run_failed: false,
         }
+    }
+    pub(crate) fn set_sender(&mut self, (id, name): &(String, Option<String>)) {
+        self.sender_device_id = Some(id.clone());
+        self.sender_device_name.clone_from(name);
     }
     pub fn card(&self) -> Option<(crate::presentation::Presentation, bool)> {
         self.presentation.as_ref()?.shown(&self.text)

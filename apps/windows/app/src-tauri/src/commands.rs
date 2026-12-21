@@ -102,6 +102,14 @@ pub fn refresh_devices(core: State<'_, Core>) -> Result<(), String> {
     send(core, Command::RefreshDevices)
 }
 #[tauri::command]
+pub fn rename_device(core: State<'_, Core>, id: String, name: String) -> Result<(), String> {
+    send(core, Command::RenameDevice { id, name })
+}
+#[tauri::command]
+pub fn set_section(core: State<'_, Core>, conv_id: String, section: String) -> Result<(), String> {
+    send(core, Command::SetSection { conv_id, section })
+}
+#[tauri::command]
 pub fn remove_device(core: State<'_, Core>, id: String) -> Result<(), String> {
     send(core, Command::RemoveDevice(id))
 }

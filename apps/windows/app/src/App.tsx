@@ -93,7 +93,7 @@ export function App() {
   const showCrons = section === "crons" && !!crons;
   const chatAct = (task: Promise<void>) => { setSection("chats"); act(task); };
   const activeId = showCrons ? undefined : snapshot.open?.convId;
-  const searchProps = { canPatch: snapshot.canPatch, search: snapshot.search, field: search, reveal };
+  const searchProps = { canOrganize: !!snapshot.canOrganize, canPatch: snapshot.canPatch, search: snapshot.search, field: search, reveal };
   const automations = (close?: () => void) => crons && ({ current: showCrons, show: () => {
     close?.(); setSection("crons"); act(command("open_conversation", { convId: null }));
   } });
@@ -107,13 +107,13 @@ export function App() {
       {snapshot.pairing.state === "removed" ? <Removed reason={snapshot.pairing.reason} act={act} /> : snapshot.pairing.state === "paired" ? <>
         <div className="chat">
           <aside id="win-sidebar">
-            <List conversations={snapshot.list} activeId={activeId} act={chatAct} automations={automations()} {...searchProps} />
+            <List devices={snapshot.devices?.devices ?? []} conversations={snapshot.list} activeId={activeId} act={chatAct} automations={automations()} {...searchProps} />
           </aside>
           <div className="chat-content">
             {showCrons ? <Crons crons={crons} ready={snapshot.status === null} offline={snapshot.status || t("Connecting…")}
               open={convId => chatAct(command("open_conversation", { convId }))}
               edit={job => chatAct(startAutomationChat(conversationMemory.current, job, () => crypto.randomUUID(), convId => command("new_conversation", { convId })))} act={act} header={{ navigation, actions }} /> :
-            snapshot.open && memory ? <Conversation key={snapshot.open.convId} conversation={snapshot.open} canReact={!!snapshot.reactions}
+            snapshot.open && memory ? <Conversation devices={snapshot.devices?.devices ?? []} key={snapshot.open.convId} conversation={snapshot.open} canReact={!!snapshot.reactions}
               transfers={snapshot.transfers ?? EMPTY_TRANSFERS} attachmentsAvailable={snapshot.attachmentsAvailable !== false} mediaMaxBytes={snapshot.mediaMaxBytes ?? DEFAULT_MAX_BYTES}
               memory={memory} act={act} actions={actions} status={status} navigation={navigation}
               target={target?.convId === snapshot.open.convId ? target : undefined} reached={() => setTarget(null)} /> :
@@ -128,7 +128,7 @@ export function App() {
         <dialog ref={mobileChats} id="win-mobile-chats" aria-labelledby="windows-chats">
           <header><h2 id="windows-chats">{t("Chats")}</h2><form method="dialog"><button aria-label={t("Close chats")} className="icon-button">×</button></form></header>
           <SignInBanner snapshot={snapshot} act={act} />
-          <List conversations={snapshot.list} activeId={activeId} act={task => { mobileChats.current?.close(); chatAct(task); }}
+          <List devices={snapshot.devices?.devices ?? []} conversations={snapshot.list} activeId={activeId} act={task => { mobileChats.current?.close(); chatAct(task); }}
             automations={automations(() => mobileChats.current?.close())} {...searchProps} />
         </dialog>
         <dialog ref={settings} className="settings-dialog" aria-labelledby="windows-settings">
@@ -136,7 +136,7 @@ export function App() {
           {snapshot.host && <Host host={snapshot.host} status={snapshot.status} via={snapshot.route} />}
           {snapshot.localNetwork && <LocalNetworkToggle view={snapshot.localNetwork} act={act} />}
           <Status key={settingsSession} snapshot={snapshot} act={act} />
-          {snapshot.devices && <Devices key={`devices-${settingsSession}`} view={snapshot.devices} imported={!!snapshot.importedPairing} act={act} />}
+          {snapshot.devices && <Devices canOrganize={!!snapshot.canOrganize} key={`devices-${settingsSession}`} view={snapshot.devices} imported={!!snapshot.importedPairing} act={act} />}
           <p className="note">{t("Yorozu")} {snapshot.version} ({snapshot.build})</p>
         </dialog>
       </> : <>

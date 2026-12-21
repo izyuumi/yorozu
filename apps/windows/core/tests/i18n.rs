@@ -327,6 +327,7 @@ fn core_machines_localize_xcstrings_keys_and_fall_back_for_desktop_only_text() {
         title: None,
         archived: false,
         deleted: false,
+        ..Default::default()
     };
     for locale in Locale::ALL {
         assert_eq!(

@@ -182,7 +182,7 @@ async function serveAccount(ctx: ChannelGatewayContext<YorozuAccount>, route: Re
       strictPq: account.strictPq,
       ...(process.platform === "darwin" && { remoteHost: helperDriver() }),
       claim,
-      bind: message => generations.bind(message),
+      bind: (message, deviceKey) => generations.bind(message, deviceKey),
       report: async deviceKey => {
         const events = await report(deviceKey);
         return generations.serial(async () => {
