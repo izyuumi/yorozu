@@ -18,6 +18,7 @@ fn conv(id: &str) -> Conversation {
         title: None,
         archived: false,
         deleted: false,
+        ..Default::default()
     }
 }
 fn online(rows: Vec<Conversation>) -> (Machine, outbox::Machine) {
@@ -443,4 +444,31 @@ fn erase_waits_for_the_host_and_can_be_retried_after_refusal() {
         .iter()
         .any(|effect| matches!(effect, Effect::Erased(id) if id == A)));
     assert!(!m.hosted(A));
+}
+
+#[test]
+fn section_set_and_clear_are_distinct_from_rename_and_sync_as_full_state() {
+    let (mut m, o) = online(vec![conv(A)]);
+    for (input, expected) in [(" Work ", Some("Work")), ("  ", None)] {
+        let effects = m.step(
+            Event::Section {
+                conv_id: A.into(),
+                section: input.into(),
+            },
+            &o,
+            1,
+        );
+        let want = patch(json!({"convId": A, "section": expected}));
+        assert_eq!(sent(&effects), vec![want.clone()]);
+        let decoded = Envelope::decode(&serde_json::to_vec(&want).unwrap()).unwrap();
+        assert_eq!(serde_json::to_value(decoded).unwrap(), want);
+        let update = json!({"kind":"conv_update", "data": {"convId": A, "section": expected, "originDeviceId":"one", "originDeviceName":"Phone"}});
+        m.step(
+            Event::Live(Envelope::decode(&serde_json::to_vec(&update).unwrap()).unwrap()),
+            &o,
+            2,
+        );
+        assert_eq!(m.list[0].section.as_deref(), expected);
+        assert_eq!(m.list[0].origin_device_id.as_deref(), Some("one"));
+    }
 }

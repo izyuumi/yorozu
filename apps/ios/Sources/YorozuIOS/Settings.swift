@@ -26,6 +26,8 @@ struct SettingsView: View {
     @AppStorage(LiveActivitySetting.key) private var liveActivities = false
     #endif
     @State private var permission: UNAuthorizationStatus?
+    @State private var renaming: DeviceInfo?
+    @State private var deviceName = ""
     @State private var removing: DeviceInfo?
     @State private var localRemoval: LocalRemoval?
     @State private var addingDevice = false
@@ -39,6 +41,12 @@ struct SettingsView: View {
         .task(id: scenePhase) {
             guard !model.isDemo else { return }
             permission = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        }
+        .alert("Rename Device", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { device in
+            TextField("Device name", text: $deviceName)
+            Button("Save") { model.renameDevice(device.id, to: deviceName) }
+                .disabled(deviceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || deviceName.utf16.count > 64)
+            Button("Cancel", role: .cancel) {}
         }
         .confirmationDialog(String(localized: "Revoke access for this device?"),
             isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
@@ -325,6 +333,15 @@ struct SettingsView: View {
                         HStack {
                             Text(device.name ?? String(localized: "Unknown device"))
                             if device.current { Text("This Device").textStyle(.caption).foregroundStyle(.secondary) }
+                            if !model.isDemo {
+                                Button("Rename Device", systemImage: "pencil") {
+                                    deviceName = device.name ?? ""
+                                    renaming = device
+                                }
+                                .labelStyle(.iconOnly)
+                                .buttonStyle(.borderless)
+                                .disabled(!model.canOrganize)
+                            }
                         }
                         Text(Self.date(device.pairedAt), format: .dateTime.year().month().day())
                             .textStyle(.caption)

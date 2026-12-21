@@ -1,3 +1,4 @@
+import { threadMetadata, senderMetadata } from "./attribution.js";
 import { createHash } from "node:crypto";
 import type { ChannelGatewayContext } from "openclaw/plugin-sdk/channel-contract";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/channel-core";
@@ -80,7 +81,7 @@ export async function materializedConversation(agent: string, convId: string, en
   const cachedTime = cached?.sessionId === sessionId && cached.sizeBytes === sizeBytes && cached.row.rev === rev
     ? cached.row.updatedAt : undefined;
   const updatedAt = cachedTime ?? await lastMessageTime(agent, sessionKey, sessionId) ?? entry.updatedAt ?? 0;
-  return { sessionId, sizeBytes, summary: { convId, updatedAt, rev, ...(title && { title }),
+  return { sessionId, sizeBytes, summary: { convId, updatedAt, rev, ...await threadMetadata(convId), ...(title && { title }),
     ...(entry.archivedAt !== undefined && { archived: true }), ...(entry.pinnedAt !== undefined && { pinnedAt: entry.pinnedAt }) } };
 }
 
@@ -112,6 +113,7 @@ export async function listConversations(agent: string): Promise<ConvList> {
       const rev = await revOf(agent, sessionKey, sessionId);
       conversations[i] = {
         convId,
+        ...await threadMetadata(convId),
         updatedAt: await messageTime(convId, rev, () => lastMessageTime(agent, sessionKey, sessionId), entry.updatedAt ?? 0),
         rev,
         ...(title ? { title } : {}),
@@ -342,6 +344,9 @@ export async function historyPage(
         const presentation = key && has.has(key) ? (await read(() => storedCard(key)))?.presentation : undefined;
         return [presentation && item.kind === "agent" ? { ...item, presentation } : item];
       }))).flat();
+    }
+    for (const item of group) {
+      if (item.kind === "user") Object.assign(item, await senderMetadata(convId, item.id));
     }
     const size = group.reduce((n, item) => n + Buffer.byteLength(JSON.stringify(item)), 0);
     const count = picked.reduce((n, g) => n + g.length, 0);

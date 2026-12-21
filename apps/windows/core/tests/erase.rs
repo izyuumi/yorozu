@@ -15,6 +15,7 @@ fn conv(id: &str) -> Conversation {
         title: Some(id.into()),
         archived: false,
         deleted: false,
+        ..Default::default()
     }
 }
 fn cursor(c: &str) -> ReadCursor {

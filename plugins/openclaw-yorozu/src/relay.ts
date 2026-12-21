@@ -7,7 +7,7 @@ import { computeBackoff, sleepWithAbort } from "openclaw/plugin-sdk/runtime-env"
 import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import { WebSocket, WebSocketServer } from "openclaw/plugin-sdk/websocket-runtime";
 import { receiveUpload, receiveUploadStatus, serveDownload } from "./attachments.js";
-import { getDevice, listDevices, mutateDevices, putDevice, removeDevice, setPreviewKey } from "./devices.js";
+import { getDevice, listDevices, mutateDevices, putDevice, removeDevice, setPreviewKey, updateDevice } from "./devices.js";
 import { serveBonjour } from "./bonjour.js";
 import { authCapabilities, watchAuthHealth, type AuthHealth, type AuthSource } from "./authhealth.js";
 import { watchDirect } from "./hints.js";
@@ -224,8 +224,8 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
   let me!: NonNullable<typeof host>;
   try {
 
-  const deviceList = async (deviceKey: string): Promise<Event> => {
-    const devices = (await listDevices()).map((d) => ({
+  const deviceList = (deviceKey: string, roster: Awaited<ReturnType<typeof listDevices>>): Event => {
+    const devices = roster.map((d) => ({
       id: d.signingPub,
       ...(d.name && { name: d.name }),
       pairedAt: d.pairedAt,
@@ -235,19 +235,23 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
     }));
     return { kind: "device_list", data: { devices } satisfies DeviceList };
   };
+  const notifyDevices = async (except: string) => {
+    const roster = await listDevices();
+    for (const key of hub.peers("devices")) {
+      if (key !== except) hub.sendTo(key, [deviceList(key, roster)]);
+    }
+  };
   const patchDevice = async (patch: DevicePatch, deviceKey: string): Promise<Event> => {
     const device = await getDevice(patch.id);
     if (!device) return { kind: "device_list", data: { error: "unknown device" } };
     if (patch.removed) {
       await unpairDevice(patch.id);
       log?.info("yorozu: device removed from Settings");
-    } else if (patch.push !== undefined && (device.push !== false) !== patch.push) {
-      await mutateDevices(async () => {
-        const current = await getDevice(patch.id);
-        if (current && !current.browser) await putDevice({ ...current, push: patch.push });
-      });
+    } else if (patch.name !== undefined || patch.push !== undefined) {
+      await updateDevice(patch);
     }
-    return deviceList(deviceKey);
+    if (patch.name || patch.removed) await notifyDevices(deviceKey);
+    return deviceList(deviceKey, await listDevices());
   };
   const syncHere = (convId: string, reader: string): void => {
     const marked = alerted.get(convId);
@@ -307,7 +311,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
         reply([{ kind: "input_stop", data: { convId: event.data.convId, ok: await stopRun(opts.onStop, event.data.convId, log) } }]);
         return true;
       case "device_list":
-        reply([await deviceList(deviceKey)]);
+        reply([deviceList(deviceKey, await listDevices())]);
         return true;
       case "device_patch":
         reply([await patchDevice(event.data, deviceKey)]);
@@ -401,7 +405,10 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
       const name = event.data.name?.trim().slice(0, 64);
       if (name) await mutateDevices(async () => {
         const device = await getDevice(deviceKey);
-        if (device && device.name !== name) await putDevice({ ...device, name });
+        if (device && !device.renamed && device.name !== name) {
+          await putDevice({ ...device, name });
+          await notifyDevices(deviceKey);
+        }
       });
       const cursors = await listCursors();
       if (cursors.length) reply(cursors.map((data) => ({ kind: "read_cursor", data })));

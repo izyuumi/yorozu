@@ -724,6 +724,8 @@ impl Harness {
             let base: Vec<yorozu_core::Item> = raw
                 .iter()
                 .map(|i| yorozu_core::Item {
+                    sender_device_id: None,
+                    sender_device_name: None,
                     id: i.id.clone(),
                     kind: i.kind.clone(),
                     text: i.display_text(),

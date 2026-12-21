@@ -1,7 +1,6 @@
 Swift foreground
 Swift cron_list
 plugin read_cursor
-plugin conv_update
 plugin cron_list
 plugin download
 plugin chunk

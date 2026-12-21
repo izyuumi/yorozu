@@ -15,6 +15,9 @@ struct ConversationsView: View {
     @State private var showingSettings = false
     @AppStorage(VoiceModel.enabledKey) private var voiceEnabled = false
     @State private var showingArchived = false
+    @State private var mode = ThreadViewMode.all
+    @State private var organizing: Conversation?
+    @State private var sectionName = ""
     @State private var renaming: Conversation?
     @State private var newTitle = ""
     @State private var deleting: Conversation?
@@ -61,7 +64,7 @@ struct ConversationsView: View {
     }
 
     private var list: some View {
-        let conversations = model.list
+        let conversations = model.list.filter { mode.includes($0.originDeviceId) }
         return List(selection: showsCrons ? pane : nil) {
             if model.isDemo {
                 Label(String(localized: "Demo"), systemImage: "play.rectangle")
@@ -97,7 +100,7 @@ struct ConversationsView: View {
                 }
             }
             if let found {
-                ForEach(found.groups) { group in
+                ForEach(found.groups.filter { mode.includes(model.conversations[$0.convId]?.originDeviceId) }) { group in
                     Section {
                         ForEach(group.hits) { hit in
                             Button {
@@ -128,20 +131,8 @@ struct ConversationsView: View {
                     Label(String(localized: "Automations"), systemImage: "clock").zoomedFont().tag(Pane.crons)
                     Label(String(localized: "Downloads"), systemImage: "arrow.down.circle").zoomedFont().tag(Pane.downloads)
                 }
-                let pinned = conversations.filter { $0.pinnedAt != nil }.sorted { ($0.pinnedAt ?? 0) > ($1.pinnedAt ?? 0) }
-                if !pinned.isEmpty {
-                    Section {
-                        ForEach(pinned, content: row)
-                    } header: {
-                        Text("Pinned").zoomedFont(.subheadline)
-                    }
-                }
-                Section {
-                    ForEach(conversations.filter { $0.pinnedAt == nil }, content: row)
-                } header: {
-                    if showsCrons || !pinned.isEmpty { Text("Chats").zoomedFont(.subheadline) }
-                }
-                let archived = model.archivedList
+                threadRows(conversations)
+                let archived = model.archivedList.filter { mode.includes($0.originDeviceId) }
                 if !archived.isEmpty {
                     Section {
                         Button {
@@ -161,7 +152,10 @@ struct ConversationsView: View {
                         #endif
                         .accessibilityValue(showingArchived ? Text("Shown") : Text("Hidden"))
                         .accessibilityIdentifier("conversations.archived")
-                        if showingArchived { ForEach(archived, content: row) }
+                        if showingArchived, mode != .sections, mode != .devices { ForEach(archived, content: row) }
+                    }
+                    if showingArchived, mode == .sections || mode == .devices {
+                        threadRows(archived)
                     }
                 }
             }
@@ -182,6 +176,11 @@ struct ConversationsView: View {
             guard !Task.isCancelled else { return }
             found = result
             foundQuery = query
+        }
+        .alert("Thread Section", isPresented: Binding(get: { organizing != nil }, set: { if !$0 { organizing = nil } }), presenting: organizing) { conversation in
+            TextField("Section name", text: $sectionName)
+            Button("Save") { model.setSection(conversation.id, to: sectionName) }
+            Button("Cancel", role: .cancel) {}
         }
         .alert(String(localized: "Rename Conversation"), isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }),
             presenting: renaming) { conversation in
@@ -226,7 +225,55 @@ struct ConversationsView: View {
                     .popoverTip(VoiceSetup.supported && !voiceEnabled ? VoiceSetupTip() : nil)
             }
             #endif
+            ToolbarItem(placement: .primaryAction) {
+                ThreadFilter(mode: $mode, devices: model.devices ?? [], sidebar: true)
+                    .labelStyle(.iconOnly)
+            }
             ToolbarItem(placement: .primaryAction) { compose }
+        }
+    }
+
+    @ViewBuilder private func threadRows(_ conversations: [Conversation]) -> some View {
+        let pinned = conversations.filter { $0.pinnedAt != nil }.sorted { ($0.pinnedAt ?? 0) > ($1.pinnedAt ?? 0) }
+        let rest = conversations.filter { $0.pinnedAt == nil }
+        if mode == .sections || mode == .devices {
+            ForEach(mode.threads(pinned + rest, devices: model.devices ?? [])) { group in
+                Section {
+                    ForEach(group.rows, content: row)
+                } header: {
+                    Text(group.title ?? "").zoomedFont(.subheadline)
+                }
+            }
+        } else {
+            if !pinned.isEmpty {
+                Section {
+                    ForEach(pinned, content: row)
+                } header: {
+                    Text("Pinned").zoomedFont(.subheadline)
+                }
+            }
+            Section {
+                ForEach(rest, content: row)
+            } header: {
+                if showsCrons || !pinned.isEmpty { Text("Chats").zoomedFont(.subheadline) }
+            }
+        }
+    }
+
+    private func sectionMenu(_ conversation: Conversation) -> some View {
+        Menu("Thread Section", systemImage: "folder") {
+            Button("New Section…") {
+                sectionName = ""
+                organizing = conversation
+            }
+            if conversation.section != nil {
+                Button("Remove from Section") { model.setSection(conversation.id, to: "") }
+            }
+            ForEach(Set(model.conversations.values.compactMap(\.section)).sorted(), id: \.self) { name in
+                Button(name, systemImage: conversation.section == name ? "checkmark" : "folder") {
+                    model.setSection(conversation.id, to: name)
+                }
+            }
         }
     }
 
@@ -283,6 +330,7 @@ struct ConversationsView: View {
                 ReadMarkButton(model: model, conversation: conversation)
                 Group {
                     if !archived { pin }
+                    sectionMenu(conversation).disabled(!model.canOrganize)
                     Button(String(localized: "Rename…"), systemImage: "pencil") {
                         newTitle = conversation.title ?? ""
                         renaming = conversation
@@ -402,3 +450,38 @@ private struct SearchHitRow: View {
     }
 }
 
+
+struct ThreadFilter: View {
+    @Binding var mode: ThreadViewMode
+    let devices: [DeviceInfo]
+    let sidebar: Bool
+
+    private var label: String {
+        switch mode {
+        case .all: sidebar ? "All chats" : "All messages"
+        case .sections: "Sectioned by folder"
+        case .devices: "Sectioned by device"
+        case .only(let ids): ids.sorted().map { devices.label($0) }.joined(separator: ", ")
+        }
+    }
+
+    var body: some View {
+        Menu {
+            Button("All") { mode = .all }
+            if sidebar { Button("Sectioned by folder") { mode = .sections } }
+            Button("Sectioned by device") { mode = .devices }
+            Section(sidebar ? "Started on" : "Sent from") {
+                ForEach(devices) { device in
+                    Toggle(isOn: Binding(get: { mode != .all && mode != .sections && mode != .devices && mode.includes(device.id) },
+                                         set: { _ in mode.toggle(device.id) })) {
+                        Text(devices.label(device.id) + (device.current ? " (This Device)" : ""))
+                    }
+                }
+            }
+        } label: {
+            Label(label, systemImage: mode == .all ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
+                .lineLimit(1)
+        }
+        .help(label)
+    }
+}

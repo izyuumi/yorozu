@@ -237,6 +237,8 @@ pub fn run() {
             commands::retry_message,
             commands::resend_message,
             commands::refresh_devices,
+            commands::rename_device,
+            commands::set_section,
             commands::remove_device,
             commands::request_invite,
             commands::revoke_this_device,

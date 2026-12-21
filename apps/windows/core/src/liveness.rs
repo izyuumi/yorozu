@@ -1016,6 +1016,8 @@ impl Machine {
             let original_id = row.failed_message_id().unwrap_or_default();
             let can = self.can_resend(conv_id, original_id, host_ready, raw_items, outbox_rows);
             let error_item = crate::Item {
+                sender_device_id: None,
+                sender_device_name: None,
                 id: row.id.clone(),
                 kind: "error".into(),
                 text: row.localized_text(self.locale),

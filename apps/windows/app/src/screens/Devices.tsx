@@ -147,10 +147,12 @@ function AddDevice({ view, act, onDone }: { view: DevicesView; act: Act; onDone:
   </dialog>;
 }
 
-export function Devices({ view, imported, act }: { view: DevicesView; imported?: boolean; act: Act }) {
+export function Devices({ view, imported, act, canOrganize = view.ready }: { canOrganize?: boolean; view: DevicesView; imported?: boolean; act: Act }) {
   const { locale: language, t } = useI18n();
   const locale = formatLocale(language);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
+  const [renaming, setRenaming] = useState<DeviceInfo | null>(null);
+  const [name, setName] = useState("");
   const [adding, setAdding] = useState(false);
   const canAdd = view.available && view.inviteAvailable;
   if (adding && !canAdd) setAdding(false);
@@ -171,6 +173,18 @@ export function Devices({ view, imported, act }: { view: DevicesView; imported?:
             <div className="note">{pairedOn(device.pairedAt, locale)}</div>
             {view.unconfirmed.includes(device.id) && <p className="devices-error" role="alert">{t("Lost the connection before the host confirmed the removal. This device may still have access.")}</p>}
           </div>
+          {renaming?.id === device.id ? <form onSubmit={event => {
+            event.preventDefault();
+            if (!name.trim() || !canOrganize) return;
+            act(command("rename_device", { id: device.id, name: name.trim() }));
+            setRenaming(null);
+          }}>
+            <input aria-label={t("Device name")} value={name} onChange={event => setName(event.target.value)} maxLength={64} autoFocus />
+            <button type="submit" disabled={!name.trim() || !canOrganize}>{t("Save")}</button>
+            <button type="button" onClick={() => setRenaming(null)}>{t("Cancel")}</button>
+          </form> : <button type="button" disabled={!canOrganize} onClick={() => {
+            setName(device.name ?? ""); setRenaming(device);
+          }}>{t("Rename…")}</button>}
           {!device.push && <span className="device-badge">{t("Push off")}</span>}
           {!device.current && <button type="button" className="danger-button" disabled={!view.ready} onClick={() => revokeOther(device)}>{t("Revoke Access…")}</button>}
         </li>)}

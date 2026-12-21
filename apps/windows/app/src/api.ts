@@ -31,7 +31,7 @@ export type StageBatchResult = { staged: StagedAttachment[]; errors: string[] };
 export type AttachmentPreview = { local: boolean; dataUrl?: string };
 export type SaveResult = "saved" | "downloading" | "cancelled";
 export type AttachmentDragEvent = { type: "enter" | "over" | "leave" | "drop"; dropId?: string; x?: number; y?: number };
-export type Item = { id: string; kind: "user" | "agent" | "tools" | "reset" | "error"; text: string; tools: {callId:string;name:string;status:string}[]; attachments?: Attachment[]; mark: Mark | null; runFailed: boolean; presentation?: Presentation; reactions?: Reactions; reactionPending?: boolean; notice?: string; failure?: FailedRowView };
+export type Item = { id: string; kind: "user" | "agent" | "tools" | "reset" | "error"; text: string; tools: {callId:string;name:string;status:string}[]; attachments?: Attachment[]; mark: Mark | null; runFailed: boolean; presentation?: Presentation; reactions?: Reactions; reactionPending?: boolean; notice?: string; failure?: FailedRowView; senderDeviceId?: string; senderDeviceName?: string };
 export type Reactions = { user?: string; agent?: string };
 export type OpenConv = { convId: string; title: string; items: Item[]; olderMore: boolean; typing: boolean; fresh?: boolean; openingRefreshUnavailable?: boolean; retry?: boolean; awaiting?: boolean; stalled?: boolean };
 export type DeviceInfo = { id: string; name?: string; pairedAt: number; push: boolean; current: boolean };
@@ -63,7 +63,7 @@ export type Snapshot = {
   findingLocalHost?: boolean;
   importedPairing?: boolean;
   notice: { seq: number; text: string } | null;
-  list: { convId: string; title: string; name?: string; renamable?: boolean; needsAttention?: boolean }[];
+  list: { convId: string; section?: string; originDeviceId?: string; originDeviceName?: string; title: string; name?: string; renamable?: boolean; needsAttention?: boolean }[];
   erased?: Erased[];
   open: OpenConv | null;
   transfers?: TransferView[];
@@ -73,6 +73,7 @@ export type Snapshot = {
   reactions?: boolean;
   crons?: Crons;
   canPatch?: boolean;
+  canOrganize?: boolean;
   search?: SearchResults;
   version: string;
   build: string;
@@ -83,8 +84,8 @@ export type Snapshot = {
 export type SignInProvider = { id: string; status: "expired" };
 export type HostView = { name?: string; agent?: string; hostVersion?: string; app?: string; capabilities?: string[]; connected: boolean; relay: string; fingerprint: string; pairedAt?: number; signIn?: SignInProvider[]; signInHiddenUntil?: number };
 export const fetchSnapshot = () => invoke<Snapshot>("snapshot");
-export type Command = "submit_link" | "confirm_pairing" | "cancel_pairing" | "forget_pairing" | "pair_again" | "import_pairing" | "skip_import" | "pair_with_this_mac" |"retry_connection" | "retry_upload" | "open_conversation" | "new_conversation" | "load_older" | "send_message" | "retry_message" | "resend_message" | "dismiss_sign_in" | "start_device_code" | "stop_device_code" | "refresh_crons" | "ack_erased" | "erase_conversation" | "rename_conversation" | "search_conversations" | "open_settings" | "refresh_devices" | "remove_device" | "request_invite" | "revoke_this_device" | "react" | "set_local_network" | "explain_local_network" | "open_local_network_settings";
-export const command = (name: Command, args?: { link?: string; convId?: string | null; text?: string; messageId?: string; id?: string; ids?: string[]; seq?: number; emoji?: string; title?: string; query?: string; originalMessageId?: string; itemId?: string; allowed?: boolean }) => invoke<void>(name, args);
+export type Command = "submit_link" | "confirm_pairing" | "cancel_pairing" | "forget_pairing" | "pair_again" | "import_pairing" | "skip_import" | "pair_with_this_mac" |"retry_connection" | "retry_upload" | "open_conversation" | "new_conversation" | "load_older" | "send_message" | "retry_message" | "resend_message" | "dismiss_sign_in" | "start_device_code" | "stop_device_code" | "refresh_crons" | "ack_erased" | "erase_conversation" | "rename_conversation" | "set_section" | "rename_device" | "search_conversations" | "open_settings" | "refresh_devices" | "remove_device" | "request_invite" | "revoke_this_device" | "react" | "set_local_network" | "explain_local_network" | "open_local_network_settings";
+export const command = (name: Command, args?: { link?: string; convId?: string | null; text?: string; messageId?: string; id?: string; ids?: string[]; seq?: number; emoji?: string; title?: string; name?: string; section?: string; query?: string; originalMessageId?: string; itemId?: string; allowed?: boolean }) => invoke<void>(name, args);
 export function onChanged(callback: () => void): () => void {
   let active = true;
   const unlisten = listen("changed", callback).then(stop => { if (active) callback(); return stop; });

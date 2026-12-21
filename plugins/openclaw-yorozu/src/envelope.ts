@@ -45,7 +45,7 @@ export const PEER_INFO: PeerInfo = {
   protocolMin: PROTOCOL_VERSION,
   protocolMax: PROTOCOL_VERSION,
   app: "0.1.0",
-  capabilities: [ATTACHMENTS, DEVICES, INVITE, REPLIES, REACTIONS, RESUME, UNVERSIONED_WIRE, PRESENTATION, FAILURE_REASONS, SESSION_REPORT, PQ_KEX, PQ_PUSH, INPUT_MODES, HISTORY_REQUEST_ID, HISTORY_REPAIR, CONVERSATION_GENERATION],
+  capabilities: [ATTACHMENTS, DEVICES, "thread-sections", INVITE, REPLIES, REACTIONS, RESUME, UNVERSIONED_WIRE, PRESENTATION, FAILURE_REASONS, SESSION_REPORT, PQ_KEX, PQ_PUSH, INPUT_MODES, HISTORY_REQUEST_ID, HISTORY_REPAIR, CONVERSATION_GENERATION],
 };
 
 export const CHUNK_BYTES = 160 * 1024;
@@ -92,21 +92,22 @@ export type ToolStatus = "running" | "done" | "failed";
 export type ConversationVersion = { generation: number; state: "live" | "erased"; metadataRev: number; transcriptRev: number };
 export type JournalRow = ConversationVersion & { seq: number; convId: string } & Partial<Omit<ConvSummary, "convId">>;
 export type ConvList = { conversations: (ConvSummary & Partial<ConversationVersion>)[]; journalAfter?: number; journalThrough?: number; journalNext?: number; journal?: JournalRow[] };
-export type ConvSummary = { convId: string; updatedAt: number; rev: number; title?: string; archived?: true; pinnedAt?: number };
-export type ConvPatch = { convId: string; title?: string; archived?: boolean; pinned?: boolean; deleted?: boolean };
-export type ConvUpdate = Partial<ConversationVersion> & { convId: string; title?: string; archived?: true; pinnedAt?: number; deleted?: true };
+type ThreadMetadata = { section?: string; originDeviceId?: string; originDeviceName?: string };
+export type ConvSummary = ThreadMetadata & { convId: string; updatedAt: number; rev: number; title?: string; archived?: true; pinnedAt?: number };
+export type ConvPatch = { section?: string | null; convId: string; title?: string; archived?: boolean; pinned?: boolean; deleted?: boolean };
+export type ConvUpdate = ThreadMetadata & Partial<ConversationVersion> & { convId: string; title?: string; archived?: true; pinnedAt?: number; deleted?: true };
 export type HistoryRequest = { generation?: number; convId: string; before?: number; after?: number; requestId?: string };
 export type History = HistoryRequest & Partial<ConversationVersion> & { items: HistoryItem[]; more: boolean; rev: number; lowestScannedSeq?: number; browserOldest?: number };
 export type HistoryTool = { callId: string; name: string; status: ToolStatus };
 export type HistoryItem = { turnId?: string; finalAnswer?: true } & (
-  | { kind: "user" | "agent"; id: string; seq: number; ts: number; text: string; attachments?: Attachment[]; replyTo?: ReplyTo; reactions?: Reactions; presentation?: Presentation }
+  | { kind: "user" | "agent"; senderDeviceId?: string; senderDeviceName?: string; id: string; seq: number; ts: number; text: string; attachments?: Attachment[]; replyTo?: ReplyTo; reactions?: Reactions; presentation?: Presentation }
   | { kind: "tools"; id: string; seq: number; ts: number; tools: HistoryTool[] }
   | { kind: "reset"; id: string; seq: number; ts: number });
 export type ReadCursor = { convId: string; messageId: string; ts: number; unread: boolean };
 export type Foreground = { convId?: string | null; active?: boolean };
 export type DeviceInfo = { id: string; name?: string; pairedAt: number; push: boolean; current: boolean; kex?: "pq1" | "classical" };
 export type DeviceList = { devices?: DeviceInfo[]; error?: string };
-export type DevicePatch = { id: string; push?: boolean; removed?: boolean };
+export type DevicePatch = { name?: string; id: string; push?: boolean; removed?: boolean };
 export type PairInvite = { target?: "browser"; requestId?: string; link?: string; webLink?: string; fingerprint?: string; expiresAt?: number; error?: string };
 export type CronJob = {
   id: string;
@@ -255,7 +256,7 @@ const valid: Record<Event["kind"], (d: Fields) => boolean> = {
   pair_invite: (d) => (d.target === undefined || d.target === "browser") &&
     (d.requestId === undefined || (d.target === "browser" && isRequestId(d.requestId))) && optStr(d.link) && optStr(d.webLink) && optStr(d.fingerprint) && optInt(d.expiresAt) && optStr(d.error),
   device_patch: (d) =>
-    label(d.id, 64) && optBool(d.push) && optBool(d.removed),
+    label(d.id, 64) && (d.name === undefined || (str(d.name) && label(d.name.trim(), 64))) && optBool(d.push) && optBool(d.removed),
   upload: (d) =>
     part(d) && label(d.name, 255) && label(d.mime, 255) && nat(d.size) && int(d.count) && d.count >= 1 &&
     (d.index as number) < d.count && str(d.data) && (d.sha256 === undefined || sha256(d.sha256)),
@@ -270,7 +271,7 @@ const valid: Record<Event["kind"], (d: Fields) => boolean> = {
   chunk: (d) => part(d) && int(d.count) && d.count >= 1 && (d.index as number) < d.count && str(d.data),
   conv_patch: (d) =>
     isId(d.convId) &&
-    optStr(d.title) &&
+    (d.section === null || d.section === undefined || (str(d.section) && d.section.trim().length <= 64)) && optStr(d.title) &&
     (d.archived === undefined || typeof d.archived === "boolean") &&
     (d.pinned === undefined || typeof d.pinned === "boolean") &&
     optBool(d.deleted),

@@ -79,6 +79,7 @@ fn requests_and_patches_encode_like_the_contract() {
         ),
         (
             Envelope::DevicePatch(DevicePatch {
+                name: None,
                 id: "A".into(),
                 push: Some(false),
                 removed: None,
@@ -87,6 +88,7 @@ fn requests_and_patches_encode_like_the_contract() {
         ),
         (
             Envelope::DevicePatch(DevicePatch {
+                name: None,
                 id: "A".into(),
                 push: None,
                 removed: Some(true),
@@ -140,6 +142,7 @@ fn list_answers_requests_and_removal_rules() {
     assert!(m.step(Event::Remove(current.clone()), true).is_empty());
     assert!(m.step(Event::Remove("missing".into()), true).is_empty());
     let remove = Envelope::DevicePatch(DevicePatch {
+        name: None,
         id: other.clone(),
         push: None,
         removed: Some(true),
@@ -153,6 +156,7 @@ fn list_answers_requests_and_removal_rules() {
     assert_eq!(m.error.as_deref(), Some("unknown device"));
     assert_eq!(m.devices.as_ref().unwrap().len(), 2);
     let revoke = Envelope::DevicePatch(DevicePatch {
+        name: None,
         id: current,
         push: None,
         removed: Some(true),
@@ -325,6 +329,7 @@ fn removing_another_device_across_a_disconnect_is_reported_and_retryable() {
     m.step(Event::Answer(decode("deviceList")), true);
     let other = m.devices.as_ref().unwrap()[0].id.clone();
     let remove = Effect::Send(Envelope::DevicePatch(DevicePatch {
+        name: None,
         id: other.clone(),
         push: None,
         removed: Some(true),
@@ -678,4 +683,27 @@ fn an_overlong_replacement_does_not_confirm_device_removal() {
     let confirmed = Envelope::decode(&serde_json::to_vec(&roster).unwrap()).unwrap();
     m.step(Event::Answer(confirmed), true);
     assert!(m.view(true).unconfirmed.is_empty() && m.removing.is_empty());
+}
+
+#[test]
+fn rename_only_a_paired_device_with_a_nonempty_bounded_name() {
+    let mut m = capable();
+    m.step(Event::Answer(decode("deviceList")), true);
+    let id = m.current().unwrap().id.clone();
+    let rename = |id: &str, name: &str| Event::Rename {
+        id: id.into(),
+        name: name.into(),
+    };
+    assert!(m.step(rename("gone", "New"), true).is_empty());
+    assert!(m.step(rename(&id, " "), true).is_empty());
+    assert!(m.step(rename(&id, &"x".repeat(65)), true).is_empty());
+    assert_eq!(
+        m.step(rename(&id, "  Desk  "), true),
+        vec![Effect::Send(Envelope::DevicePatch(DevicePatch {
+            id,
+            name: Some("Desk".into()),
+            push: None,
+            removed: None
+        }))]
+    );
 }

@@ -846,6 +846,7 @@ final class AppModel {
             if pairing?.unversionedWire != unversionedWire { updatePairing { $0.unversionedWire = unversionedWire } }
             if host.capabilities.contains(PQKex.capability), pairing?.pairing.pq != true { updatePairing { $0.pairing.pq = true } }
             hostInfo = host
+            refreshDevices()
             remote.expire(now: now())
             confirmedApprovalCards.removeAll()
             syncApprovals(in: visible)
@@ -933,6 +934,11 @@ final class AppModel {
         guard !text.isEmpty || !attachments.isEmpty, WireEvent.isId(convId), WireEvent.isId(messageId) else { return }
         var item = ChatItem(id: messageId, kind: .user, text: text, ts: now(), status: .queued,
             attachments: attachments.isEmpty ? nil : attachments, replyTo: storedReplyTo, notice: notice)
+        let sender = devices?.first(where: \.current)
+        item.senderDeviceId = sender?.id ?? pairing.flatMap {
+            $0.identity.signingPublicKey.isEmpty ? nil : $0.identity.signingPublicKey.base64URLEncodedString()
+        }
+        item.senderDeviceName = sender?.name
         if attachments.count > Attachment.maxPerMessage {
             item.rejected = String(localized: "A message can carry up to \(Attachment.maxPerMessage) attachments.")
         }
@@ -1183,10 +1189,14 @@ final class AppModel {
                         read: unplacedReads.removeValue(forKey: summary.convId))
                 let isNew = conversations[summary.convId] == nil
                 let changed = conversation.title != summary.title || (conversation.archived == true) != (summary.archived == true)
-                    || conversation.pinnedAt != summary.pinnedAt
+                    || conversation.pinnedAt != summary.pinnedAt || conversation.section != summary.section
+                    || conversation.originDeviceId != summary.originDeviceId || conversation.originDeviceName != summary.originDeviceName
                 conversation.title = summary.title
                 conversation.archived = summary.archived == true ? true : nil
                 conversation.pinnedAt = summary.pinnedAt
+                conversation.section = summary.section
+                conversation.originDeviceId = summary.originDeviceId
+                conversation.originDeviceName = summary.originDeviceName
                 let sending = conversation.items.filter { $0.kind == .user && ($0.status ?? .queued) < .delivered }.map(\.ts).max()
                 let time = max(summary.updatedAt, sending ?? .min)
                 if isNew || changed || time != conversation.updatedAt {
@@ -1416,6 +1426,12 @@ final class AppModel {
         transmit(.devicePatch(DevicePatch(id: id, push: on)))
     }
 
+    func renameDevice(_ id: String, to name: String) {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name.utf16.count <= 64, devices?.contains(where: { $0.id == id }) == true else { return }
+        transmit(.devicePatch(DevicePatch(id: id, name: name)))
+    }
+
     func removeDevice(_ id: String) {
         guard !isDemo else { return }
         transmit(.devicePatch(DevicePatch(id: id, removed: true)))
@@ -1524,6 +1540,10 @@ final class AppModel {
         var conversation = conversations[convId]
             ?? Conversation(id: convId, createdAt: now, updatedAt: now, read: unplacedReads.removeValue(forKey: convId))
         guard !conversation.items.contains(where: { $0.id == item.id }) else { return }
+        if item.kind == .user, conversations[convId] == nil {
+            conversation.originDeviceId = item.senderDeviceId
+            conversation.originDeviceName = item.senderDeviceName
+        }
         conversation.items.append(item)
         conversation.updatedAt = now
         store(conversation)
@@ -1653,6 +1673,13 @@ final class AppModel {
         }
     }
 
+    func setSection(_ convId: String, to value: String) {
+        let value = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard value.utf16.count <= 64 else { return }
+        let section = value.isEmpty ? nil : value
+        patch(ConvPatch(convId: convId, section: .some(section))) { $0.section = section }
+    }
+
     func setPinned(_ convId: String, _ pinned: Bool) {
         patch(ConvPatch(convId: convId, pinned: pinned)) { $0.pinnedAt = pinned ? $0.pinnedAt ?? self.now() : nil }
     }
@@ -1664,6 +1691,7 @@ final class AppModel {
         return true
     }
 
+    var canOrganize: Bool { canPatch && hostInfo?.capabilities.contains("thread-sections") == true }
     var canPatch: Bool { state == .ready }
 
     private func patch(_ patch: ConvPatch, local: @escaping (inout Conversation) -> Void) {
@@ -1685,6 +1713,9 @@ final class AppModel {
         conversation.title = update.title
         conversation.archived = update.archived == true ? true : nil
         conversation.pinnedAt = update.pinnedAt
+        conversation.section = update.section
+        conversation.originDeviceId = update.originDeviceId
+        conversation.originDeviceName = update.originDeviceName
         guard conversation != conversations[update.convId] else { return }
         store(conversation)
     }

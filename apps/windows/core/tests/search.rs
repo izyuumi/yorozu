@@ -16,6 +16,7 @@ fn conv(id: &str) -> Conversation {
         title: None,
         archived: false,
         deleted: false,
+        ..Default::default()
     }
 }
 fn online(rows: Vec<Conversation>) -> (Machine, outbox::Machine) {
