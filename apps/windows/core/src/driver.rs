@@ -727,9 +727,7 @@ impl Driver {
                         });
                     }
                     Command::RetryUpload => self.transfer_event(transfer::Event::Resume),
-                    Command::FetchAttachment(attachment) => {
-                        self.transfer_event(transfer::Event::Fetch(attachment));
-                    }
+                    Command::FetchAttachment(attachment) => self.fetch(attachment),
                     Command::Focus(focused) => self.focus(focused),
                     Command::RenameDevice { id, name } => {
                         if self.can_organize() {
@@ -2569,6 +2567,11 @@ impl Driver {
             }
         }
     }
+    fn fetch(&mut self, attachment: Attachment) {
+        if self.pairing == pairing::State::Paired {
+            self.transfer_event(transfer::Event::Fetch(attachment));
+        }
+    }
     fn transfer_event(&mut self, event: transfer::Event) {
         let now = self.platform.now_ms();
         let effects = self.transfers.step(event, now);
@@ -3978,6 +3981,68 @@ mod replaced_and_platform_tests {
         assert!(!handle.snapshot().replaced);
         assert_eq!(driver.conn.state, State::Dialing);
         assert_eq!(driver.unsent(), 1);
+        driver.close();
+        for (_, task) in driver.timers.drain() {
+            task.abort();
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_fetch_queued_behind_an_import_rejection_never_reaches_the_replacement_session() {
+        let dir = std::env::temp_dir().join(format!("yorozu-stale-fetch-{}", uuid::Uuid::new_v4()));
+        let (handle, mut driver) = Driver::new(
+            Arc::new(SystemPlatform { dir: dir.clone() }),
+            Box::new(Unused),
+            Options::default(),
+            "test",
+            |_| {},
+        );
+        let link = Link::parse(&format!(
+            "yorozu://pair?v=3&relay=ws://127.0.0.1:9&key={}&token=AAAA&room={}&secret=AAAA",
+            b64([0x44; 32]),
+            b64([0x55; 32]),
+        ))
+        .unwrap();
+        driver.record = Some(Pairing::new(&link, [3; 32], [4; 32]));
+        driver.pairing = pairing::State::Paired;
+        #[cfg(target_os = "macos")]
+        {
+            driver.import_marker = Some(crate::import_macos::ImportMarker {
+                state: crate::import_macos::MarkerState::Imported,
+                fp: None,
+            });
+            assert!(matches!(
+                driver.import_event(PairEvent::Terminal(connection::Terminal::Revoked)),
+                PairEvent::ImportRejected
+            ));
+        }
+        let attachment = |id: &str| Attachment {
+            id: id.into(),
+            name: "report.pdf".into(),
+            mime: "application/pdf".into(),
+            size: 3,
+            uploaded: None,
+            failure: None,
+        };
+        let stale = "aaaaaaaa-0000-4000-8000-00000000000a";
+        let fresh = "bbbbbbbb-0000-4000-8000-00000000000b";
+
+        driver.pair_event(PairEvent::Terminal(connection::Terminal::Revoked));
+        assert_ne!(driver.pairing, pairing::State::Paired);
+        driver.fetch(attachment(stale));
+        assert!(driver.transfers.views().is_empty());
+
+        driver.pairing = pairing::State::Paired;
+        driver.fetch(attachment(fresh));
+        driver.publish();
+        let ids: Vec<_> = handle
+            .snapshot()
+            .transfers
+            .into_iter()
+            .map(|t| t.attachment_id)
+            .collect();
+        assert_eq!(ids, [fresh]);
         driver.close();
         for (_, task) in driver.timers.drain() {
             task.abort();

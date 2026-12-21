@@ -64,10 +64,11 @@ function Results({ found, activeId, open }: { found: SearchResults | undefined; 
   </div>;
 }
 
-export function List({ devices = [], conversations, activeId, act, automations, canPatch = false, canOrganize = canPatch, search, field, reveal }: {
+export function List({ devices = [], conversations, activeId, act, automations, downloads, canPatch = false, canOrganize = canPatch, search, field, reveal }: {
   devices?: DeviceInfo[];
   conversations: Snapshot["list"]; activeId?: string; act: Act;
   automations?: { current: boolean; show: () => void };
+  downloads?: { current: boolean; show: () => void };
   canOrganize?: boolean; canPatch?: boolean; search?: SearchResults; field?: SearchField; reveal?: (convId: string, messageId?: string) => void;
 }) {
   const { t } = useI18n();
@@ -111,6 +112,8 @@ export function List({ devices = [], conversations, activeId, act, automations, 
       <button className="new-chat" onClick={() => act(command("new_conversation"))}><span aria-hidden="true">＋</span> {t("New Conversation")}</button>
       {automations && <button className="automations" aria-current={automations.current ? "page" : undefined}
         onClick={automations.show}><CronIcon name="clock" />{t("Automations")}</button>}
+      {downloads && <button className="automations downloads" aria-current={downloads.current ? "page" : undefined}
+        onClick={downloads.show}><CronIcon name="download" />{t("Downloads")}</button>}
       <h2>{automations ? t("Chats") : t("Recent chats")}</h2>
       {conversations.length === 0 && <p>{t("No conversations yet.")}</p>}
       {groups.map(group => <div key={group.id ?? ""}>

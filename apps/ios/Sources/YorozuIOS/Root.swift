@@ -20,6 +20,11 @@ struct RootView: View {
             if let failure = model.submit(url.absoluteString) { model.pairingError = failure }
         }
         .deviceAddingAlerts(model)
+        #if os(iOS)
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
+            model.reloadDownloads()
+        }
+        #endif
         .onChange(of: model.showLocalNetworkExplainer, initial: true) { _, due in if due { explainingLocalNetwork = true } }
         .sheet(isPresented: $explainingLocalNetwork, onDismiss: { model.explainLocalNetwork() }) {
             LocalNetworkExplainer(model: model).yorozuTint()

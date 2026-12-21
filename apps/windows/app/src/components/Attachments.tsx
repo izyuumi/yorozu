@@ -3,12 +3,16 @@ import {
   fetchAttachment,
   openAttachment,
   readAttachmentPreview,
+  revealAttachment,
   saveAttachmentAs,
+  startAttachmentDrag,
   type Attachment,
   type StagedAttachment,
   type TransferView,
 } from "../api";
 import { useI18n } from "../i18n";
+import { revealLabel } from "../screens/downloadsModel";
+import { nativeDrag } from "./nativeDrag";
 import {
   attachmentDisplayState,
   attachmentLabels,
@@ -197,11 +201,13 @@ function ImageAttachmentRow({
         aria-label={t("Open %@", attachment.name)}
         title={attachment.name}
         onClick={() => act(openAttachment(attachment).then(() => {}))}
+        {...nativeDrag(() => act(startAttachmentDrag(attachment)))}
       >
-        <img src={dataUrl} alt={attachment.name} onError={() => setBroken(true)} />
+        <img src={dataUrl} alt={attachment.name} draggable={false} onError={() => setBroken(true)} />
       </button>
       <div className="attachment-actions-bar">
         <button type="button" className="attachment-action-btn" onClick={() => act(openAttachment(attachment).then(() => {}))}>{t("Open")}</button>
+        <button type="button" className="attachment-action-btn" onClick={() => act(revealAttachment(attachment))}>{t(revealLabel(navigator.userAgent))}</button>
         <button type="button" className="attachment-action-btn" onClick={() => act(saveAttachmentAs(attachment).then(() => {}))}>{t("Save As…")}</button>
       </div>
     </div>;
@@ -257,6 +263,7 @@ function FileAttachmentRow({
       disabled={!state.canOpen && !state.canDownload}
       aria-label={`${attachment.name}, ${state.detail}`}
       onClick={onPrimary}
+      {...(state.canOpen ? nativeDrag(() => act(startAttachmentDrag(attachment))) : {})}
     >
       <span className={`attachment-file-icon${state.kind === "failed" ? " failed" : ""}`}>
         <AttachmentIcon name={
@@ -275,6 +282,7 @@ function FileAttachmentRow({
     </button>
     <div className="attachment-file-actions">
       {state.canOpen && <button type="button" className="attachment-action-btn" onClick={() => act(openAttachment(attachment).then(() => {}))}>{t("Open")}</button>}
+      {state.canOpen && <button type="button" className="attachment-action-btn" onClick={() => act(revealAttachment(attachment))}>{t(revealLabel(navigator.userAgent))}</button>}
       {state.canSaveAs && <button type="button" className="attachment-action-btn" onClick={() => act(saveAttachmentAs(attachment).then(() => {}))}>{t("Save As…")}</button>}
     </div>
   </div>;

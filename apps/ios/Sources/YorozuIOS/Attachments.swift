@@ -223,11 +223,14 @@ struct AttachmentList: View {
     @State private var previewed: Previewed?
     @State private var pendingVideo: ChatAttachment?
     @Namespace private var zoom
+    #else
+    @State private var saveFailure: String?
     #endif
 
     var body: some View {
         VStack(alignment: alignment, spacing: LayoutMetrics.tight) {
             ForEach(attachments) { attachment in
+                let local = model.transfers.progress[attachment.id] == nil ? AttachmentFiles.local(attachment) : nil
                 Group {
                     if attachment.isImage {
                         ImageAttachment(model: model, attachment: attachment, open: open)
@@ -238,13 +241,22 @@ struct AttachmentList: View {
                 #if os(iOS)
                 .matchedTransitionSource(id: attachment.id, in: zoom)
                 #endif
+                .modifier(AttachmentDrag(url: local, name: attachment.name))
                 .contextMenu {
                     if let url = AttachmentFiles.local(attachment) {
                         ShareLink(item: url) { Label(String(localized: "Share"), systemImage: "square.and.arrow.up") }
+                        #if os(macOS)
+                        AttachmentFileMenu(model: model, attachment: attachment, url: url) { saveFailure = $0 }
+                        #endif
                     }
                 }
             }
         }
+        #if os(macOS)
+        .alert(saveFailure ?? "", isPresented: Binding(get: { saveFailure != nil }, set: { if !$0 { saveFailure = nil } })) {
+            Button(String(localized: "OK"), role: .cancel) {}
+        }
+        #endif
         #if os(iOS)
         .onChange(of: pendingVideo.flatMap { video in
             model.transfers.progress[video.id] == nil ? AttachmentFiles.local(video) : nil
@@ -279,7 +291,7 @@ struct AttachmentList: View {
 }
 
 #if os(iOS)
-private struct QuickLookPreview: UIViewControllerRepresentable {
+struct QuickLookPreview: UIViewControllerRepresentable {
     let url: URL
     let done: () -> Void
 

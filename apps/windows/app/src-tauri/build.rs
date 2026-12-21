@@ -48,6 +48,10 @@ fn main() {
         "read_attachment_preview",
         "open_attachment",
         "save_attachment_as",
+        "reveal_attachment",
+        "start_attachment_drag",
+        "list_downloads",
+        "remove_downloads",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))
         .expect("tauri-build failed");

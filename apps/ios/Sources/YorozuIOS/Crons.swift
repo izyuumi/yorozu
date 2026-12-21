@@ -81,6 +81,9 @@ struct HomeView: View {
             if route.section == .crons {
                 CronsView(model: model, open: open)
                     .modifier(SidebarToggleBar(columns: $route.columns, windowWidth: windowWidth))
+            } else if route.section == .downloads {
+                DownloadsView(model: model, open: openMessage)
+                    .modifier(SidebarToggleBar(columns: $route.columns, windowWidth: windowWidth))
             } else if route.selection != nil {
                 ChatPairView(model: model, selection: $route.selection, pair: $pair, columns: $route.columns, dragging: $dragging,
                     windowWidth: windowWidth)
@@ -98,6 +101,8 @@ struct HomeView: View {
         } detail: {
             if route.section == .crons {
                 CronsView(model: model, open: open)
+            } else if route.section == .downloads {
+                DownloadsView(model: model, open: openMessage)
             } else if let selection = route.selection {
                 ChatView(model: model, convId: selection).id(selection)
             } else {
@@ -135,11 +140,19 @@ struct HomeView: View {
             Tab(String(localized: "Automations"), systemImage: "clock", value: Section.crons) {
                 NavigationStack { CronsView(model: model, open: open) }
             }
+            Tab(String(localized: "Downloads"), systemImage: "arrow.down.circle", value: Section.downloads) {
+                NavigationStack { DownloadsView(model: model, open: openMessage) }
+            }
         }
     }
 
     private func open(_ convId: String, automation: CronJob?) {
         if let automation { model.automationDrafts[convId] = automation }
+        route.open(convId)
+    }
+
+    private func openMessage(_ convId: String, messageId: String) {
+        model.requestedMessage = messageId.isEmpty ? nil : AppModel.MessageRequest(convId: convId, messageId: messageId)
         route.open(convId)
     }
 }

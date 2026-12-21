@@ -160,11 +160,13 @@ final class Transfers {
     enum Outcome { case ack(index: Int, done: Bool), state(UploadState), chunk(Chunk), refused(code: String, message: String), lost }
 
     @ObservationIgnored var send: (WireEvent) async -> Bool = { _ in false }
+    @ObservationIgnored var downloaded: (ChatAttachment) -> Void = { _ in }
     @ObservationIgnored var resumable = false
     @ObservationIgnored private var inbox: [String: [Outcome]] = [:]
     @ObservationIgnored private var waiters: [String: CheckedContinuation<Outcome, Never>] = [:]
     @ObservationIgnored private var wanted: [ChatAttachment] = []
     @ObservationIgnored private var downloading = false
+    @ObservationIgnored private var epoch = 0
 
     static let uploadWindow = 4
     static let downloadWindow = 2
@@ -191,6 +193,15 @@ final class Transfers {
         inbox = [:]
         for (_, waiter) in waiters { waiter.resume(returning: .lost) }
         waiters = [:]
+    }
+
+    func pairingReset() {
+        epoch += 1
+        wanted = []
+        downloading = false
+        progress = [:]
+        failures = [:]
+        sessionLost()
     }
 
     private func deliver(_ outcome: Outcome, to id: String) {
@@ -225,14 +236,19 @@ final class Transfers {
         inbox[id] = nil
         progress[id] = 0
         defer { progress[id] = nil; inbox[id] = nil }
+        let epoch = self.epoch
         var sender = UploadSender(size: data.count, window: Self.uploadWindow)
         var ledger: UploadLedger?
         if resumable {
             ledger = await uploadLedger(attachment, at: url, size: data.count)
+            guard epoch == self.epoch else { return .interrupted }
             if let known = ledger {
                 let status = UploadStatus(attachmentId: id, size: data.count, count: sender.count, sha256: known.sha256)
-                guard await send(.uploadStatus(status)) else { return .interrupted }
-                switch await held(id) {
+                let sent = await send(.uploadStatus(status))
+                guard sent, epoch == self.epoch else { return .interrupted }
+                let outcome = await held(id)
+                guard epoch == self.epoch else { return .interrupted }
+                switch outcome {
                 case .state(let state):
                     if state.done {
                         AttachmentFiles.discard(Self.uploadLedger, of: attachment)
@@ -251,7 +267,7 @@ final class Transfers {
         }
         var restarted = false, unsaved = 0, savedAt = ContinuousClock.now
         func persist() {
-            guard var known = ledger else { return }
+            guard epoch == self.epoch, var known = ledger else { return }
             known.acked = sender.acked
             ledger = known
             AttachmentFiles.save(known, as: Self.uploadLedger, of: attachment)
@@ -263,9 +279,13 @@ final class Transfers {
                 let upload = Upload(attachmentId: id, name: attachment.wire.name, mime: attachment.wire.mime, size: data.count,
                     index: index, count: sender.count, data: data.subdata(in: sender.range(of: index)).base64EncodedString(),
                     sha256: ledger?.sha256)
-                guard await send(.upload(upload)) else { persist(); return .interrupted }
+                let sent = await send(.upload(upload))
+                guard epoch == self.epoch else { return .interrupted }
+                guard sent else { persist(); return .interrupted }
             }
-            switch await self.next(id) {
+            let outcome = await self.next(id)
+            guard epoch == self.epoch else { return .interrupted }
+            switch outcome {
             case .ack(let index, let done):
                 if done {
                     AttachmentFiles.discard(Self.uploadLedger, of: attachment)
@@ -276,14 +296,17 @@ final class Transfers {
                 unsaved += 1
                 if unsaved >= Self.ledgerEvery || ContinuousClock.now - savedAt >= Self.ledgerInterval { persist() }
             case .refused(let code, let why):
-                if code == ErrorInfo.hashMismatch, ledger != nil, !restarted,
-                   let sha256 = await Self.sha256(of: url, for: attachment) {
-                    restarted = true
-                    ledger = UploadLedger(attachmentId: id, size: data.count, sha256: sha256)
-                    sender.restart()
-                    progress[id] = 0
-                    persist()
-                    continue
+                if code == ErrorInfo.hashMismatch, ledger != nil, !restarted {
+                    let digest = await Self.sha256(of: url, for: attachment)
+                    guard epoch == self.epoch else { return .interrupted }
+                    if let sha256 = digest {
+                        restarted = true
+                        ledger = UploadLedger(attachmentId: id, size: data.count, sha256: sha256)
+                        sender.restart()
+                        progress[id] = 0
+                        persist()
+                        continue
+                    }
                 }
                 AttachmentFiles.discard(Self.uploadLedger, of: attachment)
                 return .refused(why)
@@ -333,13 +356,14 @@ final class Transfers {
     private func pumpDownloads() {
         guard !downloading, !wanted.isEmpty else { return }
         downloading = true
+        let epoch = self.epoch
         Task {
-            while let attachment = wanted.first {
-                let finished = await download(attachment)
-                if !finished { break }
+            while epoch == self.epoch, let attachment = wanted.first {
+                let finished = await download(attachment, epoch: epoch)
+                guard finished, epoch == self.epoch else { break }
                 wanted.removeFirst()
             }
-            downloading = false
+            if epoch == self.epoch { downloading = false }
         }
     }
 
@@ -349,7 +373,7 @@ final class Transfers {
         var have = ChunkRanges()
     }
 
-    private func download(_ attachment: ChatAttachment) async -> Bool {
+    private func download(_ attachment: ChatAttachment, epoch: Int) async -> Bool {
         let id = attachment.id
         inbox[id] = nil
         let part = AttachmentFiles.sidecar(Self.downloadPart, of: attachment)
@@ -380,10 +404,14 @@ final class Transfers {
             let count = ledger.count ?? 1
             while asked.count < Self.downloadWindow,
                   let index = (0..<count).first(where: { !ledger.have.contains($0) && !asked.contains($0) }) {
-                guard await send(.download(Download(attachmentId: id, index: index))) else { persist(); return false }
+                let sent = await send(.download(Download(attachmentId: id, index: index)))
+                guard epoch == self.epoch else { return false }
+                guard sent else { persist(); return false }
                 asked.insert(index)
             }
-            switch await self.next(id) {
+            let outcome = await self.next(id)
+            guard epoch == self.epoch else { return false }
+            switch outcome {
             case .chunk(let chunk):
                 asked.remove(chunk.index)
                 guard let bytes = Data(base64Encoded: chunk.data), ledger.count.map({ $0 == chunk.count }) ?? true,
@@ -408,6 +436,7 @@ final class Transfers {
                 } catch { return fail(error.localizedDescription) }
                 AttachmentFiles.discard(Self.downloadLedger, of: attachment)
                 progress[id] = nil
+                downloaded(attachment)
                 return true
             case .refused(_, let why): return fail(why)
             case .lost:

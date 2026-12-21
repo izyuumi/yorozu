@@ -3,7 +3,7 @@ import TipKit
 import YorozuWire
 
 struct ConversationsView: View {
-    private enum Pane: Hashable { case chat(String), crons }
+    private enum Pane: Hashable { case chat(String), crons, downloads }
 
     let model: AppModel
     @Binding var selection: String?
@@ -43,10 +43,16 @@ struct ConversationsView: View {
 
     private var pane: Binding<Pane?> {
         Binding {
-            showsCrons && section == .crons ? .crons : selection.map(Pane.chat)
+            guard showsCrons else { return selection.map(Pane.chat) }
+            switch section {
+            case .crons: return .crons
+            case .downloads: return .downloads
+            case .chats: return selection.map(Pane.chat)
+            }
         } set: { pane in
             switch pane {
             case .crons: section = .crons
+            case .downloads: section = .downloads
             case .chat(let convId):
                 section = .chats
                 selection = convId
@@ -123,6 +129,7 @@ struct ConversationsView: View {
             } else {
                 if showsCrons {
                     Label(String(localized: "Automations"), systemImage: "clock").zoomedFont().tag(Pane.crons)
+                    Label(String(localized: "Downloads"), systemImage: "arrow.down.circle").zoomedFont().tag(Pane.downloads)
                 }
                 threadRows(conversations)
                 let archived = model.archivedList.filter { mode.includes($0.originDeviceId) }

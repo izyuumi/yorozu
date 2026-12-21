@@ -107,6 +107,7 @@ final class AppModel {
     private(set) var pairingLANHints = false
     private(set) var sessionsOpened = 0
     let transfers = Transfers()
+    let downloads: DownloadsLedger
     @ObservationIgnored private var outboxPumping = false
     @ObservationIgnored private var outboxAgain = false
     @ObservationIgnored private var outboxResend = false
@@ -143,7 +144,7 @@ final class AppModel {
 
     init(demo: Bool = ProcessInfo.processInfo.arguments.contains("--demo"), storage: any PairingStorage = KeychainPairingStorage(),
         migration: PairingMigration.State = .shared, cache: ConversationCache = ConversationCache(), drafts: ComposerDraftStore? = nil,
-        transport: @escaping Transport = AppModel.race,
+        downloads: DownloadsLedger? = nil, transport: @escaping Transport = AppModel.race,
         shares: @escaping () -> [(share: ShareInbox.Share, folder: URL)] = { ShareInbox.pending() },
         notifications: @escaping NotificationAuthorizer = {
             _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
@@ -155,6 +156,8 @@ final class AppModel {
         self.migration = migration
         self.cache = cache
         self.drafts = drafts ?? ComposerDraftStore(file: clientDirectory("Drafts").appending(path: "composer.json"))
+        let downloads = downloads ?? DownloadsLedger(file: clientDirectory("Downloads").appending(path: "downloads.json"))
+        self.downloads = downloads
         makeTransport = transport
         pendingShares = shares
         authorizeNotifications = notifications
@@ -163,6 +166,7 @@ final class AppModel {
             guard let self, !self.isDemo, let connection = self.connection else { return false }
             return await connection.send(event)
         }
+        transfers.downloaded = { downloads.recordDownload($0.id) }
         #if os(iOS)
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), Unmanaged.passUnretained(self).toOpaque(),
             { _, observer, _, _, _ in
@@ -294,7 +298,9 @@ final class AppModel {
         drafts.removeAll()
         chatReadingAnchors = [:]
         cache.wipe()
+        transfers.pairingReset()
         AttachmentFiles.wipe()
+        downloads.removeAll()
         conversations = [:]
         #if os(iOS)
         PreviewKeychain.clear()
@@ -313,6 +319,7 @@ final class AppModel {
         if let hints, let room = payload.roomId { DirectHintStore().save(hints, room: room) }
         pairingRelayUnreachable = false
         pairing = new
+        downloads.bind(to: new.downloadsKey)
         pairingSaveError = nil
         publishWidgets()
         connect()
@@ -339,7 +346,9 @@ final class AppModel {
         drafts.removeAll()
         chatReadingAnchors = [:]
         cache.wipe()
+        transfers.pairingReset()
         AttachmentFiles.wipe()
+        downloads.removeAll()
         ShareInbox.clear()
         WidgetPublisher.clear()
         pairing = nil
@@ -497,9 +506,15 @@ final class AppModel {
             pairingUnread = true
             pairingError = String(localized: "Couldn’t read this device’s pairing: \(error.localizedDescription)")
         }
+        if !pairingUnread { downloads.bind(to: pairing?.downloadsKey) }
         guard pairing != nil else { return }
         for conversation in cache.loadAll() { conversations[conversation.id] = conversation }
         scheduleSignInExpiry()
+    }
+
+    func reloadDownloads() {
+        guard downloads.reload(), !pairingUnread else { return }
+        downloads.bind(to: pairing?.downloadsKey)
     }
 
     private func clearTurns() {

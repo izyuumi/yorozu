@@ -37,7 +37,21 @@ import Testing
         #expect(route == HomeRoute(section: .chats, selection: "c1", columns: .all))
     }
 
+    @Test func jumpingFromDownloadsShowsTheConversation() {
+        var route = HomeRoute(section: .downloads, columns: .all)
+        route.open("c1")
+        #expect(route == HomeRoute(section: .chats, selection: "c1", columns: .all))
+    }
+
+    @Test func requestedOpenFromDownloadsShowsTheConversation() {
+        var route = HomeRoute(section: .downloads)
+        route.openRequested("c1")
+        #expect(route.section == .chats)
+        #expect(route.selection == "c1")
+    }
+
     @Test func automationsAndOpenChatsReplaceTheSystemSidebarToggle() {
+        #expect(HomeRoute(section: .downloads).ownsSidebarToggle)
         #expect(HomeRoute(section: .crons).ownsSidebarToggle)
         #expect(HomeRoute(section: .crons, selection: "c1").ownsSidebarToggle)
         #expect(HomeRoute(selection: "c1").ownsSidebarToggle)

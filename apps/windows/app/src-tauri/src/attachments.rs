@@ -1,4 +1,8 @@
-use crate::{commands::Core, notice};
+use crate::{
+    commands::Core,
+    downloads::{self, now_ms, Downloads},
+    notice,
+};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use image::{metadata::Orientation, DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 use serde::Serialize;
@@ -98,6 +102,7 @@ pub struct AttachmentBridge {
     staged: Mutex<HashMap<String, StagedEntry>>,
     pending_drop: Mutex<Option<(String, Vec<PathBuf>)>>,
     pending_saves: Mutex<PendingSaves>,
+    downloads: Downloads,
 }
 
 impl AttachmentBridge {
@@ -108,17 +113,23 @@ impl AttachmentBridge {
     pub fn with_locale(data_dir: PathBuf, locale: Locale) -> Self {
         let staged_root = data_dir.join("attachments").join(STAGED_DIR_NAME);
         let _ = fs::remove_dir_all(&staged_root);
+        let downloads = Downloads::new(&data_dir);
         Self {
             data_dir,
             locale,
             staged: Mutex::new(HashMap::new()),
             pending_drop: Mutex::new(None),
             pending_saves: Mutex::new(HashMap::new()),
+            downloads,
         }
     }
 
     pub fn data_dir(&self) -> &Path {
         &self.data_dir
+    }
+
+    pub fn downloads(&self) -> &Downloads {
+        &self.downloads
     }
 
     fn staged_root(&self) -> PathBuf {
@@ -150,6 +161,36 @@ impl AttachmentBridge {
         request
     }
 
+    fn queue_current_save(
+        &self,
+        generation: u64,
+        attachment_id: String,
+        dest: PathBuf,
+    ) -> Option<uuid::Uuid> {
+        self.downloads
+            .when_current(generation, || self.queue_save(attachment_id, dest))
+    }
+
+    fn save_local_copy(
+        &self,
+        generation: u64,
+        snapshot: Option<&Value>,
+        attachment_id: &str,
+        local: &Path,
+        target: &Path,
+    ) -> io::Result<Option<io::Result<bool>>> {
+        if !copy_current(&self.downloads, generation, local, target)? {
+            return Ok(None);
+        }
+        Ok(Some(self.downloads.record_saved_as(
+            generation,
+            snapshot,
+            attachment_id,
+            local,
+            target,
+        )))
+    }
+
     fn take_pending_save(&self, attachment_id: &str) -> Vec<(uuid::Uuid, PathBuf)> {
         let mut guard = self.pending_saves.lock().unwrap_or_else(|e| e.into_inner());
         guard.remove(attachment_id).unwrap_or_default()
@@ -164,6 +205,33 @@ impl AttachmentBridge {
             guard.remove(attachment_id);
         }
         Some(dest)
+    }
+
+    pub fn identified_by(
+        self,
+        identify: impl Fn() -> Option<String> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            downloads: self.downloads.identified_by(identify),
+            ..self
+        }
+    }
+
+    pub fn leave(&self, send: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+        let sent = self.downloads.leave(send);
+        self.pending_saves
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        sent
+    }
+
+    fn pairing_changed(&self, state: &str) -> io::Result<bool> {
+        let changed = self.downloads.pairing_changed(state);
+        if state != "Paired" {
+            self.clear_all();
+        }
+        changed
     }
 
     pub fn clear_all(&self) {
@@ -420,6 +488,138 @@ pub fn local_attachment_path(data_dir: &Path, attachment: &Attachment) -> Option
         return None;
     }
     Some(path)
+}
+
+pub fn resolve_local(data_dir: &Path, attachment: &Attachment) -> Result<PathBuf, String> {
+    if !valid_attachment(attachment) {
+        return Err(i18n::t("Invalid attachment.").into());
+    }
+    let missing = || i18n::t("The file is no longer on this device.").to_owned();
+    let path = local_attachment_path(data_dir, attachment).ok_or_else(missing)?;
+    let folder = fs::canonicalize(data_dir.join("attachments"))
+        .map(|root| root.join(&attachment.id))
+        .map_err(|_| missing())?;
+    let real = fs::canonicalize(&path).map_err(|_| missing())?;
+    if real.parent() != Some(folder.as_path()) || !real.is_file() {
+        return Err(missing());
+    }
+    Ok(real)
+}
+
+const WINDOWS_DRAG_MAX_PATH: usize = 255;
+
+fn shell_safe_component(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
+    let upper = stem.to_ascii_uppercase();
+    let numbered = upper.len() == 4
+        && (upper.starts_with("COM") || upper.starts_with("LPT"))
+        && upper.as_bytes()[3].is_ascii_digit();
+    let device =
+        numbered || ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&upper.as_str());
+    !device
+        && name.encode_utf16().count() <= WINDOWS_DRAG_MAX_PATH
+        && !name.ends_with(['.', ' '])
+        && !name
+            .chars()
+            .any(|c| (c as u32) < 32 || r#"<>:"/\|?*"#.contains(c))
+}
+
+pub fn validate_windows_drag_path(path: &Path) -> Result<PathBuf, String> {
+    let canonical = fs::canonicalize(path)
+        .map_err(|_| i18n::t("Couldn’t start dragging the file.").to_owned())?;
+    windows_drag_shape(&canonical)
+}
+
+fn windows_drag_shape(path: &Path) -> Result<PathBuf, String> {
+    let unusable = || i18n::t("Couldn’t start dragging the file.").to_owned();
+    let text = path.to_str().ok_or_else(unusable)?;
+    let plain = match text.strip_prefix(r"\\?\") {
+        Some(rest) => {
+            let drive = rest.as_bytes();
+            let local = drive.len() > 3
+                && drive[0].is_ascii_alphabetic()
+                && drive[1] == b':'
+                && drive[2] == b'\\';
+            if !local {
+                return Err(unusable());
+            }
+            rest
+        }
+        None => text,
+    };
+    if plain.starts_with(r"\\") || plain.starts_with("//") {
+        return Err(unusable());
+    }
+    if plain.encode_utf16().count() > WINDOWS_DRAG_MAX_PATH {
+        return Err(unusable());
+    }
+    let plain = PathBuf::from(plain);
+    let safe = plain.components().all(|part| match part {
+        std::path::Component::Normal(name) => name.to_str().is_some_and(shell_safe_component),
+        std::path::Component::Prefix(_) | std::path::Component::RootDir => true,
+        _ => false,
+    });
+    if !safe || !plain.is_file() {
+        return Err(unusable());
+    }
+    Ok(plain)
+}
+
+fn native_shell_path(path: PathBuf) -> Result<PathBuf, String> {
+    if cfg!(windows) {
+        validate_windows_drag_path(&path)
+    } else {
+        Ok(path)
+    }
+}
+
+const DRAG_ICON_EDGE: u32 = 96;
+
+fn drag_icon(path: &Path, mime: &str, size: u64) -> Option<Vec<u8>> {
+    let picture = if is_image_mime(mime) {
+        drag_picture(path, size)
+    } else {
+        None
+    };
+    let icon = picture.unwrap_or_else(|| {
+        let edge = DRAG_ICON_EDGE / 2;
+        DynamicImage::ImageRgba8(image::RgbaImage::from_fn(edge, edge, |x, y| {
+            let border = x < 2 || y < 2 || x >= edge - 2 || y >= edge - 2;
+            if border {
+                image::Rgba([96, 96, 104, 255])
+            } else {
+                image::Rgba([244, 244, 246, 235])
+            }
+        }))
+    });
+    let mut png = Cursor::new(Vec::new());
+    icon.write_to(&mut png, ImageFormat::Png).ok()?;
+    Some(png.into_inner()).filter(|bytes| !bytes.is_empty())
+}
+
+fn drag_picture(path: &Path, size: u64) -> Option<DynamicImage> {
+    if size > MAX_THUMBNAIL_INPUT_BYTES {
+        return None;
+    }
+    let _permit = THUMBNAIL_DECODE.lock().ok()?;
+    let bytes = read_bounded(path, MAX_THUMBNAIL_INPUT_BYTES).ok()?;
+    let format = image::guess_format(&bytes).ok()?;
+    if !matches!(
+        format,
+        ImageFormat::Png
+            | ImageFormat::Jpeg
+            | ImageFormat::Gif
+            | ImageFormat::WebP
+            | ImageFormat::Bmp
+    ) {
+        return None;
+    }
+    let picture = raster_thumbnail(&bytes, format)?;
+    Some(DynamicImage::ImageRgba8(
+        picture
+            .thumbnail(DRAG_ICON_EDGE, DRAG_ICON_EDGE)
+            .into_rgba8(),
+    ))
 }
 
 pub fn is_attachment_file_inside(data_dir: &Path, attachment_id: &str, path: &Path) -> bool {
@@ -688,33 +888,80 @@ fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, CopyError> {
     Ok(out)
 }
 
-pub fn copy_to_destination(src: &Path, dest: &Path) -> io::Result<()> {
-    if let (Ok(c_src), Ok(c_dest)) = (fs::canonicalize(src), fs::canonicalize(dest)) {
-        if c_src == c_dest {
-            return Ok(());
-        }
-    }
-    let mut input = File::open(src)?;
+fn same_file(src: &Path, dest: &Path) -> bool {
+    matches!(
+        (fs::canonicalize(src), fs::canonicalize(dest)),
+        (Ok(c_src), Ok(c_dest)) if c_src == c_dest
+    )
+}
+
+fn staged_copy(mut input: File, dest: &Path) -> io::Result<tempfile::NamedTempFile> {
     let parent = dest
         .parent()
         .ok_or_else(|| io::Error::other("Missing destination directory"))?;
     let mut output = tempfile::NamedTempFile::new_in(parent)?;
     io::copy(&mut input, &mut output)?;
     output.as_file().sync_all()?;
-    output.persist(dest)?;
+    Ok(output)
+}
+
+pub fn copy_to_destination(src: &Path, dest: &Path) -> io::Result<()> {
+    if !same_file(src, dest) {
+        staged_copy(File::open(src)?, dest)?.persist(dest)?;
+    }
     Ok(())
 }
 
+fn copy_current(
+    downloads: &Downloads,
+    generation: u64,
+    src: &Path,
+    dest: &Path,
+) -> io::Result<bool> {
+    if same_file(src, dest) {
+        return Ok(downloads.when_current(generation, || ()).is_some());
+    }
+    match downloads.when_current(generation, || File::open(src)) {
+        Some(input) => publish_current(downloads, generation, input?, dest),
+        None => Ok(false),
+    }
+}
+
+fn publish_current(
+    downloads: &Downloads,
+    generation: u64,
+    input: File,
+    dest: &Path,
+) -> io::Result<bool> {
+    let output = staged_copy(input, dest)?;
+    match downloads.when_current(generation, || output.persist(dest)) {
+        Some(persisted) => persisted.map(|_| true).map_err(io::Error::from),
+        None => Ok(false),
+    }
+}
+
 fn copy_completed_saves(
+    downloads: &Downloads,
+    generation: u64,
     src: &Path,
     saves: Vec<(uuid::Uuid, PathBuf)>,
     mut report_error: impl FnMut(io::Error),
-) {
+) -> Option<PathBuf> {
+    let mut saved = None;
     for (_, dest) in saves {
-        if let Err(err) = copy_to_destination(src, &dest) {
-            report_error(err);
+        match copy_current(downloads, generation, src, &dest) {
+            Ok(true) => saved = Some(dest),
+            Ok(false) => {}
+            Err(err) => report_error(err),
         }
     }
+    saved
+}
+
+fn snapshot_value(app: &AppHandle) -> Option<Value> {
+    let core = app.try_state::<Core>()?;
+    let handle = core.0.as_ref()?;
+    serde_json::to_value(handle.snapshot()).ok()
 }
 
 fn create_private_dir(path: &Path) -> io::Result<()> {
@@ -825,39 +1072,76 @@ pub fn handle_chat_notification(app: &AppHandle, value: &Value) {
                 return;
             };
             let saves = bridge.take_pending_save(attachment_id);
-            if saves.is_empty() {
+            let generation = bridge.downloads().generation();
+            if !bridge.downloads().accepts(generation, attachment_id) {
+                bridge.downloads().forget_pending(attachment_id);
                 return;
             }
             let src = PathBuf::from(src_str);
             if !is_attachment_file_inside(bridge.data_dir(), attachment_id, &src) {
-                notice::show(app, i18n::t("Couldn’t save attachment."));
+                if !saves.is_empty() {
+                    notice::show(app, i18n::t("Couldn’t save attachment."));
+                }
                 return;
             }
             let app = app.clone();
+            let attachment_id = attachment_id.to_owned();
+            let at = now_ms();
             tauri::async_runtime::spawn_blocking(move || {
-                copy_completed_saves(&src, saves, |err| {
+                let Some(bridge) = app.try_state::<AttachmentBridge>() else {
+                    return;
+                };
+                let report = |err: io::Error| {
                     let detail = err.to_string();
                     notice::show(
                         &app,
                         &i18n::t_fmt("Couldn’t save attachment: %@", &[Arg::from(&detail)]),
                     );
-                });
+                };
+                let downloads = bridge.downloads();
+                let saved = copy_completed_saves(downloads, generation, &src, saves, report);
+                let snapshot = snapshot_value(&app);
+                let recorded = bridge.downloads().record_completed(
+                    generation,
+                    snapshot.as_ref(),
+                    &attachment_id,
+                    &src,
+                    saved.as_deref(),
+                    at,
+                );
+                report_recorded(&app, recorded);
             });
         }
         "transfer_failed" => {
             if let Some(attachment_id) = value.get("attachmentId").and_then(Value::as_str) {
                 let _ = bridge.take_pending_save(attachment_id);
+                bridge.downloads().forget_pending(attachment_id);
             }
         }
         _ => {}
     }
 }
 
-pub fn handle_pairing_notification(app: &AppHandle, state: &str) {
-    if state != "Paired" {
-        if let Some(bridge) = app.try_state::<AttachmentBridge>() {
-            bridge.clear_all();
+fn report_recorded(app: &AppHandle, recorded: io::Result<bool>) {
+    match recorded {
+        Ok(true) => {
+            let _ = app.emit("downloads-changed", ());
         }
+        Ok(false) => {}
+        Err(err) => notice::show(app, &downloads::failure(err)),
+    }
+}
+
+pub fn handle_pairing_notification(app: &AppHandle, state: &str) {
+    let Some(bridge) = app.try_state::<AttachmentBridge>() else {
+        return;
+    };
+    match bridge.pairing_changed(state) {
+        Ok(true) => {
+            let _ = app.emit("downloads-changed", ());
+        }
+        Ok(false) => {}
+        Err(err) => notice::show(app, &downloads::failure(err)),
     }
 }
 
@@ -1105,14 +1389,41 @@ async fn admit_staged(
 }
 
 #[tauri::command]
-pub fn fetch_attachment(core: State<'_, Core>, attachment: Attachment) -> Result<(), String> {
+pub fn fetch_attachment(
+    app: AppHandle,
+    core: State<'_, Core>,
+    bridge: State<'_, AttachmentBridge>,
+    attachment: Attachment,
+) -> Result<(), String> {
     if !valid_attachment(&attachment) {
         return Err(i18n::t("Invalid attachment.").into());
     }
-    core.0
+    let handle = core
+        .0
         .as_ref()
-        .ok_or_else(|| i18n::t("connection driver unavailable").to_owned())?
-        .command(Command::FetchAttachment(attachment))
+        .ok_or_else(|| i18n::t("connection driver unavailable").to_owned())?;
+    let downloads = bridge.downloads();
+    fetch_remembering(
+        downloads,
+        downloads.generation(),
+        snapshot_value(&app).as_ref(),
+        attachment,
+        |command| handle.command(command),
+    )
+    .map(|_| ())
+}
+
+fn fetch_remembering(
+    downloads: &Downloads,
+    generation: u64,
+    snapshot: Option<&Value>,
+    attachment: Attachment,
+    dispatch: impl FnOnce(Command) -> Result<(), String>,
+) -> Result<bool, String> {
+    let id = attachment.id.clone();
+    downloads.fetch(generation, snapshot, &id, || {
+        dispatch(Command::FetchAttachment(attachment))
+    })
 }
 
 #[tauri::command]
@@ -1175,10 +1486,18 @@ pub async fn open_attachment(
     if !available {
         return Err(i18n::t(UNSUPPORTED_MESSAGE).into());
     }
-    core.0
+    let handle = core
+        .0
         .as_ref()
-        .ok_or_else(|| i18n::t("connection driver unavailable").to_owned())?
-        .command(Command::FetchAttachment(attachment))?;
+        .ok_or_else(|| i18n::t("connection driver unavailable").to_owned())?;
+    let downloads = bridge.downloads();
+    fetch_remembering(
+        downloads,
+        downloads.generation(),
+        snapshot_value(&app).as_ref(),
+        attachment,
+        |command| handle.command(command),
+    )?;
     Ok(false)
 }
 
@@ -1217,6 +1536,8 @@ pub async fn save_attachment_as(
         }
     }
     let default_name = cache_name(&attachment);
+    let generation = bridge.downloads().generation();
+    let snapshot = snapshot_value(&app);
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.dialog()
         .file()
@@ -1229,17 +1550,43 @@ pub async fn save_attachment_as(
         return Ok(SaveResult::Cancelled);
     };
 
-    let request = bridge.queue_save(attachment.id.clone(), dest);
+    let Some(request) = bridge.queue_current_save(generation, attachment.id.clone(), dest) else {
+        return Ok(SaveResult::Cancelled);
+    };
     if let Some(local) = local_attachment_path(bridge.data_dir(), &attachment) {
         if let Some(target) = bridge.remove_save(&attachment.id, request) {
-            tauri::async_runtime::spawn_blocking(move || copy_to_destination(&local, &target))
-                .await
-                .map_err(|_| i18n::t("Couldn’t save attachment.").to_owned())?
-                .map_err(|err| {
-                    let detail = err.to_string();
-                    i18n::t_fmt("Couldn’t save attachment: %@", &[Arg::from(&detail)])
-                })?;
-            return Ok(SaveResult::Saved);
+            let tracker = app.clone();
+            let id = attachment.id.clone();
+            let saved = tauri::async_runtime::spawn_blocking(move || {
+                match tracker.try_state::<AttachmentBridge>() {
+                    Some(bridge) => {
+                        let Some(recorded) = bridge.save_local_copy(
+                            generation,
+                            snapshot.as_ref(),
+                            &id,
+                            &local,
+                            &target,
+                        )?
+                        else {
+                            return Ok(false);
+                        };
+                        report_recorded(&tracker, recorded);
+                    }
+                    None => copy_to_destination(&local, &target)?,
+                }
+                Ok::<bool, io::Error>(true)
+            })
+            .await
+            .map_err(|_| i18n::t("Couldn’t save attachment.").to_owned())?
+            .map_err(|err| {
+                let detail = err.to_string();
+                i18n::t_fmt("Couldn’t save attachment: %@", &[Arg::from(&detail)])
+            })?;
+            return Ok(if saved {
+                SaveResult::Saved
+            } else {
+                SaveResult::Cancelled
+            });
         }
         return Ok(SaveResult::Downloading);
     }
@@ -1247,12 +1594,102 @@ pub async fn save_attachment_as(
         .0
         .as_ref()
         .ok_or_else(|| i18n::t("connection driver unavailable").to_owned())
-        .and_then(|handle| handle.command(Command::FetchAttachment(attachment.clone())));
-    if let Err(err) = requested {
-        let _ = bridge.remove_save(&attachment.id, request);
-        return Err(err);
+        .and_then(|handle| {
+            fetch_remembering(
+                bridge.downloads(),
+                generation,
+                snapshot.as_ref(),
+                attachment.clone(),
+                |command| handle.command(command),
+            )
+        });
+    match requested {
+        Ok(true) => Ok(SaveResult::Downloading),
+        Ok(false) => {
+            let _ = bridge.remove_save(&attachment.id, request);
+            Ok(SaveResult::Cancelled)
+        }
+        Err(err) => {
+            let _ = bridge.remove_save(&attachment.id, request);
+            Err(err)
+        }
     }
-    Ok(SaveResult::Downloading)
+}
+
+#[tauri::command]
+pub fn reveal_attachment(
+    app: AppHandle,
+    bridge: State<'_, AttachmentBridge>,
+    attachment: Attachment,
+) -> Result<(), String> {
+    let real = resolve_local(bridge.data_dir(), &attachment)?;
+    let path = native_shell_path(real.clone()).unwrap_or(real);
+    app.opener().reveal_item_in_dir(path).map_err(|err| {
+        let detail = err.to_string();
+        i18n::t_fmt(
+            "Couldn’t open “%@”: %@",
+            &[Arg::from(attachment.name.as_str()), Arg::from(&detail)],
+        )
+    })
+}
+
+#[tauri::command]
+pub async fn start_attachment_drag(
+    window: WebviewWindow,
+    bridge: State<'_, AttachmentBridge>,
+    attachment: Attachment,
+) -> Result<(), String> {
+    let path = native_shell_path(resolve_local(bridge.data_dir(), &attachment)?)?;
+    let (mime, size) = (attachment.mime.clone(), attachment.size);
+    let icon_path = path.clone();
+    let icon = tauri::async_runtime::spawn_blocking(move || drag_icon(&icon_path, &mime, size))
+        .await
+        .ok()
+        .flatten()
+        .ok_or_else(|| i18n::t("Couldn’t start dragging the file.").to_owned())?;
+    native_drag(window, path, icon).await
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+async fn native_drag(window: WebviewWindow, path: PathBuf, icon: Vec<u8>) -> Result<(), String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let target = window.clone();
+    window
+        .run_on_main_thread(move || {
+            let start = || {
+                drag::start_drag(
+                    &target,
+                    drag::DragItem::Files(vec![path]),
+                    drag::Image::Raw(icon),
+                    |_, _| {},
+                    drag::Options::default(),
+                )
+            };
+            #[cfg(windows)]
+            let started = contain_panic(start);
+            #[cfg(not(windows))]
+            let started = start().map_err(|_| ());
+            let _ = tx.send(started.is_ok());
+        })
+        .map_err(|_| i18n::t("Couldn’t start dragging the file.").to_owned())?;
+    match rx.await {
+        Ok(true) => Ok(()),
+        _ => Err(i18n::t("Couldn’t start dragging the file.").into()),
+    }
+}
+
+#[cfg(any(windows, test))]
+fn contain_panic<T, E>(run: impl FnOnce() -> Result<T, E>) -> Result<T, ()> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
+        Ok(Ok(value)) => Ok(value),
+        _ => Err(()),
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+async fn native_drag(window: WebviewWindow, path: PathBuf, icon: Vec<u8>) -> Result<(), String> {
+    let _ = (window, path, icon);
+    Err(i18n::t("Couldn’t start dragging the file.").into())
 }
 
 #[cfg(test)]
@@ -1262,7 +1699,7 @@ mod tests {
     #[test]
     fn saves_both_selected_destinations_when_download_finishes() {
         let dir = TempDir::new("multiple-save-destinations");
-        let bridge = AttachmentBridge::new(dir.0.clone());
+        let bridge = paired(&dir.0);
         let source = dir.0.join("download");
         let first = dir.0.join("first");
         let second = dir.0.join("second");
@@ -1278,7 +1715,9 @@ mod tests {
             bridge.remove_save("attachment", request),
             Some(cancelled.clone())
         );
-        copy_completed_saves(&source, bridge.take_pending_save("attachment"), |_| {
+        let generation = bridge.downloads().generation();
+        let saves = bridge.take_pending_save("attachment");
+        copy_completed_saves(bridge.downloads(), generation, &source, saves, |_| {
             failures += 1;
         });
         assert_eq!(failures, 1);
@@ -1286,6 +1725,16 @@ mod tests {
         assert!(bridge.take_pending_save("attachment").is_empty());
         assert_eq!(fs::read(first).unwrap(), b"downloaded file");
         assert_eq!(fs::read(second).unwrap(), b"downloaded file");
+    }
+
+    fn identified(bridge: AttachmentBridge) -> AttachmentBridge {
+        bridge.identified_by(|| Some("pairing".into()))
+    }
+
+    fn paired(dir: &Path) -> AttachmentBridge {
+        let bridge = identified(AttachmentBridge::new(dir.to_path_buf()));
+        bridge.pairing_changed("Paired").unwrap();
+        bridge
     }
 
     struct TempDir(PathBuf);
@@ -1317,7 +1766,7 @@ mod tests {
             }
         }
         let dir = TempDir::new("admission");
-        let bridge = AttachmentBridge::new(dir.0.clone());
+        let bridge = paired(&dir.0);
         let file = bridge
             .stage_bytes("note.txt", "text/plain", "YWJj", 100)
             .unwrap();
@@ -1362,7 +1811,7 @@ mod tests {
     #[tokio::test]
     async fn picker_distinguishes_cancellation_from_a_missing_callback() {
         let dir = TempDir::new("picker-callback");
-        let bridge = AttachmentBridge::new(dir.0.clone());
+        let bridge = paired(&dir.0);
         let (tx, rx) = tokio::sync::oneshot::channel();
         tx.send(None).unwrap();
         assert_eq!(
@@ -1378,7 +1827,7 @@ mod tests {
     #[test]
     fn picker_reports_an_invalid_selection_without_losing_a_valid_file() {
         let dir = TempDir::new("picker-invalid");
-        let bridge = AttachmentBridge::new(dir.0.clone());
+        let bridge = paired(&dir.0);
         let file = dir.0.join("note.txt");
         fs::write(&file, b"hello").unwrap();
         let invalid = FilePath::Url("https://example.invalid/not-a-file".parse().unwrap());
@@ -1429,7 +1878,7 @@ mod tests {
     #[test]
     fn staging_files_enforces_size_limit_directory_rejection_and_count_cap() {
         let dir = TempDir::new("stage-paths");
-        let bridge = AttachmentBridge::with_locale(dir.0.clone(), Locale::En);
+        let bridge = identified(AttachmentBridge::with_locale(dir.0.clone(), Locale::En));
 
         let ok_file = dir.0.join("note.txt");
         fs::write(&ok_file, b"hello").unwrap();
@@ -1561,7 +2010,7 @@ mod tests {
     #[test]
     fn staging_pasted_image_sniffs_png_builds_preview_and_rejects_oversize() {
         let dir = TempDir::new("paste");
-        let bridge = AttachmentBridge::with_locale(dir.0.clone(), Locale::En);
+        let bridge = identified(AttachmentBridge::with_locale(dir.0.clone(), Locale::En));
         let mut png = Cursor::new(Vec::new());
         image::RgbImage::from_pixel(8, 4, image::Rgb([22, 90, 128]))
             .write_to(&mut png, ImageFormat::Png)
@@ -1626,7 +2075,7 @@ mod tests {
         assert_ne!(ja_many, format_too_many_for(Locale::En, 10));
 
         let dir = TempDir::new("ja-missing");
-        let bridge = AttachmentBridge::with_locale(dir.0.clone(), Locale::Ja);
+        let bridge = identified(AttachmentBridge::with_locale(dir.0.clone(), Locale::Ja));
         let missing = bridge
             .load_staged_files(&["11111111-1111-4111-8111-111111111111".into()], 100)
             .unwrap_err();
@@ -1640,7 +2089,7 @@ mod tests {
     #[test]
     fn drop_tokens_are_one_shot_and_cannot_be_replayed() {
         let dir = TempDir::new("drop");
-        let bridge = AttachmentBridge::new(dir.0.clone());
+        let bridge = paired(&dir.0);
         let p = dir.0.join("a.txt");
         let id = bridge.record_drop(vec![p.clone()]);
         assert!(bridge.take_drop("wrong-id").is_none());
@@ -1703,7 +2152,7 @@ mod tests {
         fs::create_dir_all(&stale).unwrap();
         fs::write(stale.join("leftover.txt"), b"x").unwrap();
 
-        let _bridge = AttachmentBridge::new(dir.0.clone());
+        let _bridge = paired(&dir.0);
         assert!(!stale.exists());
     }
 
@@ -1722,7 +2171,7 @@ mod tests {
     #[test]
     fn avif_thumbnail_is_png_and_the_staged_file_stays_avif() {
         let dir = TempDir::new("avif-thumbnail");
-        let bridge = AttachmentBridge::with_locale(dir.0.clone(), Locale::En);
+        let bridge = identified(AttachmentBridge::with_locale(dir.0.clone(), Locale::En));
         let staged = bridge
             .stage_bytes("red", "image/avif", RED_AVIF, 1024)
             .unwrap();
@@ -1793,5 +2242,402 @@ mod tests {
         assert!(
             build_preview_url(&path, "image/svg+xml", fs::metadata(&path).unwrap().len()).is_none()
         );
+    }
+
+    fn cached(dir: &Path, name: &str, bytes: &[u8]) -> Attachment {
+        let id = uuid::Uuid::new_v4().to_string();
+        let folder = dir.join("attachments").join(&id);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(safe_name(name)), bytes).unwrap();
+        Attachment {
+            id,
+            name: name.into(),
+            mime: "text/plain".into(),
+            size: bytes.len() as u64,
+            uploaded: None,
+            failure: None,
+        }
+    }
+
+    #[test]
+    fn drag_and_reveal_resolve_only_cached_attachment_files() {
+        let dir = TempDir::new("resolve-local");
+        let good = cached(&dir.0, "notes.txt", b"hello");
+        let path = resolve_local(&dir.0, &good).unwrap();
+        assert!(path.is_file());
+        assert_eq!(path.file_name().unwrap(), "notes.txt");
+
+        let mut missing = good.clone();
+        missing.id = uuid::Uuid::new_v4().to_string();
+        assert!(resolve_local(&dir.0, &missing).is_err());
+
+        let mut traversal = good.clone();
+        traversal.id = "../../etc".into();
+        assert!(resolve_local(&dir.0, &traversal).is_err());
+
+        let mut escaping_name = good.clone();
+        escaping_name.name = "../../outside.txt".into();
+        fs::write(dir.0.join("outside.txt"), b"hello").unwrap();
+        assert!(resolve_local(&dir.0, &escaping_name).is_err());
+
+        let mut wrong_size = good.clone();
+        wrong_size.size = 99;
+        assert!(resolve_local(&dir.0, &wrong_size).is_err());
+
+        let folder = dir.0.join("attachments").join(&good.id);
+        fs::remove_file(folder.join("notes.txt")).unwrap();
+        fs::create_dir(folder.join("notes.txt")).unwrap();
+        assert!(resolve_local(&dir.0, &good).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn drag_and_reveal_refuse_a_symlink_out_of_the_cache() {
+        let dir = TempDir::new("resolve-symlink");
+        let outside = dir.0.join("secret.txt");
+        fs::write(&outside, b"hello").unwrap();
+        let attachment = cached(&dir.0, "link.txt", b"");
+        let link = dir
+            .0
+            .join("attachments")
+            .join(&attachment.id)
+            .join("link.txt");
+        fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        let attachment = Attachment {
+            size: 5,
+            ..attachment
+        };
+        assert!(resolve_local(&dir.0, &attachment).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn drag_and_reveal_refuse_a_file_from_another_attachment_folder() {
+        let dir = TempDir::new("resolve-sibling");
+        let real = cached(&dir.0, "notes.txt", b"hello");
+        let other = cached(&dir.0, "notes.txt", b"");
+        let link = dir.0.join("attachments").join(&other.id).join("notes.txt");
+        fs::remove_file(&link).unwrap();
+        let target = dir.0.join("attachments").join(&real.id).join("notes.txt");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let other = Attachment { size: 5, ..other };
+        assert!(resolve_local(&dir.0, &other).is_err());
+        assert_eq!(
+            resolve_local(&dir.0, &real).unwrap(),
+            fs::canonicalize(&target).unwrap()
+        );
+    }
+
+    fn opened_by_me(attachment: &Attachment) -> Value {
+        serde_json::json!({
+            "open": {
+                "convId": "conv-1",
+                "title": "Quarterly",
+                "items": [{"id": "m-user", "kind": "user", "attachments": [{"id": attachment.id, "name": attachment.name, "mime": attachment.mime, "size": attachment.size}]}]
+            }
+        })
+    }
+
+    #[test]
+    fn save_as_after_a_pairing_change_queues_and_fetches_nothing() {
+        let dir = TempDir::new("save-as-stale");
+        let bridge = paired(&dir.0);
+        let attachment = cached(&dir.0, "mine.txt", b"hello");
+        let snapshot = opened_by_me(&attachment);
+        let before = bridge.downloads().generation();
+        bridge.downloads().wipe().unwrap();
+
+        let dest = dir.0.join("copy.txt");
+        assert!(bridge
+            .queue_current_save(before, attachment.id.clone(), dest.clone())
+            .is_none());
+        assert!(bridge.take_pending_save(&attachment.id).is_empty());
+        let mut dispatched = false;
+        let fetched = fetch_remembering(
+            bridge.downloads(),
+            before,
+            Some(&snapshot),
+            attachment.clone(),
+            |_| {
+                dispatched = true;
+                Ok(())
+            },
+        );
+        assert_eq!(fetched, Ok(false));
+        assert!(!dispatched);
+        let local = dir.0.join("download");
+        fs::write(&local, b"hello").unwrap();
+        let now = bridge.downloads().generation();
+        bridge
+            .downloads()
+            .record_completed(now, None, &attachment.id, &local, None, 1)
+            .unwrap();
+        let entry = bridge.downloads().find(&attachment.id).unwrap();
+        assert!(entry.message_id.is_empty());
+        assert_eq!(entry.sender_kind, downloads::SenderKind::Agent);
+
+        assert!(bridge
+            .queue_current_save(now, attachment.id.clone(), dest.clone())
+            .is_some());
+        assert_eq!(bridge.take_pending_save(&attachment.id).len(), 1);
+    }
+
+    #[test]
+    fn local_save_as_keeps_the_origin_seen_before_the_dialog() {
+        let dir = TempDir::new("save-as-origin");
+        let bridge = paired(&dir.0);
+        let attachment = cached(&dir.0, "mine.txt", b"hello");
+        let before_dialog = opened_by_me(&attachment);
+        let local = local_attachment_path(&dir.0, &attachment).unwrap();
+        let target = dir.0.join("copy.txt");
+        let generation = bridge.downloads().generation();
+        let recorded = bridge
+            .save_local_copy(
+                generation,
+                Some(&before_dialog),
+                &attachment.id,
+                &local,
+                &target,
+            )
+            .unwrap();
+        assert!(recorded.unwrap().unwrap());
+        assert_eq!(fs::read(&target).unwrap(), b"hello");
+        let entry = bridge.downloads().find(&attachment.id).unwrap();
+        assert_eq!(entry.conversation_id, "conv-1");
+        assert_eq!(entry.message_id, "m-user");
+        assert_eq!(entry.sender_kind, downloads::SenderKind::User);
+        assert_eq!(
+            entry.saved_as_path,
+            Some(target.to_string_lossy().into_owned())
+        );
+    }
+
+    #[test]
+    fn opening_an_uncached_attachment_remembers_its_origin() {
+        let dir = TempDir::new("open-origin");
+        let bridge = paired(&dir.0);
+        let attachment = cached(&dir.0, "mine.txt", b"hello");
+        let opened = opened_by_me(&attachment);
+        let mut dispatched = None;
+        let fetched = fetch_remembering(
+            bridge.downloads(),
+            bridge.downloads().generation(),
+            Some(&opened),
+            attachment.clone(),
+            |command| {
+                dispatched = Some(matches!(command, Command::FetchAttachment(_)));
+                Ok(())
+            },
+        );
+        assert_eq!(fetched, Ok(true));
+        assert_eq!(dispatched, Some(true));
+        let closed = serde_json::json!({"open": null, "transfers": [], "list": []});
+        let local = local_attachment_path(&dir.0, &attachment).unwrap();
+        bridge
+            .downloads()
+            .record_completed(0, Some(&closed), &attachment.id, &local, None, 1)
+            .unwrap();
+        let entry = bridge.downloads().find(&attachment.id).unwrap();
+        assert_eq!(entry.message_id, "m-user");
+        assert_eq!(entry.sender_kind, downloads::SenderKind::User);
+    }
+
+    #[test]
+    fn windows_drag_paths_refuse_shapes_the_shell_cannot_parse() {
+        let dir = TempDir::new("drag-path");
+        let plain = |path: &Path| {
+            let canonical = fs::canonicalize(path).unwrap();
+            PathBuf::from(canonical.to_str().unwrap().trim_start_matches(r"\\?\"))
+        };
+        let short = dir.0.join("notes.txt");
+        fs::write(&short, b"hello").unwrap();
+        assert_eq!(validate_windows_drag_path(&short).unwrap(), plain(&short));
+        assert!(validate_windows_drag_path(&dir.0.join("absent.txt")).is_err());
+        assert!(validate_windows_drag_path(&dir.0).is_err());
+
+        let root = plain(&dir.0);
+        let room = WINDOWS_DRAG_MAX_PATH - root.to_str().unwrap().encode_utf16().count() - 1;
+        assert!((8..200).contains(&room), "{room}");
+        let sized = |extra: usize| {
+            let path = dir.0.join("b".repeat(room + extra));
+            fs::write(&path, b"hello").unwrap();
+            assert!(path.is_file());
+            assert_eq!(
+                plain(&path).to_str().unwrap().encode_utf16().count(),
+                WINDOWS_DRAG_MAX_PATH + extra
+            );
+            path
+        };
+        let edge = sized(0);
+        assert_eq!(validate_windows_drag_path(&edge).unwrap(), plain(&edge));
+        for extra in [1, 2, 4] {
+            assert!(
+                validate_windows_drag_path(&sized(extra)).is_err(),
+                "{extra}"
+            );
+        }
+        let nested = dir.0.join("c".repeat(room / 2));
+        fs::create_dir(&nested).unwrap();
+        let deep = nested.join("d".repeat(room - room / 2));
+        fs::write(&deep, b"hello").unwrap();
+        assert!(validate_windows_drag_path(&deep).is_err());
+
+        if cfg!(not(windows)) {
+            for name in ["CON.txt", "lpt1", "notes.", "notes "] {
+                let odd = dir.0.join(name);
+                fs::write(&odd, b"hello").unwrap();
+                assert!(validate_windows_drag_path(&odd).is_err(), "{name}");
+            }
+        }
+
+        for shape in [
+            r"\\?\UNC\server\share\notes.txt",
+            r"\\?\Volume{0000}\notes.txt",
+            r"\\?\C:",
+            r"\\server\share\notes.txt",
+            "//server/share/notes.txt",
+            r"\\.\C:\notes.txt",
+        ] {
+            assert!(windows_drag_shape(Path::new(shape)).is_err(), "{shape}");
+        }
+        let verbatim = format!(r"\\?\{}", plain(&short).display());
+        assert_eq!(
+            windows_drag_shape(Path::new(&verbatim)).ok(),
+            cfg!(windows).then(|| plain(&short))
+        );
+    }
+
+    #[test]
+    fn a_panicking_drag_becomes_an_error() {
+        assert_eq!(contain_panic(|| Ok::<_, ()>(1)), Ok(1));
+        assert_eq!(contain_panic(|| Err::<u8, _>("refused")), Err(()));
+        assert_eq!(
+            contain_panic(|| -> Result<u8, ()> { panic!("shell item") }),
+            Err(())
+        );
+    }
+
+    #[test]
+    fn drag_icon_is_a_decodable_png_for_images_and_other_files() {
+        let dir = TempDir::new("drag-icon");
+        let picture = dir.0.join("photo.png");
+        image::RgbImage::from_pixel(400, 200, image::Rgb([10, 20, 30]))
+            .save(&picture)
+            .unwrap();
+        let size = fs::metadata(&picture).unwrap().len();
+        let icon = drag_icon(&picture, "image/png", size).unwrap();
+        let decoded = image::load_from_memory(&icon).unwrap();
+        assert_eq!(decoded.width(), DRAG_ICON_EDGE);
+        assert!(decoded.height() <= DRAG_ICON_EDGE);
+
+        let text = dir.0.join("notes.txt");
+        fs::write(&text, b"hello").unwrap();
+        let fallback = drag_icon(&text, "text/plain", 5).unwrap();
+        assert_eq!(image::guess_format(&fallback).unwrap(), ImageFormat::Png);
+        let broken = drag_icon(&text, "image/png", 5).unwrap();
+        assert!(image::load_from_memory(&broken).is_ok());
+    }
+
+    #[test]
+    fn revocation_after_a_first_paired_notification_wipes_history() {
+        let dir = TempDir::new("first-paired");
+        let bridge = paired(&dir.0);
+        let attachment = cached(&dir.0, "mine.txt", b"hello");
+        let local = local_attachment_path(&dir.0, &attachment).unwrap();
+        assert!(!bridge.pairing_changed("Paired").unwrap());
+        let generation = bridge.downloads().generation();
+        bridge
+            .downloads()
+            .record_completed(generation, None, &attachment.id, &local, None, 1)
+            .unwrap();
+        assert!(bridge.pairing_changed("Removed").unwrap());
+        assert!(!dir.0.join(downloads::INDEX_FILE).exists());
+        assert!(bridge.downloads().list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_delayed_save_after_a_wipe_copies_nothing_from_a_reused_cache_path() {
+        let dir = TempDir::new("delayed-save");
+        let bridge = paired(&dir.0);
+        let attachment = cached(&dir.0, "mine.txt", b"old");
+        let local = local_attachment_path(&dir.0, &attachment).unwrap();
+        let before = bridge.downloads().generation();
+        bridge.downloads().wipe().unwrap();
+        fs::write(&local, b"new").unwrap();
+
+        let target = dir.0.join("copy.txt");
+        let recorded = bridge
+            .save_local_copy(before, None, &attachment.id, &local, &target)
+            .unwrap();
+        assert!(recorded.is_none());
+        let queued = dir.0.join("queued.txt");
+        let saves = vec![(uuid::Uuid::new_v4(), queued.clone())];
+        assert_eq!(
+            copy_completed_saves(bridge.downloads(), before, &local, saves, |_| {}),
+            None
+        );
+        assert!(!target.exists() && !queued.exists());
+        assert!(bridge.downloads().find(&attachment.id).is_none());
+
+        let now = bridge.downloads().generation();
+        let saves = vec![(uuid::Uuid::new_v4(), queued.clone())];
+        assert_eq!(
+            copy_completed_saves(bridge.downloads(), now, &local, saves, |_| {}),
+            Some(queued.clone())
+        );
+        assert_eq!(fs::read(&queued).unwrap(), b"new");
+    }
+
+    #[test]
+    fn a_save_opened_before_a_reset_never_copies_the_replacement_bytes() {
+        let dir = TempDir::new("save-reuse");
+        let bridge = paired(&dir.0);
+        let attachment = cached(&dir.0, "mine.txt", b"old");
+        let local = local_attachment_path(&dir.0, &attachment).unwrap();
+        let before = bridge.downloads().generation();
+        let input = bridge
+            .downloads()
+            .when_current(before, || File::open(&local))
+            .unwrap()
+            .unwrap();
+        bridge.downloads().wipe().unwrap();
+        let replacement = dir.0.join("replacement");
+        fs::write(&replacement, b"new").unwrap();
+        fs::rename(&replacement, &local).unwrap();
+
+        let out = dir.0.join("out");
+        fs::create_dir(&out).unwrap();
+        let target = out.join("copy.txt");
+        assert!(!publish_current(bridge.downloads(), before, input, &target).unwrap());
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
+        assert_eq!(
+            bridge
+                .downloads()
+                .when_current(before, || File::open(&local))
+                .map(|_| ()),
+            None
+        );
+    }
+
+    #[test]
+    fn a_fetch_after_forgetting_the_pairing_is_never_dispatched() {
+        let dir = TempDir::new("forget-fetch");
+        let bridge = paired(&dir.0);
+        let attachment = cached(&dir.0, "mine.txt", b"hello");
+        let generation = bridge.downloads().generation();
+        let mut commands = Vec::new();
+        bridge
+            .leave(|| {
+                commands.push("forget");
+                Ok(())
+            })
+            .unwrap();
+        let fetched = fetch_remembering(bridge.downloads(), generation, None, attachment, |_| {
+            commands.push("fetch");
+            Ok(())
+        });
+        assert_eq!(fetched, Ok(false));
+        assert_eq!(commands, ["forget"]);
     }
 }

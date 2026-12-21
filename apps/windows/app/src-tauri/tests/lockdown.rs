@@ -71,6 +71,10 @@ fn permissions_are_exact() {
         "allow-read-attachment-preview",
         "allow-open-attachment",
         "allow-save-attachment-as",
+        "allow-reveal-attachment",
+        "allow-start-attachment-drag",
+        "allow-list-downloads",
+        "allow-remove-downloads",
     ];
     assert_eq!(capability["permissions"], json!(want.as_slice()));
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");

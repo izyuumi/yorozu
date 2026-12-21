@@ -49,6 +49,10 @@
     "allow-fetch-attachment",
     "allow-read-attachment-preview",
     "allow-open-attachment",
-    "allow-save-attachment-as"
+    "allow-save-attachment-as",
+    "allow-reveal-attachment",
+    "allow-start-attachment-drag",
+    "allow-list-downloads",
+    "allow-remove-downloads"
   ]
 }

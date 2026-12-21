@@ -3,6 +3,7 @@ mod attachments;
 mod badge;
 mod commands;
 mod conversations;
+mod downloads;
 mod local_network;
 mod menu;
 mod notice;
@@ -82,7 +83,7 @@ pub fn run() {
             if let Some(window) = app.get_webview_window("main") {
                 zoom::apply(&window)?;
             }
-            let (core, bridge_dir, notifier) = if smoke.is_none() {
+            let (core, notifier) = if smoke.is_none() {
                 let dir = app.path().app_local_data_dir()?;
                 let bridge_dir = dir.clone();
                 #[cfg(windows)]
@@ -169,17 +170,28 @@ pub fn run() {
                     .unwrap_or(false);
                 notifier.set_focused(focused);
                 let _ = handle.command(yorozu_core::driver::Command::Focus(focused));
+                let identity = app.handle().clone();
+                app.manage(
+                    attachments::AttachmentBridge::new(bridge_dir).identified_by(move || {
+                        let core = identity.try_state::<commands::Core>()?;
+                        let host = core.0.as_ref()?.snapshot().host?;
+                        Some(downloads::pairing_key(
+                            &host.relay,
+                            &host.fingerprint,
+                            host.paired_at,
+                            host.instance.as_deref(),
+                        ))
+                    }),
+                );
                 tauri::async_runtime::spawn(driver.run());
-                (Some(handle), bridge_dir, Some(notifier))
+                (Some(handle), Some(notifier))
             } else {
-                (
-                    None,
+                app.manage(attachments::AttachmentBridge::new(
                     std::env::temp_dir()
                         .join(format!("yorozu-smoke-attachments-{}", std::process::id())),
-                    None,
-                )
+                ));
+                (None, None)
             };
-            app.manage(attachments::AttachmentBridge::new(bridge_dir));
             app.manage(commands::Core(core));
             app.manage(notify::AppNotifier(notifier));
             if let Some(problem) = zoom_problem {
@@ -249,7 +261,11 @@ pub fn run() {
             attachments::fetch_attachment,
             attachments::read_attachment_preview,
             attachments::open_attachment,
-            attachments::save_attachment_as
+            attachments::save_attachment_as,
+            attachments::reveal_attachment,
+            attachments::start_attachment_drag,
+            downloads::list_downloads,
+            downloads::remove_downloads
         ])
         .build(tauri::generate_context!())
         .expect("failed to run Yorozu")
