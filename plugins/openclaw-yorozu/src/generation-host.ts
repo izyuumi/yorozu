@@ -9,6 +9,7 @@ import { GenerationJournal, type PatchIntent } from "./generation.js";
 import { historyPage, materializedConversation, materializedConversations } from "./history.js";
 import { mutateSession, publishCommitted, writeGeneratedTitle } from "./sessions.js";
 import { forgetCards } from "./presentations.js";
+import { recordSender } from "./attribution.js";
 import { invalidateTurns } from "./turns.js";
 
 const hosts = new Map<string, GenerationHost>();
@@ -74,12 +75,13 @@ export class GenerationHost {
     }
   }
 
-  bind(message: Message) {
+  bind(message: Message, deviceKey?: string) {
     return this.serial(async () => {
       const row = await this.refresh(message.convId);
       const generation = row?.state === "live" ? row.generation : (row?.generation ?? 0) + 1;
       if (message.generation !== undefined && message.generation !== generation) return false;
       if (!this.journal.bind({ convId: message.convId, messageId: message.messageId, generation, turnId: message.turnId })) return false;
+      if (deviceKey) await recordSender(message, deviceKey, row?.state !== "live").catch(() => {});
       message.generation = generation;
       return true;
     });

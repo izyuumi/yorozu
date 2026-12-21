@@ -229,7 +229,8 @@ export class GenerationJournal {
     const previous = this.current.get(convId)?.row;
     const same = previous?.state === "live";
     const metadataChanged = !same || previous.title !== summary.title || previous.archived !== summary.archived ||
-      previous.pinnedAt !== summary.pinnedAt || previous.updatedAt !== summary.updatedAt || previous.rev !== summary.rev;
+      previous.section !== summary.section || previous.originDeviceId !== summary.originDeviceId ||
+      previous.originDeviceName !== summary.originDeviceName || previous.pinnedAt !== summary.pinnedAt || previous.updatedAt !== summary.updatedAt || previous.rev !== summary.rev;
     const transcriptChanged = !same || previous.rev !== summary.rev || old?.sizeBytes !== sizeBytes;
     if (!metadataChanged && !transcriptChanged) return previous;
     return this.append({ sessionId, sizeBytes, row: {

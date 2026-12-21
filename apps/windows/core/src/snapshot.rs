@@ -40,6 +40,8 @@ pub struct Snapshot {
     pub crons: Option<crate::crons::CronsView>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub can_patch: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub can_organize: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub search: Option<crate::search::Results>,
     pub version: String,
@@ -91,6 +93,12 @@ pub struct Notice {
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct ConvSummary {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin_device_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin_device_name: Option<String>,
     pub conv_id: String,
     pub title: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -131,6 +139,10 @@ pub struct OpenConv {
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Item {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sender_device_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sender_device_name: Option<String>,
     pub id: String,
     pub text: String,
     pub kind: String,
@@ -175,6 +187,7 @@ impl Snapshot {
             reactions: false,
             crons: None,
             can_patch: false,
+            can_organize: false,
             search: None,
             version: version.to_owned(),
             build: build.to_owned(),
@@ -213,6 +226,9 @@ mod tests {
             needs_attention: false,
             name: None,
             renamable: false,
+            section: None,
+            origin_device_id: None,
+            origin_device_name: None,
         });
         snapshot.open = Some(OpenConv {
             conv_id: "c".to_owned(),

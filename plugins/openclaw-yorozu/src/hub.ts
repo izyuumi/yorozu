@@ -71,7 +71,7 @@ export type HubOptions = {
   checkPluginUpdate?: (minimum: string) => Promise<void>;
   onPeer?: (request: Request) => Promise<void>;
   claim?: (message: Message, deviceKey: string) => Claim | Promise<Claim>;
-  bind?: (message: Message) => Promise<boolean>;
+  bind?: (message: Message, deviceKey: string) => Promise<boolean>;
   report?: (deviceKey: string) => Promise<Event[]>;
   reported?: (messageIds: string[]) => void;
   onMessage: (message: Message, reply: Request["reply"]) => void;
@@ -387,7 +387,7 @@ export class Hub {
       if (!(entry.phase === "live" && entry.peer.capabilities.includes(INPUT_MODES) && isInputMode(event.data.mode))) delete event.data.mode;
       if (this.opts.bind) {
         try {
-          if (!await this.opts.bind(event.data)) return refuse({
+          if (!await this.opts.bind(event.data, deviceKey)) return refuse({
             code: "bad_request", message: "conversation generation changed", convId, messageId,
             generation: event.data.generation, turnId: event.data.turnId,
           });

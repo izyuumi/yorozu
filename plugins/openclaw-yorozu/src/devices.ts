@@ -1,8 +1,10 @@
+import type { DevicePatch } from "./envelope.js";
 import { yorozuRuntime } from "./runtime.js";
 
 export type Device = ({ staticPub: string; browser?: never } | { browser: true; staticPub?: never }) & {
   signingPub: string;
   name?: string;
+  renamed?: boolean;
   pairedAt: number;
   push?: boolean;
   kex?: "pq1";
@@ -36,6 +38,16 @@ export function mutateDevices<T>(fn: () => Promise<T>): Promise<T> {
   deviceMutations = call.then(() => undefined, () => undefined);
   return call;
 }
+
+export const updateDevice = (patch: DevicePatch): Promise<void> => mutateDevices(async () => {
+  const current = await getDevice(patch.id);
+  const name = patch.name?.trim();
+  if (!current || (patch.name !== undefined && (!name || name.length > 64))) return;
+  await putDevice({ ...current,
+    ...(patch.push !== undefined && !current.browser && { push: patch.push }),
+    ...(name && { name, renamed: true }),
+  });
+});
 
 export const setPreviewKey = (signingPub: string, previewKey: string): Promise<void> => mutateDevices(async () => {
   const device = await getDevice(signingPub);

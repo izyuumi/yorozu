@@ -13,6 +13,7 @@ fn conv(id: &str) -> Conversation {
         title: None,
         archived: false,
         deleted: false,
+        ..Default::default()
     }
 }
 fn item(id: &str, seq: Option<i64>) -> Item {
@@ -1689,4 +1690,44 @@ fn ambiguous_history_ids_do_not_swap_cards_on_identical_replies() {
         assert_eq!(copies(&m, "first card"), 1);
         assert_eq!(copies(&m, "second card"), 1);
     }
+}
+
+#[test]
+fn pending_senders_change_without_claiming_an_existing_thread() {
+    let mut m = Machine::default();
+    let o = outbox::Machine::default();
+    m.step(Event::SessionOpened(false), &o, 0);
+    live(&mut m, list(&["legacy"]), &o, 1);
+    m.step(Event::SessionOpened(false), &o, 2);
+    m.step(Event::New("new".into()), &o, 2);
+    for id in ["one", "two"] {
+        m.current_device = Some((id.into(), Some(id.into())));
+        for conv_id in ["new", "legacy"] {
+            m.step(
+                Event::Outgoing(Message {
+                    conv_id: conv_id.into(),
+                    message_id: id.into(),
+                    text: "Text".into(),
+                    attachments: None,
+                    reply_to: None,
+                }),
+                &o,
+                3,
+            );
+            assert_eq!(
+                m.items(conv_id).last().unwrap().sender_device_id.as_deref(),
+                Some(id)
+            );
+        }
+    }
+    let origin = |id: &str| {
+        m.list
+            .iter()
+            .find(|c| c.conv_id == id)
+            .unwrap()
+            .origin_device_id
+            .as_deref()
+    };
+    assert_eq!(origin("new"), Some("one"));
+    assert_eq!(origin("legacy"), None);
 }

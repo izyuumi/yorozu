@@ -86,6 +86,14 @@ pub enum Command {
         id: String,
         push: bool,
     },
+    RenameDevice {
+        id: String,
+        name: String,
+    },
+    SetSection {
+        conv_id: String,
+        section: String,
+    },
     RemoveDevice(String),
     RequestInvite,
     RevokeThisDevice,
@@ -723,6 +731,16 @@ impl Driver {
                         self.transfer_event(transfer::Event::Fetch(attachment));
                     }
                     Command::Focus(focused) => self.focus(focused),
+                    Command::RenameDevice { id, name } => {
+                        if self.can_organize() {
+                            self.devices_event(devices::Event::Rename { id, name });
+                        }
+                    }
+                    Command::SetSection { conv_id, section } => {
+                        if valid_id(&conv_id) && self.can_organize() {
+                            self.sync_event(sync::Event::Section { conv_id, section });
+                        }
+                    }
                     Command::RefreshDevices => self.devices_event(devices::Event::Refresh),
                     Command::SetDevicePush { id, push } => self.set_device_push(id, push),
                     Command::RemoveDevice(id) => self.devices_event(devices::Event::Remove(id)),
@@ -1655,7 +1673,20 @@ impl Driver {
             Effect::Chat(event) => self.handle_chat_envelope(event),
         }
     }
+    fn can_organize(&self) -> bool {
+        (self.conn.state == State::Open || self.direct.is_open())
+            && self
+                .host_peer
+                .as_ref()
+                .is_some_and(|peer| peer.capabilities.iter().any(|c| c == "thread-sections"))
+    }
     fn session_opened_followups(&mut self) {
+        if self.direct.is_open() && self.can_organize() {
+            if let Some(peer) = &self.host_peer {
+                self.devices_event(devices::Event::Peer(peer.capabilities.clone()));
+            }
+            self.devices_event(devices::Event::Refresh);
+        }
         let history_ids = self.host_peer.as_ref().is_some_and(|peer| {
             peer.capabilities
                 .iter()
@@ -2300,7 +2331,7 @@ impl Driver {
     fn devices_event(&mut self, event: devices::Event) {
         if self.direct.is_open() {
             match event {
-                devices::Event::Refresh => {
+                devices::Event::Refresh if !self.can_organize() => {
                     if !self.direct_refresh_notified {
                         self.direct_refresh_notified = true;
                         self.notice_key(direct::RELAY_ONLY);
@@ -2314,7 +2345,13 @@ impl Driver {
                 _ => {}
             }
         }
-        let open = self.conn.state == State::Open && self.pairing == pairing::State::Paired;
+        let direct = self.direct.is_open()
+            && matches!(
+                event,
+                devices::Event::Refresh | devices::Event::Rename { .. }
+            );
+        let open =
+            (self.conn.state == State::Open || direct) && self.pairing == pairing::State::Paired;
         let mut lost = false;
         for effect in self.devices.step(event, open) {
             match effect {
@@ -2455,6 +2492,16 @@ impl Driver {
         }
     }
     fn sync_event(&mut self, event: sync::Event) {
+        if matches!(event, sync::Event::Outgoing(_) | sync::Event::Open(_)) {
+            self.chat.current_device = self
+                .devices
+                .current()
+                .map(|d| (d.id.clone(), d.name.clone()))
+                .or_else(|| {
+                    let (ed, _, _) = self.record.as_ref()?.keys()?;
+                    Some((b64(wire::signing_public(&ed)), None))
+                });
+        }
         for effect in self.chat.step(event, &self.outbox, self.platform.now_ms()) {
             match effect {
                 sync::Effect::Send(e) => self.send_envelope(&e),
@@ -2793,6 +2840,7 @@ impl Driver {
         if let Some(results) = search {
             snapshot.search = results;
         }
+        snapshot.can_organize = self.can_organize();
         snapshot.can_patch = self.conn.state == State::Open && self.session.is_some();
         snapshot.list = self
             .chat
@@ -2803,6 +2851,9 @@ impl Driver {
                 title: self.chat.title_for(self.locale, c),
                 needs_attention: self.liveness.needs_attention(&c.conv_id),
                 name: c.title.clone(),
+                section: c.section.clone(),
+                origin_device_id: c.origin_device_id.clone(),
+                origin_device_name: c.origin_device_name.clone(),
                 renamable: self.chat.hosted(&c.conv_id),
             })
             .collect();
@@ -2822,6 +2873,8 @@ impl Driver {
                 .map(|i| (i, i.body_view()))
                 .map(|(i, (text, presentation))| crate::Item {
                     presentation,
+                    sender_device_id: i.sender_device_id.clone(),
+                    sender_device_name: i.sender_device_name.clone(),
                     id: i.id.clone(),
                     kind: i.kind.clone(),
                     text,
@@ -3075,6 +3128,7 @@ mod search_tests {
             title: Some(title.into()),
             archived: false,
             deleted: false,
+            ..Default::default()
         });
     }
     #[tokio::test]
@@ -3173,6 +3227,7 @@ mod desktop_tests {
                 title: None,
                 archived,
                 deleted,
+                ..Default::default()
             },
         )));
         driver.publish();
@@ -3541,6 +3596,7 @@ mod reaction_tests {
             title: None,
             archived: false,
             deleted: true,
+            ..Default::default()
         })));
 
         let write = take(&mut rx);

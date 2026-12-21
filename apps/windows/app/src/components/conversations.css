@@ -14,3 +14,10 @@
 .conv-dialog input { display: block; width: 100%; box-sizing: border-box; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: .5rem; margin-block-start: .9rem; }
 @media (forced-colors: active) { .search-hit mark { color: Highlight; } .conv-menu { border-color: CanvasText; } }
+.thread-filter { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; padding-block: .45rem; font-size: .86rem; }
+.conversation > .thread-filter { padding-inline: 1rem; border-bottom: 1px solid var(--yorozu-border); max-height: 25%; overflow: auto; }
+.thread-filter select { max-width: 100%; padding: .3rem; color: inherit; background: var(--yorozu-panel); border: 1px solid var(--yorozu-border); border-radius: .5rem; font: inherit; }
+.thread-filter label { overflow-wrap: anywhere; }
+.thread-filter input { accent-color: var(--yorozu-accent); margin-inline-end: .35rem; }
+.sender-device, .device-heading { color: var(--yorozu-subtle); font-size: .82rem; overflow-wrap: anywhere; }
+.conversations h2 { overflow-wrap: anywhere; }

@@ -6,8 +6,18 @@ pub struct ConvPatch {
     pub conv_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "section"
+    )]
+    pub section: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deleted: Option<bool>,
+}
+
+fn section<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
+    Option::deserialize(d).map(Some)
 }
 
 pub const TITLE_MAX: usize = 60;
@@ -26,6 +36,7 @@ impl ConvPatch {
         Self {
             conv_id: conv_id.into(),
             title: Some(clip_title(title)),
+            section: None,
             deleted: None,
         }
     }

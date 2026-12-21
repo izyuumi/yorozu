@@ -13,6 +13,7 @@ struct ChatView: View {
     let convId: String
     let focus: Focus
 
+    @State private var mode = ThreadViewMode.all
     @State private var draft: String
     @State private var files: [ChatAttachment] = []
     @State private var automation: CronJob?
@@ -45,11 +46,58 @@ struct ChatView: View {
 
     var body: some View {
         let conversation = model.conversations[convId]
-        let items = conversation?.transcript ?? []
+        let visible = visibleTranscript(for: conversation)
+        let items = visible.items
+        let headings = visible.headings
         let typing = model.typing.contains(convId)
         let approvals = model.approvals(in: convId)
         let remotes = model.remoteBubbles(in: convId)
         let latestReply = typing ? nil : items.last(where: { $0.kind == .agent })?.id
+        transcriptScroll(conversation: conversation, items: items, headings: headings, typing: typing, latestReply: latestReply)
+        .overlay {
+            if items.isEmpty && !typing && approvals.isEmpty && remotes.isEmpty {
+                ContentUnavailableView {
+                    Label("New conversation", systemImage: "bubble.left.and.bubble.right").zoomedFont(.title3)
+                } description: {
+                    Text("Your first message starts a new session on the host.").zoomedFont()
+                }
+            }
+        }
+        .yorozuBottomBar { composer }
+        .modifier(RemoteViewerPresenter(model: model, convId: convId) { if following && !restoringAnchor { scrollToEnd() } })
+        .dropDestination(for: URL.self) { urls, _ in
+            guard model.attachmentsAvailable else { return false }
+            return attach(urls)
+        }
+        .alert(String(localized: "Can’t attach"), isPresented: Binding(get: { dropFailure != nil }, set: { if !$0 { dropFailure = nil } })) {
+            Button(String(localized: "OK"), role: .cancel) {}
+        } message: {
+            Text(dropFailure ?? "")
+        }
+        .onChange(of: model.automationDrafts[convId], initial: true) { _, seed in
+            guard let seed else { return }
+            automation = seed
+            model.automationDrafts[convId] = nil
+        }
+        .navigationTitle(model.conversations[convId]?.displayTitle ?? String(localized: "New Conversation"))
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarStaysVisible()
+        .statusBanner(StatusBanner(model: model, convId: convId), model: model)
+        .navigationSubtitleIfAvailable(model.state == .ready || model.outage != nil ? "" : model.state.label)
+    }
+}
+
+extension ChatView {
+    @ViewBuilder
+    private func transcriptScroll(
+        conversation: Conversation?,
+        items: [ChatItem],
+        headings: [String: String],
+        typing: Bool,
+        latestReply: String?
+    ) -> some View {
+        let approvals = model.approvals(in: convId)
+        let remotes = model.remoteBubbles(in: convId)
         ScrollView {
             LazyVStack(alignment: .leading, spacing: LayoutMetrics.stack) {
                 if let conversation, conversation.complete != true {
@@ -59,16 +107,7 @@ struct ChatView: View {
                         .task(id: model.olderHistoryTrigger(convId)) { model.loadOlder(convId) }
                 }
                 ForEach(items) { item in
-                    ItemRow(model: model, item: item, latest: item.id == latestReply, quote: quote(of: item, in: items),
-                        onReply: model.repliesAvailable ? { replyingTo = $0 } : nil,
-                        onReact: model.reactionsAvailable ? { model.react($0, to: item, in: convId) } : nil, onQuote: show,
-                        onResend: resend(item), resendEnabled: item.failedMessageId.map { model.canResend(in: convId, originalMessageId: $0) } ?? false,
-                        convId: convId)
-                        .background(.tint.opacity(highlighted == item.id ? 0.15 : 0),
-                            in: RoundedRectangle(cornerRadius: LayoutMetrics.cardRadius, style: .continuous))
-                        .modifier(MessageTimeBelow(item: item))
-                        .readableRow()
-                        .modifier(MessageTime(item: item, reveal: reveal, width: timesWidth * zoom))
+                    transcriptRow(item, items: items, headings: headings, latestReply: latestReply)
                 }
                 ForEach(approvals, id: \.update.cardId) { card in
                     ApprovalCardView(card: card, connected: model.approvalConnected(card.update.cardId)) { decision in
@@ -85,6 +124,9 @@ struct ChatView: View {
             }
             .scrollTargetLayout()
             .padding(.vertical, LayoutMetrics.stack)
+        }
+        .safeAreaInset(edge: .top) {
+            filterBar
         }
         .scrollPosition($position)
         #if os(iOS)
@@ -181,40 +223,45 @@ struct ChatView: View {
             }
             .animation(.easeOut(duration: 0.15), value: atBottom && !isOpening)
         }
-        .overlay {
-            if items.isEmpty && !typing && approvals.isEmpty && remotes.isEmpty {
-                ContentUnavailableView {
-                    Label("New conversation", systemImage: "bubble.left.and.bubble.right").zoomedFont(.title3)
-                } description: {
-                    Text("Your first message starts a new session on the host.").zoomedFont()
-                }
+    }
+
+    @ViewBuilder
+    private func transcriptRow(_ item: ChatItem, items: [ChatItem], headings: [String: String], latestReply: String?) -> some View {
+        if let title = headings[item.id] {
+            Text(title).textStyle(.subheadline, weight: .semibold).foregroundStyle(.secondary).readableRow()
+        }
+        ItemRow(model: model, item: item, latest: item.id == latestReply, quote: quote(of: item, in: items),
+            onReply: model.repliesAvailable ? { replyingTo = $0 } : nil,
+            onReact: model.reactionsAvailable ? { model.react($0, to: item, in: convId) } : nil, onQuote: show,
+            onResend: resend(item), resendEnabled: item.failedMessageId.map { model.canResend(in: convId, originalMessageId: $0) } ?? false,
+            convId: convId)
+            .background(.tint.opacity(highlighted == item.id ? 0.15 : 0),
+                in: RoundedRectangle(cornerRadius: LayoutMetrics.cardRadius, style: .continuous))
+            .modifier(MessageTimeBelow(item: item))
+            .readableRow()
+            .modifier(MessageTime(item: item, reveal: reveal, width: timesWidth * zoom))
+    }
+
+    private var filterBar: some View {
+        ThreadFilter(mode: $mode, devices: model.devices ?? [], sidebar: false)
+            .textStyle(.subheadline)
+            .padding(.horizontal)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.bar)
+    }
+
+    private func visibleTranscript(for conversation: Conversation?) -> (items: [ChatItem], headings: [String: String]) {
+        let groups = mode.messages(conversation?.transcript ?? [], devices: model.devices ?? [])
+        let items = groups.flatMap(\.rows)
+        var headings: [String: String] = [:]
+        for group in groups {
+            if let title = group.title, let first = group.rows.first {
+                headings[first.id] = title
             }
         }
-        .yorozuBottomBar { composer }
-        .modifier(RemoteViewerPresenter(model: model, convId: convId) { if following && !restoringAnchor { scrollToEnd() } })
-        .dropDestination(for: URL.self) { urls, _ in
-            guard model.attachmentsAvailable else { return false }
-            return attach(urls)
-        }
-        .alert(String(localized: "Can’t attach"), isPresented: Binding(get: { dropFailure != nil }, set: { if !$0 { dropFailure = nil } })) {
-            Button(String(localized: "OK"), role: .cancel) {}
-        } message: {
-            Text(dropFailure ?? "")
-        }
-        .onChange(of: model.automationDrafts[convId], initial: true) { _, seed in
-            guard let seed else { return }
-            automation = seed
-            model.automationDrafts[convId] = nil
-        }
-        .navigationTitle(model.conversations[convId]?.displayTitle ?? String(localized: "New Conversation"))
-        .navigationBarTitleDisplayMode(.inline)
-        .navigationBarStaysVisible()
-        .statusBanner(StatusBanner(model: model, convId: convId), model: model)
-        .navigationSubtitleIfAvailable(model.state == .ready || model.outage != nil ? "" : model.state.label)
+        return (items, headings)
     }
-}
 
-extension ChatView {
     @discardableResult
     private func attach(_ urls: [URL]) -> Bool {
         guard model.attachmentsAvailable else { return false }
@@ -457,6 +504,9 @@ struct ItemRow: View {
                         .accessibilityLabel(Text("You: \(item.text)"))
                 }
                 chips
+                if let badge = model.devices?.badge(for: item) {
+                    Text(badge).textStyle(.caption).foregroundStyle(.secondary)
+                }
                 DeliveryMark(delivery: delivery)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(Text(delivery.word))
