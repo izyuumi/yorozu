@@ -139,12 +139,47 @@ fn wire_name_mime_and_safe_name_match_swift_vectors() {
 
     assert_eq!(safe_name(""), "file");
     assert_eq!(safe_name(".hidden"), "file.hidden");
-    assert_eq!(safe_name(".."), "file..");
+    assert_eq!(safe_name(".."), "file");
     assert_eq!(safe_name("a/b:c\\d"), "a_b_c_d");
     let cjk = format!("{}.pdf", "語".repeat(200));
     let safe_cjk = safe_name(&cjk);
     assert!(safe_cjk.len() <= 200);
     assert!(safe_cjk.ends_with(".pdf"));
+}
+
+#[test]
+fn safe_names_avoid_windows_devices_and_trailing_dots_and_spaces() {
+    for name in [
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        "con",
+        "nul",
+        "COM1.txt",
+        "LPT9.log",
+        "nul.tar.gz",
+        "lPt2 .csv",
+    ] {
+        assert_eq!(safe_name(name), format!("_{name}"));
+    }
+    for prefix in ["COM", "LPT"] {
+        for number in 1..=9 {
+            let name = format!("{prefix}{number}");
+            assert_eq!(safe_name(&name), format!("_{name}"));
+        }
+    }
+    for name in ["COM10.txt", "LPT0", "console", "file.con"] {
+        assert_eq!(safe_name(name), name);
+    }
+    assert_eq!(safe_name("report.txt. "), "report.txt");
+    assert_eq!(safe_name("dots..."), "dots");
+    assert_eq!(safe_name("   "), "file");
+    assert_eq!(safe_name("CON. "), "_CON");
+    assert_eq!(
+        safe_name(&format!("{} tail", "a".repeat(199))),
+        "a".repeat(199)
+    );
 }
 
 #[test]

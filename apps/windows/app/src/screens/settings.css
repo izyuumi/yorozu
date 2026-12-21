@@ -5,6 +5,8 @@
 .settings-tabs button[aria-selected="true"] { background: var(--yorozu-muted-fill); }
 .settings-panel { flex: 1; padding: var(--yorozu-section); }
 .settings-panel p { margin: 0; }
+.send-shortcut { display: flex; align-items: center; gap: var(--yorozu-tight); min-height: var(--yorozu-target); cursor: pointer; }
+.send-shortcut input { accent-color: var(--yorozu-accent); cursor: pointer; }
 .settings-about { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--yorozu-section); }
 .settings-about img { width: 128px; max-width: 100%; height: auto; }
 .settings-about > div { display: grid; gap: var(--yorozu-inner); }

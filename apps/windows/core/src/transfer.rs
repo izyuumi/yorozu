@@ -16,6 +16,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod mime;
+pub use mime::{ensure_extension, extension_mime};
+
 pub const CAPABILITY: &str = "attachments";
 pub const RESUME_CAPABILITY: &str = "resume";
 pub const CHUNK_BYTES: usize = 160 * 1024;
@@ -267,7 +270,8 @@ pub fn wire_mime(mime: &str) -> String {
 }
 
 pub fn safe_name(name: &str) -> String {
-    let cleaned: String = name
+    let mut name: String = name
+        .trim_end_matches(['.', ' '])
         .chars()
         .map(|c| match c {
             '/' | '\\' | ':' | '\0' | '<' | '>' | '"' | '|' | '?' | '*' => '_',
@@ -275,36 +279,52 @@ pub fn safe_name(name: &str) -> String {
             c => c,
         })
         .collect();
-    let prefixed = if cleaned.is_empty() || cleaned.starts_with('.') {
-        format!("file{cleaned}")
-    } else {
-        cleaned
-    };
-    if prefixed.len() <= MAX_SAFE_NAME_BYTES {
-        return prefixed;
+    if name.is_empty() || name.starts_with('.') {
+        name.insert_str(0, "file");
     }
-    if let Some(dot) = prefixed.rfind('.') {
-        let ext = &prefixed[dot + 1..];
-        if dot > 0 && !ext.is_empty() && ext.len() <= 32 {
-            let budget = MAX_SAFE_NAME_BYTES - ext.len() - 1;
-            let mut end = 0;
-            for (idx, ch) in prefixed[..dot].char_indices() {
-                if idx + ch.len_utf8() > budget {
-                    break;
-                }
-                end = idx + ch.len_utf8();
-            }
-            return format!("{}.{}", &prefixed[..end], ext);
-        }
+    if name.len() > MAX_SAFE_NAME_BYTES {
+        let ext = name
+            .rfind('.')
+            .filter(|dot| name.len() - dot <= 33)
+            .map_or("", |dot| &name[dot..]);
+        let end = name.floor_char_boundary(MAX_SAFE_NAME_BYTES - ext.len());
+        name = format!("{}{ext}", &name[..end]);
     }
-    let mut end = 0;
-    for (idx, ch) in prefixed.char_indices() {
-        if idx + ch.len_utf8() > MAX_SAFE_NAME_BYTES {
-            break;
-        }
-        end = idx + ch.len_utf8();
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    let numbered = stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"));
+    if matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || numbered
+        .is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'9']) || matches!(n, "¹" | "²" | "³"))
+    {
+        name.insert(0, '_');
+        name.truncate(name.floor_char_boundary(MAX_SAFE_NAME_BYTES));
     }
-    prefixed[..end].to_owned()
+    name.truncate(name.trim_end_matches(['.', ' ']).len());
+    if name.is_empty() {
+        name.push_str("file");
+    }
+    name
+}
+
+pub fn cache_name(attachment: &Attachment) -> String {
+    safe_name(&ensure_extension(&attachment.name, &attachment.mime))
+}
+
+pub fn cached_path(folder: &Path, attachment: &Attachment) -> PathBuf {
+    let path = folder.join(cache_name(attachment));
+    if Path::new(&attachment.name).extension().is_none() && !path.exists() {
+        return folder.join(safe_name(&attachment.name));
+    }
+    path
 }
 
 pub fn valid_label(value: &str) -> bool {
@@ -1089,9 +1109,7 @@ impl Machine {
     }
 
     pub fn local_path(&self, attachment: &Attachment) -> Option<PathBuf> {
-        let path = self
-            .attachment_dir(&attachment.id)?
-            .join(safe_name(&attachment.name));
+        let path = cached_path(&self.attachment_dir(&attachment.id)?, attachment);
         let meta = fs::metadata(&path).ok()?;
         if !meta.is_file() {
             return None;
@@ -1151,7 +1169,7 @@ impl Machine {
         };
         let folder = self.dir.join(&id);
         create_private_dir(&folder).map_err(|e| TransferError::Io(e.to_string()))?;
-        let dest = folder.join(safe_name(&attachment.name));
+        let dest = folder.join(cache_name(&attachment));
         if let Err(err) = write_atomic(&dest, &file.bytes) {
             let _ = fs::remove_dir_all(&folder);
             return Err(TransferError::Io(err.to_string()));
@@ -1428,7 +1446,7 @@ impl Machine {
                 .iter()
                 .flatten()
                 .map(|a| {
-                    let path = self.dir.join(&a.id).join(safe_name(&a.name));
+                    let path = cached_path(&self.dir.join(&a.id), a);
                     (a.clone(), path, None)
                 })
                 .collect();
@@ -2202,7 +2220,7 @@ impl Machine {
                 continue;
             };
             let part_path = folder.join(DOWNLOAD_PART_FILE);
-            let final_path = folder.join(safe_name(&attachment.name));
+            let final_path = folder.join(cache_name(&attachment));
             let ledger = self
                 .load_sidecar::<DownloadLedger>(&attachment.id, DOWNLOAD_LEDGER_FILE)
                 .filter(|saved| {

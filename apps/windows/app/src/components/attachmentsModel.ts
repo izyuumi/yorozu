@@ -332,48 +332,28 @@ export function attachmentDisplayState(
   };
 }
 
-export type ClipboardFileLike = { name: string; type: string; size: number };
-export type ClipboardItemLike = { kind: string; type: string; getAsFile(): ClipboardFileLike | null };
-export type ClipboardDataLike = {
-  items?: ArrayLike<ClipboardItemLike> | null;
-  files?: ArrayLike<ClipboardFileLike> | null;
-  types?: ArrayLike<string> | null;
-  getData?: (format: string) => string;
-};
-
-export function extractPastedImages<T extends ClipboardFileLike>(
+export function extractPastedFiles<T extends { name: string }>(
   clipboard: {
-    items?: ArrayLike<{ kind: string; type: string; getAsFile(): T | null }> | null;
-    files?: ArrayLike<T> | null;
-    types?: ArrayLike<string> | null;
+    items?: ArrayLike<{ kind: string; getAsFile(): T | null }>;
+    files?: ArrayLike<T>;
+    types?: ArrayLike<string>;
     getData?: (format: string) => string;
-  } | null | undefined,
+  },
 ): T[] {
-  if (!clipboard) return [];
-  const images: T[] = [];
-  if (clipboard.items && clipboard.items.length > 0) {
-    for (let i = 0; i < clipboard.items.length; i++) {
-      const item = clipboard.items[i];
-      if (item.kind !== "file" || !isImageMime(item.type)) continue;
+  const files = Array.from(clipboard.files ?? []);
+  if (!files.length) {
+    for (const item of Array.from(clipboard.items ?? [])) {
+      if (item.kind !== "file") continue;
       const file = item.getAsFile();
-      if (file) images.push(file);
-    }
-  } else if (clipboard.files && clipboard.files.length > 0) {
-    for (let i = 0; i < clipboard.files.length; i++) {
-      const file = clipboard.files[i];
-      if (isImageMime(file.type)) images.push(file);
+      if (file) files.push(file);
     }
   }
-  if (images.length === 0) return [];
-
-  const plain = clipboard.getData?.("text/plain")?.trim() ?? "";
-  const types = clipboard.types ? Array.from(clipboard.types) : [];
-  const hasHtml = types.includes("text/html") || types.includes("text/rtf");
-  if (plain.length > 0 && hasHtml) {
-    const matchesFilename = images.some(img => img.name && img.name.trim() === plain);
-    if (!matchesFilename) return [];
+  const plain = clipboard.getData?.("text/plain").trim();
+  const types = Array.from(clipboard.types ?? []);
+  if (plain && (types.includes("text/html") || types.includes("text/rtf"))) {
+    if (!files.some(file => file.name.trim() === plain)) return [];
   }
-  return images;
+  return files;
 }
 
 const MIME_EXTENSIONS: Record<string, string> = {
@@ -390,20 +370,21 @@ const MIME_EXTENSIONS: Record<string, string> = {
 
 const PASTED_IMAGE = "Pasted image";
 
-const GENERIC_PASTE_NAMES =new Set(["", "image.png", "image.jpg", "image.jpeg", "image.gif", "image.webp", "blob"]);
+const GENERIC_PASTE_NAMES = new Set(["", "image.png", "image.jpg", "image.jpeg", "image.gif", "image.webp", "blob"]);
 
-export function pastedImageName(
+export function pastedFileName(
   file: { name?: string; type: string },
   index: number,
   total: number,
 ): string {
   const raw = file.name?.trim() ?? "";
-  const ext = MIME_EXTENSIONS[file.type.trim().toLowerCase()] ?? "png";
+  if (!isImageMime(file.type)) return raw || "file";
+  const ext = MIME_EXTENSIONS[file.type.trim().toLowerCase()];
   if (raw && !GENERIC_PASTE_NAMES.has(raw.toLowerCase())) {
-    return raw.includes(".") ? raw : `${raw}.${ext}`;
+    return raw.includes(".") || !ext ? raw : `${raw}.${ext}`;
   }
   const suffix = total > 1 ? ` ${index + 1}` : "";
-  return `${PASTED_IMAGE}${suffix}.${ext}`;
+  return `${PASTED_IMAGE}${suffix}${ext ? "." + ext : ""}`;
 }
 
 export function pastedImageLabel(name: string, label: string): string {
