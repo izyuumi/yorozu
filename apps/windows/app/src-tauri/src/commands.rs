@@ -1,4 +1,4 @@
-use crate::smoke::Smoke;
+use crate::{attachments::AttachmentBridge, smoke::Smoke};
 use tauri::{AppHandle, State};
 use yorozu_core::{
     driver::{Command, Handle},
@@ -47,8 +47,11 @@ pub fn cancel_pairing(core: State<'_, Core>) -> Result<(), String> {
     send(core, Command::Cancel)
 }
 #[tauri::command]
-pub fn forget_pairing(core: State<'_, Core>) -> Result<(), String> {
-    send(core, Command::Forget)
+pub fn forget_pairing(
+    core: State<'_, Core>,
+    bridge: State<'_, AttachmentBridge>,
+) -> Result<(), String> {
+    bridge.leave(|| send(core, Command::Forget))
 }
 #[tauri::command]
 pub fn pair_again(core: State<'_, Core>) -> Result<(), String> {

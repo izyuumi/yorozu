@@ -7,6 +7,7 @@ import { Host, SignInBanner } from "./screens/Host";
 import { Removed } from "./screens/Removed";
 import { List, useConversationSearch } from "./screens/List";
 import { Crons } from "./screens/Crons";
+import { Downloads } from "./screens/Downloads";
 import { startAutomationChat } from "./screens/automation";
 import { forgetErased } from "./screens/erased";
 import { Devices } from "./screens/Devices";
@@ -29,7 +30,7 @@ export function App() {
   const erasedSeen = useRef(0);
   const settings = useRef<HTMLDialogElement>(null);
   const [settingsSession, setSettingsSession] = useState(0);
-  const [section, setSection] = useState<"chats" | "crons">("chats");
+  const [section, setSection] = useState<"chats" | "crons" | "downloads">("chats");
   const act = (task: Promise<void>) => { void task.catch(e => setError(String(e))); };
   const search = useConversationSearch(act);
   const [target, setTarget] = useState<{ convId: string; messageId: string; nonce: number } | null>(null);
@@ -92,11 +93,16 @@ export function App() {
   const crons = snapshot.crons;
   const showCrons = section === "crons" && !!crons;
   const chatAct = (task: Promise<void>) => { setSection("chats"); act(task); };
-  const activeId = showCrons ? undefined : snapshot.open?.convId;
+  const showDownloads = section === "downloads";
+  const activeId = showCrons || showDownloads ? undefined : snapshot.open?.convId;
   const searchProps = { canPatch: snapshot.canPatch, search: snapshot.search, field: search, reveal };
   const automations = (close?: () => void) => crons && ({ current: showCrons, show: () => {
     close?.(); setSection("crons"); act(command("open_conversation", { convId: null }));
   } });
+  const downloads = (close?: () => void) => ({ current: showDownloads, show: () => {
+    close?.(); setSection("downloads"); act(command("open_conversation", { convId: null }));
+  } });
+  const openMessage = (convId: string, messageId: string) => { reveal(convId, messageId || undefined); chatAct(command("open_conversation", { convId })); };
   return <div className="app">
     <main>
       <SignInBanner snapshot={snapshot} act={act} />
@@ -107,12 +113,13 @@ export function App() {
       {snapshot.pairing.state === "removed" ? <Removed reason={snapshot.pairing.reason} act={act} /> : snapshot.pairing.state === "paired" ? <>
         <div className="chat">
           <aside id="win-sidebar">
-            <List conversations={snapshot.list} activeId={activeId} act={chatAct} automations={automations()} {...searchProps} />
+            <List conversations={snapshot.list} activeId={activeId} act={chatAct} automations={automations()} downloads={downloads()} {...searchProps} />
           </aside>
           <div className="chat-content">
             {showCrons ? <Crons crons={crons} ready={snapshot.status === null} offline={snapshot.status || t("Connecting…")}
               open={convId => chatAct(command("open_conversation", { convId }))}
               edit={job => chatAct(startAutomationChat(conversationMemory.current, job, () => crypto.randomUUID(), convId => command("new_conversation", { convId })))} act={act} header={{ navigation, actions }} /> :
+            showDownloads ? <Downloads act={act} open={openMessage} attachmentsAvailable={snapshot.attachmentsAvailable !== false} header={{ navigation, actions }} /> :
             snapshot.open && memory ? <Conversation key={snapshot.open.convId} conversation={snapshot.open} canReact={!!snapshot.reactions}
               transfers={snapshot.transfers ?? EMPTY_TRANSFERS} attachmentsAvailable={snapshot.attachmentsAvailable !== false} mediaMaxBytes={snapshot.mediaMaxBytes ?? DEFAULT_MAX_BYTES}
               memory={memory} act={act} actions={actions} status={status} navigation={navigation}
@@ -129,7 +136,7 @@ export function App() {
           <header><h2 id="windows-chats">{t("Chats")}</h2><form method="dialog"><button aria-label={t("Close chats")} className="icon-button">×</button></form></header>
           <SignInBanner snapshot={snapshot} act={act} />
           <List conversations={snapshot.list} activeId={activeId} act={task => { mobileChats.current?.close(); chatAct(task); }}
-            automations={automations(() => mobileChats.current?.close())} {...searchProps} />
+            automations={automations(() => mobileChats.current?.close())} downloads={downloads(() => mobileChats.current?.close())} {...searchProps} />
         </dialog>
         <dialog ref={settings} className="settings-dialog" aria-labelledby="windows-settings">
           <header><h2 id="windows-settings">{t("Connection")}</h2><form method="dialog"><button aria-label={t("Close")} className="icon-button">×</button></form></header>

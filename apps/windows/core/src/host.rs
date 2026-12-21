@@ -250,6 +250,8 @@ pub struct HostView {
     pub sign_in: Option<Vec<Provider>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sign_in_hidden_until: Option<u64>,
+    #[serde(skip)]
+    pub instance: Option<String>,
 }
 
 impl HostView {
@@ -282,6 +284,7 @@ impl HostView {
                 .as_ref()
                 .and_then(|_| machine.hidden_for(now, || instance(record))),
             sign_in,
+            instance: instance(record),
         }
     }
 }

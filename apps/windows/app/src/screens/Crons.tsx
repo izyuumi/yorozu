@@ -6,7 +6,7 @@ import { t as defaultT, useI18n, type Translator } from "../i18n";
 import { cronsNotice, runCaption } from "./automation";
 import "./crons.css";
 
-type IconName = "clock" | "check" | "skip" | "failed" | "warning" | "bubble" | "edit" | "refresh";
+type IconName = "clock" | "check" | "skip" | "failed" | "warning" | "bubble" | "edit" | "refresh" | "download";
 export function CronIcon({ name }: { name: IconName }) {
   return <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
     strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -18,6 +18,7 @@ export function CronIcon({ name }: { name: IconName }) {
     {name === "bubble" && <path d="M5 5h14v10H10l-4 3.5V15H5V5Z" />}
     {name === "edit" && <><path d="M11 4H5v15h15v-6" /><path d="m17.5 3.5 3 3L12 15H9v-3l8.5-8.5Z" /></>}
     {name === "refresh" && <><path d="M20 11a8 8 0 1 0-2.3 5.7" /><path d="M20 4v7h-7" /></>}
+    {name === "download" && <><path d="M12 4v11m-4.5-4.5L12 15l4.5-4.5" /><path d="M5 19h14" /></>}
   </svg>;
 }
 

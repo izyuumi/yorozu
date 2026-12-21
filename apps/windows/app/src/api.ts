@@ -105,6 +105,20 @@ export const fetchAttachment = (attachment: Attachment) => invoke<void>("fetch_a
 export const readAttachmentPreview = (attachment: Attachment, includeData: boolean) => invoke<AttachmentPreview>("read_attachment_preview", { attachment, includeData });
 export const openAttachment = (attachment: Attachment) => invoke<boolean>("open_attachment", { attachment });
 export const saveAttachmentAs = (attachment: Attachment) => invoke<SaveResult>("save_attachment_as", { attachment });
+export const revealAttachment = (attachment: Attachment) => invoke<void>("reveal_attachment", { attachment });
+export const startAttachmentDrag = (attachment: Attachment) => invoke<void>("start_attachment_drag", { attachment });
+export type DownloadView = {
+  attachmentId: string; filename: string; mimeType: string; sizeBytes: number; downloadedAtMs: number;
+  conversationId: string; conversationTitle: string; messageId: string; senderKind: "agent" | "user";
+  localPath: string; savedAsPath?: string; existsOnDisk: boolean;
+};
+export const listDownloads = () => invoke<DownloadView[]>("list_downloads");
+export const removeDownloads = (attachmentIds: string[]) => invoke<void>("remove_downloads", { attachmentIds });
+export function onDownloadsChanged(callback: () => void): () => void {
+  let active = true;
+  const unlisten = listen("downloads-changed", () => { if (active) callback(); }).then(stop => { if (active) callback(); return stop; });
+  return () => { active = false; void unlisten.then(stop => stop()); };
+}
 export function onAttachmentDrag(callback: (event: AttachmentDragEvent) => void): () => void {
   let active = true;
   const unlisten = listen<AttachmentDragEvent>("attachments-drag", event => { if (active) callback(event.payload); });

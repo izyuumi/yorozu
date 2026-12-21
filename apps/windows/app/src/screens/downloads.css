@@ -1,0 +1,22 @@
+.downloads-filters { display: flex; flex-wrap: wrap; align-items: center; gap: var(--yorozu-inner); margin-bottom: .8rem; }
+.downloads-filters input[type="search"] { flex: 1 1 14rem; min-width: 0; }
+.downloads-filters select { flex: 0 1 auto; max-width: 100%; }
+.downloads-mine { display: inline-flex; align-items: center; gap: .35rem; font-size: .9rem; }
+.downloads-day h2 { margin: .9rem .2rem .4rem; font-size: .85rem; font-weight: 650; color: var(--yorozu-subtle); }
+.downloads-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--yorozu-border); border-radius: .75rem; background: var(--yorozu-panel); }
+.download-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--yorozu-inner); padding: .35rem .5rem; }
+.download-row + .download-row { border-block-start: 1px solid var(--yorozu-border); }
+.download-main { flex: 1 1 16rem; min-width: 0; display: flex; align-items: center; gap: var(--yorozu-inner); padding: .25rem; text-align: start; border: 0; background: transparent; color: inherit; font: inherit; min-height: 0; }
+.download-main:disabled { opacity: 1; cursor: default; }
+.download-icon { flex: none; display: inline-grid; place-items: center; width: 28px; height: 28px; color: var(--yorozu-subtle); }
+.download-row.missing .download-icon, .download-missing { color: var(--yorozu-accent); }
+.download-copy { display: flex; flex-direction: column; min-width: 0; }
+.download-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 550; }
+.download-row.missing .download-name { text-decoration: line-through; color: var(--yorozu-subtle); }
+.download-meta, .download-missing { font-size: .78rem; overflow-wrap: anywhere; }
+.download-meta { color: var(--yorozu-subtle); }
+.download-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--yorozu-tight); }
+.downloads .empty-chat h2 { display: inline-flex; align-items: center; gap: .4rem; }
+@media (forced-colors: active) {
+  .download-row.missing .download-icon, .download-missing { color: CanvasText; }
+}
