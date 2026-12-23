@@ -1232,7 +1232,7 @@ extension WireEvent: Codable {
         case "remote_signal":
             if let v = data(RemoteSignal.self), v.valid { self = .remoteSignal(v); return }
         case "host_state":
-            if let v = data(HostState.self) { self = .hostState(v); return }
+            if let v = data(HostState.self), v.turns.allSatisfy(WireEvent.isId) { self = .hostState(v); return }
         default:
             break
         }

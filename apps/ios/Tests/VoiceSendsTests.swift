@@ -136,6 +136,11 @@ extension VoiceSessionTests {
             await engine.answer(.failure(SpeechEngineError.modelUnavailable))
             #expect(await eventually { sends.pending[conv]?.first?.failure != nil })
             #expect(!held(), "nothing on screen can retry or delete it")
+
+            model.setOnScreen(conv, true)
+            #expect(held(), "the new chat is still open, with Retry on screen and the draft only in memory")
+            model.setOnScreen(conv, false)
+            #expect(!held(), "closing the chat leaves nothing to retry it from")
         }
 
         private func clip(_ engine: HeldEngine) -> VoiceClip {

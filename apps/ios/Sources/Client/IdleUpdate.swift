@@ -57,11 +57,12 @@ extension AppModel {
 
     func idleUpdateInputs(automatic: Bool, lastInput: Date, voice: VoiceSends? = nil) -> IdleUpdate.Inputs {
         let voiceHeld = (voice ?? .shared).pending.contains { convId, clips in
-            clips.contains { $0.failure == nil || conversations[convId] != nil }
+            clips.contains { $0.failure == nil || conversations[convId] != nil || onScreen.contains(convId) }
         }
+        let unseenRemote = pairing != nil && state == .ready && remoteAvailable && now() < remoteUnseenUntil
         return .init(automatic: automatic, agentIdle: agentIdle, lastInput: lastInput,
             draft: !unsentComposers.isEmpty || voiceHeld,
-            remote: remote.active || (hostReports ? hostState?.remote != nil : now() < remoteUnseenUntil))
+            remote: remote.active || (hostReports ? hostState?.remote != nil : unseenRemote))
     }
 }
 #endif

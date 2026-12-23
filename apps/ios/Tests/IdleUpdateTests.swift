@@ -281,6 +281,40 @@ import YorozuWire
         #expect(!model.idleUpdateInputs(automatic: true, lastInput: .distantPast).remote)
     }
 
+    @Test func anOlderHostsMissedSessionHoldEndsWithItsConnection() async throws {
+        for unpairs in [false, true] {
+            let harness = try ModelHarness()
+            _ = try harness.store(paired: true)
+            let model = try await harness.openFirstSession(capabilities: [RemoteSession.capability])
+            let clock = model.remoteUnseenUntil - 1
+            model.now = { clock }
+            func held() -> Bool { model.idleUpdateInputs(automatic: true, lastInput: .distantPast).remote }
+            #expect(held(), "an older host could have a session this app missed")
+
+            if unpairs {
+                model.unpair()
+            } else {
+                await harness.scripted?.emit(.state(.updateRequired))
+                try #require(await harness.settled { model.state == .updateRequired })
+            }
+            #expect(!held(), "no host is connected to run one")
+        }
+    }
+
+    @Test func anOlderHostWithoutRemoteControlHasNoMissedSessionToWaitFor() async throws {
+        let harness = try ModelHarness()
+        _ = try harness.store(paired: true)
+        let remote = PeerInfo(app: "test", capabilities: [RemoteSession.capability])
+        let model = try await harness.openFirstSession(capabilities: remote.capabilities)
+        let clock = model.remoteUnseenUntil - 1
+        model.now = { clock }
+        func held() -> Bool { model.idleUpdateInputs(automatic: true, lastInput: .distantPast).remote }
+        #expect(held())
+        try await reconnect(harness, model, to: PeerInfo(app: "test"))
+        try #require(await harness.settled { !model.remoteAvailable })
+        #expect(!held())
+    }
+
     @Test func aForgottenConversationsLiveSessionStillDefersTheInstall() {
         let updater = makeUpdater()
         let sessionId = WireEvent.newId()

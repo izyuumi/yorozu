@@ -1456,11 +1456,10 @@ test("19. each error path writes exactly one turn-end line", async (t) => {
     const ctx = { cfg: {}, accountId: "default", log: logger([]), agent: "main", mediaMaxBytes: 1, presentationSdk: {} } as never;
     const { convId } = conversation();
     const seen: boolean[] = [];
-    watchTurns(() => {
+    t.after(watchTurns(() => {
       const busy = busyConversations().includes(convId);
       if (seen.at(-1) !== busy) seen.push(busy);
-    });
-    t.after(() => watchTurns());
+    }));
     const m = message(convId);
     const turn = externalTurn(ctx, m, 0);
     turn.started();

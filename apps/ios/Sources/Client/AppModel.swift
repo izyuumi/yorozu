@@ -46,7 +46,7 @@ final class AppModel {
     var automationDrafts: [String: CronJob] = [:]
     @ObservationIgnored let drafts: ComposerDraftStore
     @ObservationIgnored var chatReadingAnchors: [String: String] = [:]
-    @ObservationIgnored private var onScreen: Set<String> = []
+    @ObservationIgnored private(set) var onScreen: Set<String> = []
     #if os(macOS)
     @ObservationIgnored private(set) var unsentComposers: Set<UUID> = []
     @ObservationIgnored private(set) var remoteUnseenUntil: Int64 = 0

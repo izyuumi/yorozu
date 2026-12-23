@@ -31,7 +31,7 @@ import { yorozuRuntime } from "./runtime.js";
 import { maybeTitle } from "./sessions.js";
 import { isSignInStop, loginHeading, redactLoginCompletion, rewriteLoginHeading, SIGN_IN_BUSY, signIns, type SignInAnswer, type SignInClaim, type SignInRecord } from "./signin.js";
 import { PEER } from "./target.js";
-import { dispatchTurn, parkTurn, registerTurn, removeTurn, runningTurn, type TurnEnd } from "./turns.js";
+import { dispatchTurn, execution, registerTurn, removeTurn, runningTurn, type TurnEnd } from "./turns.js";
 
 export { liveTurn } from "./turns.js";
 
@@ -419,7 +419,10 @@ export async function handleMessage(
 
     let headingSent: string | undefined;
     const onRunStart = () => {
-      if (!current()) return;
+      if (!current()) {
+        turn.startedElsewhere();
+        return;
+      }
       turn.start({ messageId, agentId: route.agentId, sessionKey }, () => {
         stop.abort();
         return true;
@@ -576,12 +579,14 @@ export type ExternalTurn = {
   fail(text: string): boolean;
   parked(): void;
   done(): boolean;
+  release(): void;
 };
 
 export function externalTurn(ctx: ConversationContext, message: Message, attempt: number): ExternalTurn {
   const ledger = currentLedger();
   const owner = registerTurn(message);
   const { convId, messageId } = message;
+  const release = execution(convId);
   const emit = turnEmitter(ctx, message);
   const send = (...events: Event[]) => void emit(events);
   const current = () => !ctx.generations || ctx.generations.current(message);
@@ -603,6 +608,7 @@ export function externalTurn(ctx: ConversationContext, message: Message, attempt
     ended = true;
     delete owner.stop;
     typingOff();
+    release();
     removeTurn(message, owner);
     if (current()) activityTurn(convId, { kind });
     ledger?.turnEnded(messageId, convId, { parked: false, queued: false });
@@ -646,7 +652,7 @@ export function externalTurn(ctx: ConversationContext, message: Message, attempt
       ended = true;
       delete owner.stop;
       typingOff();
-      parkTurn(owner);
+      release();
       ledger?.turnEnded(messageId, convId, { parked: true, queued: false });
     },
     done() {
@@ -654,6 +660,7 @@ export function externalTurn(ctx: ConversationContext, message: Message, attempt
       finish("done");
       return true;
     },
+    release,
   };
 }
 
