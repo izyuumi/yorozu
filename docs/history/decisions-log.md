@@ -1266,3 +1266,7 @@ Asked whether Yorozu could use AG-UI (https://docs.ag-ui.com), the owner chose t
 ## 2026-12-18 — Remote control of the host Mac
 
 Issue #1120 and its Secure Input spike settled an on-demand, ephemeral remote session of the host Mac, built into Yorozu: a ScreenCaptureKit and CGEvent helper on the Mac, "Mac locked" when the Mac is locked or at the login window, no fallback for now, CGEvents through the HID event tap, and no media connection until a stall's thumbnail is tapped. The full entry: [OWNER_DECISIONS.md](../../OWNER_DECISIONS.md#remote-control).
+
+## 2026-12-23 — Thread origin, not per-message attribution
+
+The owner clarified that conversation sectioning and labeling mean the entire thread, identified by the device that sent the initial message. Later sends on other paired devices do not move or relabel that thread. Do not section, filter or label individual messages by sending device in the chat transcript. Preserve the host’s existing write-once origin and optional wire metadata for compatibility; legacy and host-originated threads have no inferred device.

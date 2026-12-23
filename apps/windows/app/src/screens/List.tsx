@@ -1,5 +1,5 @@
 import { ThreadFilter } from "./ThreadFilter";
-import { threadGroups, type Mode } from "./threadGroups";
+import { originLabel, threadGroups, type Mode } from "./threadGroups";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { command, type DeviceInfo, type SearchResults, type Snapshot } from "../api";
 import { useI18n } from "../i18n";
@@ -46,14 +46,14 @@ function ConversationMenu({ conv, x, y, enabled, canOrganize, close, rename, org
   </div>;
 }
 
-function Results({ found, activeId, open }: { found: SearchResults | undefined; activeId?: string; open: (convId: string, messageId: string | null) => void }) {
+function Results({ found, activeId, open, origin }: { found: SearchResults | undefined; activeId?: string; open: (convId: string, messageId: string | null) => void; origin: (convId: string) => string | undefined }) {
   const { locale: language, t } = useI18n();
   const locale = formatLocale(language);
   if (!found) return <p role="status">{t("Searching…")}</p>;
   if (found.groups.length === 0) return <div className="search-empty" role="status"><h2>{t("No Results for “%@”", found.query)}</h2><p>{t("Check the spelling or try a new search.")}</p></div>;
   return <div className="search-results" role="region" aria-label={t("Search results")}>
     {found.groups.map(group => <section key={group.convId} aria-label={group.title}>
-      <h2><span>{group.title}</span>{group.archived && <small>{t("Archived")}</small>}</h2>
+      <h2><span>{group.title}</span>{origin(group.convId) && <small className="conv-origin">{origin(group.convId)}</small>}{group.archived && <small>{t("Archived")}</small>}</h2>
       <ul>{group.hits.map(hit => <li key={hit.messageId ?? hit.convId}>
         <button className="search-hit" aria-current={activeId === hit.convId && !hit.messageId ? "true" : undefined} onClick={() => open(hit.convId, hit.messageId)}>
           <span>{highlightParts(hit.snippet, hit.highlights).map((part, i) => part.mark ? <mark key={i}>{part.text}</mark> : part.text)}</span>
@@ -93,6 +93,10 @@ export function List({ devices = [], conversations, activeId, act, automations, 
   const results = search?.query === field?.query ? search : undefined;
   const currentResults = results && Array.isArray(mode) ? { ...results, groups: results.groups.filter(group =>
     groups[0].rows.some(c => c.convId === group.convId)) } : results;
+  const origin = (convId: string) => {
+    const thread = conversations.find(c => c.convId === convId);
+    return thread ? originLabel(devices, thread) : undefined;
+  };
   const patchable = (conv: Conv, section = organizing) => (section ? canOrganize : canPatch) && !!conversations.find(c => c.convId === conv.convId)?.renamable;
   const closeMenu = () => { menu?.from?.focus(); setMenu(null); };
   const showMenu = (c: Conv) => (e: MouseEvent<HTMLElement>) => {
@@ -107,8 +111,8 @@ export function List({ devices = [], conversations, activeId, act, automations, 
     {field && <input type="search" className="conv-search" placeholder={t("Search Conversations")} aria-label={t("Search Conversations")} value={field.query}
       maxLength={SEARCH_MAX} onChange={e => field.setQuery(e.target.value)}
       onKeyDown={e => { if (e.key === "Escape" && field.query) { e.preventDefault(); field.setQuery(""); } }} />}
-    <ThreadFilter sidebar devices={devices} mode={mode} change={setMode} />
-    {searching ? <Results found={currentResults} activeId={activeId} open={open} /> : <>
+    <ThreadFilter devices={devices} mode={mode} change={setMode} />
+    {searching ? <Results found={currentResults} activeId={activeId} open={open} origin={origin} /> : <>
       <button className="new-chat" onClick={() => act(command("new_conversation"))}><span aria-hidden="true">＋</span> {t("New Conversation")}</button>
       {automations && <button className="automations" aria-current={automations.current ? "page" : undefined}
         onClick={automations.show}><CronIcon name="clock" />{t("Automations")}</button>}
@@ -118,11 +122,15 @@ export function List({ devices = [], conversations, activeId, act, automations, 
       {conversations.length === 0 && <p>{t("No conversations yet.")}</p>}
       {groups.map(group => <div key={group.id ?? ""}>
       {group.title && <h2>{group.title}</h2>}
-      <ul>{group.rows.map(c => <li key={c.convId}><button className="conv-item" aria-current={activeId === c.convId ? "true" : undefined} aria-haspopup="menu"
+      <ul>{group.rows.map(c => {
+        const label = mode === "devices" ? undefined : originLabel(devices, c);
+        return <li key={c.convId}><button className="conv-item" aria-current={activeId === c.convId ? "true" : undefined} aria-haspopup="menu"
         title={c.title} onClick={() => open(c.convId)} onContextMenu={showMenu(c)}>
-        <span className="conv-title">{c.title || t("Untitled")}</span>
+        <span className="conv-label"><span className="conv-title">{c.title || t("Untitled")}</span>
+          {label && <small className="conv-origin">{label}</small>}
+        </span>
         {c.needsAttention && <span className="attention-dot" role="img" aria-label={needsAttention} title={needsAttention} />}
-      </button></li>)}</ul>
+      </button></li>; })}</ul>
       </div>)}
     </>}
     {menu && <ConversationMenu conv={menu.conv} x={menu.x} y={menu.y} enabled={patchable(menu.conv, false)} canOrganize={patchable(menu.conv, true)} close={closeMenu}

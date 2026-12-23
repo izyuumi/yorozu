@@ -120,7 +120,7 @@ export function App() {
               open={convId => chatAct(command("open_conversation", { convId }))}
               edit={job => chatAct(startAutomationChat(conversationMemory.current, job, () => crypto.randomUUID(), convId => command("new_conversation", { convId })))} act={act} header={{ navigation, actions }} /> :
             showDownloads ? <Downloads act={act} open={openMessage} attachmentsAvailable={snapshot.attachmentsAvailable !== false} header={{ navigation, actions }} /> :
-            snapshot.open && memory ? <Conversation devices={snapshot.devices?.devices ?? []} key={snapshot.open.convId} conversation={snapshot.open} canReact={!!snapshot.reactions}
+            snapshot.open && memory ? <Conversation key={snapshot.open.convId} conversation={snapshot.open} canReact={!!snapshot.reactions}
               transfers={snapshot.transfers ?? EMPTY_TRANSFERS} attachmentsAvailable={snapshot.attachmentsAvailable !== false} mediaMaxBytes={snapshot.mediaMaxBytes ?? DEFAULT_MAX_BYTES}
               memory={memory} act={act} actions={actions} status={status} navigation={navigation}
               target={target?.convId === snapshot.open.convId ? target : undefined} reached={() => setTarget(null)} /> :

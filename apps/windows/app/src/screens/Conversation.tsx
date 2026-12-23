@@ -1,5 +1,3 @@
-import { ThreadFilter } from "./ThreadFilter";
-import { messageGroups, senderBadge, type Mode } from "./threadGroups";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   command,
@@ -7,7 +5,6 @@ import {
   onAttachmentDrag,
   stageDroppedAttachments,
   type CronJob,
-  type DeviceInfo,
   type OpenConv,
   type StagedAttachment,
   type TransferView,
@@ -25,8 +22,7 @@ import { historyControls, itemKey, pageFlight, transcript } from "./transcript";
 type ReadingPosition = { id?: string; offset: number; top: number; follows: boolean };
 export type ConversationMemory = { draft: string; draftListeners?: Set<() => void>; scroll?: ReadingPosition; automation?: CronJob; attachments?: StagedAttachment[]; attachmentError?: string; sending?: boolean };
 
-export function Conversation({ devices = [], conversation: c, canReact, transfers, attachmentsAvailable, mediaMaxBytes, memory, act, actions, status, navigation, target, reached }: {
-  devices?: DeviceInfo[];
+export function Conversation({ conversation: c, canReact, transfers, attachmentsAvailable, mediaMaxBytes, memory, act, actions, status, navigation, target, reached }: {
   conversation: OpenConv; canReact: boolean; transfers: TransferView[]; attachmentsAvailable: boolean; mediaMaxBytes: number; memory: ConversationMemory; act: (task: Promise<void>) => void; actions: ReactNode; status: ReactNode; navigation: ReactNode;
   target?: { messageId: string; nonce: number }; reached?: () => void;
 }) {
@@ -42,9 +38,7 @@ export function Conversation({ devices = [], conversation: c, canReact, transfer
   const [dragging, setDragging] = useState(false);
   const anchor = useRef<{ id: string; top: number } | undefined>(undefined);
   const [page] = useState(() => pageFlight(() => setLoading(false)));
-  const [mode, setMode] = useState<Mode>("all");
   const view = transcript(c.items, c.typing);
-  const groups = messageGroups(view.rows, mode, devices);
   const history = historyControls({ visible: view.rows.length, olderMore: c.olderMore, fresh: !!c.fresh, typing: c.typing, retry: c.retry });
   useEffect(() => page.finish, []);
   useEffect(() => {
@@ -149,7 +143,6 @@ export function Conversation({ devices = [], conversation: c, canReact, transfer
   return <section ref={dropSurface} className="conversation" aria-label={c.title} data-awaiting={c.awaiting ? "true" : undefined}>
     {dragging && <AttachmentDropOverlay />}
     <ChatHeader title={c.title || t("New conversation")} status={status} actions={actions} navigation={navigation} />
-    <ThreadFilter devices={devices} mode={mode} change={setMode} />
     {c.stalled && <div className="status-banner" role="status">
       <svg className="status-banner-icon" aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
         <path d="M5 22h14M5 2h14M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2" />
@@ -170,10 +163,7 @@ export function Conversation({ devices = [], conversation: c, canReact, transfer
       <div className="reading-column">
         {history.older && <div className="history-control"><button disabled={loading} onClick={() => { if (target) reached?.(); loadEarlier(); }}>{loading ? t("Loading earlier messages…") : t("Load earlier messages")}</button></div>}
         {history.empty && <div className="empty-chat"><h2>{t("Start a chat")}</h2><p>{t("Write a message to your Yorozu assistant.")}</p></div>}
-        {groups.map(group => <div key={group.id ?? ""}>
-          {group.title && <h3 className="device-heading">{group.title}</h3>}
-          <ol aria-label={group.title ?? t("Messages")}>{group.rows.map(item => <Message senderBadge={senderBadge(devices, item)} key={`${item.kind}:${item.id}`} item={item} convId={c.convId} act={act} canReact={canReact} latest={item === view.latestAgent} hasErrorRow={item.kind === "user" && view.errorTargets.has(item.id)} transfers={transfers} attachmentsAvailable={attachmentsAvailable} />)}</ol>
-        </div>)}
+        <ol aria-label={t("Messages")}>{view.rows.map(item => <Message key={`${item.kind}:${item.id}`} item={item} convId={c.convId} act={act} canReact={canReact} latest={item === view.latestAgent} hasErrorRow={item.kind === "user" && view.errorTargets.has(item.id)} transfers={transfers} attachmentsAvailable={attachmentsAvailable} />)}</ol>
         {c.typing && <p className="typing-indicator" role="status" aria-label={t("The agent is typing")}>
           <svg aria-hidden="true" width="2em" height="1.5em" viewBox="0 0 24 18" fill="currentColor">
             <circle cx="4" cy="9" r="2.5" />

@@ -14,7 +14,7 @@ import YorozuWire
         return try JSONDecoder().decode([DeviceInfo].self, from: Data(json.utf8))
     }
 
-    @Test func sectionsOriginsAndMessageSenders() throws {
+    @Test func sectionsAndLabelsUseOnlyThreadOrigins() throws {
         let devices = try list()
         let a = ChatItem(HistoryItem(kind: .user, id: "a", seq: 1, ts: 1, senderDeviceId: "tablet", senderDeviceName: "Old"))
         let b = ChatItem(HistoryItem(kind: .user, id: "b", seq: 2, ts: 2, senderDeviceId: "desktop"))
@@ -22,19 +22,22 @@ import YorozuWire
         let thread = Conversation(id: "1", createdAt: 1, updatedAt: 3, items: [a, b, legacy], section: "Work", originDeviceId: "tablet")
         let other = Conversation(id: "2", createdAt: 2, updatedAt: 2)
         let rows = [thread, other]
-        #expect(devices.badge(for: a) == "Tablet")
-        #expect([devices[0]].badge(for: a) == nil)
-        #expect(devices.badge(for: legacy) == nil)
+        #expect(devices.originLabel(for: thread) == "Tablet")
+        #expect([devices[0]].originLabel(for: thread) == "Tablet")
+        #expect(devices.originLabel(for: other) == nil)
+        var removed = thread
+        removed.originDeviceId = "removed"
+        removed.originDeviceName = "Retired tablet"
+        #expect(devices.originLabel(for: removed) == "Retired tablet")
         #expect(ThreadViewMode.all.threads(rows, devices: devices).first?.rows == rows)
         #expect(ThreadViewMode.sections.threads(rows, devices: devices).compactMap(\.title) == ["Work", "Other / Unattributed"])
         #expect(ThreadViewMode.devices.threads(rows, devices: devices).compactMap(\.title) == ["Tablet", "Other / Unattributed"])
-        #expect(ThreadViewMode.devices.messages(thread.items, devices: devices).last?.title == "Other / Unattributed")
+        #expect(thread.transcript == [a, b, legacy])
         var mode = ThreadViewMode.only(["desktop"])
         #expect(mode.threads(rows, devices: devices).first?.rows.isEmpty == true)
-        #expect(mode.messages(thread.items, devices: devices).first?.rows == [b])
         mode.toggle("tablet")
         #expect(mode.threads(rows, devices: devices).first?.rows == [thread])
-        #expect(mode.messages(thread.items, devices: devices).first?.rows == [a, b])
+        #expect(mode.threads(rows, devices: devices).first?.rows.first?.transcript == [a, b, legacy])
     }
 
     @Test func renameAndOrganize() async throws {
