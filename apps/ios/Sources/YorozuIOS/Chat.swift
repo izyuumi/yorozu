@@ -17,7 +17,10 @@ struct ChatView: View {
     @State private var draft: String
     @State private var files: [ChatAttachment] = []
     @State private var automation: CronJob?
+    #if os(macOS)
     @State private var composerId = UUID()
+    @State private var voiceActive = false
+    #endif
     @State private var replyingTo: ChatItem?
     @State private var highlighted: String?
     @State private var dropFailure: String?
@@ -200,9 +203,11 @@ extension ChatView {
             }
         }
         .modifier(DraftPersistence(model: model, convId: convId, draft: draft))
+        #if os(macOS)
         .onChange(of: unsent, initial: true) { model.setUnsent(composerId, unsent) }
+        .onDisappear { model.setUnsent(composerId, false) }
+        #endif
         .onDisappear {
-            model.setUnsent(composerId, false)
             model.setOnScreen(convId, false)
             model.setVisible(nil, leaving: convId)
             if model.paired, !restoringAnchor, opening != .cached {
@@ -298,9 +303,11 @@ extension ChatView {
         return true
     }
 
+    #if os(macOS)
     private var unsent: Bool {
-        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty || automation != nil
+        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty || automation != nil || voiceActive
     }
+    #endif
 
     private var remoteBubbles: [RemoteBubble] {
         #if os(iOS)
@@ -315,7 +322,7 @@ extension ChatView {
             attachLimit: model.attachmentsAvailable ? model.mediaMaxBytes : nil,
             focus: focus, focusKey: Self.focusKey(convId, focus: focus),
             request: model.composeRequest?.convId == convId ? model.composeRequest : nil,
-            onRequestHandled: { model.composeRequest = nil },
+            onRequestHandled: { model.composeRequest = nil }, voiceActive: voiceBinding,
             onFiles: attach, onImages: attachImages, onPasteData: attachPasteData) {
             model.send(Self.message(draft, automation: automation), attachments: files, in: convId, replyingTo: replyingTo)
             scrollToEnd()
@@ -325,6 +332,14 @@ extension ChatView {
             automation = nil
             replyingTo = nil
         } onVoiceSend: { sendVoice($0) }
+    }
+
+    private var voiceBinding: Binding<Bool> {
+        #if os(macOS)
+        $voiceActive
+        #else
+        .constant(false)
+        #endif
     }
 
     private var pendingVoice: some View {
@@ -815,6 +830,7 @@ private struct Composer: View {
     var focusKey: String? = nil
     var request: ComposeRequest? = nil
     var onRequestHandled: () -> Void = {}
+    var voiceActive: Binding<Bool> = .constant(false)
     let onFiles: ([URL]) -> Bool
     let onImages: ([Data]) -> Bool
     let onPasteData: (Data, String, String) -> Bool
@@ -890,6 +906,9 @@ private struct Composer: View {
         #endif
         .onChange(of: voice.phase) { _, phase in
             if phase != .idle { requestedFocus = nil }
+            #if os(macOS)
+            voiceActive.wrappedValue = phase != .idle
+            #endif
         }
         .alert(String(localized: "Microphone access is off"), isPresented: $voice.micDenied) {
             Button(String(localized: "Open Settings")) { openMicrophoneSettings() }

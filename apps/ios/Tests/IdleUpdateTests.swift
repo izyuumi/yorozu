@@ -165,14 +165,44 @@ import YorozuWire
         func held() -> Bool { model.idleUpdateInputs(automatic: true, lastInput: .distantPast).remote }
         #expect(!held())
 
+        let dropped = clock
         await transport.emit(.state(.offline))
         try #require(await harness.settled { model.state != .ready })
+        clock += 1000
+        await transport.emit(.state(.connecting))
         await transport.emit(.state(.ready))
         await transport.emit(.sessionOpen(host))
-        try #require(await harness.settled { model.remoteUnseenUntil == clock + IdleUpdate.unseenRemote })
+        try #require(await harness.settled { model.remoteUnseenUntil == dropped + IdleUpdate.unseenRemote })
         #expect(held())
-        clock += IdleUpdate.unseenRemote
-        #expect(!held())
+        clock = dropped + IdleUpdate.unseenRemote - 1
+        #expect(held())
+        clock += 1
+        #expect(!held(), "a brief disconnect long ago no longer holds")
+    }
+
+    @Test func aForgottenConversationsLiveSessionStillDefersTheInstall() {
+        let updater = makeUpdater()
+        let sessionId = WireEvent.newId()
+        world.remote.receive(RemoteSession(convId: convId, sessionId: sessionId, state: .pending, token: String(repeating: "A", count: 43),
+            expiresAt: 120_000), now: 1)
+        world.remote.receive(RemoteSession(convId: convId, sessionId: sessionId, state: .live), now: 2)
+        world.remote.forget(convId: convId)
+        #expect(world.remote.bubbles.isEmpty)
+        #expect(world.remote.active)
+        #expect(!settles(updater))
+        world.remote.receive(RemoteSession(convId: convId, sessionId: sessionId, state: .ended), now: 3)
+        #expect(!world.remote.active)
+        #expect(settles(updater))
+        #expect(world.installs == 1)
+    }
+
+    @Test func aLostConnectionReleasesAForgottenConversationsSession() {
+        let sessionId = WireEvent.newId()
+        world.remote.receive(RemoteSession(convId: convId, sessionId: sessionId, state: .live), now: 1)
+        world.remote.forget(convId: convId)
+        #expect(world.remote.active)
+        world.remote.sessionLost()
+        #expect(!world.remote.active)
     }
 
     @Test func anInstallRunsOnceUntilSparkleOffersItAgain() {
@@ -207,5 +237,19 @@ import YorozuWire
         #expect(!settles(updater))
         #expect(!settles(updater))
         #expect(world.installs == 0)
+    }
+
+    @Test func turningAutomaticInstallsOffDropsTheHeldInstall() {
+        let updater = makeUpdater()
+        #expect(updater.waiting)
+        world.automatic = false
+        #expect(!updater.poll())
+        #expect(!updater.waiting)
+        world.automatic = true
+        #expect(!settles(updater))
+        #expect(world.installs == 0)
+        updater.ready { [world] in world.installs += 1 }
+        #expect(settles(updater))
+        #expect(world.installs == 1)
     }
 }

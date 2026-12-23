@@ -30,9 +30,12 @@ final class IdleUpdate {
         calm = false
     }
 
+    var waiting: Bool { install != nil }
+
     @discardableResult
     func poll() -> Bool {
         let inputs = inputs()
+        if !inputs.automatic { install = nil }
         let idle = inputs.automatic && inputs.agentIdle && !inputs.draft && !inputs.remote
             && now().timeIntervalSince(inputs.lastInput) >= Self.quietInput
         guard let install, idle, calm else {
@@ -50,8 +53,9 @@ extension AppModel {
         !isDemo && (pairing == nil || state == .ready) && typing.isEmpty && awaitingReply.isEmpty
     }
 
-    func idleUpdateInputs(automatic: Bool, lastInput: Date) -> IdleUpdate.Inputs {
-        .init(automatic: automatic, agentIdle: agentIdle, lastInput: lastInput, draft: !unsentComposers.isEmpty,
+    func idleUpdateInputs(automatic: Bool, lastInput: Date, voice: VoiceSends? = nil) -> IdleUpdate.Inputs {
+        .init(automatic: automatic, agentIdle: agentIdle, lastInput: lastInput,
+            draft: !unsentComposers.isEmpty || !(voice ?? .shared).pending.isEmpty,
             remote: remote.active || now() < remoteUnseenUntil)
     }
 }

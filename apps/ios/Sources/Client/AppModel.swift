@@ -47,9 +47,11 @@ final class AppModel {
     @ObservationIgnored let drafts: ComposerDraftStore
     @ObservationIgnored var chatReadingAnchors: [String: String] = [:]
     @ObservationIgnored private var onScreen: Set<String> = []
-    @ObservationIgnored private(set) var unsentComposers: Set<UUID> = []
     #if os(macOS)
+    @ObservationIgnored private(set) var unsentComposers: Set<UUID> = []
     @ObservationIgnored private(set) var remoteUnseenUntil: Int64 = 0
+    @ObservationIgnored private var remoteUnseenSince = Int64(Date().timeIntervalSince1970 * 1000)
+    @ObservationIgnored private var sessionLive = false
     #endif
     private(set) var devices: [DeviceInfo]?
     private(set) var devicesError: String?
@@ -853,7 +855,8 @@ final class AppModel {
             refreshDevices()
             remote.expire(now: now())
             #if os(macOS)
-            if remoteAvailable { remoteUnseenUntil = now() + IdleUpdate.unseenRemote }
+            sessionLive = true
+            if remoteAvailable { remoteUnseenUntil = remoteUnseenSince + IdleUpdate.unseenRemote }
             #endif
             confirmedApprovalCards.removeAll()
             syncApprovals(in: visible)
@@ -1259,9 +1262,11 @@ final class AppModel {
         }
     }
 
+    #if os(macOS)
     func setUnsent(_ composer: UUID, _ unsent: Bool) {
         if unsent { unsentComposers.insert(composer) } else { unsentComposers.remove(composer) }
     }
+    #endif
 
     var remoteAvailable: Bool { !isDemo && hostInfo?.capabilities.contains(RemoteSession.capability) == true }
 
@@ -1287,6 +1292,12 @@ final class AppModel {
     }
 
     private func remoteLost() {
+        #if os(macOS)
+        if sessionLive {
+            sessionLive = false
+            remoteUnseenSince = now()
+        }
+        #endif
         remote.sessionLost()
         remoteSignals = nil
     }

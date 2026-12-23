@@ -26,6 +26,7 @@ enum MacUpdates {
         guard !model.isDemo else { return }
         _ = controller
         guard inputMonitor == nil else { return }
+        lastInput = Date()
         inputMonitor = NSEvent.addLocalMonitorForEvents(
             matching: [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel, .mouseMoved]) { event in
             lastInput = Date()
@@ -35,7 +36,7 @@ enum MacUpdates {
 
     private static let relaunchKey = "YorozuUpdateRelaunch"
     private static var build: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "" }
-    private static var lastInput = Date()
+    private static var lastInput = Date.distantPast
     private static var inputMonitor: Any?
     private static var poller: Task<Void, Never>?
 
@@ -57,7 +58,8 @@ enum MacUpdates {
         }
         poller?.cancel()
         poller = Task {
-            while !Task.isCancelled, !idle.poll() {
+            while !Task.isCancelled, idle.waiting {
+                idle.poll()
                 try? await Task.sleep(for: IdleUpdate.pollInterval)
             }
         }

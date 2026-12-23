@@ -91,6 +91,35 @@ extension VoiceSessionTests {
             #expect(sent == ["hello"])
         }
 
+        @Test func aClipKeptForRetryHoldsTheIdleUpdateUntilDiscarded() async throws {
+            PreviewScene.transcript = nil
+            let harness = try ModelHarness()
+            _ = try harness.store(paired: true)
+            let model = try await harness.openFirstSession()
+            let engine = HeldEngine()
+            let sends = VoiceSends()
+            var installs = 0
+            let lastInput = Date(timeIntervalSinceNow: -IdleUpdate.quietInput)
+            let updater = IdleUpdate(inputs: { model.idleUpdateInputs(automatic: true, lastInput: lastInput, voice: sends) })
+            updater.ready { installs += 1 }
+
+            sends.add(clip(engine), in: conv) { _ in }
+            #expect(!updater.poll())
+            #expect(!updater.poll(), "a clip being transcribed holds the update")
+            #expect(await engine.reaches(1))
+            await engine.answer(.failure(SpeechEngineError.modelUnavailable))
+            #expect(await eventually { sends.pending[conv]?.first?.failure != nil })
+            #expect(!updater.poll())
+            #expect(!updater.poll(), "a clip kept for Retry holds the update")
+            #expect(installs == 0)
+
+            let id = try #require(sends.pending[conv]?.first?.id)
+            sends.discard(id, in: conv)
+            #expect(!updater.poll())
+            #expect(updater.poll())
+            #expect(installs == 1)
+        }
+
         private func clip(_ engine: HeldEngine) -> VoiceClip {
             VoiceClip(samples: [0.1, 0.2, 0.1], loading: Task<any SpeechEngine, Error> { engine })
         }
