@@ -349,3 +349,33 @@ async fn driver_reports_quarantine_failure_on_launch_and_does_not_overwrite() {
     assert_eq!(save_notice.unwrap().text, crate::liveness::SAVE_FAILED);
     assert_eq!(fs::read(file).unwrap(), bytes);
 }
+
+#[tokio::test]
+async fn driver_reports_blocked_active_save_after_successful_quarantine() {
+    let dir = TempDir::new();
+    interrupted().save_file(&dir.0, "legacy").unwrap();
+    let active = dir.0.join("liveness.json");
+    let bytes = fs::read(&active).unwrap();
+    let blocked = dir.0.join("liveness.json.tmp");
+    fs::create_dir(&blocked).unwrap();
+
+    let mut next = driver(&dir);
+    next.locale = Locale::En;
+    next.store.save(&pairing(2, 3)).unwrap();
+    next.launch();
+    assert!(next.handle.snapshot().notice.is_none());
+    assert!(next.liveness.error_row(CONV, MSG).is_none());
+    assert!(!active.exists());
+    assert_eq!(quarantined(&dir), vec![bytes.clone()]);
+
+    next.liveness = interrupted();
+    next.persist_liveness();
+    assert_eq!(
+        next.handle.snapshot().notice.unwrap().text,
+        crate::liveness::SAVE_FAILED
+    );
+    assert!(next.liveness.error_row(CONV, MSG).is_some());
+    assert!(blocked.is_dir());
+    assert!(!active.exists());
+    assert_eq!(quarantined(&dir), vec![bytes]);
+}
