@@ -4,7 +4,7 @@ import type { DirectHints, Event, HistoryItem, PeerInfo } from "../src/envelope.
 import { answer, convId, hello, host, messageId, newDevice, peer } from "./hub-host.ts";
 
 const { downgrade } = await import("../src/hub.ts");
-const { ATTACHMENTS, DIRECT, encodeEvent, LIMITS, REACTIONS, REPLIES } = await import("../src/envelope.ts");
+const { ATTACHMENTS, DIRECT, encodeEvent, HOST_STATE, LIMITS, REACTIONS, REPLIES } = await import("../src/envelope.ts");
 
 const otherId = "33333333-3333-4333-8333-333333333333";
 const can = (...capabilities: string[]): PeerInfo => ({ ...peer, capabilities });
@@ -126,6 +126,26 @@ test("broadcast sends direct_hints only to peers listing direct, and only while 
   assert.equal(h.hub.broadcast([event, answer]), 2);
   assert.deepEqual(plain.wire(), [answer]);
   assert.deepEqual(direct.wire(), [answer]);
+});
+
+test("a host-state peer gets the running turns and remote status on connect and on change; other peers get nothing new", async () => {
+  const busy: Event = { kind: "host_state", data: { turns: [convId], remote: "live" } };
+  const idle: Event = { kind: "host_state", data: { turns: [] } };
+  const h = host({ hostState: () => ({ turns: [convId], remote: "live" }) });
+  const plain = await h.connect();
+  const mac = await h.connect(newDevice());
+  await plain.send(hello);
+  await mac.send(helloWith(HOST_STATE));
+  assert.deepEqual(plain.sent, [], "a peer without the capability is told nothing");
+  assert.deepEqual(mac.wire(), [busy], "peer_info from a host-state peer is answered with the snapshot");
+
+  assert.equal(h.hub.broadcast([idle]), 2);
+  assert.deepEqual(plain.sent, []);
+  assert.deepEqual(mac.wire(), [idle]);
+
+  await mac.send(idle);
+  assert.deepEqual(mac.wire(), [{ kind: "error", data: { code: "unsupported", message: 'this host does not handle "host_state"' } }],
+    "host_state is host to client only");
 });
 
 test("every copy of a message is answered with delivered, and onMessage runs once per messageId", async () => {

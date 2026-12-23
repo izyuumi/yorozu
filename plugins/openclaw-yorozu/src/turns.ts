@@ -6,6 +6,31 @@ type Route = { messageId: string; agentId: string; sessionKey: string };
 type Stop = () => boolean | Promise<boolean>;
 type Turn = LiveTurn & { generation?: number; route?: Route; steered?: (() => void)[]; stop?: Stop };
 const turns = new Map<string, Map<string, Turn>>();
+const executing = new Map<string, number>();
+const watchers = new Set<() => void>();
+
+export function watchTurns(listener: () => void): () => void {
+  watchers.add(listener);
+  return () => void watchers.delete(listener);
+}
+
+export const busyConversations = (): string[] => [...executing.keys()];
+
+export function execution(convId: string): () => void {
+  let held = true;
+  const count = (by: number) => {
+    const left = (executing.get(convId) ?? 0) + by;
+    if (left > 0) executing.set(convId, left);
+    else executing.delete(convId);
+    for (const changed of [...watchers]) changed();
+  };
+  count(1);
+  return () => {
+    if (!held) return;
+    held = false;
+    count(-1);
+  };
+}
 
 export function registerTurn(message: Message, route?: Route): Turn {
   let runs = turns.get(message.convId);
@@ -64,11 +89,24 @@ export function dispatchTurn(message: Message, ledger: Ledger | undefined, attem
   let finished = false;
   let followupEnd: "done" | "failed" | "gone" | undefined;
   let evicted = false;
+  let executes: (() => void) | undefined = execution(convId);
+  const idle = () => {
+    executes?.();
+    executes = undefined;
+  };
+  let elsewhere = false;
+  const admitted: (() => void)[] = [];
+  const endedElsewhere = () => {
+    if (!elsewhere) return;
+    elsewhere = false;
+    if (returned) idle();
+  };
   const settle = () => ledger?.turnEnded(messageId, convId, { parked: false, queued: false });
 
   function finish(kind: TurnEnd, evictedMode?: Message["mode"]): Promise<boolean> | undefined {
     if (finished) return undefined;
     finished = true;
+    idle();
     const current = runOwner(convId);
     const ownsActivity = current ? current === live : !followup;
     const parked = kind === "retrying";
@@ -98,7 +136,13 @@ export function dispatchTurn(message: Message, ledger: Ledger | undefined, attem
       if (finished || live?.route) return;
       live = registerTurn(message, route);
       live.stop = stop;
+      executes ??= execution(convId);
       ledger?.runStarted(messageId, attempt, returned);
+    },
+    startedElsewhere() {
+      if (finished || live?.route) return;
+      elsewhere = true;
+      executes ??= execution(convId);
     },
     dropped(): Promise<boolean> | undefined {
       if (finished || live?.route) return undefined;
@@ -108,9 +152,15 @@ export function dispatchTurn(message: Message, ledger: Ledger | undefined, attem
     terminal(result: Outcome) {
       if (followupEnd !== "failed") followupEnd = result === "completed" ? "done" : "failed";
       finishFollowup();
+      endedElsewhere();
     },
+    queuedFollowupAdmitted() { admitted.push(execution(convId)); },
     queuedFollowupSettled() {
-      if (!live?.route) return;
+      admitted.shift()?.();
+      if (!live?.route) {
+        endedElsewhere();
+        return;
+      }
       followupEnd ??= "gone";
       finishFollowup();
     },
@@ -126,8 +176,10 @@ export function dispatchTurn(message: Message, ledger: Ledger | undefined, attem
       }
       if (followup) {
         finishFollowup();
+        if (!live?.route && !elsewhere) idle();
       } else if (deferred === "steer" && !live?.route) {
         finished = true;
+        idle();
         const owner = runOwner(convId);
         if (owner) (owner.steered ??= []).push(settle);
         else settle();

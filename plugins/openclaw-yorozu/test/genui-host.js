@@ -39,6 +39,7 @@ export const host = {
   skillCalls: [],
   skillPrepare: undefined,
   files: undefined,
+  typingCap: false,
 };
 
 const openKeyedStore = ({ namespace, maxEntries, retention }) => {
@@ -123,7 +124,22 @@ export const offerCommandAuthorization = (offered) => {
 };
 export const toInboundMediaFactsWithMetadata = async (files) => (host.files ? files : []);
 export const getAgentScopedMediaLocalRoots = () => [];
-export const createTypingCallbacks = ({ start, stop }) => ({ onReplyStart: start, onIdle: stop, onCleanup: stop });
+export const createTypingCallbacks = ({ start, stop, maxDurationMs }) => {
+  let cap;
+  const end = () => {
+    clearTimeout(cap);
+    cap = undefined;
+    return stop();
+  };
+  return {
+    onReplyStart: () => {
+      if (host.typingCap && maxDurationMs) cap ??= setTimeout(end, maxDurationMs);
+      return start();
+    },
+    onIdle: end,
+    onCleanup: end,
+  };
+};
 export const runChannelInboundEvent = async ({ adapter }) => {
   if (!host.dispatched) return { dispatched: false };
   const turn = adapter.resolveTurn();

@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import Combine
 import Sparkle
 import SwiftUI
 
@@ -24,7 +25,65 @@ enum MacUpdates {
         self.model = model
         guard !model.isDemo else { return }
         _ = controller
+        guard inputMonitor == nil else { return }
+        lastInput = Date()
+        inputMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.keyDown, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseUp, .rightMouseUp, .otherMouseUp,
+                       .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .scrollWheel, .mouseMoved]) { event in
+            lastInput = Date()
+            return event
+        }
     }
+
+    private static let relaunchKey = "YorozuUpdateRelaunch"
+    private static var build: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "" }
+    private static var lastInput = Date.distantPast
+    private static var inputMonitor: Any?
+    private static var poller: Task<Void, Never>?
+
+    private static let idle = IdleUpdate(inputs: {
+        guard let model, let updater = controller?.updater else {
+            return .init(automatic: false, agentIdle: false, lastInput: lastInput, draft: false, remote: false)
+        }
+        return model.idleUpdateInputs(automatic: updater.automaticallyDownloadsUpdates, lastInput: lastInput)
+    })
+
+    private static func updateReady(_ install: @escaping () -> Void) {
+        idle.ready {
+            if NSApp.isActive {
+                UserDefaults.standard.removeObject(forKey: relaunchKey)
+            } else {
+                UserDefaults.standard.set([NSApp.isHidden ? "hidden" : "background", build], forKey: relaunchKey)
+            }
+            install()
+        }
+        poller?.cancel()
+        poller = Task {
+            while !Task.isCancelled, idle.waiting {
+                idle.poll()
+                try? await Task.sleep(for: IdleUpdate.pollInterval)
+            }
+        }
+    }
+
+    static func restoreBackground() {
+        guard let saved = UserDefaults.standard.stringArray(forKey: relaunchKey) else { return }
+        UserDefaults.standard.removeObject(forKey: relaunchKey)
+        guard saved.count == 2, saved[1] != build else { return }
+        let front = NSWorkspace.shared.frontmostApplication
+        relaunched = NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification).first().sink { _ in
+            relaunched = nil
+            if saved[0] == "background", let front, front != .current, !front.isTerminated, front.activate() { return }
+            NSApp.hide(nil)
+        }
+        Task {
+            try? await Task.sleep(for: restoreWindow)
+            relaunched = nil
+        }
+    }
+
+    private static let restoreWindow: Duration = .seconds(10)
+    private static var relaunched: AnyCancellable?
 
     static func checkForUpdates() { controller?.checkForUpdates(nil) }
 
@@ -53,6 +112,14 @@ enum MacUpdates {
 
         func updater(_ updater: SPUUpdater, shouldProceedWithUpdate item: SUAppcastItem, updateCheck: SPUUpdateCheck) throws {
             try allowUpdates()
+        }
+
+        func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem,
+                     immediateInstallationBlock immediateInstallHandler: @escaping () -> Void) -> Bool {
+            guard updater.automaticallyDownloadsUpdates else { return false }
+            nonisolated(unsafe) let install = immediateInstallHandler
+            MainActor.assumeIsolated { MacUpdates.updateReady(install) }
+            return true
         }
 
         func updaterDidNotFindUpdate(_ updater: SPUUpdater) {
