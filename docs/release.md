@@ -69,6 +69,8 @@ Release notes come from `scripts/release_notes.sh [<commit>]`: the pull requests
 
 The Mac app links Sparkle (macOS only, `MacUpdates.swift`): stable feed from `SUFeedURL`, automatic checks and installs every hour; Settings › About has the Sparkle switches, Check Now and the last check; its Update to: Beta Versions switches to the beta feed (`feedURLString(for:)`).
 
+With Install Updates Automatically on, a downloaded update installs and the app relaunches by itself, with no Sparkle prompt, once the agent and the owner are both idle (`IdleUpdate.swift`, checked every 30 seconds, two idle checks in a row). Idle means: the app is connected to its host (or not paired), no turn is running and no sent message awaits its reply; no key, click, scroll or pointer movement in the app for 5 minutes (`IdleUpdate.quietInput`); no unsent draft in any composer; no remote-control session pending or live. Sparkle hands the app the install in `updater(_:willInstallUpdateOnQuit:immediateInstallationBlock:)`; the app keeps it and calls it when idle. Until then the update installs when the app quits, as before, and Sparkle runs no further update checks. An app that was hidden or behind another app when it installed comes back hidden or behind that app, and reconnects as on any launch. The client sees only turns the plugin reports as typing, so a cron run or another channel's turn doesn't hold the update back. With the switch off nothing installs by itself and Sparkle asks, as before.
+
 ## iOS and iPadOS: TestFlight
 
 `scripts/upload_ios.sh --confirm` archives and uploads. Each upload uses up its build number.

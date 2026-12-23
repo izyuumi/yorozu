@@ -47,6 +47,8 @@ struct RemoteControlStore: Equatable {
 
     var viewed: RemoteBubble? { viewing.flatMap { bubbles[$0] } }
 
+    var active: Bool { bubbles.values.contains(where: \.running) }
+
     func mediaAllowed(_ sessionId: String) -> Bool {
         viewing == sessionId && bubbles[sessionId].map { $0.mine && [.connecting, .live].contains($0.phase) } == true
     }

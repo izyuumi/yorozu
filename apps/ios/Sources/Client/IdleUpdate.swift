@@ -1,0 +1,55 @@
+#if os(macOS)
+import Foundation
+
+@MainActor
+final class IdleUpdate {
+    static let quietInput: TimeInterval = 5 * 60
+    static let pollInterval: Duration = .seconds(30)
+
+    struct Inputs {
+        var automatic: Bool
+        var agentIdle: Bool
+        var lastInput: Date
+        var draft: Bool
+        var remote: Bool
+    }
+
+    private let now: () -> Date
+    private let inputs: () -> Inputs
+    private var install: (() -> Void)?
+    private var calm = false
+
+    init(now: @escaping () -> Date = { Date() }, inputs: @escaping () -> Inputs) {
+        self.now = now
+        self.inputs = inputs
+    }
+
+    func ready(_ install: @escaping () -> Void) {
+        self.install = install
+        calm = false
+    }
+
+    @discardableResult
+    func poll() -> Bool {
+        let inputs = inputs()
+        let idle = inputs.automatic && inputs.agentIdle && !inputs.draft && !inputs.remote
+            && now().timeIntervalSince(inputs.lastInput) >= Self.quietInput
+        guard let install, idle, calm else {
+            calm = idle
+            return false
+        }
+        install()
+        return true
+    }
+}
+
+extension AppModel {
+    var agentIdle: Bool {
+        !isDemo && (pairing == nil || state == .ready) && typing.isEmpty && awaitingReply.isEmpty
+    }
+
+    func idleUpdateInputs(automatic: Bool, lastInput: Date) -> IdleUpdate.Inputs {
+        .init(automatic: automatic, agentIdle: agentIdle, lastInput: lastInput, draft: !drafts.isEmpty, remote: remote.active)
+    }
+}
+#endif
