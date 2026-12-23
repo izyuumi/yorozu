@@ -11,7 +11,7 @@ const { hostStateFeed } = await import("../src/host-state.ts");
 const { RemoteControl, TOKEN_MS } = await import("../src/remote-control.ts");
 const { invalidateTurns, runningTurn } = await import("../src/turns.ts");
 
-type Options = Record<"onAgentRunTerminalOutcome" | "onQueuedFollowupSettled", ((outcome: "completed") => void) | undefined>;
+type Options = Record<"onAgentRunTerminalOutcome" | "onQueuedFollowupAdmitted" | "onQueuedFollowupSettled", ((outcome: "completed") => void) | undefined>;
 type Dispatch = { replyOptions: Options; dispatcherOptions: { typingCallbacks: { onReplyStart(): Promise<void> } } };
 
 const TYPING_CAP_MS = 30 * 60 * 1000;
@@ -153,4 +153,32 @@ test("a queued follow-up that starts after a channel reload is reported by the n
     dispatch.replyOptions[end]?.("completed");
     assert.deepEqual(reloaded.sent, [{ turns: [m.convId] }, { turns: [] }]);
   }
+});
+
+test("a run OpenClaw admits on a finished dispatch's callbacks is reported until it settles", async (t) => {
+  const h = relayHost(t);
+  const m = message();
+  const busy = { turns: [m.convId] };
+  const idle = { turns: [] };
+  let dispatch!: Dispatch;
+  host.run = (_deliver: unknown, _start: unknown, _ctx: unknown, turn: Dispatch) => void (dispatch = turn);
+  await handleMessage(context(), m);
+  assert.deepEqual(h.sent, [busy, idle], "the dispatch itself is over");
+  const admitted = () => dispatch.replyOptions.onQueuedFollowupAdmitted!("completed");
+  const settled = () => dispatch.replyOptions.onQueuedFollowupSettled!("completed");
+
+  settled();
+  assert.deepEqual(h.state(), idle, "settling with nothing admitted changes nothing");
+  admitted();
+  assert.deepEqual(h.state(), busy, "and does not cancel the next admission");
+  settled();
+  assert.deepEqual(h.state(), idle);
+
+  admitted();
+  admitted();
+  settled();
+  assert.deepEqual(h.state(), busy, "each admission is released by its own settlement");
+  settled();
+  settled();
+  assert.deepEqual(h.sent, [busy, idle, busy, idle, busy, idle]);
 });

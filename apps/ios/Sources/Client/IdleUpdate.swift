@@ -51,8 +51,8 @@ final class IdleUpdate {
 extension AppModel {
     var agentIdle: Bool {
         guard !isDemo, typing.isEmpty, awaitingReply.isEmpty else { return false }
-        if pairing == nil || state == .updateRequired || state == .unpaired { return true }
-        return state == .ready && (!hostReports || hostState?.turns.isEmpty == true)
+        if (pairing == nil && !pairingUnread) || state == .updateRequired || state == .unpaired { return true }
+        return state == .ready && sessionLive && (!hostReports || hostState?.turns.isEmpty == true)
     }
 
     func idleUpdateInputs(automatic: Bool, lastInput: Date, voice: VoiceSends? = nil) -> IdleUpdate.Inputs {

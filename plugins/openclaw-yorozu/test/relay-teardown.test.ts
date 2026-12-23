@@ -57,8 +57,8 @@ registerHooks({
 });
 
 const { host } = await import("./genui-host.js");
-const { runRelayHost } = await import("../src/relay.ts");
-const { encodeEvent, HOST_STATE } = await import("../src/envelope.ts");
+const { remoteStall, runRelayHost } = await import("../src/relay.ts");
+const { encodeEvent, HOST_STATE, REMOTE_CONTROL } = await import("../src/envelope.ts");
 const { RemoteControl } = await import("../src/remote-control.ts");
 const { execution } = await import("../src/turns.ts");
 const { b64u, decodeFrame, ed25519Keypair, encodeFrame, NoiseIK, prologue, roomId, signFrame, x25519Keypair } = await import("../src/wire.ts");
@@ -73,7 +73,7 @@ async function until<T>(read: () => T | undefined, description: string): Promise
   assert.fail(`timed out waiting for ${description}`);
 }
 
-test("runRelayHost answers a host-state peer, then tears down cleanly and stops watching turns", { timeout: 20_000 }, async (t) => {
+test("runRelayHost answers a host-state peer, reports turns and a remote-control offer, then tears down cleanly and stops watching turns", { timeout: 20_000 }, async (t) => {
   const status = Object.getOwnPropertyDescriptor(RemoteControl.prototype, "status")!;
   let published = 0;
   Object.defineProperty(RemoteControl.prototype, "status", { ...status, get() { published++; return status.get!.call(this); } });
@@ -89,7 +89,7 @@ test("runRelayHost answers a host-state peer, then tears down cleanly and stops 
   const running: Promise<void> = runRelayHost({
     relayUrl: "ws://relay.invalid", keys, signal: controller.signal, mediaMaxBytes: 1024,
     onStatus() {}, onMessage() {}, onReaction() {},
-    remoteHost: { probe: async () => ({ locked: true }), open: () => ({ send() {}, close() {} }) },
+    remoteHost: { probe: async () => ({ locked: false, thumbnail: { jpeg: "/9j/4AAQSkZJRgABAQ==", width: 854, height: 480 } }), open: () => ({ send() {}, close() {} }) },
   });
   const outcome = running.then(() => undefined, (error: unknown) => error);
   t.after(async () => {
@@ -127,7 +127,7 @@ test("runRelayHost answers a host-state peer, then tears down cleanly and stops 
   const hello = await received("the host's peer_info");
   assert.ok(hello.kind === "peer_info" && hello.data.capabilities.includes(HOST_STATE));
 
-  const peer: PeerInfo = { app: "teardown-test", protocolMin: hello.data.protocolMin, protocolMax: hello.data.protocolMax, capabilities: [HOST_STATE] };
+  const peer: PeerInfo = { app: "teardown-test", protocolMin: hello.data.protocolMin, protocolMax: hello.data.protocolMax, capabilities: [HOST_STATE, REMOTE_CONTROL] };
   const acked = send(session.seal(encodeEvent({ kind: "peer_info", data: peer })));
   await until(() => socket.sent.some((m) => m.type === "ack" && m.seq === acked) || undefined, "the peer_info acknowledgement");
   assert.deepEqual(await received("the host_state snapshot"), { kind: "host_state", data: { turns: [] } },
@@ -138,6 +138,15 @@ test("runRelayHost answers a host-state peer, then tears down cleanly and stops 
   assert.deepEqual(await received("the busy host_state"), { kind: "host_state", data: { turns: [convId] } });
   release();
   assert.deepEqual(await received("the idle host_state"), { kind: "host_state", data: { turns: [] } });
+
+  const { sessionId } = await remoteStall(convId);
+  assert.deepEqual(await received("the offer's host_state"), { kind: "host_state", data: { turns: [], remote: "pending" } });
+  const offer = await received("the remote-control offer");
+  assert.ok(offer.kind === "remote_session" && offer.data.sessionId === sessionId && offer.data.state === "pending");
+  send(session.seal(encodeEvent({ kind: "remote_session", data: { convId, sessionId, action: "end" } })));
+  const dismissed = await received("the dismissal");
+  assert.ok(dismissed.kind === "remote_session" && dismissed.data.state === "ended");
+  assert.deepEqual(await received("the dismissed offer's host_state"), { kind: "host_state", data: { turns: [] } });
 
   controller.abort();
   assert.equal(await outcome, undefined, "teardown must not throw");

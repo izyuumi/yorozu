@@ -64,6 +64,35 @@ import YorozuWire
         #expect(!model.agentIdle)
     }
 
+    @Test func aReadyConnectionIsNotIdleBeforeItsSessionOpens() async throws {
+        let harness = try ModelHarness()
+        _ = try harness.store(paired: true)
+        let model = try await harness.openFirstSession()
+        let transport = try #require(harness.scripted)
+        #expect(model.agentIdle)
+        await transport.emit(.state(.offline))
+        try #require(await harness.settled { model.state != .ready })
+        await transport.emit(.state(.ready))
+        try #require(await harness.settled { model.state == .ready })
+        #expect(!model.agentIdle, "the last host's capabilities say nothing about the session about to open")
+
+        await transport.emit(.sessionOpen(PeerInfo(app: "test", capabilities: [HostState.capability])))
+        try #require(await harness.settled { model.hostReports })
+        #expect(!model.agentIdle, "the host has not said yet")
+        await transport.emit(.event(.hostState(HostState())))
+        try #require(await harness.settled { model.agentIdle })
+    }
+
+    @Test func anUnreadablePairingDoesNotCountAsUnpaired() throws {
+        let harness = try ModelHarness()
+        _ = try harness.store(paired: true)
+        harness.storage.failLoad = true
+        let model = harness.makeModel()
+        #expect(model.pairing == nil)
+        #expect(!model.agentIdle)
+        #expect(try ModelHarness().makeModel().agentIdle, "read, and there is none")
+    }
+
     @Test func nothingInstallsBeforeAnUpdateIsReady() {
         #expect(!settles(makeUpdater(ready: false)))
         #expect(world.installs == 0)

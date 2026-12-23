@@ -95,6 +95,7 @@ export function dispatchTurn(message: Message, ledger: Ledger | undefined, attem
     executes = undefined;
   };
   let elsewhere = false;
+  const admitted: (() => void)[] = [];
   const endedElsewhere = () => {
     if (!elsewhere) return;
     elsewhere = false;
@@ -153,7 +154,9 @@ export function dispatchTurn(message: Message, ledger: Ledger | undefined, attem
       finishFollowup();
       endedElsewhere();
     },
+    queuedFollowupAdmitted() { admitted.push(execution(convId)); },
     queuedFollowupSettled() {
+      admitted.shift()?.();
       if (!live?.route) {
         endedElsewhere();
         return;

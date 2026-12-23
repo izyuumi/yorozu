@@ -513,6 +513,7 @@ export async function handleMessage(
               onPreparedAgentRunStart: onRunStart,
               onAgentRunStart: onRunStart,
               onAgentRunTerminalOutcome: turn.terminal,
+              onQueuedFollowupAdmitted: turn.queuedFollowupAdmitted,
               onQueuedFollowupSettled: turn.queuedFollowupSettled,
               abortSignal: stop.signal,
               ...(mode && {

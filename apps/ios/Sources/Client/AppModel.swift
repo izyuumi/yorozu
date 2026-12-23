@@ -51,7 +51,7 @@ final class AppModel {
     @ObservationIgnored private(set) var unsentComposers: Set<UUID> = []
     @ObservationIgnored private(set) var remoteUnseenUntil: Int64 = 0
     @ObservationIgnored private var remoteUnseenSince = Int64(Date().timeIntervalSince1970 * 1000)
-    @ObservationIgnored private var sessionLive = false
+    @ObservationIgnored private(set) var sessionLive = false
     @ObservationIgnored private(set) var hostState: HostState?
     #endif
     private(set) var devices: [DeviceInfo]?
@@ -126,7 +126,7 @@ final class AppModel {
     @ObservationIgnored private var cronWaiters: [CheckedContinuation<Void, Never>] = []
 
     @ObservationIgnored private var connectionGeneration = 0
-    @ObservationIgnored private var pairingUnread = false
+    @ObservationIgnored private(set) var pairingUnread = false
     private var runtime = Runtime.live
     private enum Runtime { case live, demo(saved: LiveSnapshot?) }
     private struct LiveSnapshot {
