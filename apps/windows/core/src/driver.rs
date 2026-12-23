@@ -1854,10 +1854,9 @@ impl Driver {
                         .list
                         .iter()
                         .find(|c| c.conv_id == r.conv_id)
-                        .map_or_else(
-                            || i18n::lookup(self.locale, "New conversation").to_owned(),
-                            |c| self.chat.title_for(self.locale, c),
-                        );
+                        .and_then(|c| self.chat.title_hint(c))
+                        .filter(|title| !title.trim().is_empty())
+                        .unwrap_or_else(|| i18n::untitled_notification(self.locale).to_owned());
                     notify_reply = Some((r.conv_id.clone(), title, r.text.clone()));
                 }
             }
@@ -3275,6 +3274,28 @@ mod desktop_tests {
         assert_eq!(previews.try_recv().unwrap().0, SIGN_IN);
         reply(&mut driver, NEXT_SIGN_IN, "c1", 40);
         assert!(previews.is_empty());
+    }
+
+    #[tokio::test]
+    async fn native_preview_uses_the_localized_fallback_only_without_a_title() {
+        let (_, mut driver) = driver();
+        let (tx, mut previews) = mpsc::unbounded_channel();
+        driver.notify = Arc::new(move |event| {
+            if let Notification::Reply { title, .. } = event {
+                tx.send(title).unwrap();
+            }
+        });
+
+        update(&mut driver, B, false, false);
+        driver.set_locale(Locale::En);
+        reply(&mut driver, A, "a1", 10);
+        reply(&mut driver, B, "b1", 20);
+        assert_eq!(previews.try_recv().unwrap(), "New Conversation");
+        assert_eq!(previews.try_recv().unwrap(), "New Conversation");
+
+        driver.set_locale(Locale::Ja);
+        reply(&mut driver, A, "a2", 30);
+        assert_eq!(previews.try_recv().unwrap(), "新しい会話");
     }
 
     #[tokio::test]
