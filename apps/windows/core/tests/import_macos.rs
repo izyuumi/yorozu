@@ -1218,7 +1218,12 @@ async fn confirm_link_behind_stalled_destination_wrap() -> StalledWrap {
         |_| {},
     );
     let importer = Importer::new(Arc::new(reader)).with_timeout(Duration::from_millis(200));
-    let task = tokio::spawn(driver.with_macos_importer(importer).run());
+    let task = tokio::spawn(
+        driver
+            .with_locale(yorozu_core::i18n::Locale::En)
+            .with_macos_importer(importer)
+            .run(),
+    );
     handle.command(Command::ImportPairing).unwrap();
     tokio::time::timeout(Duration::from_secs(1), started)
         .await
@@ -1232,6 +1237,11 @@ async fn confirm_link_behind_stalled_destination_wrap() -> StalledWrap {
         matches!(handle.snapshot().pairing, PairingView::Unpaired)
     })
     .await;
+    handle.unsent().await.unwrap();
+    assert_eq!(
+        handle.snapshot().notice.as_ref().map(|n| n.text.as_str()),
+        Some("Timed out waiting for Keychain access. If a macOS Keychain dialog is still open, dismiss it before retrying the import or pairing as a new device.")
+    );
     let room = b64([20; 32]);
     handle
         .command(Command::SubmitLink(format!(
