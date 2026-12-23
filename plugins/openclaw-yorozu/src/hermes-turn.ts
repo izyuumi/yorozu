@@ -577,6 +577,8 @@ export async function hermesTurn(raw: HermesDeps, message: Message, retryAttempt
     await delegate(deps, message, retryAttempt, t, tally);
   } catch (error) {
     crashed(deps.turn, deps.log, message, retryAttempt, error, t, tally);
+  } finally {
+    t?.release();
   }
 }
 

@@ -77,7 +77,8 @@ function setup(probes: (Probe | Error | Promise<Probe>)[] = [thumbnail], peers =
   const signals: { deviceKey: string; event: Event }[] = [];
   const tokens = new Map<string, string>();
   const reachable = { value: true };
-  const control = new RemoteControl({
+  const statuses: (string | undefined)[] = [undefined];
+  const control: InstanceType<typeof RemoteControl> = new RemoteControl({
     driver: fake.driver,
     broadcast: (events) => {
       for (const event of events) {
@@ -93,12 +94,15 @@ function setup(probes: (Probe | Error | Promise<Probe>)[] = [thumbnail], peers =
       return reachable.value;
     },
     peers: () => peers,
+    changed: () => {
+      if (statuses.at(-1) !== control.status) statuses.push(control.status);
+    },
     ...time,
   });
   const answers: Event[] = [];
   const request = (deviceKey: string, data: RemoteSession) => control.request(deviceKey, data, (events) => void answers.push(...events));
   const tokenOf = (sessionId: string, deviceKey: string) => tokens.get(`${sessionId} ${deviceKey}`);
-  return { fake, time, control, broadcasts, signals, tokens, tokenOf, reachable, answers, request, peers };
+  return { fake, time, control, statuses, broadcasts, signals, tokens, tokenOf, reachable, answers, request, peers };
 }
 
 async function offered(t = setup()) {
@@ -398,6 +402,22 @@ test("dismissing a pending bubble spends its token; a second session waits for t
   assert.equal(busy.control.pending, 0);
   await busy.request("tablet", { convId, sessionId: second.sessionId, action: "start", token: busy.tokenOf(second.sessionId, "tablet") });
   assert.equal((busy.answers.at(-1)!.data as RemoteSession).reason, "token_replayed", "the sibling token died with the busy tap");
+});
+
+test("the status follows a session from offer to end, an untapped offer expires, and every change is reported", async () => {
+  const t = await offered();
+  assert.equal(t.control.status, "pending");
+  await t.start("phone");
+  assert.equal(t.control.status, "connecting");
+  t.fake.fromHost({ type: "state", state: "live" });
+  assert.equal(t.control.status, "live");
+  await t.request("phone", { convId, sessionId: t.offer.sessionId, action: "end" });
+  assert.equal(t.control.status, undefined);
+  assert.deepEqual(t.statuses, [undefined, "pending", "connecting", "live", undefined]);
+
+  const untapped = await offered();
+  untapped.time.advance(TOKEN_MS);
+  assert.deepEqual(untapped.statuses, [undefined, "pending", undefined], "nothing stays reported after the offer ends");
 });
 
 test("a stall whose screen capture failed offers no token and no tappable bubble", async () => {

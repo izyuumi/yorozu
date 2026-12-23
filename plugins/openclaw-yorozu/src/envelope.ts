@@ -40,12 +40,13 @@ export const INPUT_MODES = "input-modes-1";
 export const HISTORY_REQUEST_ID = "history-request-id";
 export const HISTORY_REPAIR = "history-repair";
 export const REMOTE_CONTROL = "remote-control";
+export const HOST_STATE = "host-state";
 
 export const PEER_INFO: PeerInfo = {
   protocolMin: PROTOCOL_VERSION,
   protocolMax: PROTOCOL_VERSION,
   app: "0.1.0",
-  capabilities: [ATTACHMENTS, DEVICES, "thread-sections", INVITE, REPLIES, REACTIONS, RESUME, UNVERSIONED_WIRE, PRESENTATION, FAILURE_REASONS, SESSION_REPORT, PQ_KEX, PQ_PUSH, INPUT_MODES, HISTORY_REQUEST_ID, HISTORY_REPAIR, CONVERSATION_GENERATION],
+  capabilities: [ATTACHMENTS, DEVICES, "thread-sections", INVITE, REPLIES, REACTIONS, RESUME, UNVERSIONED_WIRE, PRESENTATION, FAILURE_REASONS, SESSION_REPORT, PQ_KEX, PQ_PUSH, INPUT_MODES, HISTORY_REQUEST_ID, HISTORY_REPAIR, CONVERSATION_GENERATION, HOST_STATE],
 };
 
 export const CHUNK_BYTES = 160 * 1024;
@@ -139,6 +140,9 @@ export type RemoteSession = {
   reason?: string;
 };
 export type RemoteSignal = { sessionId: string; type: "offer" | "answer" | "ice"; sdp?: string; candidate?: string; sdpMid?: string; sdpMLineIndex?: number };
+export type RemoteStatus = "pending" | "connecting" | "live";
+export type HostState = { turns: string[]; remote?: RemoteStatus };
+
 
 export type DirectHints = { port: number; lan: { address: string; prefix: number }[]; tailscale: { address: string }[]; magicDNS?: string };
 
@@ -176,7 +180,8 @@ export type Event =
   | { kind: "push_token"; data: PushToken }
   | { kind: "push_preview_key"; data: PushPreviewKey }
   | { kind: "remote_session"; data: RemoteSession }
-  | { kind: "remote_signal"; data: RemoteSignal };
+  | { kind: "remote_signal"; data: RemoteSignal }
+  | { kind: "host_state"; data: HostState };
 
 export type Invalid = { kind: "invalid"; name: string; convId?: string; messageId?: string; attachmentId?: string; requestId?: string };
 export type Received = Event | Invalid | { kind: "unknown"; name: string };
@@ -286,6 +291,8 @@ const valid: Record<Event["kind"], (d: Fields) => boolean> = {
   remote_signal: (d) => isId(d.sessionId) &&
     (d.type === "ice" ? label(d.candidate, SIGNAL_MAX) && (d.sdpMid === undefined || label(d.sdpMid, 64)) && optInt(d.sdpMLineIndex)
       : (d.type === "offer" || d.type === "answer") && label(d.sdp, SIGNAL_MAX)),
+  host_state: (d) => Array.isArray(d.turns) && d.turns.every(isId) &&
+    (d.remote === undefined || d.remote === "pending" || d.remote === "connecting" || d.remote === "live"),
 };
 
 export const LIMITS = "at most 32 attachments; names and types of 1 to 255 characters; device ids up to 64 characters; emoji up to 32";
@@ -309,7 +316,7 @@ export function parseEvent(bytes: Uint8Array): Received | null {
   if (!str(kind)) return null;
   const check = Object.hasOwn(valid, kind) ? valid[kind as Event["kind"]] : undefined;
   const fields = typeof data === "object" && data !== null && !Array.isArray(data) ? (data as Fields) : undefined;
-  if (kind === "direct_hints" || kind === "auth_health" || !check) return { kind: "unknown", name: kind };
+  if (kind === "direct_hints" || kind === "auth_health" || kind === "host_state" || !check) return { kind: "unknown", name: kind };
   if (fields && check(fields)) {
     if (kind === "peer_info" && !isPluginVersion(fields.min_plugin_version)) delete fields.min_plugin_version;
     return { kind, data } as Event;

@@ -98,7 +98,7 @@ fn history_page_and_error_require_a_22_character_base64url_request_id_when_prese
 }
 
 #[test]
-fn remote_control_kinds_are_ignored_as_unknown() {
+fn mac_only_kinds_are_ignored_as_unknown() {
     let c = "00000000-0000-4000-8000-000000000001";
     let token = "A".repeat(43);
     for (kind, data) in [
@@ -110,6 +110,7 @@ fn remote_control_kinds_are_ignored_as_unknown() {
             "remote_signal",
             json!({"sessionId":c,"type":"offer","sdp":"v=0"}),
         ),
+        ("host_state", json!({"turns":[c],"remote":"live"})),
     ] {
         let bytes = serde_json::to_vec(&json!({"kind":kind,"data":data})).unwrap();
         assert_eq!(Envelope::decode(&bytes), Some(Envelope::Unknown), "{kind}");

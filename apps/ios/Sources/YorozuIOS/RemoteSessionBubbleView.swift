@@ -24,13 +24,13 @@ struct RemoteViewerPresenter: ViewModifier {
     let arrived: () -> Void
 
     func body(content: Content) -> some View {
-        let shown = content.onChange(of: model.remoteBubbles(in: convId).map(\.sessionId)) { arrived() }
         #if os(iOS)
-        shown.fullScreenCover(item: viewed) { bubble in
-            RemoteSessionViewerSheet(model: model, bubble: bubble)
-        }
+        content.onChange(of: model.remoteBubbles(in: convId).map(\.sessionId)) { arrived() }
+            .fullScreenCover(item: viewed) { bubble in
+                RemoteSessionViewerSheet(model: model, bubble: bubble)
+            }
         #else
-        shown
+        content
         #endif
     }
 

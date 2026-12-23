@@ -46,7 +46,14 @@ final class AppModel {
     var automationDrafts: [String: CronJob] = [:]
     @ObservationIgnored let drafts: ComposerDraftStore
     @ObservationIgnored var chatReadingAnchors: [String: String] = [:]
-    @ObservationIgnored private var onScreen: Set<String> = []
+    @ObservationIgnored private(set) var onScreen: Set<String> = []
+    #if os(macOS)
+    @ObservationIgnored private(set) var unsentComposers: Set<UUID> = []
+    @ObservationIgnored private(set) var remoteUnseenUntil: Int64 = 0
+    @ObservationIgnored private var remoteUnseenSince = Int64(Date().timeIntervalSince1970 * 1000)
+    @ObservationIgnored private(set) var sessionLive = false
+    @ObservationIgnored private(set) var hostState: HostState?
+    #endif
     private(set) var devices: [DeviceInfo]?
     private(set) var devicesError: String?
     private(set) var invite: PairInvite?
@@ -119,7 +126,7 @@ final class AppModel {
     @ObservationIgnored private var cronWaiters: [CheckedContinuation<Void, Never>] = []
 
     @ObservationIgnored private var connectionGeneration = 0
-    @ObservationIgnored private var pairingUnread = false
+    @ObservationIgnored private(set) var pairingUnread = false
     private var runtime = Runtime.live
     private enum Runtime { case live, demo(saved: LiveSnapshot?) }
     private struct LiveSnapshot {
@@ -566,14 +573,14 @@ final class AppModel {
     private func connect() {
         guard !isDemo, let pairing else { return }
         #if os(iOS)
-        let approvalCapabilities = [Self.approvalsCapability, RemoteSession.capability]
+        let platformCapabilities = [Self.approvalsCapability, RemoteSession.capability]
         #else
-        let approvalCapabilities: [String] = []
+        let platformCapabilities = [RemoteSession.capability, HostState.capability]
         #endif
         let local = PeerInfo(app: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0",
             name: DeviceModel.name, capabilities: [Attachment.capability, Devices.capability, ReplyTo.capability, Reaction.capability,
                 Attachment.resumeCapability, Direct.capability, UnversionedWire.capability, Presentation.capability,
-                AuthHealth.capability, AuthHealth.loginCapability, ErrorInfo.reasonCapability, ErrorInfo.sessionReportCapability, HistoryRequest.repairCapability] + approvalCapabilities,
+                AuthHealth.capability, AuthHealth.loginCapability, ErrorInfo.reasonCapability, ErrorInfo.sessionReportCapability, HistoryRequest.repairCapability] + platformCapabilities,
             minPluginVersion: PeerInfo.requiredPluginVersion)
         let connection: any ClientTransport
         do {
@@ -848,6 +855,11 @@ final class AppModel {
             hostInfo = host
             refreshDevices()
             remote.expire(now: now())
+            #if os(macOS)
+            sessionLive = true
+            hostState = nil
+            if remoteAvailable { remoteUnseenUntil = remoteUnseenSince + IdleUpdate.unseenRemote }
+            #endif
             confirmedApprovalCards.removeAll()
             syncApprovals(in: visible)
             signIn.sessionLost()
@@ -1246,11 +1258,25 @@ final class AppModel {
             remote.confirm(signal.sessionId)
             guard remote.mediaAllowed(signal.sessionId) else { return }
             if let remoteSignals { remoteSignals(signal) } else { remote.queue(signal) }
+        case .hostState(let reported):
+            #if os(macOS)
+            if hostReports { hostState = reported }
+            #else
+            _ = reported
+            #endif
         case .peerInfo, .message, .upload, .uploadStatus, .download, .foreground, .historyRequest, .convPatch, .devicePatch, .liveActivity, .pushToken,
              .pushPreviewKey, .directHints, .unknown:
             break
         }
     }
+
+    #if os(macOS)
+    func setUnsent(_ composer: UUID, _ unsent: Bool) {
+        if unsent { unsentComposers.insert(composer) } else { unsentComposers.remove(composer) }
+    }
+
+    var hostReports: Bool { !isDemo && hostInfo?.capabilities.contains(HostState.capability) == true }
+    #endif
 
     var remoteAvailable: Bool { !isDemo && hostInfo?.capabilities.contains(RemoteSession.capability) == true }
 
@@ -1276,6 +1302,13 @@ final class AppModel {
     }
 
     private func remoteLost() {
+        #if os(macOS)
+        hostState = nil
+        if sessionLive {
+            sessionLive = false
+            remoteUnseenSince = now()
+        }
+        #endif
         remote.sessionLost()
         remoteSignals = nil
     }

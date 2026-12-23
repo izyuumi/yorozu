@@ -1266,3 +1266,7 @@ Asked whether Yorozu could use AG-UI (https://docs.ag-ui.com), the owner chose t
 ## 2026-12-18 — Remote control of the host Mac
 
 Issue #1120 and its Secure Input spike settled an on-demand, ephemeral remote session of the host Mac, built into Yorozu: a ScreenCaptureKit and CGEvent helper on the Mac, "Mac locked" when the Mac is locked or at the login window, no fallback for now, CGEvents through the HID event tap, and no media connection until a stall's thumbnail is tapped. The full entry: [OWNER_DECISIONS.md](../../OWNER_DECISIONS.md#remote-control).
+
+## 2026-12-23 — The Mac app updates itself when the agent is idle
+
+The owner decided (2026-12-23) that the Mac app updates itself when the Yorozu agent is not working. The rest is implementation, not part of the decision: the app also waits for 5 minutes without input in the app, for open composers and voice messages with unsent content, and for a remote-control session to end; a turn counts for as long as it runs, however long, and after a reconnect the host reports its running turns and remote-control status. Turning Install Updates Automatically off opts out. The full entry: [OWNER_DECISIONS.md](../../OWNER_DECISIONS.md#platform-and-release).
