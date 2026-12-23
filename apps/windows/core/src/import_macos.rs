@@ -36,7 +36,7 @@ pub const NOTICE_UNAVAILABLE: &str =
 pub const NOTICE_DENIED: &str =
     "Keychain access was denied. You can pair as a new device or try again later.";
 pub const NOTICE_TIMEOUT: &str =
-    "Timed out waiting for Keychain access. You can pair as a new device or try again.";
+    "Timed out waiting for Keychain access. If a macOS Keychain dialog is still open, dismiss it before retrying the import or pairing as a new device.";
 pub const NOTICE_REVOKED: &str =
     "Your host no longer accepts the pairing this app copied from the Yorozu Mac app, so the copy was removed. The Mac app may have to pair again too. Pair this app as a new device.";
 pub const NOTICE_FORGOTTEN: &str =
@@ -184,12 +184,14 @@ impl fmt::Debug for ImportedPairing {
 pub enum ProbeResult {
     Present,
     Missing,
+    CoordinationFailed,
     Error(i32),
 }
 
 pub enum ReadResult {
     Found(KeychainBytes),
     Missing,
+    CoordinationFailed,
     InteractionNotAllowed,
     Denied(i32),
     Error(i32),
@@ -200,6 +202,7 @@ impl fmt::Debug for ReadResult {
         match self {
             Self::Found(_) => f.write_str("ReadResult::Found([REDACTED])"),
             Self::Missing => f.write_str("ReadResult::Missing"),
+            Self::CoordinationFailed => f.write_str("ReadResult::CoordinationFailed"),
             Self::InteractionNotAllowed => f.write_str("ReadResult::InteractionNotAllowed"),
             Self::Denied(code) => f.debug_tuple("ReadResult::Denied").field(code).finish(),
             Self::Error(code) => f.debug_tuple("ReadResult::Error").field(code).finish(),
@@ -228,17 +231,18 @@ impl fmt::Debug for MacKeychainReader {
 impl MacKeychainReader {
     pub fn new(service: impl Into<String>) -> Self {
         let service = service.into();
-        #[cfg(test)]
         assert!(
-            service != SWIFT_KEYCHAIN_SERVICE && service.starts_with(TEST_SERVICE_PREFIX),
-            "tests must use a throwaway keychain service"
+            service.starts_with(TEST_SERVICE_PREFIX),
+            "explicit readers must use a throwaway keychain service"
         );
         Self { service }
     }
 
     #[cfg(not(test))]
     pub fn production() -> Self {
-        Self::new(SWIFT_KEYCHAIN_SERVICE)
+        Self {
+            service: SWIFT_KEYCHAIN_SERVICE.to_owned(),
+        }
     }
 }
 
@@ -276,7 +280,9 @@ impl KeychainReader for MacKeychainReader {
     fn probe_exists(&self, account: &str) -> ProbeResult {
         #[cfg(test)]
         assert_ne!(self.service, SWIFT_KEYCHAIN_SERVICE);
-        let _guard = lock_keychain();
+        let Ok(_guard) = lock_keychain() else {
+            return ProbeResult::CoordinationFailed;
+        };
         let _no_ui = match SecKeychain::disable_user_interaction() {
             Ok(lock) => lock,
             Err(err) => return ProbeResult::Error(err.code()),
@@ -299,7 +305,9 @@ impl KeychainReader for MacKeychainReader {
     fn read_data_silent(&self, account: &str) -> ReadResult {
         #[cfg(test)]
         assert_ne!(self.service, SWIFT_KEYCHAIN_SERVICE);
-        let _guard = lock_keychain();
+        let Ok(_guard) = lock_keychain() else {
+            return ReadResult::CoordinationFailed;
+        };
         let _no_ui = match SecKeychain::disable_user_interaction() {
             Ok(lock) => lock,
             Err(err) => return ReadResult::Error(err.code()),
@@ -310,7 +318,10 @@ impl KeychainReader for MacKeychainReader {
     fn read_data_interactive(&self, account: &str) -> ReadResult {
         #[cfg(test)]
         assert_ne!(self.service, SWIFT_KEYCHAIN_SERVICE);
-        drop(lock_keychain());
+        let Ok(guard) = lock_keychain() else {
+            return ReadResult::CoordinationFailed;
+        };
+        drop(guard);
         read_data_once(&self.service, account)
     }
 }
@@ -471,41 +482,29 @@ pub fn parse_swift_pairing(bytes: &KeychainBytes) -> Result<ImportedPairing, Out
     if wire::signing_public(&ed_priv) != *ed_pub || wire::static_public(&x_priv) != *x_pub {
         return Err(Outcome::InvalidKeys);
     }
-    let token = (!raw.pairing.token.is_empty()).then(|| raw.pairing.token.clone());
-    if let Some(value) = &token {
-        if unb64(value).is_none() {
-            return Err(Outcome::InvalidRecord);
-        }
+    let token = (!raw.pairing.token.is_empty()).then_some(raw.pairing.token.as_str());
+    let secret = raw.pairing.secret.as_deref().filter(|s| !s.is_empty());
+    for value in [token, secret].into_iter().flatten() {
+        let _decoded = Zeroizing::new(unb64(value).ok_or(Outcome::InvalidRecord)?);
     }
-    let secret = raw
-        .pairing
-        .secret
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    if let Some(value) = &secret {
-        if unb64(value).is_none() {
-            return Err(Outcome::InvalidRecord);
-        }
-    }
-    let record = Pairing {
+    let imported = ImportedPairing::new(Pairing {
         v: 1,
         relay: raw.pairing.relay_url.clone(),
         room: room.to_owned(),
         host_key: raw.pairing.mac_pubkey.clone(),
-        ed_priv: b64(*ed_priv),
-        x_priv: b64(*x_priv),
+        ed_priv: b64(ed_priv.as_slice()),
+        x_priv: b64(x_priv.as_slice()),
         standing: Standing::Known,
         pq: raw.pairing.pq.unwrap_or(false),
-        token,
-        secret,
+        token: token.map(str::to_owned),
+        secret: secret.map(str::to_owned),
         paired_at: raw.paired_at.and_then(swift_date_to_unix_ms),
         direct_recovery: None,
-    };
-    if !record.valid() {
+    });
+    if !imported.as_pairing().valid() {
         return Err(Outcome::InvalidRecord);
     }
-    Ok(ImportedPairing::new(record))
+    Ok(imported)
 }
 
 pub enum QuietOutcome {
@@ -606,6 +605,10 @@ impl Importer {
                 self.log_outcome(Outcome::KeychainError, Some(code));
                 return QuietOutcome::Unavailable;
             }
+            ProbeResult::CoordinationFailed => {
+                self.log_outcome(Outcome::KeychainError, None);
+                return QuietOutcome::Unavailable;
+            }
             ProbeResult::Missing => {}
         }
         match self.reader.probe_exists(PAIRING_ACCOUNT) {
@@ -615,6 +618,10 @@ impl Importer {
             }
             ProbeResult::Error(code) => {
                 self.log_outcome(Outcome::KeychainError, Some(code));
+                return QuietOutcome::Unavailable;
+            }
+            ProbeResult::CoordinationFailed => {
+                self.log_outcome(Outcome::KeychainError, None);
                 return QuietOutcome::Unavailable;
             }
             ProbeResult::Present => {}
@@ -638,6 +645,10 @@ impl Importer {
                 self.log_outcome(Outcome::Missing, None);
                 QuietOutcome::Unavailable
             }
+            ReadResult::CoordinationFailed => {
+                self.log_outcome(Outcome::KeychainError, None);
+                QuietOutcome::Unavailable
+            }
             ReadResult::Denied(code) | ReadResult::Error(code) => {
                 self.log_outcome(Outcome::KeychainError, Some(code));
                 QuietOutcome::Unavailable
@@ -653,6 +664,10 @@ impl Importer {
             }
             ProbeResult::Error(code) => {
                 self.log_outcome(Outcome::KeychainError, Some(code));
+                return InteractiveOutcome::Failed;
+            }
+            ProbeResult::CoordinationFailed => {
+                self.log_outcome(Outcome::KeychainError, None);
                 return InteractiveOutcome::Failed;
             }
             ProbeResult::Missing => {}
@@ -678,6 +693,10 @@ impl Importer {
             }
             ReadResult::Missing => {
                 self.log_outcome(Outcome::Missing, None);
+                InteractiveOutcome::Failed
+            }
+            ReadResult::CoordinationFailed => {
+                self.log_outcome(Outcome::KeychainError, None);
                 InteractiveOutcome::Failed
             }
             ReadResult::Error(code) => {
@@ -802,6 +821,94 @@ mod tests {
     }
 
     #[test]
+    fn coordination_failure_is_neither_missing_nor_denied() {
+        struct FailedReader(Option<&'static str>);
+        impl KeychainReader for FailedReader {
+            fn probe_exists(&self, account: &str) -> ProbeResult {
+                if self.0 == Some(account) {
+                    ProbeResult::CoordinationFailed
+                } else if account == UNPAIRED_ACCOUNT {
+                    ProbeResult::Missing
+                } else {
+                    ProbeResult::Present
+                }
+            }
+
+            fn read_data_silent(&self, _: &str) -> ReadResult {
+                assert!(self.0.is_none(), "must not read after failed probe");
+                ReadResult::CoordinationFailed
+            }
+
+            fn read_data_interactive(&self, _: &str) -> ReadResult {
+                assert!(self.0.is_none(), "must not read after failed probe");
+                ReadResult::CoordinationFailed
+            }
+        }
+        for account in [Some(UNPAIRED_ACCOUNT), Some(PAIRING_ACCOUNT), None] {
+            let logs = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+            let sink = logs.clone();
+            let importer = Importer::new(Arc::new(FailedReader(account)))
+                .with_log(Arc::new(move |line| sink.lock().unwrap().push(line.into())));
+            assert!(matches!(importer.quiet_check(), QuietOutcome::Unavailable));
+            if account != Some(PAIRING_ACCOUNT) {
+                assert!(matches!(
+                    importer.read_interactive(),
+                    InteractiveOutcome::Failed
+                ));
+                assert_eq!(
+                    *logs.lock().unwrap(),
+                    vec![
+                        "macos_pairing_import outcome=keychain_error".to_owned(),
+                        "macos_pairing_import outcome=keychain_error".to_owned(),
+                    ]
+                );
+            } else {
+                assert_eq!(
+                    *logs.lock().unwrap(),
+                    vec!["macos_pairing_import outcome=keychain_error".to_owned()]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn import_validation_preserves_token_and_secret_acceptance() {
+        let ed = [17; 32];
+        let x = [34; 32];
+        let mut raw = serde_json::json!({
+            "pairing": {
+                "v": 3, "relayUrl": "wss://relay.example.invalid",
+                "macPubkey": b64([51; 32]), "roomId": b64([68; 32]),
+                "token": "AQ", "secret": "Ag",
+            },
+            "identity": {
+                "signingPrivateKey": STANDARD.encode(ed),
+                "signingPublicKey": STANDARD.encode(wire::signing_public(&ed)),
+                "sessionPrivateKey": STANDARD.encode(x),
+                "sessionPublicKey": STANDARD.encode(wire::static_public(&x)),
+            },
+            "paired": true,
+        });
+        let parse = |value: &serde_json::Value| {
+            parse_swift_pairing(&KeychainBytes::new(serde_json::to_vec(value).unwrap()))
+        };
+        let imported = parse(&raw).unwrap();
+        assert_eq!(imported.as_pairing().token.as_deref(), Some("AQ"));
+        assert_eq!(imported.as_pairing().secret.as_deref(), Some("Ag"));
+        assert_eq!(imported.as_pairing().ed_priv, b64(ed));
+        raw["pairing"]["secret"] = serde_json::json!("bad!");
+        assert_eq!(parse(&raw).unwrap_err(), Outcome::InvalidRecord);
+        raw["pairing"]["secret"] = serde_json::json!("Ag");
+        raw["pairing"]["token"] = serde_json::json!("bad!");
+        assert_eq!(parse(&raw).unwrap_err(), Outcome::InvalidRecord);
+        raw["pairing"]["token"] = serde_json::json!("");
+        raw["pairing"]["secret"] = serde_json::json!("");
+        let imported = parse(&raw).unwrap();
+        assert_eq!(imported.as_pairing().token, None);
+        assert_eq!(imported.as_pairing().secret, None);
+    }
+
+    #[test]
     fn quiet_probe_and_read_restore_user_interaction_under_shared_mutex() {
         let reader =
             MacKeychainReader::new(format!("{TEST_SERVICE_PREFIX}{}", uuid::Uuid::new_v4()));
@@ -810,7 +917,7 @@ mod tests {
             reader.read_data_silent(PAIRING_ACCOUNT),
             ReadResult::Missing
         ));
-        let _guard = lock_keychain();
+        let _guard = lock_keychain().unwrap();
         assert!(SecKeychain::user_interaction_allowed().unwrap());
     }
 }
