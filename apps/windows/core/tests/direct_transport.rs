@@ -21,6 +21,41 @@ use yorozu_core::{
     wire::{self, pq::PqError, sign, signing_public, static_public, Session},
 };
 
+#[test]
+fn direct_config_debug_only_includes_connection_controls() {
+    let config = DirectConfig::new(
+        "ws://example.invalid",
+        "fixture-room",
+        [112; 32],
+        [113; 32],
+        [114; 32],
+        Some("fixture-secret".into()),
+        true,
+        PeerInfo::client("fixture-peer"),
+    );
+    for output in [format!("{config:?}"), format!("{config:#?}")] {
+        assert!(output.contains("pq: true"));
+        assert!(output.contains("connect_timeout"));
+        for excluded in [
+            "example.invalid",
+            "fixture-room",
+            "fixture-secret",
+            "fixture-peer",
+            "host_key",
+            "ed_priv",
+            "x_priv",
+            "112",
+            "113",
+            "114",
+        ] {
+            assert!(
+                !output.contains(excluded),
+                "unexpected field in debug output"
+            );
+        }
+    }
+}
+
 struct HostKeys {
     ed: [u8; 32],
     x: [u8; 32],
