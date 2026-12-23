@@ -13,7 +13,6 @@ struct ChatView: View {
     let convId: String
     let focus: Focus
 
-    @State private var mode = ThreadViewMode.all
     @State private var draft: String
     @State private var files: [ChatAttachment] = []
     @State private var automation: CronJob?
@@ -46,14 +45,12 @@ struct ChatView: View {
 
     var body: some View {
         let conversation = model.conversations[convId]
-        let visible = visibleTranscript(for: conversation)
-        let items = visible.items
-        let headings = visible.headings
+        let items = conversation?.transcript ?? []
         let typing = model.typing.contains(convId)
         let approvals = model.approvals(in: convId)
         let remotes = model.remoteBubbles(in: convId)
         let latestReply = typing ? nil : items.last(where: { $0.kind == .agent })?.id
-        transcriptScroll(conversation: conversation, items: items, headings: headings, typing: typing, latestReply: latestReply)
+        transcriptScroll(conversation: conversation, items: items, typing: typing, latestReply: latestReply)
         .overlay {
             if items.isEmpty && !typing && approvals.isEmpty && remotes.isEmpty {
                 ContentUnavailableView {
@@ -92,7 +89,6 @@ extension ChatView {
     private func transcriptScroll(
         conversation: Conversation?,
         items: [ChatItem],
-        headings: [String: String],
         typing: Bool,
         latestReply: String?
     ) -> some View {
@@ -107,7 +103,7 @@ extension ChatView {
                         .task(id: model.olderHistoryTrigger(convId)) { model.loadOlder(convId) }
                 }
                 ForEach(items) { item in
-                    transcriptRow(item, items: items, headings: headings, latestReply: latestReply)
+                    transcriptRow(item, items: items, latestReply: latestReply)
                 }
                 ForEach(approvals, id: \.update.cardId) { card in
                     ApprovalCardView(card: card, connected: model.approvalConnected(card.update.cardId)) { decision in
@@ -124,9 +120,6 @@ extension ChatView {
             }
             .scrollTargetLayout()
             .padding(.vertical, LayoutMetrics.stack)
-        }
-        .safeAreaInset(edge: .top) {
-            filterBar
         }
         .scrollPosition($position)
         #if os(iOS)
@@ -226,10 +219,7 @@ extension ChatView {
     }
 
     @ViewBuilder
-    private func transcriptRow(_ item: ChatItem, items: [ChatItem], headings: [String: String], latestReply: String?) -> some View {
-        if let title = headings[item.id] {
-            Text(title).textStyle(.subheadline, weight: .semibold).foregroundStyle(.secondary).readableRow()
-        }
+    private func transcriptRow(_ item: ChatItem, items: [ChatItem], latestReply: String?) -> some View {
         ItemRow(model: model, item: item, latest: item.id == latestReply, quote: quote(of: item, in: items),
             onReply: model.repliesAvailable ? { replyingTo = $0 } : nil,
             onReact: model.reactionsAvailable ? { model.react($0, to: item, in: convId) } : nil, onQuote: show,
@@ -240,26 +230,6 @@ extension ChatView {
             .modifier(MessageTimeBelow(item: item))
             .readableRow()
             .modifier(MessageTime(item: item, reveal: reveal, width: timesWidth * zoom))
-    }
-
-    private var filterBar: some View {
-        ThreadFilter(mode: $mode, devices: model.devices ?? [], sidebar: false)
-            .textStyle(.subheadline)
-            .padding(.horizontal)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.bar)
-    }
-
-    private func visibleTranscript(for conversation: Conversation?) -> (items: [ChatItem], headings: [String: String]) {
-        let groups = mode.messages(conversation?.transcript ?? [], devices: model.devices ?? [])
-        let items = groups.flatMap(\.rows)
-        var headings: [String: String] = [:]
-        for group in groups {
-            if let title = group.title, let first = group.rows.first {
-                headings[first.id] = title
-            }
-        }
-        return (items, headings)
     }
 
     @discardableResult
@@ -504,9 +474,6 @@ struct ItemRow: View {
                         .accessibilityLabel(Text("You: \(item.text)"))
                 }
                 chips
-                if let badge = model.devices?.badge(for: item) {
-                    Text(badge).textStyle(.caption).foregroundStyle(.secondary)
-                }
                 DeliveryMark(delivery: delivery)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(Text(delivery.word))

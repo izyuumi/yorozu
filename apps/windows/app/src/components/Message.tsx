@@ -14,7 +14,6 @@ import { Card } from "./Card";
 const EMPTY_TRANSFERS: TransferView[] = [];
 
 export function Message({
-  senderBadge,
   item,
   convId,
   act,
@@ -24,7 +23,6 @@ export function Message({
   transfers = EMPTY_TRANSFERS,
   attachmentsAvailable = true,
 }: {
-  senderBadge?: string;
   item: VisibleItem;
   convId: string;
   act: (task: Promise<void>) => void;
@@ -67,7 +65,6 @@ export function Message({
       <button ref={trigger} type="button" className="icon-button" title={reactLabel} aria-label={reactLabel} aria-haspopup="menu" aria-expanded={reacting} onMouseDown={e => e.preventDefault()} onClick={() => dispatch({ type: "toggle" })}>☺︎</button>
       {menu}
     </div>}
-    {senderBadge && <small className="sender-device">{senderBadge}</small>}
     {mark && <div className="mark">{mark.state === "failed" ? <>
       <span>{t("Not delivered")}: {mark.reason}</span>{" "}<button onClick={() => act(command("retry_message", { convId, messageId: item.id }))}>{t("Retry")}</button>
     </> : <span aria-label={markLabel}>{mark.state === "sent" ? "✓" : mark.state === "delivered" ? "✓✓" : mark.state === "read" ? readLabel : ""}</span>}</div>}

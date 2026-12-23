@@ -118,6 +118,9 @@ struct ConversationsView: View {
                     } header: {
                         HStack(alignment: .firstTextBaseline) {
                             Text(group.title).lineLimit(1)
+                            if let conversation = model.conversations[group.convId], let origin = (model.devices ?? []).originLabel(for: conversation) {
+                                Text(origin).textStyle(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
                             if group.archived {
                                 Spacer(minLength: LayoutMetrics.inner)
                                 Label(String(localized: "Archived"), systemImage: "archivebox").textStyle(.caption)
@@ -226,7 +229,7 @@ struct ConversationsView: View {
             }
             #endif
             ToolbarItem(placement: .primaryAction) {
-                ThreadFilter(mode: $mode, devices: model.devices ?? [], sidebar: true)
+                ThreadFilter(mode: $mode, devices: model.devices ?? [])
                     .labelStyle(.iconOnly)
             }
             ToolbarItem(placement: .primaryAction) { compose }
@@ -296,7 +299,8 @@ struct ConversationsView: View {
             withAnimation { model.setPinned(conversation.id, !pinned) }
         }
         let delete = { (title: String) in Button(title, systemImage: "trash", role: .destructive) { deleting = conversation } }
-        let label = ConversationRow(conversation: conversation, typing: model.typing.contains(conversation.id), side: side(conversation.id))
+        let label = ConversationRow(conversation: conversation, typing: model.typing.contains(conversation.id), side: side(conversation.id),
+            origin: mode == .devices ? nil : (model.devices ?? []).originLabel(for: conversation))
         return Group {
             if showsCrons {
                 #if os(iOS)
@@ -377,6 +381,7 @@ private struct ConversationRow: View {
     let conversation: Conversation
     let typing: Bool
     let side: PaneSide?
+    let origin: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: LayoutMetrics.hair) {
@@ -396,16 +401,22 @@ private struct ConversationRow: View {
                         .accessibilityLabel(side == .left ? Text("Open on the left") : Text("Open on the right"))
                 }
             }
-            Group {
-                if typing {
-                    Text("Typing…").foregroundStyle(.tint)
-                } else {
-                    Text(conversation.lastText)
+            HStack(alignment: .firstTextBaseline) {
+                Group {
+                    if typing {
+                        Text("Typing…").foregroundStyle(.tint)
+                    } else {
+                        Text(conversation.lastText)
+                    }
+                }
+                .textStyle(.subheadline)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                if let origin {
+                    Spacer(minLength: LayoutMetrics.inner)
+                    Text(origin).textStyle(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
-            .textStyle(.subheadline)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
         }
         .zoomedFont()
         .accessibilityElement(children: .combine)
@@ -454,11 +465,10 @@ private struct SearchHitRow: View {
 struct ThreadFilter: View {
     @Binding var mode: ThreadViewMode
     let devices: [DeviceInfo]
-    let sidebar: Bool
 
     private var label: String {
         switch mode {
-        case .all: sidebar ? "All chats" : "All messages"
+        case .all: "All chats"
         case .sections: "Sectioned by folder"
         case .devices: "Sectioned by device"
         case .only(let ids): ids.sorted().map { devices.label($0) }.joined(separator: ", ")
@@ -468,9 +478,9 @@ struct ThreadFilter: View {
     var body: some View {
         Menu {
             Button("All") { mode = .all }
-            if sidebar { Button("Sectioned by folder") { mode = .sections } }
+            Button("Sectioned by folder") { mode = .sections }
             Button("Sectioned by device") { mode = .devices }
-            Section(sidebar ? "Started on" : "Sent from") {
+            Section("Started on") {
                 ForEach(devices) { device in
                     Toggle(isOn: Binding(get: { mode != .all && mode != .sections && mode != .devices && mode.includes(device.id) },
                                          set: { _ in mode.toggle(device.id) })) {

@@ -45,10 +45,6 @@ enum ThreadViewMode: Equatable {
         groups(rows, devices: devices, key: { self == .sections ? $0.section : $0.originDeviceId }, name: { $0.originDeviceName })
     }
 
-    func messages(_ rows: [ChatItem], devices: [DeviceInfo]) -> [Group<ChatItem>] {
-        groups(rows, devices: devices, key: { $0.senderDeviceId }, name: { $0.senderDeviceName })
-    }
-
     private func groups<Row>(_ rows: [Row], devices: [DeviceInfo], key: (Row) -> String?, name: (Row) -> String?) -> [Group<Row>] {
         guard self == .devices || self == .sections else {
             return [Group(id: nil, title: nil, rows: rows.filter { includes(key($0)) })]
@@ -71,8 +67,7 @@ extension Array where Element == DeviceInfo {
         first { $0.id == id }?.name ?? fallback ?? String(id.prefix(8))
     }
 
-    func badge(for item: ChatItem) -> String? {
-        guard count > 1, item.kind == .user, let id = item.senderDeviceId else { return nil }
-        return label(id, fallback: item.senderDeviceName)
+    func originLabel(for conversation: Conversation) -> String? {
+        conversation.originDeviceId.map { label($0, fallback: conversation.originDeviceName) }
     }
 }
