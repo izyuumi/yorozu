@@ -314,10 +314,8 @@ enum PendingHandshake {
 
 fn pairing_key(record: &crate::store::Pairing) -> String {
     use sha2::{Digest, Sha256};
-    Sha256::digest(format!("{}\n{}", record.room, record.host_key).as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    let digest = Sha256::digest(format!("{}\n{}", record.room, record.host_key).as_bytes());
+    format!("{digest:x}")
 }
 
 fn host_sign_in_id(host_key: &str) -> String {
@@ -1856,10 +1854,9 @@ impl Driver {
                         .list
                         .iter()
                         .find(|c| c.conv_id == r.conv_id)
-                        .map_or_else(
-                            || i18n::lookup(self.locale, "New conversation").to_owned(),
-                            |c| self.chat.title_for(self.locale, c),
-                        );
+                        .and_then(|c| self.chat.title_hint(c))
+                        .filter(|title| !title.trim().is_empty())
+                        .unwrap_or_else(|| i18n::untitled_notification(self.locale).to_owned());
                     notify_reply = Some((r.conv_id.clone(), title, r.text.clone()));
                 }
             }
@@ -2542,7 +2539,15 @@ impl Driver {
                     opened,
                     replied,
                     recovered,
+                    replies,
                 } => {
+                    // A selected chat behind another window has not been read
+                    // just because its history has refreshed.
+                    if !self.reads.focused() {
+                        for (message_id, ts) in replies {
+                            self.unread.reply(&conv_id, &message_id, ts);
+                        }
+                    }
                     for message_id in recovered {
                         self.outbox_event(outbox::Event::Recovered(crate::events::MessageRef {
                             conv_id: conv_id.clone(),
@@ -3316,6 +3321,38 @@ mod desktop_tests {
     }
 
     #[tokio::test]
+    async fn native_preview_uses_the_localized_fallback_only_without_a_title() {
+        let (_, mut driver) = driver();
+        let (tx, mut previews) = mpsc::unbounded_channel();
+        driver.notify = Arc::new(move |event| {
+            if let Notification::Reply { title, .. } = event {
+                tx.send(title).unwrap();
+            }
+        });
+
+        update(&mut driver, B, false, false);
+        driver.set_locale(Locale::En);
+        reply(&mut driver, A, "a1", 10);
+        reply(&mut driver, B, "b1", 20);
+        assert_eq!(previews.try_recv().unwrap(), "New Conversation");
+        assert_eq!(previews.try_recv().unwrap(), "New Conversation");
+
+        driver.set_locale(Locale::Ja);
+        reply(&mut driver, A, "a2", 30);
+        assert_eq!(previews.try_recv().unwrap(), "新しい会話");
+
+        driver.execute(Effect::Chat(Envelope::ConvUpdate(
+            crate::model::Conversation {
+                conv_id: B.into(),
+                title: Some("Project notes".into()),
+                ..Default::default()
+            },
+        )));
+        reply(&mut driver, B, "b2", 40);
+        assert_eq!(previews.try_recv().unwrap(), "Project notes");
+    }
+
+    #[tokio::test]
     async fn unread_total_follows_replies_and_read_cursors_across_conversations() {
         let (handle, mut driver) = driver();
         reply(&mut driver, A, "a1", 10);
@@ -3411,6 +3448,16 @@ mod desktop_tests {
     #[tokio::test]
     async fn first_open_clears_unread_even_when_the_live_cursor_has_the_same_timestamp() {
         let (handle, mut driver) = driver();
+        let (tx, mut dismissed) = mpsc::unbounded_channel();
+        driver.notify = Arc::new(move |event| {
+            if let Notification::Read {
+                conv_id,
+                read_up_to: Some(ts),
+            } = event
+            {
+                tx.send((conv_id, ts)).unwrap();
+            }
+        });
         driver.focus(true);
         driver.read_event(reads::Event::SessionOpened);
         driver.sync_event(sync::Event::SessionOpened(false));
@@ -3423,6 +3470,7 @@ mod desktop_tests {
         reply(&mut driver, B, "b2", 20);
         let pending = driver.reads.pending().last().unwrap();
         assert_eq!((pending.ts, pending.unread), (20, true));
+        assert!(dismissed.is_empty());
 
         driver.execute(Effect::Chat(Envelope::History(crate::events::History {
             request_id: None,
@@ -3434,14 +3482,19 @@ mod desktop_tests {
         driver.publish();
         let pending = driver.reads.pending().last().unwrap();
         assert_eq!((pending.ts, pending.unread), (20, false));
+        assert_eq!(dismissed.try_recv().unwrap(), (B.into(), 20));
+        assert!(dismissed.is_empty());
         assert_eq!(handle.unread(), 0);
 
         cursor(&mut driver, B, "b2", 20, true);
         assert_eq!(handle.unread(), 0);
         assert_eq!(driver.reads.pending().len(), 1);
+        assert!(dismissed.is_empty());
         cursor(&mut driver, B, "b2", 20, false);
         assert_eq!(handle.unread(), 0);
         assert!(driver.reads.pending().is_empty());
+        assert_eq!(dismissed.try_recv().unwrap(), (B.into(), 20));
+        assert!(dismissed.is_empty());
     }
 
     #[tokio::test]

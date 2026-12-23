@@ -1654,8 +1654,22 @@ impl Machine {
             .active_download
             .as_ref()
             .is_some_and(|d| d.attachment.id == attachment.id)
-            || self.wanted_downloads.iter().any(|a| a.id == attachment.id)
         {
+            return Ok(());
+        }
+        if self.wanted_downloads.iter().any(|a| a.id == attachment.id) {
+            if self
+                .wanted_downloads
+                .front()
+                .is_some_and(|a| a.id == attachment.id)
+                && self.views.iter().any(|view| {
+                    view.attachment_id == attachment.id
+                        && view.direction == TransferDirection::Download
+                        && view.status == TransferStatus::Paused
+                })
+            {
+                self.pump_downloads(now, effects);
+            }
             return Ok(());
         }
         let total = chunk_count(attachment.size);
@@ -2375,7 +2389,6 @@ impl Machine {
         let length = match sync_and_len(&active.part_path) {
             Ok(len) => len,
             Err(err) => {
-                self.discard_download_files(&active.attachment.id);
                 self.wanted_downloads.pop_front();
                 let transfer_err = TransferError::Io(err.to_string());
                 self.set_view_failed(&active.attachment.id, transfer_err.to_string());
@@ -2412,7 +2425,6 @@ impl Machine {
             return;
         }
         if let Err(err) = atomic_replace(&active.part_path, &active.final_path) {
-            self.discard_download_files(&active.attachment.id);
             self.wanted_downloads.pop_front();
             let transfer_err = TransferError::Io(err.to_string());
             self.set_view_failed(&active.attachment.id, transfer_err.to_string());

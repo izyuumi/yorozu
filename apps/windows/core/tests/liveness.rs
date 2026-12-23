@@ -422,7 +422,54 @@ fn resend_creates_fresh_derived_id_keeps_payload_and_collapses_row() {
         }])
     );
     assert_eq!(sent.reply_to, Some(stored_reply));
-    assert_eq!(m.notice(&derived), Some("1 attachment wasn’t resent"));
+    let other = chat_error(
+        Some(CONV_OTHER),
+        Some(MSG),
+        RUN_FAILED_CODE,
+        "failed",
+        None,
+        None,
+    );
+    m.on_error(CONV_OTHER, &other, 100);
+    let intact = user_item(
+        MSG,
+        "All files present",
+        2,
+        vec![uploaded_attachment()],
+        None,
+    );
+    let ResendOutcome::Send(other_sent) = m.prepare_resend(
+        CONV_OTHER,
+        MSG,
+        &format!("error:{MSG}"),
+        true,
+        &[intact],
+        &[],
+    ) else {
+        panic!("expected resend in second conversation");
+    };
+    assert_eq!(other_sent.message_id, derived);
+    let shown_notice = |machine: &Machine, conv: &str| {
+        let item = resent_user_item(&derived);
+        machine
+            .merge_open_items(conv, vec![item], &[], &[], true)
+            .into_iter()
+            .find(|row| row.id == derived)
+            .unwrap()
+            .notice
+    };
+    let dir = temp_dir();
+    m.save_file(&dir, "k").unwrap();
+    let mut reloaded = Machine::with_locale(Locale::En);
+    reloaded.load_file(&dir, "k").unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    for machine in [&m, &reloaded] {
+        assert_eq!(
+            shown_notice(machine, CONV).as_deref(),
+            Some("1 attachment wasn’t resent")
+        );
+        assert_eq!(shown_notice(machine, CONV_OTHER), None);
+    }
 
     let row = m.error_row(CONV, MSG).unwrap();
     assert!(row.resent);
@@ -492,6 +539,32 @@ fn resend_guards_offline_missing_original_empty_payload_and_observed_derived_id(
         None,
     );
     m.on_error(CONV, &bare_err, 20);
+    let visible_can_resend = |machine: &Machine, item: &model::Item| {
+        machine
+            .merge_open_items(CONV, vec![], std::slice::from_ref(item), &[], true)
+            .into_iter()
+            .filter_map(|item| item.failure)
+            .find(|f| f.original_message_id == item.id && f.offers_resend)
+            .unwrap()
+            .can_resend
+    };
+    assert!(!visible_can_resend(&m, &bare));
+    assert!(visible_can_resend(&m, &original));
+
+    let mut text_only = Machine::with_locale(Locale::En);
+    text_only.on_error(CONV, &err, 10);
+    let ResendOutcome::Send(text_sent) = text_only.prepare_resend(
+        CONV,
+        MSG,
+        &format!("error:{MSG}"),
+        true,
+        std::slice::from_ref(&original),
+        &[],
+    ) else {
+        panic!("expected text-only resend");
+    };
+    assert_eq!(text_sent.text, "Hello");
+    assert!(text_sent.attachments.is_none());
     assert_eq!(
         m.prepare_resend(
             CONV,
@@ -522,6 +595,7 @@ fn resend_guards_offline_missing_original_empty_payload_and_observed_derived_id(
         None,
     );
     m.on_error(CONV, &multi_err, 30);
+    assert!(visible_can_resend(&m, &multi));
     let ResendOutcome::Send(sent) = m.prepare_resend(
         CONV,
         multi_id,
@@ -532,10 +606,44 @@ fn resend_guards_offline_missing_original_empty_payload_and_observed_derived_id(
     ) else {
         panic!("expected resend");
     };
+    assert_eq!(sent.text, "Keep text");
+    assert!(sent.attachments.is_none());
     assert_eq!(
-        m.notice(&sent.message_id),
+        m.notice(CONV, &sent.message_id),
         Some("2 attachments weren’t resent")
     );
+
+    let attachment_only_id = "99999999-9999-4999-8999-999999999999";
+    let attachment_only = user_item(
+        attachment_only_id,
+        " \t\n ",
+        4,
+        vec![uploaded_attachment()],
+        None,
+    );
+    let attachment_only_err = chat_error(
+        Some(CONV),
+        Some(attachment_only_id),
+        RUN_FAILED_CODE,
+        "boom",
+        None,
+        None,
+    );
+    m.on_error(CONV, &attachment_only_err, 40);
+    assert!(visible_can_resend(&m, &attachment_only));
+    let ResendOutcome::Send(sent) = m.prepare_resend(
+        CONV,
+        attachment_only_id,
+        &format!("error:{attachment_only_id}"),
+        true,
+        &[attachment_only],
+        &[],
+    ) else {
+        panic!("expected attachment-only resend");
+    };
+    let mut expected_attachment = uploaded_attachment();
+    expected_attachment.uploaded = None;
+    assert_eq!(sent.attachments, Some(vec![expected_attachment]));
 
     let derived = resend_id(MSG);
     let history_items = vec![
@@ -725,6 +833,124 @@ fn temp_dir() -> std::path::PathBuf {
     std::env::temp_dir().join(format!("yorozu-liveness-{}", uuid::Uuid::new_v4()))
 }
 
+fn resent_user_item(id: &str) -> yorozu_core::Item {
+    yorozu_core::Item {
+        id: id.into(),
+        kind: "user".into(),
+        text: "Resent text".into(),
+        tools: vec![],
+        mark: None,
+        run_failed: false,
+        notice: None,
+        failure: None,
+        presentation: None,
+        reaction_pending: false,
+        reactions: None,
+        attachments: vec![],
+        sender_device_id: None,
+        sender_device_name: None,
+    }
+}
+
+#[test]
+fn legacy_unscoped_notices_are_omitted_but_saved_failures_remain_visible() {
+    let dir = temp_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    let derived = resend_id(MSG);
+    let failure_id = format!("error:{QUOTED}");
+    let legacy = json!({
+        "pairing": "k",
+        "errors": {
+            (CONV): [{"id": failure_id, "text": "An earlier failure", "ts": 1}]
+        },
+        "notices": {(derived.clone()): "1 attachment wasn’t resent"}
+    });
+    std::fs::write(
+        dir.join("liveness.json"),
+        serde_json::to_vec(&legacy).unwrap(),
+    )
+    .unwrap();
+    let mut m = Machine::with_locale(Locale::En);
+    m.load_file(&dir, "k").unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+
+    for conv in [CONV, CONV_OTHER] {
+        let items = m.merge_open_items(conv, vec![resent_user_item(&derived)], &[], &[], true);
+        let user_row = items.iter().find(|item| item.id == derived).unwrap();
+        assert_eq!(user_row.notice, None);
+        let failure = items.iter().find(|item| item.id == failure_id);
+        if conv == CONV {
+            let failure = failure.unwrap();
+            assert_eq!(failure.kind, "error");
+            assert_eq!(failure.text, "An earlier failure");
+        } else {
+            assert!(failure.is_none());
+        }
+    }
+}
+
+fn check_forget_conversation_removes_saved_notices(keep_erased_error: bool) {
+    let mut m = Machine::with_locale(Locale::En);
+    let derived = resend_id(MSG);
+    let notice = Some("1 attachment wasn’t resent");
+
+    // Create actual resend notices in two independent conversations with the
+    // same derived message ID. The second conversation is our retention control.
+    for conv in [CONV, CONV_OTHER] {
+        let err = chat_error(Some(conv), Some(MSG), RUN_FAILED_CODE, "failed", None, None);
+        assert!(m.on_error(conv, &err, 100));
+        let original = user_item(MSG, "Keep text", 1, vec![failed_attachment()], None);
+        assert!(matches!(
+            m.prepare_resend(conv, MSG, &format!("error:{MSG}"), true, &[original], &[]),
+            ResendOutcome::Send(sent) if sent.message_id == derived
+        ));
+        assert_eq!(m.notice(conv, &derived), notice);
+        assert!(m.error_row(conv, MSG).is_some());
+    }
+    if !keep_erased_error {
+        // A history update can remove the old failed row while leaving the
+        // explanatory notice on the derived resend.
+        assert!(m.without_stray_errors(CONV, &HashSet::new()));
+        assert!(m.error_row(CONV, MSG).is_none());
+        assert_eq!(m.notice(CONV, &derived), notice);
+    }
+
+    let dir = temp_dir();
+    m.save_file(&dir, "k").unwrap();
+    let mut opened = Machine::with_locale(Locale::En);
+    opened.load_file(&dir, "k").unwrap();
+    assert_eq!(opened.notice(CONV, &derived), notice);
+    assert_eq!(opened.error_row(CONV, MSG).is_some(), keep_erased_error);
+
+    // Mirror both driver forget paths: only persist if durable state changed.
+    let changed = opened.forget_conversation(CONV);
+    if changed {
+        opened.save_file(&dir, "k").unwrap();
+    }
+    let mut relaunched = Machine::with_locale(Locale::En);
+    relaunched.load_file(&dir, "k").unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+
+    assert!(changed, "notice removal alone must trigger persistence");
+    for machine in [&opened, &relaunched] {
+        assert_eq!(machine.notice(CONV, &derived), None);
+        assert!(machine.error_row(CONV, MSG).is_none());
+        assert_eq!(machine.notice(CONV_OTHER, &derived), notice);
+        assert!(machine.error_row(CONV_OTHER, MSG).is_some());
+    }
+    assert!(!relaunched.forget_conversation(CONV));
+}
+
+#[test]
+fn forget_conversation_persists_erasure_of_notice_only() {
+    check_forget_conversation_removes_saved_notices(false);
+}
+
+#[test]
+fn forget_conversation_persists_erasure_of_notice_and_error() {
+    check_forget_conversation_removes_saved_notices(true);
+}
+
 #[test]
 fn retried_message_drops_its_rejected_error_row_and_survives_reload() {
     let mut m = Machine::with_locale(Locale::En);
@@ -790,6 +1016,54 @@ fn failed_save_returns_an_error_and_keeps_rows_in_memory() {
     assert!(m.error_row(CONV, MSG).is_some());
     assert!(m.needs_attention(CONV));
     let _ = std::fs::remove_file(&dir);
+}
+
+#[cfg(windows)]
+#[test]
+fn locked_staging_file_does_not_discard_the_last_saved_transcript() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+    let mut m = Machine::with_locale(Locale::En);
+    let old = chat_error(Some(CONV), Some(MSG), "bad_request", "old", None, None);
+    assert!(m.on_error(CONV, &old, 2_000));
+    let dir = temp_dir();
+    m.save_file(&dir, "k").unwrap();
+    let file = dir.join("liveness.json");
+    let contents = std::fs::read(&file).unwrap();
+
+    let staging = std::fs::OpenOptions::new()
+        .create_new(true)
+        .read(true)
+        .write(true)
+        .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE).0)
+        .open(dir.join("liveness.json.tmp"))
+        .unwrap();
+    let new = chat_error(
+        Some(CONV_OTHER),
+        Some(MSG),
+        "bad_request",
+        "new",
+        None,
+        None,
+    );
+    assert!(m.on_error(CONV_OTHER, &new, 3_000));
+    let attempted = m.save_file(&dir, "k");
+    let staged_size = staging.metadata().unwrap().len();
+    drop(staging);
+
+    assert!(staged_size > 0);
+    assert!(attempted.is_err());
+    assert_eq!(std::fs::read(&file).unwrap(), contents);
+    let mut reloaded = Machine::with_locale(Locale::En);
+    reloaded.load_file(&dir, "k").unwrap();
+    assert!(reloaded.error_row(CONV, MSG).is_some());
+    assert!(reloaded.error_row(CONV_OTHER, MSG).is_none());
+
+    m.save_file(&dir, "k").unwrap();
+    reloaded.load_file(&dir, "k").unwrap();
+    assert!(reloaded.error_row(CONV_OTHER, MSG).is_some());
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

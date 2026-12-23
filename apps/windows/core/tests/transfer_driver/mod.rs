@@ -1352,7 +1352,7 @@ fn interrupt_and_resend(
     assert_eq!(message.message_id, derived);
     assert_eq!(wire_ids(&message), [keep]);
     assert_eq!(
-        driver.liveness.notice(&derived),
+        driver.liveness.notice(FILES_CONV, &derived),
         Some("1 attachment wasn’t resent")
     );
     let wire = sent_message(&drain(rx, host), &derived);
@@ -2398,6 +2398,8 @@ async fn reconnect_requests_history_for_a_changed_closed_chat() {
         })
         .expect("application restart must reconstruct the count");
 
+    // Opening a visible chat is an interactive action in the focused window.
+    restarted.focus(true);
     restarted.sync_event(sync::Event::Open(Some(CONV_A.into())));
     let mut interactive = std::iter::from_fn(|| pop_envelope(&mut rx, &mut host))
         .find_map(|event| match event {
@@ -2426,4 +2428,101 @@ async fn reconnect_requests_history_for_a_changed_closed_chat() {
     assert_eq!(opened.items.len(), 1);
     assert_eq!(opened.items[0].text, "Open chat");
     assert_eq!(restarted_handle.unread(), 1);
+}
+
+#[tokio::test]
+async fn an_unfocused_open_chat_counts_recovered_history_until_refocused() {
+    use crate::events::{ConvList, HISTORY_REQUEST_ID};
+    let dir = TempDir::new("unfocused-open-unread");
+    let (handle, mut driver) = paired_driver(&dir.0);
+    let peer = peer_with(&[HISTORY_REQUEST_ID], None);
+    let (mut rx, mut host) = open_session(&mut driver, peer.clone());
+    let list = |rev| {
+        Envelope::ConvList(ConvList {
+            conversations: Some(vec![Conversation {
+                conv_id: CONV.into(),
+                rev: Some(rev),
+                updated_at: 30,
+                ..Default::default()
+            }]),
+            raw: 1,
+        })
+    };
+    let read = Envelope::ReadCursor(ReadCursor {
+        conv_id: CONV.into(),
+        message_id: CONV_A.into(),
+        ts: 10,
+        unread: false,
+    });
+    driver.focus(true);
+    driver.sync_event(sync::Event::Open(Some(CONV.into())));
+    send_from_host(&mut driver, &mut host, &list(1));
+    let mut seed = std::iter::from_fn(|| pop_envelope(&mut rx, &mut host))
+        .find_map(|event| match event {
+            Envelope::History(h) if h.conv_id == CONV => Some(h),
+            _ => None,
+        })
+        .expect("selected chat history");
+    let mut old = crate::model::Item::live("agent", CONV_A, "Already read", 10);
+    old.seq = Some(1);
+    seed.items = Some(vec![old.clone()]);
+    send_from_host(&mut driver, &mut host, &Envelope::History(seed));
+    send_from_host(&mut driver, &mut host, &read);
+    driver.publish();
+    assert_eq!(handle.unread(), 0);
+
+    // Settings is in front when the connection drops. Keep the same chat
+    // selected, and recover the missing replies on reconnect.
+    driver.focus(false);
+    driver.drop_session();
+    let timer = driver.conn.timer_generations[Timer::Backoff.index()];
+    driver.conn_event(EventKind::Timer(Timer::Backoff), Some(timer));
+    let (mut rx, mut host) = open_session(&mut driver, peer);
+    send_from_host(&mut driver, &mut host, &read);
+    send_from_host(&mut driver, &mut host, &list(3));
+    let mut page = std::iter::from_fn(|| pop_envelope(&mut rx, &mut host))
+        .find_map(|event| match event {
+            Envelope::History(h) if h.conv_id == CONV => Some(h),
+            _ => None,
+        })
+        .expect("reconnect selected chat history");
+    let mut first = crate::model::Item::live("agent", CONV_B, "While offline", 20);
+    first.seq = Some(2);
+    let mut newest = crate::model::Item::live("agent", CONV_C, "Later offline", 30);
+    newest.seq = Some(3);
+    page.items = Some(vec![old, first, newest]);
+    let mut wrong_request = page.clone();
+    wrong_request.request_id = Some(b64([0; 16]));
+    send_from_host(&mut driver, &mut host, &Envelope::History(wrong_request));
+    driver.publish();
+    assert_eq!(handle.unread(), 0);
+    send_from_host(&mut driver, &mut host, &Envelope::History(page.clone()));
+    driver.publish();
+    assert_eq!(handle.snapshot().open.unwrap().items.len(), 3);
+    assert_eq!(handle.unread(), 2, "unfocused history must count as unread");
+    assert!(driver.reads.pending().is_empty());
+
+    // A later copy of the same message must not count twice.
+    send_from_host(
+        &mut driver,
+        &mut host,
+        &Envelope::Reply(Reply {
+            conv_id: CONV.into(),
+            message_id: CONV_C.into(),
+            text: "Later offline".into(),
+            ts: 30,
+            attachments: None,
+            presentation: None,
+        }),
+    );
+    send_from_host(&mut driver, &mut host, &Envelope::History(page));
+    driver.publish();
+    assert_eq!(handle.unread(), 2);
+
+    driver.focus(true);
+    driver.publish();
+    assert_eq!(handle.unread(), 0);
+    assert!(std::iter::from_fn(|| pop_envelope(&mut rx, &mut host))
+        .any(|event| matches!(event, Envelope::ReadCursor(c)
+            if c.conv_id == CONV && c.message_id == CONV_C && c.ts == 30 && !c.unread)));
 }
