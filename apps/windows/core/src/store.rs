@@ -296,8 +296,86 @@ mod keychain {
 
     static KEYCHAIN_LOCK: Mutex<()> = Mutex::new(());
 
-    pub(crate) fn lock_keychain() -> MutexGuard<'static, ()> {
-        KEYCHAIN_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    pub(crate) fn lock_keychain() -> io::Result<MutexGuard<'static, ()>> {
+        lock_keychain_mutex(&KEYCHAIN_LOCK)
+    }
+
+    fn lock_keychain_mutex(lock: &Mutex<()>) -> io::Result<MutexGuard<'_, ()>> {
+        lock.lock()
+            .map_err(|_| io::Error::other("Keychain coordination failed; restart to retry"))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn poisoned_keychain_lock_is_not_recovered() {
+            let lock = Mutex::new(());
+            assert!(std::panic::catch_unwind(|| {
+                let _guard = lock.lock().unwrap();
+                panic!("synthetic poison");
+            })
+            .is_err());
+            assert!(lock.is_poisoned());
+            let result = lock_keychain_mutex(&lock);
+            assert!(result.is_err(), "poisoned coordination must fail closed");
+            assert!(lock.is_poisoned());
+        }
+
+        #[test]
+        fn poisoned_protection_preserves_the_existing_pairing_file() {
+            use crate::{
+                frame::b64,
+                import_macos::ImportedPairing,
+                link::Link,
+                store::{FileStore, Loaded, Pairing},
+            };
+            struct MockProtector(Mutex<()>);
+            impl Protector for MockProtector {
+                fn protect(&self, data: &[u8]) -> io::Result<Vec<u8>> {
+                    let _guard = lock_keychain_mutex(&self.0)?;
+                    Ok(data.to_vec())
+                }
+                fn unprotect(&self, data: &[u8]) -> io::Result<Vec<u8>> {
+                    self.protect(data)
+                }
+            }
+
+            let coordination = Mutex::new(());
+            assert!(std::panic::catch_unwind(|| {
+                let _guard = coordination.lock().unwrap();
+                panic!("synthetic poison");
+            })
+            .is_err());
+            let dir = std::env::temp_dir().join(format!("yorozu-poison-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir(&dir).unwrap();
+            let store = FileStore::new(&dir, Box::new(MockProtector(coordination)));
+            let existing = dir.join("pairing.bin");
+            std::fs::write(&existing, b"synthetic protected data").unwrap();
+            let pair = Pairing::new(
+                &Link::parse(&format!(
+                    "yorozu://pair?relay=wss://relay.example.invalid&room={}&key={}&token=AQ&secret=Ag",
+                    b64([1;32]), b64([2;32])
+                )).unwrap(), [3;32], [4;32]
+            );
+            assert_eq!(store.load(), Loaded::Unreadable);
+            assert!(store.save(&pair).is_err());
+            assert!(store.prepare_import(&ImportedPairing::new(pair)).is_err());
+            assert_eq!(
+                std::fs::read(existing).unwrap(),
+                b"synthetic protected data"
+            );
+            assert!(!dir.join("pairing.bin.tmp").exists());
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+
+        #[test]
+        fn healthy_keychain_lock_can_be_reused() {
+            let lock = Mutex::new(());
+            drop(lock_keychain_mutex(&lock).unwrap());
+            assert!(lock_keychain_mutex(&lock).is_ok());
+        }
     }
 
     pub const DESKTOP_KEYCHAIN_SERVICE: &str = "to.yumi.yorozu.desktop";
@@ -321,7 +399,7 @@ mod keychain {
         }
 
         fn cipher(&self, create: bool, quiet: bool) -> io::Result<ChaCha20Poly1305> {
-            let _guard = lock_keychain();
+            let _guard = lock_keychain()?;
             let _quiet = quiet
                 .then(SecKeychain::disable_user_interaction)
                 .transpose()
@@ -330,10 +408,10 @@ mod keychain {
             let find = || keychain.find_generic_password(&self.service, ACCOUNT);
             let (password, _) = match find() {
                 Err(err) if create && err.code() == ITEM_NOT_FOUND => {
-                    let mut key = [0; 32];
-                    OsRng.try_fill_bytes(&mut key).map_err(io::Error::other)?;
-                    match keychain.add_generic_password(&self.service, ACCOUNT, &key) {
-                        Ok(()) => return Ok(ChaCha20Poly1305::new((&key).into())),
+                    let mut key = zeroize::Zeroizing::new([0; 32]);
+                    OsRng.try_fill_bytes(&mut *key).map_err(io::Error::other)?;
+                    match keychain.add_generic_password(&self.service, ACCOUNT, &*key) {
+                        Ok(()) => return Ok(ChaCha20Poly1305::new((&*key).into())),
                         Err(err) if err.code() == DUPLICATE_ITEM => find(),
                         Err(err) => Err(err),
                     }

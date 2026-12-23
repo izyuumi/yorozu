@@ -155,7 +155,7 @@
   "This message is too long. The limit is 60,000 characters.": "This message is too long. The limit is 60,000 characters.",
   "This pairing code expired. Show a new code to try again.": "This pairing code expired. Show a new code to try again.",
   "This pairing link has expired or was already used. Make a new one with `openclaw yorozu pair`.": "This pairing link has expired or was already used. Make a new one with `openclaw yorozu pair`.",
-  "Timed out waiting for Keychain access. You can pair as a new device or try again.": "Timed out waiting for Keychain access. You can pair as a new device or try again.",
+  "Timed out waiting for Keychain access. If a macOS Keychain dialog is still open, dismiss it before retrying the import or pairing as a new device.": "Timed out waiting for Keychain access. If a macOS Keychain dialog is still open, dismiss it before retrying the import or pairing as a new device.",
   "Too many attachments (%lld); limit is %lld.": "Too many attachments (%lld); limit is %lld.",
   "Transferring…": "Transferring…",
   "Treat the code as private. It expires in %lld min.": "Treat the code as private. It expires in %lld min.",
