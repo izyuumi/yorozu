@@ -12,7 +12,7 @@ const { RemoteControl, TOKEN_MS } = await import("../src/remote-control.ts");
 const { invalidateTurns, runningTurn } = await import("../src/turns.ts");
 
 type Options = Record<"onAgentRunTerminalOutcome" | "onQueuedFollowupSettled", ((outcome: "completed") => void) | undefined>;
-type Dispatch = { replyOptions: Options };
+type Dispatch = { replyOptions: Options; dispatcherOptions: { typingCallbacks: { onReplyStart(): Promise<void> } } };
 
 const TYPING_CAP_MS = 30 * 60 * 1000;
 const message = (): Message => ({ convId: randomUUID(), messageId: randomUUID(), text: "hi" });
@@ -50,7 +50,10 @@ beforeEach(() => {
   host.dispatched = true;
   host.run = undefined;
   host.runStart = undefined;
+  host.typingCap = false;
 });
+
+const typingOf = (convId: string) => (host.sent as Event[]).flatMap((e) => e.kind === "typing" && e.data.convId === convId ? [e.data.active] : []);
 
 test("the relay host broadcasts a native turn past the typing cap and each remote-control change", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
@@ -58,9 +61,13 @@ test("the relay host broadcasts a native turn past the typing cap and each remot
   const m = message();
   const busy = { turns: [m.convId] };
   const run = held();
+  host.typingCap = true;
   const done = handleMessage(context(), m);
-  await run.entered;
-  t.mock.timers.tick(TYPING_CAP_MS + 60_000);
+  await (await run.entered).dispatcherOptions.typingCallbacks.onReplyStart();
+  assert.deepEqual(typingOf(m.convId), [true]);
+  t.mock.timers.tick(TYPING_CAP_MS);
+  assert.deepEqual(typingOf(m.convId), [true, false], "OpenClaw's typing cap stops the indicator");
+  t.mock.timers.tick(60_000);
   assert.deepEqual(h.sent, [busy], "the turn is reported once, and still holds past the typing cap");
   assert.deepEqual(h.state(), busy);
 
@@ -78,7 +85,7 @@ test("a Hermes turn past the typing cap is broadcast until it parks, and again f
   const turn = externalTurn(context(), m, 0);
   turn.started();
   t.mock.timers.tick(TYPING_CAP_MS);
-  const typing = (host.sent as Event[]).flatMap((e) => e.kind === "typing" && e.data.convId === m.convId ? [e.data.active] : []);
+  const typing = typingOf(m.convId);
   assert.deepEqual([typing.at(0), typing.at(-1)], [true, false], "typing is capped off");
   assert.deepEqual(h.state(), { turns: [m.convId] });
   turn.parked();

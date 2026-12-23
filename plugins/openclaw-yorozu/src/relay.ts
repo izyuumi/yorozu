@@ -223,6 +223,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
 
   await activities.start();
   let me!: NonNullable<typeof host>;
+  let stopHostFeed: (() => void) | undefined;
   try {
 
   const deviceList = (deviceKey: string, roster: Awaited<ReturnType<typeof listDevices>>): Event => {
@@ -272,6 +273,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
     log,
   }));
   const { remote } = hostFeed;
+  stopHostFeed = hostFeed.stop;
 
   async function dispatch({ deviceKey, event, reply, refuse, generation }: Request): Promise<boolean> {
     switch (event.kind) {
@@ -704,7 +706,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
   }
   } finally {
     me?.authHealth?.stop();
-    hostFeed.stop();
+    stopHostFeed?.();
     me?.remote?.stop();
     for (const close of [() => activities.stop(), () => stopWatching?.(), () => bonjour?.close(),
       () => direct?.close(), () => closeLocal?.()]) {
