@@ -91,8 +91,18 @@ check_kept() {
   ' "$1"
 }
 
+check_packaging() {
+  awk '
+    /^      - name: Verify signed app bundle$/ { checked = NR }
+    /^      - name: Notarize, staple and assess$/ { notarize = NR }
+    /^        run: bash apps\/windows\/ci\/macos-notarize-dmg\.sh "\$APP" "\$DMG"$/ { entry = NR; entries++ }
+    /^      - name: Upload signed DMG artifact$/ { upload = NR }
+    END { exit !(checked && checked < notarize && notarize < entry && entry < upload && entries == 1) }
+  ' "$1"
+}
+
 check_all() {
-  check_import "$1" && check_cache "$1" && check_delete "$1" && check_kept "$1"
+  check_import "$1" && check_cache "$1" && check_delete "$1" && check_kept "$1" && check_packaging "$1"
 }
 
 expect() {
@@ -109,6 +119,7 @@ expect check_import "$real" "import is non-extractable and scoped to codesign, w
 expect check_cache "$real" "cache holds only Cargo dependency directories"
 expect check_delete "$real" "keychain delete does not swallow failure"
 expect check_kept "$real" "still partitions the key, uploads the DMG artifact and cleans up always"
+expect check_packaging "$real" "the stapled-app packaging entry point runs after bundle verification and before artifact upload"
 expect check_all "$real" "the real workflow passes every check"
 
 tmp=$(mktemp -d)
@@ -202,6 +213,9 @@ reject check_delete "$tmp/delete-echo.yml" "a cleanup that only logs the delete 
 
 sed '/security import "\$p12"/s| -T /usr/bin/codesign| -T /usr/bin/codesign -T /usr/bin/productsign|' "$real" >"$tmp/extra-T.yml"
 reject check_import "$tmp/extra-T.yml" "an import that trusts another tool alongside codesign"
+
+sed 's|run: bash apps/windows/ci/macos-notarize-dmg.sh "\$APP" "\$DMG"|run: xcrun stapler staple "$DMG"|' "$real" >"$tmp/old-packaging.yml"
+reject check_packaging "$tmp/old-packaging.yml" "a workflow that no longer runs the stapled-app packaging entry point"
 
 echo "passed=$passed failed=$failed"
 [ "$failed" -eq 0 ]

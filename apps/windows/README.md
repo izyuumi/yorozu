@@ -26,10 +26,15 @@ The **Desktop Mac signed** workflow (`.github/workflows/desktop-mac-signed.yml`)
 
 To dispatch a build:
 
-1. In GitHub, open the repository's **Actions** tab, select **Desktop Mac signed**, click **Run workflow**, and choose the branch (or run `gh workflow run desktop-mac-signed.yml --ref <branch>`).
+1. Only after the owner approves a build from reviewed `main` and the signing-secret boundary below is enforced, select **Desktop Mac signed** in GitHub Actions and **Run workflow** using `main`.
 2. When the run finishes, download the workflow artifact `yorozu-desktop-mac-signed-<commit>` (retained for 90 days).
 
-The job builds with the `ci/macos-signed.json` overlay and `ci/macos-desktop.entitlements` (hardened runtime with microphone and network client entitlements only), verifies the bundle with `ci/macos-signed-check.sh`, notarizes and staples the DMG, and checks Gatekeeper assessment with `spctl`. It creates no GitHub release, no tag and no Sparkle update feed. Publishing the DMG anywhere (a GitHub prerelease, the website or an update feed) needs the owner's separate go.
+The job builds with the `ci/macos-signed.json` overlay and `ci/macos-desktop.entitlements` (hardened runtime with microphone and network client entitlements only), verifies the bundle with `ci/macos-signed-check.sh`, notarizes a ZIP of the signed app, and staples the app before replacing the app payload in a temporary writable copy of the Tauri DMG template. It converts that copy back to the original read-only format, preserving the volume, Finder layout, and Applications link. The final image is signed, separately notarized and stapled, and assessed with `spctl`; its app is validated through a private read-only mount before the artifact is uploaded. The source-only and synthetic image fixtures run in the existing Mac artifact PR job without signing credentials. It creates no GitHub release, no tag and no Sparkle update feed. Publishing the DMG anywhere (a GitHub prerelease, the website or an update feed) needs the owner's separate go.
+
+**Remaining gates before real distribution:**
+
+- Approved-ref enforcement is a repository-level secret boundary, not a workflow `if`. A branch may edit its own manually dispatched workflow. Configure a protected deployment environment restricted to the approved `main` ref (not an identically named tag), require an authorized reviewer and prevent self-review/bypass as appropriate, and make the signing credentials available exclusively through that environment or a separately protected release workflow. Coordinate the other release workflows that share the repository's signing/ASC credentials; a job-level ref check alone does not secure those repository-wide secrets. No such settings change is made here. Do not dispatch arbitrary branches with production credentials. See [GitHub deployment environments](https://docs.github.com/en/actions/concepts/workflows-and-actions/deployment-environments).
+- The image and embedded bundle checks are not an offline first-launch test. After an authorized real build, test the downloaded artifact on a fresh, isolated Mac with no cached notarization ticket: verify the DMG can be opened and the app can be copied and launched while offline. Do not weaken Gatekeeper. See [Apple notarization workflow guidance](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow/).
 
 ## Docs live here
 
