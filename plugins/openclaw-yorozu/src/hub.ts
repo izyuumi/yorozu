@@ -7,6 +7,8 @@ import {
   encodeEvent,
   FAILURE_REASONS,
   HISTORY_REPAIR,
+  HOST_STATE,
+  type HostState,
   INPUT_MODES,
   isInputMode,
   negotiate,
@@ -68,6 +70,7 @@ export type HubOptions = {
   gone?: (deviceKey: string) => void;
   directHints?: () => DirectHints | undefined;
   authHealth?: () => AuthHealth | undefined;
+  hostState?: () => HostState;
   checkPluginUpdate?: (minimum: string) => Promise<void>;
   onPeer?: (request: Request) => Promise<void>;
   claim?: (message: Message, deviceKey: string) => Claim | Promise<Claim>;
@@ -359,6 +362,9 @@ export class Hub {
       if (hints && event.data.capabilities.includes(DIRECT)) reply([{ kind: "direct_hints", data: hints }]);
       const health = entry.browser ? undefined : this.opts.authHealth?.();
       if (health && event.data.capabilities.includes(AUTH_HEALTH)) reply([{ kind: "auth_health", data: health }]);
+      if (!entry.browser && this.opts.hostState && event.data.capabilities.includes(HOST_STATE)) {
+        reply([{ kind: "host_state", data: this.opts.hostState() }]);
+      }
       await this.opts.onPeer?.(request);
       if (!entry.browser && event.data.capabilities.includes(SESSION_REPORT)) {
         const report = await this.opts.report?.(deviceKey).catch((error: unknown) => {
@@ -442,6 +448,7 @@ export class Hub {
         event.kind === "input_state" ? peer.capabilities.includes(INPUT_MODES) :
         event.kind === "remote_session" ? !browser && peer.capabilities.includes(REMOTE_CONTROL) :
         event.kind === "remote_signal" ? false :
+        event.kind === "host_state" ? !browser && peer.capabilities.includes(HOST_STATE) :
         event.kind !== "reaction" || peer.capabilities.includes(REACTIONS);
     const out = new Map<Link, string[]>();
     for (const event of events) {

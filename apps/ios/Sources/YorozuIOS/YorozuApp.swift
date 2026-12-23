@@ -8,7 +8,12 @@ struct YorozuApp: App {
     @NSApplicationDelegateAdaptor private var delegate: AppDelegate
     #endif
 
-    init() { FeatureTips.configure() }
+    init() {
+        FeatureTips.configure()
+        #if os(macOS)
+        MacUpdates.restoreBackground()
+        #endif
+    }
 
     var body: some Scene {
         WindowGroup {

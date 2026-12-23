@@ -38,7 +38,7 @@ const run = (fn: Run) => { host.run = fn; };
 const state = (m: Message, value: string, extra: object = {}) => ({ convId: m.convId, messageId: m.messageId, mode: m.mode, state: value, ...extra });
 const TODAY = [
   "abortSignal", "allowToolLifecycleWhenProgressHidden", "disableBlockStreaming", "onAgentRunStart", "onAgentRunTerminalOutcome", "onItemEvent",
-  "onPreparedAgentRunStart", "onQueuedFollowupSettled", "onToolStart", "suppressDefaultToolProgressMessages",
+  "onPreparedAgentRunStart", "onQueuedFollowupAdmitted", "onQueuedFollowupSettled", "onToolStart", "suppressDefaultToolProgressMessages",
 ];
 const QUEUED_NOTICE = "Your message is queued for a new turn after the current turn finishes. It hasn’t changed the work already in progress.";
 const QUEUE_FULL_NOTICES = [

@@ -51,6 +51,18 @@ public struct RemoteSession: Codable, Equatable, Sendable {
     }
 }
 
+public struct HostState: Codable, Equatable, Sendable {
+    public static let capability = "host-state"
+
+    public var turns: [String]
+    public var remote: String?
+
+    public init(turns: [String] = [], remote: String? = nil) {
+        self.turns = turns
+        self.remote = remote
+    }
+}
+
 public struct RemoteSignal: Codable, Equatable, Sendable {
     public enum Kind: String, Codable, Sendable { case offer, answer, ice }
 

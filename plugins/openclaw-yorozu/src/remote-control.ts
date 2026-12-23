@@ -1,7 +1,7 @@
 import { spawn as nodeSpawn } from "node:child_process";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { createInterface } from "node:readline";
-import type { Event, RemoteSession, RemoteSignal, RemoteState } from "./envelope.js";
+import type { Event, RemoteSession, RemoteSignal, RemoteState, RemoteStatus } from "./envelope.js";
 import type { Request } from "./hub.js";
 
 export const TOKEN_MS = 120_000;
@@ -32,6 +32,7 @@ export type RemoteControlOptions = {
   broadcast: (events: Event[]) => void;
   sendTo: (deviceKey: string, events: Event[]) => boolean;
   peers: () => string[];
+  changed?: () => void;
   now?: () => number;
   setTimer?: (callback: () => void, ms: number) => Timer;
   clearTimer?: (timer: Timer) => void;
@@ -120,6 +121,11 @@ export class RemoteControl {
     return s && { sessionId: s.sessionId, deviceKey: s.deviceKey, live: s.live };
   }
 
+  get status(): RemoteStatus | undefined {
+    if (this.session) return this.session.live ? "live" : "connecting";
+    return this.offers.size ? "pending" : undefined;
+  }
+
   get pending(): number {
     return this.offers.size;
   }
@@ -141,6 +147,7 @@ export class RemoteControl {
     const expiresAt = this.now() + TOKEN_MS;
     const timer = this.set(() => this.expire(sessionId), TOKEN_MS);
     this.offers.set(sessionId, { convId, sessionId, tokens, expiresAt, timer });
+    this.opts.changed?.();
     const { jpeg, width, height } = probe.thumbnail;
     const data: RemoteSession = { convId, sessionId, state: "pending", expiresAt, thumbnail: jpeg, width, height };
     for (const [deviceKey, token] of tokens) this.opts.sendTo(deviceKey, [{ kind: "remote_session", data: { ...data, token } }]);
@@ -170,6 +177,7 @@ export class RemoteControl {
     }
     const live: Live = { convId, sessionId, deviceKey, live: false };
     this.session = live;
+    this.opts.changed?.();
     live.timer = this.set(() => this.finish(live, "connect_timeout"), CONNECT_MS);
     return this.launch(live);
   }
@@ -217,6 +225,7 @@ export class RemoteControl {
     this.stopped = true;
     for (const offer of this.offers.values()) this.clear(offer.timer);
     this.offers.clear();
+    this.opts.changed?.();
     if (this.session) this.finish(this.session, "stopped");
   }
 
@@ -287,6 +296,7 @@ export class RemoteControl {
 
   private emit(data: RemoteSession): RemoteSession {
     this.opts.broadcast([{ kind: "remote_session", data }]);
+    this.opts.changed?.();
     return data;
   }
 

@@ -91,6 +91,58 @@ extension VoiceSessionTests {
             #expect(sent == ["hello"])
         }
 
+        @Test func aClipKeptForRetryHoldsTheIdleUpdateUntilDiscarded() async throws {
+            PreviewScene.transcript = nil
+            let harness = try ModelHarness()
+            _ = try harness.store(paired: true)
+            let model = try await harness.openFirstSession()
+            let engine = HeldEngine()
+            let sends = VoiceSends()
+            var installs = 0
+            let lastInput = Date(timeIntervalSinceNow: -IdleUpdate.quietInput)
+            let updater = IdleUpdate(inputs: { model.idleUpdateInputs(automatic: true, lastInput: lastInput, voice: sends) })
+            updater.ready { installs += 1 }
+            let conv = harness.convId
+
+            sends.add(clip(engine), in: conv) { _ in }
+            #expect(!updater.poll())
+            #expect(!updater.poll(), "a clip being transcribed holds the update")
+            #expect(await engine.reaches(1))
+            await engine.answer(.failure(SpeechEngineError.modelUnavailable))
+            #expect(await eventually { sends.pending[conv]?.first?.failure != nil })
+            #expect(!updater.poll())
+            #expect(!updater.poll(), "a clip kept for Retry holds the update")
+            #expect(installs == 0)
+
+            let id = try #require(sends.pending[conv]?.first?.id)
+            sends.discard(id, in: conv)
+            #expect(!updater.poll())
+            #expect(updater.poll())
+            #expect(installs == 1)
+        }
+
+        @Test func aFailedClipInAConversationWithNoRowDoesNotHoldTheIdleUpdate() async throws {
+            PreviewScene.transcript = nil
+            let harness = try ModelHarness()
+            _ = try harness.store(paired: true)
+            let model = try await harness.openFirstSession()
+            let engine = HeldEngine()
+            let sends = VoiceSends()
+            func held() -> Bool { model.idleUpdateInputs(automatic: true, lastInput: .distantPast, voice: sends).draft }
+
+            sends.add(clip(engine), in: conv) { _ in }
+            #expect(held(), "a clip being transcribed holds the update wherever it is")
+            #expect(await engine.reaches(1))
+            await engine.answer(.failure(SpeechEngineError.modelUnavailable))
+            #expect(await eventually { sends.pending[conv]?.first?.failure != nil })
+            #expect(!held(), "nothing on screen can retry or delete it")
+
+            model.setOnScreen(conv, true)
+            #expect(held(), "the new chat is still open, with Retry on screen and the draft only in memory")
+            model.setOnScreen(conv, false)
+            #expect(!held(), "closing the chat leaves nothing to retry it from")
+        }
+
         private func clip(_ engine: HeldEngine) -> VoiceClip {
             VoiceClip(samples: [0.1, 0.2, 0.1], loading: Task<any SpeechEngine, Error> { engine })
         }
