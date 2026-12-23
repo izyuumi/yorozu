@@ -57,8 +57,7 @@ enum MacUpdates {
         }
         poller?.cancel()
         poller = Task {
-            while !Task.isCancelled {
-                idle.poll()
+            while !Task.isCancelled, !idle.poll() {
                 try? await Task.sleep(for: IdleUpdate.pollInterval)
             }
         }
@@ -70,14 +69,17 @@ enum MacUpdates {
         guard saved.count == 2, saved[1] != build else { return }
         let front = NSWorkspace.shared.frontmostApplication
         relaunched = NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification).first().sink { _ in
-            if saved[0] == "background", let front, front != .current, !front.isTerminated {
-                front.activate()
-            } else {
-                NSApp.hide(nil)
-            }
+            relaunched = nil
+            if saved[0] == "background", let front, front != .current, !front.isTerminated, front.activate() { return }
+            NSApp.hide(nil)
+        }
+        Task {
+            try? await Task.sleep(for: restoreWindow)
+            relaunched = nil
         }
     }
 
+    private static let restoreWindow: Duration = .seconds(10)
     private static var relaunched: AnyCancellable?
 
     static func checkForUpdates() { controller?.checkForUpdates(nil) }
@@ -111,6 +113,7 @@ enum MacUpdates {
 
         func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem,
                      immediateInstallationBlock immediateInstallHandler: @escaping () -> Void) -> Bool {
+            guard updater.automaticallyDownloadsUpdates else { return false }
             nonisolated(unsafe) let install = immediateInstallHandler
             MainActor.assumeIsolated { MacUpdates.updateReady(install) }
             return true

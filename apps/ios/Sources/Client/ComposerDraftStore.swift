@@ -15,8 +15,6 @@ final class ComposerDraftStore {
         reload()
     }
 
-    var isEmpty: Bool { texts.isEmpty }
-
     func text(for id: String) -> String { texts[id] ?? "" }
 
     func set(_ text: String, for id: String) {

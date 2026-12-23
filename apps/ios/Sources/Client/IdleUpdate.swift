@@ -5,6 +5,7 @@ import Foundation
 final class IdleUpdate {
     static let quietInput: TimeInterval = 5 * 60
     static let pollInterval: Duration = .seconds(30)
+    static let unseenRemote: Int64 = (120 + 30 + 30 * 60) * 1000
 
     struct Inputs {
         var automatic: Bool
@@ -38,6 +39,7 @@ final class IdleUpdate {
             calm = idle
             return false
         }
+        self.install = nil
         install()
         return true
     }
@@ -49,7 +51,8 @@ extension AppModel {
     }
 
     func idleUpdateInputs(automatic: Bool, lastInput: Date) -> IdleUpdate.Inputs {
-        .init(automatic: automatic, agentIdle: agentIdle, lastInput: lastInput, draft: !drafts.isEmpty, remote: remote.active)
+        .init(automatic: automatic, agentIdle: agentIdle, lastInput: lastInput, draft: !unsentComposers.isEmpty,
+            remote: remote.active || now() < remoteUnseenUntil)
     }
 }
 #endif

@@ -10,11 +10,10 @@ import YorozuWire
         var agentIdle = true
         var lastInput = Date(timeIntervalSince1970: 1_800_000_000 - IdleUpdate.quietInput)
         var remote = RemoteControlStore()
-        let drafts = ComposerDraftStore(file: nil)
         var installs = 0
 
         var inputs: IdleUpdate.Inputs {
-            .init(automatic: automatic, agentIdle: agentIdle, lastInput: lastInput, draft: !drafts.isEmpty, remote: remote.active)
+            .init(automatic: automatic, agentIdle: agentIdle, lastInput: lastInput, draft: false, remote: remote.active)
         }
     }
 
@@ -36,8 +35,6 @@ import YorozuWire
         let harness = try ModelHarness()
         _ = try harness.store(paired: true)
         let model = try await harness.openFirstSession()
-        model.drafts.persists = false
-        model.drafts.removeAll()
         let transport = try #require(harness.scripted)
         var installs = 0
         let lastInput = Date(timeIntervalSinceNow: -IdleUpdate.quietInput)
@@ -91,13 +88,102 @@ import YorozuWire
         #expect(world.installs == 1)
     }
 
-    @Test func anUnsentDraftDefersTheInstall() {
-        let updater = makeUpdater()
-        world.drafts.set("half a thought", for: convId)
+    @Test func unsentContentInAnOpenComposerDefersTheInstall() async throws {
+        let harness = try ModelHarness()
+        _ = try harness.store(paired: true)
+        let model = try await harness.openFirstSession()
+        var installs = 0
+        let lastInput = Date(timeIntervalSinceNow: -IdleUpdate.quietInput)
+        let updater = IdleUpdate(inputs: { model.idleUpdateInputs(automatic: true, lastInput: lastInput) })
+        updater.ready { installs += 1 }
+        let composer = UUID()
+
+        model.setUnsent(composer, true)
         #expect(!settles(updater))
-        world.drafts.remove(convId)
+        model.setUnsent(composer, false)
         #expect(settles(updater))
+        #expect(installs == 1)
+    }
+
+    @Test func aSavedDraftWithNoOpenComposerDoesNotBlockTheInstall() async throws {
+        let harness = try ModelHarness()
+        _ = try harness.store(paired: true)
+        let model = try await harness.openFirstSession()
+        model.drafts.persists = false
+        model.drafts.set("left behind", for: harness.convId)
+        model.drafts.set("in a conversation never created", for: WireEvent.newId())
+        var installs = 0
+        let lastInput = Date(timeIntervalSinceNow: -IdleUpdate.quietInput)
+        let updater = IdleUpdate(inputs: { model.idleUpdateInputs(automatic: true, lastInput: lastInput) })
+        updater.ready { installs += 1 }
+
+        #expect(settles(updater))
+        #expect(installs == 1)
+    }
+
+    @Test func theMacHearsOfARemoteSessionAndWaitsForItToEnd() async throws {
+        let harness = try ModelHarness()
+        _ = try harness.store(paired: true)
+        let model = try await harness.openFirstSession(capabilities: [RemoteSession.capability])
+        #expect(harness.transports.local?.capabilities.contains(RemoteSession.capability) == true)
+        let transport = try #require(harness.scripted)
+        var clock = model.remoteUnseenUntil - 1
+        model.now = { clock }
+        var installs = 0
+        let lastInput = Date(timeIntervalSinceNow: -IdleUpdate.quietInput)
+        let updater = IdleUpdate(inputs: { model.idleUpdateInputs(automatic: true, lastInput: lastInput) })
+        updater.ready { installs += 1 }
+        let sessionId = WireEvent.newId()
+        func remote(_ state: RemoteSession.State, token: String? = nil) -> RelayConnection.Update {
+            .event(.remoteSession(RemoteSession(convId: harness.convId, sessionId: sessionId, state: state, token: token,
+                expiresAt: token.map { _ in clock + 120_000 })))
+        }
+
+        #expect(!settles(updater), "a session from before this connection may still be running")
+        clock += 1
+        await transport.emit(remote(.pending, token: String(repeating: "A", count: 43)))
+        try #require(await harness.settled { model.remote.active })
+        #expect(!settles(updater))
+        await transport.emit(remote(.live))
+        try #require(await harness.settled { model.remote.bubbles[sessionId]?.phase == .live })
+        #expect(!settles(updater))
+        #expect(installs == 0)
+        await transport.emit(remote(.ended))
+        try #require(await harness.settled { !model.remote.active })
+        #expect(settles(updater))
+        #expect(installs == 1)
+    }
+
+    @Test func aReconnectWaitsOutASessionItCouldHaveMissed() async throws {
+        let harness = try ModelHarness()
+        _ = try harness.store(paired: true)
+        let host = PeerInfo(app: "test", capabilities: [RemoteSession.capability])
+        let model = try await harness.openFirstSession(capabilities: host.capabilities)
+        let transport = try #require(harness.scripted)
+        var clock = model.remoteUnseenUntil
+        model.now = { clock }
+        func held() -> Bool { model.idleUpdateInputs(automatic: true, lastInput: .distantPast).remote }
+        #expect(!held())
+
+        await transport.emit(.state(.offline))
+        try #require(await harness.settled { model.state != .ready })
+        await transport.emit(.state(.ready))
+        await transport.emit(.sessionOpen(host))
+        try #require(await harness.settled { model.remoteUnseenUntil == clock + IdleUpdate.unseenRemote })
+        #expect(held())
+        clock += IdleUpdate.unseenRemote
+        #expect(!held())
+    }
+
+    @Test func anInstallRunsOnceUntilSparkleOffersItAgain() {
+        let updater = makeUpdater()
+        #expect(settles(updater))
+        #expect(!updater.poll())
+        #expect(!updater.poll())
         #expect(world.installs == 1)
+        updater.ready { [world] in world.installs += 1 }
+        #expect(settles(updater))
+        #expect(world.installs == 2)
     }
 
     @Test func aRemoteControlSessionDefersTheInstall() {

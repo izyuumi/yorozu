@@ -47,6 +47,10 @@ final class AppModel {
     @ObservationIgnored let drafts: ComposerDraftStore
     @ObservationIgnored var chatReadingAnchors: [String: String] = [:]
     @ObservationIgnored private var onScreen: Set<String> = []
+    @ObservationIgnored private(set) var unsentComposers: Set<UUID> = []
+    #if os(macOS)
+    @ObservationIgnored private(set) var remoteUnseenUntil: Int64 = 0
+    #endif
     private(set) var devices: [DeviceInfo]?
     private(set) var devicesError: String?
     private(set) var invite: PairInvite?
@@ -566,14 +570,14 @@ final class AppModel {
     private func connect() {
         guard !isDemo, let pairing else { return }
         #if os(iOS)
-        let approvalCapabilities = [Self.approvalsCapability, RemoteSession.capability]
+        let platformCapabilities = [Self.approvalsCapability, RemoteSession.capability]
         #else
-        let approvalCapabilities: [String] = []
+        let platformCapabilities = [RemoteSession.capability]
         #endif
         let local = PeerInfo(app: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0",
             name: DeviceModel.name, capabilities: [Attachment.capability, Devices.capability, ReplyTo.capability, Reaction.capability,
                 Attachment.resumeCapability, Direct.capability, UnversionedWire.capability, Presentation.capability,
-                AuthHealth.capability, AuthHealth.loginCapability, ErrorInfo.reasonCapability, ErrorInfo.sessionReportCapability, HistoryRequest.repairCapability] + approvalCapabilities,
+                AuthHealth.capability, AuthHealth.loginCapability, ErrorInfo.reasonCapability, ErrorInfo.sessionReportCapability, HistoryRequest.repairCapability] + platformCapabilities,
             minPluginVersion: PeerInfo.requiredPluginVersion)
         let connection: any ClientTransport
         do {
@@ -848,6 +852,9 @@ final class AppModel {
             hostInfo = host
             refreshDevices()
             remote.expire(now: now())
+            #if os(macOS)
+            if remoteAvailable { remoteUnseenUntil = now() + IdleUpdate.unseenRemote }
+            #endif
             confirmedApprovalCards.removeAll()
             syncApprovals(in: visible)
             signIn.sessionLost()
@@ -1250,6 +1257,10 @@ final class AppModel {
              .pushPreviewKey, .directHints, .unknown:
             break
         }
+    }
+
+    func setUnsent(_ composer: UUID, _ unsent: Bool) {
+        if unsent { unsentComposers.insert(composer) } else { unsentComposers.remove(composer) }
     }
 
     var remoteAvailable: Bool { !isDemo && hostInfo?.capabilities.contains(RemoteSession.capability) == true }

@@ -17,6 +17,7 @@ struct ChatView: View {
     @State private var draft: String
     @State private var files: [ChatAttachment] = []
     @State private var automation: CronJob?
+    @State private var composerId = UUID()
     @State private var replyingTo: ChatItem?
     @State private var highlighted: String?
     @State private var dropFailure: String?
@@ -51,7 +52,7 @@ struct ChatView: View {
         let headings = visible.headings
         let typing = model.typing.contains(convId)
         let approvals = model.approvals(in: convId)
-        let remotes = model.remoteBubbles(in: convId)
+        let remotes = remoteBubbles
         let latestReply = typing ? nil : items.last(where: { $0.kind == .agent })?.id
         transcriptScroll(conversation: conversation, items: items, headings: headings, typing: typing, latestReply: latestReply)
         .overlay {
@@ -97,7 +98,7 @@ extension ChatView {
         latestReply: String?
     ) -> some View {
         let approvals = model.approvals(in: convId)
-        let remotes = model.remoteBubbles(in: convId)
+        let remotes = remoteBubbles
         ScrollView {
             LazyVStack(alignment: .leading, spacing: LayoutMetrics.stack) {
                 if let conversation, conversation.complete != true {
@@ -199,7 +200,9 @@ extension ChatView {
             }
         }
         .modifier(DraftPersistence(model: model, convId: convId, draft: draft))
+        .onChange(of: unsent, initial: true) { model.setUnsent(composerId, unsent) }
         .onDisappear {
+            model.setUnsent(composerId, false)
             model.setOnScreen(convId, false)
             model.setVisible(nil, leaving: convId)
             if model.paired, !restoringAnchor, opening != .cached {
@@ -293,6 +296,18 @@ extension ChatView {
         do { files.append(try AttachmentStaging.stage(data: data, name: name, mime: mime, limit: model.mediaMaxBytes)) }
         catch { dropFailure = error.localizedDescription }
         return true
+    }
+
+    private var unsent: Bool {
+        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty || automation != nil
+    }
+
+    private var remoteBubbles: [RemoteBubble] {
+        #if os(iOS)
+        model.remoteBubbles(in: convId)
+        #else
+        []
+        #endif
     }
 
     private var composer: some View {
