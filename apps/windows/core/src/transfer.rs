@@ -383,11 +383,19 @@ impl ChunkRanges {
     }
 
     pub fn from_ranges(iter: impl IntoIterator<Item = (u64, u64)>) -> Self {
-        let mut out = Self::new();
-        for (start, end) in iter {
-            out.insert_range(start, end);
+        let mut ranges: Vec<_> = iter.into_iter().filter(|(s, e)| s < e).collect();
+        ranges.sort_unstable_by_key(|&(s, _)| s);
+        let mut merged: Vec<(u64, u64)> = Vec::with_capacity(ranges.len());
+        for (start, end) in ranges {
+            if let Some(last) = merged.last_mut() {
+                if start <= last.1 {
+                    last.1 = last.1.max(end);
+                    continue;
+                }
+            }
+            merged.push((start, end));
         }
-        out
+        Self { ranges: merged }
     }
 
     pub fn ranges(&self) -> &[(u64, u64)] {
@@ -501,15 +509,16 @@ impl Serialize for ChunkRanges {
 
 impl<'de> Deserialize<'de> for ChunkRanges {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let raw = Vec::<Vec<u64>>::deserialize(deserializer)?;
-        let mut out = Self::new();
-        for pair in raw {
-            if pair.len() != 2 || pair[0] > pair[1] || pair[1] > MAX_COUNTER {
-                return Err(serde::de::Error::custom("bad chunk range"));
-            }
-            out.insert_range(pair[0], pair[1]);
+        let raw = Vec::<[u64; 2]>::deserialize(deserializer)?;
+        if raw
+            .iter()
+            .any(|[start, end]| start > end || *end > MAX_COUNTER)
+        {
+            return Err(serde::de::Error::custom("bad chunk range"));
         }
-        Ok(out)
+        Ok(Self::from_ranges(
+            raw.into_iter().map(|[start, end]| (start, end)),
+        ))
     }
 }
 

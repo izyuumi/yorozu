@@ -1084,7 +1084,7 @@ impl Machine {
     }
 
     pub fn load_file(&mut self, dir: &Path, pairing: &str) -> io::Result<()> {
-        let bytes = match fs::read(dir.join(LIVENESS_FILE)) {
+        let bytes = match Self::read_file(dir) {
             Ok(bytes) => bytes,
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(err) => return Err(err),
@@ -1092,7 +1092,7 @@ impl Machine {
         let persisted = serde_json::from_slice::<PersistedLiveness>(&bytes)
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
         if persisted.pairing != pairing {
-            return Self::wipe_file(dir);
+            return Self::quarantine_file(dir);
         }
         self.errors = persisted.errors;
         self.conversation_notices = persisted.conversation_notices;
@@ -1100,6 +1100,17 @@ impl Machine {
     }
 
     pub fn save_file(&self, dir: &Path, pairing: &str) -> io::Result<()> {
+        match Self::read_file(dir) {
+            Ok(bytes) => {
+                if serde_json::from_slice::<PersistedLiveness>(&bytes)
+                    .map_or(true, |saved| saved.pairing != pairing)
+                {
+                    Self::quarantine_file(dir)?;
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
         if self.errors.is_empty() && self.conversation_notices.is_empty() {
             return Self::wipe_file(dir);
         }
@@ -1115,6 +1126,33 @@ impl Machine {
         let result = write_synced(&tmp, &data).and_then(|()| atomic_replace(&tmp, &target));
         if result.is_err() {
             let _ = fs::remove_file(&tmp);
+        }
+        result
+    }
+
+    fn read_file(dir: &Path) -> io::Result<Vec<u8>> {
+        let path = dir.join(LIVENESS_FILE);
+        if !fs::symlink_metadata(&path)?.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid liveness file",
+            ));
+        }
+        fs::read(path)
+    }
+
+    fn quarantine_file(dir: &Path) -> io::Result<()> {
+        let quarantine = dir.join(format!("liveness.quarantine-{}", uuid::Uuid::new_v4()));
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&quarantine)?;
+        let result = fs::rename(dir.join(LIVENESS_FILE), quarantine.join(LIVENESS_FILE));
+        if result.is_err() {
+            let _ = fs::remove_dir(&quarantine);
         }
         result
     }

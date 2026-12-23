@@ -312,10 +312,20 @@ enum PendingHandshake {
     Pq(Box<PqHandshake>),
 }
 
-fn pairing_key(record: &crate::store::Pairing) -> String {
+fn pairing_key(record: &crate::store::Pairing) -> Option<String> {
     use sha2::{Digest, Sha256};
-    let digest = Sha256::digest(format!("{}\n{}", record.room, record.host_key).as_bytes());
-    format!("{digest:x}")
+    if !record.valid() {
+        return None;
+    }
+    let (ed, _, host) = record.keys()?;
+    let ed = zeroize::Zeroizing::new(ed);
+    let mut hash = Sha256::new();
+    hash.update(b"yorozu-liveness-v2\0");
+    hash.update((record.room.len() as u64).to_be_bytes());
+    hash.update(record.room.as_bytes());
+    hash.update(host);
+    hash.update(wire::signing_public(&ed));
+    Some(format!("v2:{:x}", hash.finalize()))
 }
 
 fn host_sign_in_id(host_key: &str) -> String {
@@ -515,15 +525,14 @@ impl Driver {
             return;
         }
         if let Loaded::Pairing(record) = &loaded {
-            if record.secret.is_none() {
-                let key = pairing_key(record);
-                if self
-                    .liveness
-                    .load_file(&self.platform.data_dir(), &key)
-                    .is_err()
-                {
-                    self.notice_key(liveness::LOAD_FAILED);
-                }
+            if record.secret.is_none()
+                && pairing_key(record).is_none_or(|key| {
+                    self.liveness
+                        .load_file(&self.platform.data_dir(), &key)
+                        .is_err()
+                })
+            {
+                self.notice_key(liveness::LOAD_FAILED);
             }
             match self.transfers.restore_pending() {
                 Ok(messages) => {
@@ -2479,12 +2488,11 @@ impl Driver {
         if self.pairing != pairing::State::Paired {
             return;
         }
-        let key = pairing_key(record);
-        if self
-            .liveness
-            .save_file(&self.platform.data_dir(), &key)
-            .is_err()
-        {
+        if pairing_key(record).is_none_or(|key| {
+            self.liveness
+                .save_file(&self.platform.data_dir(), &key)
+                .is_err()
+        }) {
             self.notice_key(liveness::SAVE_FAILED);
         }
     }
@@ -4163,3 +4171,6 @@ mod replaced_and_platform_tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
+
+#[cfg(test)]
+mod liveness_binding_tests;
