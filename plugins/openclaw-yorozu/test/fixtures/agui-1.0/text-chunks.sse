@@ -1,0 +1,10 @@
+data: {"type":"RUN_STARTED","threadId":"t1","runId":"r1"}
+
+data: {"type":"TEXT_MESSAGE_CHUNK","messageId":"m1","delta":"Assembled "}
+
+data: {"type":"TEXT_MESSAGE_CHUNK","delta":"from "}
+
+data: {"type":"TEXT_MESSAGE_CHUNK","messageId":"m1","delta":"chunks."}
+
+data: {"type":"RUN_FINISHED","threadId":"t1","runId":"r1"}
+

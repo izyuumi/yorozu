@@ -1,0 +1,18 @@
+data: {"type":"RUN_STARTED","threadId":"t1","runId":"r1"}
+
+data: {"type":"THINKING_START","title":"retired"}
+
+data: {"type":"THINKING_TEXT_MESSAGE_CONTENT","delta":"retired"}
+
+data: {"type":"META_EVENT","proposal":true}
+
+data: {"type":"META_EVENT","proposal":true}
+
+data: {"type":"TEXT_MESSAGE_START","messageId":"m1","futureField":{"x":1}}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"m1","delta":"Unknowns stripped.","futureField":2}
+
+data: {"type":"TEXT_MESSAGE_END","messageId":"m1"}
+
+data: {"type":"RUN_FINISHED","threadId":"t1","runId":"r1"}
+

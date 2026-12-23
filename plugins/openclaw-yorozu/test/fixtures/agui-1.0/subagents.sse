@@ -1,0 +1,34 @@
+data: {"type":"RUN_STARTED","threadId":"t1","runId":"r1","protocolVersion":"1.0"}
+
+data: {"type":"SUBAGENT_STARTED","subagentRunId":"s1","name":"researcher"}
+
+data: {"type":"SUBAGENT_STARTED","subagentRunId":"s2","name":"writer"}
+
+data: {"type":"SUBAGENT_STARTED","subagentRunId":"s3","name":"reviewer"}
+
+data: {"type":"TEXT_MESSAGE_CHUNK","messageId":"x1","subagentRunId":"s1","delta":"research "}
+
+data: {"type":"TEXT_MESSAGE_CHUNK","messageId":"y1","subagentRunId":"s2","delta":"draft "}
+
+data: {"type":"TEXT_MESSAGE_CHUNK","subagentRunId":"s1","delta":"notes"}
+
+data: {"type":"TEXT_MESSAGE_CHUNK","subagentRunId":"s2","delta":"text"}
+
+data: {"type":"TEXT_MESSAGE_CHUNK","messageId":"p1","delta":"Parent "}
+
+data: {"type":"TOOL_CALL_CHUNK","toolCallId":"sc1","toolCallName":"fetch","subagentRunId":"s1","delta":"{}"}
+
+data: {"type":"TEXT_MESSAGE_CHUNK","delta":"summary."}
+
+data: {"type":"TOOL_CALL_RESULT","messageId":"str1","toolCallId":"sc1","content":"page"}
+
+data: {"type":"TEXT_MESSAGE_CHUNK","messageId":"z1","subagentRunId":"s4","delta":"attributed without lifecycle"}
+
+data: {"type":"SUBAGENT_FINISHED","subagentRunId":"s1","outcome":{"type":"success"}}
+
+data: {"type":"SUBAGENT_ERROR","subagentRunId":"s2","message":"writer failed"}
+
+data: {"type":"SUBAGENT_FINISHED","subagentRunId":"s3","outcome":{"type":"suspended"}}
+
+data: {"type":"RUN_FINISHED","threadId":"t1","runId":"r1"}
+
