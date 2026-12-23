@@ -2398,7 +2398,6 @@ async fn reconnect_requests_history_for_a_changed_closed_chat() {
         })
         .expect("application restart must reconstruct the count");
 
-    // Opening a visible chat is an interactive action in the focused window.
     restarted.focus(true);
     restarted.sync_event(sync::Event::Open(Some(CONV_A.into())));
     let mut interactive = std::iter::from_fn(|| pop_envelope(&mut rx, &mut host))
@@ -2471,8 +2470,6 @@ async fn an_unfocused_open_chat_counts_recovered_history_until_refocused() {
     driver.publish();
     assert_eq!(handle.unread(), 0);
 
-    // Settings is in front when the connection drops. Keep the same chat
-    // selected, and recover the missing replies on reconnect.
     driver.focus(false);
     driver.drop_session();
     let timer = driver.conn.timer_generations[Timer::Backoff.index()];
@@ -2502,7 +2499,6 @@ async fn an_unfocused_open_chat_counts_recovered_history_until_refocused() {
     assert_eq!(handle.unread(), 2, "unfocused history must count as unread");
     assert!(driver.reads.pending().is_empty());
 
-    // A later copy of the same message must not count twice.
     send_from_host(
         &mut driver,
         &mut host,

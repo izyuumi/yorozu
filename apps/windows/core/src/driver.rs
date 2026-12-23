@@ -2541,8 +2541,6 @@ impl Driver {
                     recovered,
                     replies,
                 } => {
-                    // A selected chat behind another window has not been read
-                    // just because its history has refreshed.
                     if !self.reads.focused() {
                         for (message_id, ts) in replies {
                             self.unread.reply(&conv_id, &message_id, ts);

@@ -894,8 +894,6 @@ fn check_forget_conversation_removes_saved_notices(keep_erased_error: bool) {
     let derived = resend_id(MSG);
     let notice = Some("1 attachment wasn’t resent");
 
-    // Create actual resend notices in two independent conversations with the
-    // same derived message ID. The second conversation is our retention control.
     for conv in [CONV, CONV_OTHER] {
         let err = chat_error(Some(conv), Some(MSG), RUN_FAILED_CODE, "failed", None, None);
         assert!(m.on_error(conv, &err, 100));
@@ -908,8 +906,6 @@ fn check_forget_conversation_removes_saved_notices(keep_erased_error: bool) {
         assert!(m.error_row(conv, MSG).is_some());
     }
     if !keep_erased_error {
-        // A history update can remove the old failed row while leaving the
-        // explanatory notice on the derived resend.
         assert!(m.without_stray_errors(CONV, &HashSet::new()));
         assert!(m.error_row(CONV, MSG).is_none());
         assert_eq!(m.notice(CONV, &derived), notice);
@@ -922,7 +918,6 @@ fn check_forget_conversation_removes_saved_notices(keep_erased_error: bool) {
     assert_eq!(opened.notice(CONV, &derived), notice);
     assert_eq!(opened.error_row(CONV, MSG).is_some(), keep_erased_error);
 
-    // Mirror both driver forget paths: only persist if durable state changed.
     let changed = opened.forget_conversation(CONV);
     if changed {
         opened.save_file(&dir, "k").unwrap();
