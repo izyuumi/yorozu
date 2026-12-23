@@ -20,6 +20,7 @@ mod mime;
 pub use mime::{ensure_extension, extension_mime};
 
 pub const CAPABILITY: &str = "attachments";
+pub(crate) const FORGET_FAILED: &str = "Couldn't remove cached attachments from this PC.";
 pub const RESUME_CAPABILITY: &str = "resume";
 pub const CHUNK_BYTES: usize = 160 * 1024;
 pub const DEFAULT_MAX_BYTES: u64 = 128 * 1024 * 1024;
@@ -382,11 +383,19 @@ impl ChunkRanges {
     }
 
     pub fn from_ranges(iter: impl IntoIterator<Item = (u64, u64)>) -> Self {
-        let mut out = Self::new();
-        for (start, end) in iter {
-            out.insert_range(start, end);
+        let mut ranges: Vec<_> = iter.into_iter().filter(|(s, e)| s < e).collect();
+        ranges.sort_unstable_by_key(|&(s, _)| s);
+        let mut merged: Vec<(u64, u64)> = Vec::with_capacity(ranges.len());
+        for (start, end) in ranges {
+            if let Some(last) = merged.last_mut() {
+                if start <= last.1 {
+                    last.1 = last.1.max(end);
+                    continue;
+                }
+            }
+            merged.push((start, end));
         }
-        out
+        Self { ranges: merged }
     }
 
     pub fn ranges(&self) -> &[(u64, u64)] {
@@ -500,15 +509,16 @@ impl Serialize for ChunkRanges {
 
 impl<'de> Deserialize<'de> for ChunkRanges {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let raw = Vec::<Vec<u64>>::deserialize(deserializer)?;
-        let mut out = Self::new();
-        for pair in raw {
-            if pair.len() != 2 || pair[0] > pair[1] || pair[1] > MAX_COUNTER {
-                return Err(serde::de::Error::custom("bad chunk range"));
-            }
-            out.insert_range(pair[0], pair[1]);
+        let raw = Vec::<[u64; 2]>::deserialize(deserializer)?;
+        if raw
+            .iter()
+            .any(|[start, end]| start > end || *end > MAX_COUNTER)
+        {
+            return Err(serde::de::Error::custom("bad chunk range"));
         }
-        Ok(out)
+        Ok(Self::from_ranges(
+            raw.into_iter().map(|[start, end]| (start, end)),
+        ))
     }
 }
 
@@ -1130,7 +1140,7 @@ impl Machine {
                 .is_some_and(|d| now >= d.deadline_ms)
     }
 
-    pub fn wipe(&mut self) {
+    pub(crate) fn wipe(&mut self) -> io::Result<()> {
         self.online = false;
         self.host_attachments = None;
         self.resumable = false;
@@ -1140,7 +1150,10 @@ impl Machine {
         self.wanted_downloads.clear();
         self.active_download = None;
         self.views.clear();
-        let _ = fs::remove_dir_all(&self.dir);
+        match fs::remove_dir_all(&self.dir) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
     }
 
     pub fn stage_file(
@@ -1650,8 +1663,22 @@ impl Machine {
             .active_download
             .as_ref()
             .is_some_and(|d| d.attachment.id == attachment.id)
-            || self.wanted_downloads.iter().any(|a| a.id == attachment.id)
         {
+            return Ok(());
+        }
+        if self.wanted_downloads.iter().any(|a| a.id == attachment.id) {
+            if self
+                .wanted_downloads
+                .front()
+                .is_some_and(|a| a.id == attachment.id)
+                && self.views.iter().any(|view| {
+                    view.attachment_id == attachment.id
+                        && view.direction == TransferDirection::Download
+                        && view.status == TransferStatus::Paused
+                })
+            {
+                self.pump_downloads(now, effects);
+            }
             return Ok(());
         }
         let total = chunk_count(attachment.size);
@@ -2371,7 +2398,6 @@ impl Machine {
         let length = match sync_and_len(&active.part_path) {
             Ok(len) => len,
             Err(err) => {
-                self.discard_download_files(&active.attachment.id);
                 self.wanted_downloads.pop_front();
                 let transfer_err = TransferError::Io(err.to_string());
                 self.set_view_failed(&active.attachment.id, transfer_err.to_string());
@@ -2408,7 +2434,6 @@ impl Machine {
             return;
         }
         if let Err(err) = atomic_replace(&active.part_path, &active.final_path) {
-            self.discard_download_files(&active.attachment.id);
             self.wanted_downloads.pop_front();
             let transfer_err = TransferError::Io(err.to_string());
             self.set_view_failed(&active.attachment.id, transfer_err.to_string());

@@ -124,6 +124,7 @@ pub enum Effect {
         opened: bool,
         replied: bool,
         recovered: Vec<String>,
+        replies: Vec<(String, i64)>,
     },
     Reacted {
         conv_id: String,
@@ -132,18 +133,21 @@ pub enum Effect {
     },
 }
 impl Machine {
+    pub(crate) fn title_hint(&self, conv: &Conversation) -> Option<String> {
+        conv.title.clone().or_else(|| {
+            self.items(&conv.conv_id)
+                .iter()
+                .find(|i| i.kind == "user")
+                .and_then(|i| i.text.lines().next())
+                .map(str::to_owned)
+        })
+    }
+
     pub fn title_for(&self, locale: Locale, conv: &Conversation) -> String {
-        conv.title
-            .clone()
-            .or_else(|| {
-                self.items(&conv.conv_id)
-                    .iter()
-                    .find(|i| i.kind == "user")
-                    .and_then(|i| i.text.lines().next())
-                    .map(str::to_owned)
-            })
+        self.title_hint(conv)
             .unwrap_or_else(|| i18n::lookup(locale, "New conversation").to_owned())
     }
+
     pub fn title(&self, conv: &Conversation) -> String {
         self.title_for(Locale::system(), conv)
     }
@@ -531,6 +535,7 @@ impl Machine {
                             opened: false,
                             replied: false,
                             recovered: Vec::new(),
+                            replies: Vec::new(),
                         });
                     }
                     if let Some(o) = self.open.as_mut().filter(|_| merge) {
@@ -618,6 +623,11 @@ impl Machine {
                             newest,
                             opened,
                             replied,
+                            replies: items
+                                .iter()
+                                .filter(|i| i.kind == "agent")
+                                .map(|i| (i.id.clone(), i.ts))
+                                .collect(),
                             recovered: items
                                 .iter()
                                 .filter(|item| {
