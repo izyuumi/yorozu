@@ -23,6 +23,7 @@ test("devices: list, add by invite, push, revoke another, revoke this device", {
   const lost = await a.wait(e => e.ev === "devices" && e.invite?.error, from);
   assert.equal(lost.invitePending, false); assert.equal(lost.invite.hasLink, false);
   await a.wait(e => e.ev === "conn" && e.state === "Open", from);
+  await a.wait(e => e.ev === "devices" && e.roster > lost.roster, from);
   from = a.events.length; await host.release();
   const invite = (await a.wait(e => e.ev === "devices" && e.invite?.hasLink, from)).invite;
   assert.equal(invite.error, null);
