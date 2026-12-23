@@ -1,0 +1,7 @@
+{
+  "identifier": "macos-import",
+  "description": "Pairing import commands for the main window on macOS.",
+  "windows": ["main"],
+  "platforms": ["macOS"],
+  "permissions": ["allow-import-pairing", "allow-skip-import"]
+}
