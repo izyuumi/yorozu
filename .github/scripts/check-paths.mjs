@@ -1,0 +1,36 @@
+import { execFileSync } from 'node:child_process';
+
+const paths = {
+  app: /^(testdata\/|apps\/ios\/|packages\/|plugins\/)/,
+  verify_ios: /^(\.claude\/skills\/verify-yorozu\/(bin\/|test\/ownership\.test\.ts$)|\.github\/scripts\/verify-ios-locale\.sh$)/,
+  relay: /^(apps\/relay\/|apps\/ios\/Tests\/Fixtures\/|plugins\/openclaw-yorozu\/src\/|pnpm-lock\.yaml$)/,
+  mcp: /^(apps\/mcp\/|apps\/ios\/|plugins\/openclaw-yorozu\/|docs\/|README\.md$|apps\/web\/worker\.mjs$|pnpm-lock\.yaml$)/,
+  web: /^(apps\/web\/|apps\/mcp\/|pnpm-lock\.yaml$)/,
+  plugin: /^(testdata\/|plugins\/openclaw-yorozu\/|apps\/ios\/Tests\/Fixtures\/)/,
+  windows_core: /^(testdata\/|apps\/windows\/|packages\/YorozuWire\/Tests\/YorozuWireTests\/Fixtures\/|plugins\/openclaw-yorozu\/src\/|apps\/relay\/src\/|apps\/relay\/package\.json$|pnpm-lock\.yaml$)/,
+};
+const policy = /^\.github\/(workflows\/checks\.yml|scripts\/check-paths(?:\.test)?\.mjs)$/;
+const sha = /^[0-9a-f]{40}$/;
+const git = (...args) => execFileSync('git', args, { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
+
+function changedFiles({ BASE, PR_HEAD, GITHUB_SHA, GITHUB_EVENT_NAME, GITHUB_REF }) {
+  if (GITHUB_EVENT_NAME !== 'pull_request' || !/^refs\/pull\/[0-9]+\/merge$/.test(GITHUB_REF ?? '') ||
+      ![BASE, PR_HEAD, GITHUB_SHA].every(value => sha.test(value ?? ''))) return null;
+  if (git('rev-parse', '--verify', 'HEAD').trim() !== GITHUB_SHA) return null;
+  const parents = git('show', '-s', '--format=%P', 'HEAD').trim().split(' ');
+  if (parents.length !== 2 || !sha.test(parents[0]) || parents[1] !== PR_HEAD) return null;
+  git('merge-base', '--is-ancestor', BASE, parents[0]);
+  return git('diff', '--name-only', '--no-renames', '-z', parents[0], 'HEAD', '--').split('\0').filter(Boolean);
+}
+
+let files = null;
+try {
+  files = changedFiles(process.env);
+} catch {
+  files = null;
+}
+if (!files) console.error('Unable to verify pull request merge ancestry; selecting every check.');
+const all = !files || files.some(file => policy.test(file));
+for (const [name, pattern] of Object.entries(paths)) {
+  console.log(`${name}=${all || files.some(file => pattern.test(file))}`);
+}
