@@ -102,6 +102,12 @@ pub struct UserPayload {
     pub reply_to: Option<ReplyTo>,
 }
 
+impl UserPayload {
+    fn has_resend_content(&self) -> bool {
+        !self.text.trim().is_empty() || self.attachments.iter().any(|a| a.failure.is_none())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResendOutcome {
     Ignored,
@@ -888,7 +894,7 @@ impl Machine {
             return false;
         }
         self.find_original_payload(conv_id, original_message_id, open_items, outbox_rows)
-            .is_some()
+            .is_some_and(|payload| payload.has_resend_content())
     }
 
     pub fn prepare_resend(
@@ -909,15 +915,15 @@ impl Machine {
             return ResendOutcome::Ignored;
         };
 
+        if !original.has_resend_content() {
+            return ResendOutcome::Ignored;
+        }
         let kept: Vec<Attachment> = original
             .attachments
             .iter()
             .filter(|a| a.failure.is_none())
             .cloned()
             .collect();
-        if original.text.trim().is_empty() && kept.is_empty() {
-            return ResendOutcome::Ignored;
-        }
 
         let derived = resend_id(original_message_id);
         let mut collapsed = false;
