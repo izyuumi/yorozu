@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.20.0
+
+### Features
+
+- **plugin:** rolling attachment budget for earlier turns (#1130)
+- drag agent files out and add a Downloads page (#1131)
+- add thread sections and device attribution (#1129)
+- on-demand Mac remote screen and input session (#1120) (#1122)
+
 ## 0.19.0
 
 ### Features
