@@ -35,6 +35,7 @@ public enum WireEvent: Equatable, Sendable {
     case authHealth(AuthHealth)
     case remoteSession(RemoteSession)
     case remoteSignal(RemoteSignal)
+    case hostState(HostState)
     case unknown(kind: String, data: JSONValue?)
 
     public var kind: String {
@@ -71,6 +72,7 @@ public enum WireEvent: Equatable, Sendable {
         case .authHealth: "auth_health"
         case .remoteSession: "remote_session"
         case .remoteSignal: "remote_signal"
+        case .hostState: "host_state"
         case .unknown(let kind, _): kind
         }
     }
@@ -1229,6 +1231,8 @@ extension WireEvent: Codable {
             if let v = data(RemoteSession.self), v.valid { self = .remoteSession(v); return }
         case "remote_signal":
             if let v = data(RemoteSignal.self), v.valid { self = .remoteSignal(v); return }
+        case "host_state":
+            if let v = data(HostState.self) { self = .hostState(v); return }
         default:
             break
         }
@@ -1271,6 +1275,7 @@ extension WireEvent: Codable {
         case .authHealth(let v): try c.encode(v, forKey: .data)
         case .remoteSession(let v): try c.encode(v, forKey: .data)
         case .remoteSignal(let v): try c.encode(v, forKey: .data)
+        case .hostState(let v): try c.encode(v, forKey: .data)
         case .unknown(_, let v): try c.encodeIfPresent(v, forKey: .data)
         }
     }

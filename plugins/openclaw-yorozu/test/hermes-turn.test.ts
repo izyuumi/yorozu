@@ -72,7 +72,7 @@ const { createHermesState, hermesKeys } = await import("../src/backends.ts");
 const { externalTurn } = await import("../src/conversation.ts");
 const { createHermesClient } = await import("../src/hermes-client.ts");
 const { hermesClients, INSTRUCTIONS, requestBody, routedRerun, routeMessage } = await import("../src/hermes-turn.ts");
-const { stopTurn } = await import("../src/turns.ts");
+const { busyConversations, stopTurn, watchTurns } = await import("../src/turns.ts");
 const { createLedger } = await import("../src/ledger.ts");
 const { park, runParked } = await import(src("retry.ts")) as typeof import("../src/retry.ts");
 const { activity, pushes } = await import(relay) as { activity: { convId: string; kind: string }[]; pushes: unknown[] };
@@ -1450,6 +1450,31 @@ test("19. each error path writes exactly one turn-end line", async (t) => {
     assert.equal(failed.fail("first"), true);
     assert.equal(failed.done(), false);
     assert.deepEqual(errors(), ["first"]);
+  });
+  await t.test("externalTurn: a turn past the typing cap stays in the host state until it ends or parks", (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
+    const ctx = { cfg: {}, accountId: "default", log: logger([]), agent: "main", mediaMaxBytes: 1, presentationSdk: {} } as never;
+    const { convId } = conversation();
+    const seen: boolean[] = [];
+    watchTurns(() => {
+      const busy = busyConversations().includes(convId);
+      if (seen.at(-1) !== busy) seen.push(busy);
+    });
+    t.after(() => watchTurns());
+    const m = message(convId);
+    const turn = externalTurn(ctx, m, 0);
+    turn.started();
+    t.mock.timers.tick(30 * 60 * 1000);
+    const typing = () => (host.sent as Sent[]).filter((e) => e.kind === "typing" && e.data.convId === convId).map((e) => e.data.active);
+    assert.deepEqual([typing().at(0), typing().at(-1)], [true, false], "typing is capped off");
+    assert.ok(busyConversations().includes(convId), "the turn still runs");
+    turn.parked();
+    assert.ok(!busyConversations().includes(convId), "a parked turn is not in progress");
+    const retry = externalTurn(ctx, m, 1);
+    assert.ok(busyConversations().includes(convId), "its retry is");
+    assert.equal(retry.done(), true);
+    assert.ok(!busyConversations().includes(convId));
+    assert.deepEqual(seen, [true, false, true, false], "each change is reported");
   });
 });
 

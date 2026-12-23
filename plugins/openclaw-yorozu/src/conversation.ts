@@ -31,7 +31,7 @@ import { yorozuRuntime } from "./runtime.js";
 import { maybeTitle } from "./sessions.js";
 import { isSignInStop, loginHeading, redactLoginCompletion, rewriteLoginHeading, SIGN_IN_BUSY, signIns, type SignInAnswer, type SignInClaim, type SignInRecord } from "./signin.js";
 import { PEER } from "./target.js";
-import { dispatchTurn, registerTurn, removeTurn, runningTurn, type TurnEnd } from "./turns.js";
+import { dispatchTurn, parkTurn, registerTurn, removeTurn, runningTurn, type TurnEnd } from "./turns.js";
 
 export { liveTurn } from "./turns.js";
 
@@ -646,6 +646,7 @@ export function externalTurn(ctx: ConversationContext, message: Message, attempt
       ended = true;
       delete owner.stop;
       typingOff();
+      parkTurn(owner);
       ledger?.turnEnded(messageId, convId, { parked: true, queued: false });
     },
     done() {

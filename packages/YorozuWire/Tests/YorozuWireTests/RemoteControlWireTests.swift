@@ -32,6 +32,15 @@ struct RemoteControlWireTests {
         }
     }
 
+    @Test func decodesTheHostState() throws {
+        #expect(try decode(#"{"kind":"host_state","data":{"turns":["\#(convId)"],"remote":"live","x":1}}"#)
+            == .hostState(HostState(turns: [convId], remote: "live")))
+        #expect(try decode(#"{"kind":"host_state","data":{"turns":[]}}"#) == .hostState(HostState()))
+        #expect(try decode(#"{"kind":"host_state","data":{"turns":[],"remote":"someday"}}"#) == .hostState(HostState(remote: "someday")),
+            "a status this build does not know still reads as busy")
+        guard case .unknown("host_state", _) = try decode(#"{"kind":"host_state","data":{}}"#) else { Issue.record("accepted no turns"); return }
+    }
+
     @Test func malformedOrFutureSessionsAreUnknown() throws {
         for data in [
             #"{"convId":"\#(convId)","sessionId":"\#(sessionId)","state":"paused"}"#,

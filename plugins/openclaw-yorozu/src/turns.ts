@@ -4,8 +4,19 @@ import type { Ledger } from "./ledger.js";
 type LiveTurn = { steps: number; startedAt: number };
 type Route = { messageId: string; agentId: string; sessionKey: string };
 type Stop = () => boolean | Promise<boolean>;
-type Turn = LiveTurn & { generation?: number; route?: Route; steered?: (() => void)[]; stop?: Stop };
+type Turn = LiveTurn & { generation?: number; route?: Route; steered?: (() => void)[]; stop?: Stop; parked?: true };
 const turns = new Map<string, Map<string, Turn>>();
+let changed: (() => void) | undefined;
+
+export const watchTurns = (listener?: () => void): void => void (changed = listener);
+
+export const busyConversations = (): string[] =>
+  [...turns].filter(([, runs]) => [...runs.values()].some((run) => !run.parked)).map(([convId]) => convId);
+
+export function parkTurn(turn: Turn): void {
+  turn.parked = true;
+  changed?.();
+}
 
 export function registerTurn(message: Message, route?: Route): Turn {
   let runs = turns.get(message.convId);
@@ -15,7 +26,9 @@ export function registerTurn(message: Message, route?: Route): Turn {
     runs.delete(message.messageId);
     run.route = route;
   }
+  delete run.parked;
   runs.set(message.messageId, run);
+  changed?.();
   return run;
 }
 
@@ -26,6 +39,7 @@ export function invalidateTurns(convId: string, liveGeneration?: number) {
     if (liveGeneration === undefined || turn.generation !== liveGeneration) runs.delete(id);
   }
   if (!runs.size) turns.delete(convId);
+  changed?.();
 }
 
 export function removeTurn(message: Message, owner: Turn): void {
@@ -33,6 +47,7 @@ export function removeTurn(message: Message, owner: Turn): void {
   if (runs?.get(message.messageId) !== owner) return;
   runs.delete(message.messageId);
   if (!runs.size) turns.delete(message.convId);
+  changed?.();
 }
 
 function runOwner(convId: string): Turn | undefined {
@@ -73,7 +88,8 @@ export function dispatchTurn(message: Message, ledger: Ledger | undefined, attem
     const ownsActivity = current ? current === live : !followup;
     const parked = kind === "retrying";
     if (live) {
-      if (!parked) removeTurn(message, live);
+      if (parked) parkTurn(live);
+      else removeTurn(message, live);
       delete live.route;
       delete live.stop;
       for (const settleInput of live.steered ?? []) settleInput();

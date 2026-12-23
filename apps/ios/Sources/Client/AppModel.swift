@@ -52,6 +52,7 @@ final class AppModel {
     @ObservationIgnored private(set) var remoteUnseenUntil: Int64 = 0
     @ObservationIgnored private var remoteUnseenSince = Int64(Date().timeIntervalSince1970 * 1000)
     @ObservationIgnored private var sessionLive = false
+    @ObservationIgnored private(set) var hostState: HostState?
     #endif
     private(set) var devices: [DeviceInfo]?
     private(set) var devicesError: String?
@@ -574,7 +575,7 @@ final class AppModel {
         #if os(iOS)
         let platformCapabilities = [Self.approvalsCapability, RemoteSession.capability]
         #else
-        let platformCapabilities = [RemoteSession.capability]
+        let platformCapabilities = [RemoteSession.capability, HostState.capability]
         #endif
         let local = PeerInfo(app: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0",
             name: DeviceModel.name, capabilities: [Attachment.capability, Devices.capability, ReplyTo.capability, Reaction.capability,
@@ -856,6 +857,7 @@ final class AppModel {
             remote.expire(now: now())
             #if os(macOS)
             sessionLive = true
+            hostState = nil
             if remoteAvailable { remoteUnseenUntil = remoteUnseenSince + IdleUpdate.unseenRemote }
             #endif
             confirmedApprovalCards.removeAll()
@@ -1256,6 +1258,12 @@ final class AppModel {
             remote.confirm(signal.sessionId)
             guard remote.mediaAllowed(signal.sessionId) else { return }
             if let remoteSignals { remoteSignals(signal) } else { remote.queue(signal) }
+        case .hostState(let reported):
+            #if os(macOS)
+            if hostReports { hostState = reported }
+            #else
+            _ = reported
+            #endif
         case .peerInfo, .message, .upload, .uploadStatus, .download, .foreground, .historyRequest, .convPatch, .devicePatch, .liveActivity, .pushToken,
              .pushPreviewKey, .directHints, .unknown:
             break
@@ -1266,6 +1274,8 @@ final class AppModel {
     func setUnsent(_ composer: UUID, _ unsent: Bool) {
         if unsent { unsentComposers.insert(composer) } else { unsentComposers.remove(composer) }
     }
+
+    var hostReports: Bool { !isDemo && hostInfo?.capabilities.contains(HostState.capability) == true }
     #endif
 
     var remoteAvailable: Bool { !isDemo && hostInfo?.capabilities.contains(RemoteSession.capability) == true }
@@ -1293,6 +1303,7 @@ final class AppModel {
 
     private func remoteLost() {
         #if os(macOS)
+        hostState = nil
         if sessionLive {
             sessionLive = false
             remoteUnseenSince = now()

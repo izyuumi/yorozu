@@ -50,13 +50,18 @@ final class IdleUpdate {
 
 extension AppModel {
     var agentIdle: Bool {
-        !isDemo && (pairing == nil || state == .ready) && typing.isEmpty && awaitingReply.isEmpty
+        guard !isDemo, typing.isEmpty, awaitingReply.isEmpty else { return false }
+        if pairing == nil || state == .updateRequired || state == .unpaired { return true }
+        return state == .ready && (!hostReports || hostState?.turns.isEmpty == true)
     }
 
     func idleUpdateInputs(automatic: Bool, lastInput: Date, voice: VoiceSends? = nil) -> IdleUpdate.Inputs {
-        .init(automatic: automatic, agentIdle: agentIdle, lastInput: lastInput,
-            draft: !unsentComposers.isEmpty || !(voice ?? .shared).pending.isEmpty,
-            remote: remote.active || now() < remoteUnseenUntil)
+        let voiceHeld = (voice ?? .shared).pending.contains { convId, clips in
+            clips.contains { $0.failure == nil || conversations[convId] != nil }
+        }
+        return .init(automatic: automatic, agentIdle: agentIdle, lastInput: lastInput,
+            draft: !unsentComposers.isEmpty || voiceHeld,
+            remote: remote.active || (hostReports ? hostState?.remote != nil : now() < remoteUnseenUntil))
     }
 }
 #endif

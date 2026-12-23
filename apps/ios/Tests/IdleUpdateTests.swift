@@ -180,6 +180,107 @@ import YorozuWire
         #expect(!held(), "a brief disconnect long ago no longer holds")
     }
 
+    private func reconnect(_ harness: ModelHarness, _ model: AppModel, to host: PeerInfo) async throws {
+        let transport = try #require(harness.scripted)
+        await transport.emit(.state(.offline))
+        try #require(await harness.settled { model.state != .ready })
+        await transport.emit(.state(.connecting))
+        await transport.emit(.state(.ready))
+        await transport.emit(.sessionOpen(host))
+        try #require(await harness.settled { model.state == .ready })
+    }
+
+    @Test func aTurnLongerThanTheTypingCapHoldsTheInstallUntilItEnds() async throws {
+        let harness = try ModelHarness()
+        _ = try harness.store(paired: true)
+        let model = try await harness.openFirstSession(capabilities: [HostState.capability])
+        #expect(harness.transports.local?.capabilities.contains(HostState.capability) == true)
+        let transport = try #require(harness.scripted)
+        var installs = 0
+        let lastInput = Date(timeIntervalSinceNow: -IdleUpdate.quietInput)
+        let updater = IdleUpdate(inputs: { model.idleUpdateInputs(automatic: true, lastInput: lastInput) })
+        updater.ready { installs += 1 }
+        #expect(!model.agentIdle, "the host has not said yet")
+
+        await transport.emit(.event(.typing(Typing(convId: harness.convId, active: true))))
+        await transport.emit(.event(.hostState(HostState(turns: [harness.convId]))))
+        try #require(await harness.settled { model.hostState?.turns == [harness.convId] })
+        await transport.emit(.event(.typing(Typing(convId: harness.convId, active: false))))
+        try #require(await harness.settled { model.typing.isEmpty })
+        #expect(!model.agentIdle, "typing capped off, the turn still runs")
+        #expect(!settles(updater))
+        #expect(!settles(updater))
+        #expect(installs == 0)
+
+        await transport.emit(.event(.hostState(HostState())))
+        try #require(await harness.settled { model.agentIdle })
+        #expect(settles(updater))
+        #expect(installs == 1)
+    }
+
+    @Test func aReconnectToAHostReportingNoRemoteSessionDoesNotWait() async throws {
+        let harness = try ModelHarness()
+        _ = try harness.store(paired: true)
+        let host = PeerInfo(app: "test", capabilities: [RemoteSession.capability, HostState.capability])
+        let model = try await harness.openFirstSession(capabilities: host.capabilities)
+        let transport = try #require(harness.scripted)
+        try await reconnect(harness, model, to: host)
+        var installs = 0
+        let lastInput = Date(timeIntervalSinceNow: -IdleUpdate.quietInput)
+        let updater = IdleUpdate(inputs: { model.idleUpdateInputs(automatic: true, lastInput: lastInput) })
+        updater.ready { installs += 1 }
+        #expect(!settles(updater), "the host has not said yet")
+
+        await transport.emit(.event(.hostState(HostState())))
+        try #require(await harness.settled { model.hostState != nil })
+        #expect(settles(updater))
+        #expect(installs == 1)
+    }
+
+    @Test func aSessionAlreadyRunningAtReconnectHoldsTheInstallUntilTheHostSaysItEnded() async throws {
+        let harness = try ModelHarness()
+        _ = try harness.store(paired: true)
+        let host = PeerInfo(app: "test", capabilities: [RemoteSession.capability, HostState.capability])
+        let model = try await harness.openFirstSession(capabilities: host.capabilities)
+        let transport = try #require(harness.scripted)
+        try await reconnect(harness, model, to: host)
+        var installs = 0
+        let lastInput = Date(timeIntervalSinceNow: -IdleUpdate.quietInput)
+        let updater = IdleUpdate(inputs: { model.idleUpdateInputs(automatic: true, lastInput: lastInput) })
+        updater.ready { installs += 1 }
+
+        await transport.emit(.event(.hostState(HostState(remote: "live"))))
+        try #require(await harness.settled { model.hostState?.remote == "live" })
+        #expect(!model.remote.active, "the session was never replayed")
+        #expect(!settles(updater))
+        let later = model.remoteUnseenUntil + 1
+        model.now = { later }
+        #expect(!settles(updater), "held for as long as the host reports it")
+        #expect(installs == 0)
+
+        await transport.emit(.event(.hostState(HostState())))
+        try #require(await harness.settled { model.hostState?.remote == nil })
+        #expect(settles(updater))
+        #expect(installs == 1)
+
+        updater.ready { installs += 1 }
+        await transport.emit(.event(.hostState(HostState(remote: "live"))))
+        try #require(await harness.settled { model.hostState?.remote == "live" })
+        await transport.emit(.state(.offline))
+        try #require(await harness.settled { model.hostState == nil })
+        #expect(!model.idleUpdateInputs(automatic: true, lastInput: lastInput).remote, "a lost connection drops the report")
+    }
+
+    @Test func aHostThatMustBeUpdatedForDoesNotBlockTheUpdate() async throws {
+        let harness = try ModelHarness()
+        _ = try harness.store(paired: true)
+        let model = try await harness.openFirstSession(capabilities: [HostState.capability])
+        await harness.scripted?.emit(.state(.updateRequired))
+        try #require(await harness.settled { model.state == .updateRequired })
+        #expect(model.agentIdle)
+        #expect(!model.idleUpdateInputs(automatic: true, lastInput: .distantPast).remote)
+    }
+
     @Test func aForgottenConversationsLiveSessionStillDefersTheInstall() {
         let updater = makeUpdater()
         let sessionId = WireEvent.newId()

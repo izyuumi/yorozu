@@ -102,6 +102,7 @@ extension VoiceSessionTests {
             let lastInput = Date(timeIntervalSinceNow: -IdleUpdate.quietInput)
             let updater = IdleUpdate(inputs: { model.idleUpdateInputs(automatic: true, lastInput: lastInput, voice: sends) })
             updater.ready { installs += 1 }
+            let conv = harness.convId
 
             sends.add(clip(engine), in: conv) { _ in }
             #expect(!updater.poll())
@@ -118,6 +119,23 @@ extension VoiceSessionTests {
             #expect(!updater.poll())
             #expect(updater.poll())
             #expect(installs == 1)
+        }
+
+        @Test func aFailedClipInAConversationWithNoRowDoesNotHoldTheIdleUpdate() async throws {
+            PreviewScene.transcript = nil
+            let harness = try ModelHarness()
+            _ = try harness.store(paired: true)
+            let model = try await harness.openFirstSession()
+            let engine = HeldEngine()
+            let sends = VoiceSends()
+            func held() -> Bool { model.idleUpdateInputs(automatic: true, lastInput: .distantPast, voice: sends).draft }
+
+            sends.add(clip(engine), in: conv) { _ in }
+            #expect(held(), "a clip being transcribed holds the update wherever it is")
+            #expect(await engine.reaches(1))
+            await engine.answer(.failure(SpeechEngineError.modelUnavailable))
+            #expect(await eventually { sends.pending[conv]?.first?.failure != nil })
+            #expect(!held(), "nothing on screen can retry or delete it")
         }
 
         private func clip(_ engine: HeldEngine) -> VoiceClip {

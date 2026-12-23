@@ -24,6 +24,7 @@ import {
   type DeviceList,
   type DevicePatch,
   type Event,
+  type HostState,
   type Reaction,
   type PeerInfo,
   type RemoteSession,
@@ -40,6 +41,7 @@ import { RelaySession } from "./relay-session.js";
 import { dispatchRemote, RemoteControl, type RemoteHostDriver } from "./remote-control.js";
 import { devicePreviewKey, firstLine, previewPlaintext, pushTitle, sealPreview, threadRef } from "./push.js";
 import { listCursors, mergeCursor } from "./reads.js";
+import { busyConversations, watchTurns } from "./turns.js";
 import { b64u, decodeFrame, fingerprint, signFrame } from "./wire.js";
 
 const PING = JSON.stringify({ type: "ping" });
@@ -267,8 +269,22 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
     broadcast: (events) => void hub.broadcast(events),
     sendTo: (deviceKey, events) => hub.sendTo(deviceKey, events),
     peers: () => hub.peers(REMOTE_CONTROL),
+    changed: () => publishState(),
     log,
   });
+  const hostState = (): HostState => {
+    const status = remote ? remote.status : undefined;
+    return { turns: busyConversations(), ...(status && { remote: status }) };
+  };
+  let statePublished = JSON.stringify(hostState());
+  const publishState = () => {
+    const data = hostState();
+    const key = JSON.stringify(data);
+    if (key === statePublished) return;
+    statePublished = key;
+    hub.broadcast([{ kind: "host_state", data }]);
+  };
+  watchTurns(publishState);
 
   async function dispatch({ deviceKey, event, reply, refuse, generation }: Request): Promise<boolean> {
     switch (event.kind) {
@@ -362,6 +378,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
     }),
     directHints: () => direct?.listening ? hints : undefined,
     authHealth: () => health,
+    hostState,
     staticKeyOf: (deviceKey) => getDevice(deviceKey).then(
       (device) => device
         ? { ...(device.browser ? { browser: true as const } : { staticPub: device.staticPub }), ...(device.kex === "pq1" && { kex: device.kex }) }
@@ -700,6 +717,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
   }
   } finally {
     me?.authHealth?.stop();
+    watchTurns();
     me?.remote?.stop();
     for (const close of [() => activities.stop(), () => stopWatching?.(), () => bonjour?.close(),
       () => direct?.close(), () => closeLocal?.()]) {

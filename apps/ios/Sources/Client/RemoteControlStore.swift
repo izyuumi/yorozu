@@ -40,15 +40,17 @@ struct RemoteControlStore: Equatable {
     private(set) var viewing: String?
     private var offer: RemoteSignal?
     private var queued: [RemoteSignal] = []
+    #if os(macOS)
     private var forgotten: Set<String> = []
+
+    var active: Bool { !forgotten.isEmpty || bubbles.values.contains(where: \.running) }
+    #endif
 
     func bubbles(in convId: String) -> [RemoteBubble] {
         bubbles.values.filter { $0.convId == convId }.sorted { ($0.receivedAt, $0.sessionId) < ($1.receivedAt, $1.sessionId) }
     }
 
     var viewed: RemoteBubble? { viewing.flatMap { bubbles[$0] } }
-
-    var active: Bool { !forgotten.isEmpty || bubbles.values.contains(where: \.running) }
 
     func mediaAllowed(_ sessionId: String) -> Bool {
         viewing == sessionId && bubbles[sessionId].map { $0.mine && [.connecting, .live].contains($0.phase) } == true
@@ -64,7 +66,9 @@ struct RemoteControlStore: Equatable {
         case .failed: .failed
         case .locked: .locked
         }
+        #if os(macOS)
         if ![.pending, .live].contains(phase) { forgotten.remove(session.sessionId) }
+        #endif
         let thumbnail = session.thumbnailData.flatMap { RemoteBubble.image($0) == nil ? nil : $0 }
         guard var bubble = bubbles[session.sessionId] else {
             insert(RemoteBubble(sessionId: session.sessionId, convId: session.convId, phase: phase,
@@ -127,7 +131,9 @@ struct RemoteControlStore: Equatable {
             bubbles[id]?.token = nil
             bubbles[id]?.reason = bubble.phase == .pending ? "expired" : "disconnected"
         }
+        #if os(macOS)
         forgotten.removeAll()
+        #endif
         stopViewing()
     }
 
@@ -181,7 +187,9 @@ struct RemoteControlStore: Equatable {
     }
 
     mutating func forget(convId: String) {
+        #if os(macOS)
         forgotten.formUnion(bubbles.values.filter { $0.convId == convId && $0.running }.map(\.sessionId))
+        #endif
         bubbles = bubbles.filter { $0.value.convId != convId }
         if let viewing, bubbles[viewing] == nil { stopViewing() }
     }
