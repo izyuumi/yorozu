@@ -280,7 +280,8 @@ mod tests {
         assert_ne!(ja.about, en.about);
         assert_eq!(ja.zoom_in, i18n::lookup(Locale::Ja, "Zoom In"));
         assert_ne!(ja.zoom_in, en.zoom_in);
-        assert_eq!(ja.quit, "Quit Yorozu");
+        assert_eq!(ja.quit, i18n::lookup(Locale::Ja, "Quit Yorozu"));
+        assert_ne!(ja.quit, en.quit);
         assert_eq!(ja.edit, "Edit");
     }
 }
