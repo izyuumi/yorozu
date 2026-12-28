@@ -40,6 +40,8 @@ export const host = {
   skillPrepare: undefined,
   files: undefined,
   typingCap: false,
+  runtimeScope: undefined,
+  broadcast: undefined,
 };
 
 const openKeyedStore = ({ namespace, maxEntries, retention }) => {
@@ -234,8 +236,11 @@ export const loadMessageTimes = async () => {};
 export const loadReactions = async () => {};
 export const reactionActions = {};
 export const userReaction = () => {};
-export const yorozuRuntime = { getRuntime: () => ({ state: { openKeyedStore }, channel: { reply: {} }, gateway: { subscribeSessionChanges: (listener) => { host.sessionChange = listener; return () => { delete host.sessionChange; }; } } }) };
-export const broadcast = (events) => host.sent.push(...events);
+const inRuntimeScope = () => {
+  if (host.runtimeScope && !host.runtimeScope.getStore()) throw new Error("Yorozu runtime not initialised");
+};
+export const yorozuRuntime = { getRuntime: () => inRuntimeScope() ?? ({ state: { openKeyedStore }, channel: { reply: {} }, gateway: { subscribeSessionChanges: (listener) => { host.sessionChange = listener; return () => { delete host.sessionChange; }; } } }) };
+export const broadcast = (events, ...rest) => host.broadcast ? host.broadcast(events, ...rest) : host.sent.push(...events);
 export const activityTurn = (convId, change) => host.calls?.push({ kind: "activity", convId, change });
 export const requestAuthHealthCheck = () => {};
 export const modelCallEnded = () => {};

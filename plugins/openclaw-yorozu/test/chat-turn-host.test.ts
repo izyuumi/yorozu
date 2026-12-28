@@ -87,7 +87,7 @@ for (const id of ["plain-turn-host-stop", "tool-turn-done-reply-stop", "interim-
       },
     };
     const h = makeHub(routes);
-    t.mock.property(host, "sent", { push: (...events: Event[]) => h.hub.broadcast(events) });
+    t.mock.property(host, "broadcast", (events: Event[], generationOnly?: boolean, interim?: boolean) => h.hub.broadcast(events, generationOnly, interim));
     const peer = await h.connect();
     await peer.send(start.peerInfo);
     const observed: { at: number; event: unknown }[] = [];
@@ -179,8 +179,11 @@ for (const id of ["plain-turn-host-stop", "tool-turn-done-reply-stop", "interim-
         const device = newDevice();
         const other = await h.connect(device);
         await other.send(start.peerInfo);
+        const typing = (active: boolean): Event => ({ kind: "typing", data: { convId, active } });
+        assert.deepEqual(other.drain(), [typing(true)], "a device joining mid-turn does not wait for the next keepalive");
         await other.send({ kind: "history", data: { convId } });
-        const [initial] = other.drain();
+        const [initial, ...following] = other.drain();
+        assert.deepEqual(following, [typing(true)], "a page that ends in an agent row does not hide a running turn");
         assert.ok(initial?.kind === "history" && "items" in initial.data);
         assert.deepEqual(initial.data.items.map(row => row.id), [end.state.transcript[0]!.id]);
         const after = initial.data.items[0]!.seq;
@@ -204,6 +207,7 @@ for (const id of ["plain-turn-host-stop", "tool-turn-done-reply-stop", "interim-
           assert.deepEqual(other.drain(), []);
           const back = await h.connect(device);
           await back.send(start.peerInfo);
+          assert.deepEqual(back.drain(), [typing(false)], "a device that missed the stop gets it on return");
           await back.send({ kind: "history", data: { convId, after } });
           const [page, ...extra] = back.drain();
           assert.deepEqual(extra, []);

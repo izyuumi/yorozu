@@ -384,6 +384,38 @@ import YorozuWire
         #expect(ended(model))
     }
 
+    @Test(arguments: ["attachment_missing", "internal", "run_failed"])
+    func anErrorForAWaitingFollowUpKeepsTheRunningTurnsTyping(code: String) async throws {
+        let (model, transport) = try await running()
+        let followUp = WireEvent.newId()
+        model.send("And this", in: convId, messageId: followUp)
+        await transport.emit(.event(.error(ErrorInfo(code: code, message: "no", convId: convId, messageId: followUp))))
+        try #require(await harness.settled { rows(model).last?.id == "error:\(followUp)" })
+        #expect(shown(model))
+        #expect(model.hostWorking(convId))
+    }
+
+    @Test func aMissingAttachmentDoesNotEndTheTurnThatRunsWithoutIt() async throws {
+        let (model, transport) = try await running()
+        await transport.emit(.event(.error(ErrorInfo(code: "attachment_missing", message: "a.png", convId: convId, messageId: messageId))))
+        try #require(await harness.settled { rows(model).last?.kind == .error })
+        #expect(shown(model))
+    }
+
+    @Test func anEarlierTurnsFailureReportedAfterAReconnectKeepsTheRunningTurnsTyping() async throws {
+        let earlier = ChatItem(id: WireEvent.newId(), kind: .user, text: "Earlier", ts: start - 10, status: .read)
+        let (model, transport) = try await running(before: [earlier])
+        try await lose(transport, model)
+        try await reopen(transport, model)
+        try await hostTypes(transport, model)
+        await transport.emit(.event(.error(ErrorInfo(code: ChatItem.runFailed, message: "boom", convId: convId, messageId: earlier.id))))
+        try #require(await harness.settled { rows(model).contains { $0.id == "error:\(earlier.id)" } })
+        #expect(shown(model))
+        await transport.emit(.event(.error(ErrorInfo(code: ChatItem.runFailed, message: "boom", convId: convId, messageId: messageId))))
+        try #require(await harness.settled { rows(model).contains { $0.id == "error:\(messageId)" } })
+        #expect(ended(model))
+    }
+
     @Test func aSecondDeviceEndsTypingOnANewestPageWithTheAnswerButNotTheUserRow() async throws {
         let (model, transport) = try await launched()
         await transport.emit(.event(.runStarted(MessageRef(convId: convId, messageId: messageId))))
@@ -675,6 +707,22 @@ import YorozuWire
         model.setActive(false)
         model.setActive(true)
         expectAnswered(model, by: answer)
+    }
+
+    @Test func leavingTheAppForAMomentWhileConnectedKeepsTypingUpAfterAnInterimReply() async throws {
+        let (model, transport) = try await running()
+        let interim = try await reply(transport, model)
+        try await hostTypes(transport, model)
+        let timer = try #require(model.typingTimers[convId])
+        model.setActive(false)
+        model.setActive(true)
+        #expect(shown(model))
+        #expect(model.typingTimers[convId] == timer)
+        #expect(rows(model).last?.id == interim)
+        pass(30)
+        model.setActive(false)
+        model.setActive(true)
+        #expect(ended(model))
     }
 
     @Test func askYorozuKeepsWaitingWhenTheAppReturnsToTheForegroundAfterAnInterimReply() async throws {

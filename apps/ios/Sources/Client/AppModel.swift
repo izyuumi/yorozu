@@ -723,7 +723,7 @@ final class AppModel {
         updateForeground()
         publishWidgets()
         guard active else { return }
-        expireTyping(answered: true)
+        expireTyping(answered: state != .ready)
         refreshSignIn()
         if signInWaiting, let id = hostSignInId { open(id) }
     }
@@ -1152,9 +1152,7 @@ final class AppModel {
         case .tool(let tool):
             let items = conversations[tool.convId]?.items ?? []
             let stored = items.first { $0.id == "tools:\(tool.messageId)" }?.tools?.first { $0.id == tool.callId }?.status
-            let started = items.lastIndex { $0.kind == .user && $0.status == .read }
-            let earlier = runStarts[tool.convId]?.previous == tool.messageId
-                || items.firstIndex { $0.id == tool.messageId }.flatMap { turn in started.map { turn < $0 } } == true
+            let earlier = isEarlierTurn(tool.messageId, in: tool.convId)
             self.tool(tool)
             if stored ?? .running == .running, stored != tool.status, !earlier { progressed(tool.convId) }
         case .readCursor(let cursor):
@@ -1182,9 +1180,8 @@ final class AppModel {
                 append(ChatItem(id: "error:\(messageId)", kind: .error, text: String(localized: "The host couldn’t handle this: \(error.message)"),
                     ts: now(), errorCode: error.code, rawMessage: error.message), to: convId)
             }
-            if error.code != ChatItem.runFailed || runStarts[convId]?.previous != messageId {
-                setTyping(convId, false)
-            }
+            let running = runStarts[convId].map { $0.current == messageId } ?? !isEarlierTurn(messageId, in: convId)
+            if error.code != "attachment_missing", running { setTyping(convId, false) }
         case .convList(let list):
             guard let summaries = list.conversations else { return }
             if queue.finish(answering: event) { settle() }
@@ -1893,6 +1890,17 @@ final class AppModel {
     func typingTimerFired(_ convId: String) {
         guard typing.contains(convId) else { return }
         if hostWorking(convId) { armTypingTimer(convId) } else { setTyping(convId, false) }
+    }
+
+    private func isEarlierTurn(_ messageId: String, in convId: String) -> Bool {
+        if let run = runStarts[convId] {
+            if run.current == messageId { return false }
+            if run.previous == messageId { return true }
+        }
+        let items = conversations[convId]?.items ?? []
+        guard let started = items.lastIndex(where: { $0.kind == .user && $0.status == .read }),
+              let turn = items.firstIndex(where: { $0.id == messageId || $0.id == "tools:\(messageId)" }) else { return false }
+        return turn < started
     }
 
     private func expireTyping(answered: Bool = false) {

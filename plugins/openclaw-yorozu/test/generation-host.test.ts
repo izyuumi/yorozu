@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import "./genui-hooks.ts";
 import { host as gateway } from "./genui-host.js";
@@ -126,4 +128,82 @@ test("the host offer and each device hello independently gate journal paging and
     assert.deepEqual(idsOnly.wire(), [legacy]);
   }
   assert.deepEqual(browserOutput(versioned), [legacy]);
+});
+
+const typing = (active: boolean): Event => ({ kind: "typing", data: { convId, active } });
+
+test("typing and session changes that OpenClaw raises outside the plugin's runtime scope still reach the devices", async (t) => {
+  const { handleMessage } = await import("../src/conversation.ts");
+  const { announce } = await import("../src/sessions.ts");
+  type Turn = { dispatcherOptions: { typingCallbacks: { onReplyStart(): Promise<void> } } };
+  const scope = new AsyncLocalStorage<true>();
+  const entered = Promise.withResolvers<Turn>();
+  const release = Promise.withResolvers<void>();
+  gateway.sessions.set(key, { sessionId: "scoped" });
+  gateway.sent.length = 0;
+  gateway.runtimeScope = scope;
+  gateway.queued = true;
+  gateway.run = async (_deliver: unknown, _start: unknown, _ctx: unknown, turn: Turn) => {
+    entered.resolve(turn);
+    await release.promise;
+  };
+  t.after(() => Object.assign(gateway, { runtimeScope: undefined, queued: false, run: undefined }));
+  const message: Message = { convId, messageId: randomUUID(), text: "question" };
+  const h = await scope.run(true, () => GenerationHost.open(agent));
+  try {
+    assert.equal(await scope.run(true, () => h.bind(message)), true);
+    const ctx = { cfg: {}, accountId: "default", agent, mediaMaxBytes: 1, presentationSdk: {}, generations: h };
+    const done = scope.run(true, () => handleMessage(ctx as never, message));
+    const turn = await entered.promise;
+    await turn.dispatcherOptions.typingCallbacks.onReplyStart();
+    await h.serial(async () => {});
+    assert.deepEqual(gateway.sent.map((e: Event) => e.kind), ["run_started", "typing"]);
+
+    gateway.sessions.set(key, { sessionId: "scoped", label: "Renamed" });
+    await announce(agent, convId);
+    const update = gateway.sent.at(-1) as Event;
+    assert.ok(update.kind === "conv_update");
+    assert.equal(update.data.title, "Renamed");
+    release.resolve();
+    await done;
+  } finally {
+    release.resolve();
+    await scope.run(true, () => h.close());
+  }
+});
+
+test("a turn whose conversation is reset under it still stops its typing, and sends nothing else", async () => {
+  const message: Message = { convId, messageId: randomUUID(), text: "/new" };
+  gateway.sessions.set(key, { sessionId: "before-reset" });
+  const h = await GenerationHost.open(agent);
+  const sent: Event[] = [];
+  const emit = (...events: Event[]) => h.emit(message, events, false, out => sent.push(...out));
+  try {
+    assert.equal(await h.bind(message), true);
+    assert.equal(await emit(typing(true)), true);
+    gateway.sessions.set(key, { sessionId: "after-reset" });
+    const late: Event = { kind: "reply", data: { convId, messageId: randomUUID(), text: "late", ts: 1 } };
+    assert.equal(await emit(typing(true), late, typing(false)), false);
+    assert.deepEqual(sent.map(e => e.kind === "typing" && e.data.active), [true, false]);
+  } finally {
+    await h.close();
+  }
+});
+
+test("only a reply that is not the turn's last asks the hub to keep typing up", async (t) => {
+  const { handleMessage, sendConversationText } = await import("../src/conversation.ts");
+  type Deliver = (payload: { text: string }, info: { kind: "block" | "final" }) => Promise<void>;
+  const replies: [string, boolean][] = [];
+  gateway.broadcast = (events: Event[], _generationOnly?: boolean, interim = false) => {
+    for (const event of events) if (event.kind === "reply") replies.push([event.data.text, interim]);
+  };
+  const id = randomUUID();
+  gateway.run = async (deliver: Deliver) => {
+    await deliver({ text: "Looking" }, { kind: "block" });
+    await sendConversationText({ cfg: {}, threadId: id, text: "Halfway" });
+    await deliver({ text: "Done" }, { kind: "final" });
+  };
+  t.after(() => Object.assign(gateway, { broadcast: undefined, run: undefined }));
+  await handleMessage({ cfg: {}, accountId: "default", agent, mediaMaxBytes: 1, presentationSdk: {} } as never, { convId: id, messageId: randomUUID(), text: "question" });
+  assert.deepEqual(replies, [["Looking", true], ["Halfway", true], ["Done", false]]);
 });

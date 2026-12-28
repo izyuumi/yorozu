@@ -104,15 +104,15 @@ let host: {
   mint: (() => Promise<{ token: string; expiresAt: number }>) | null;
   hints: () => DirectHints | undefined;
   forget: (deviceKeys: string[]) => void;
-  broadcast: (events: Event[], generationOnly?: boolean) => number;
+  broadcast: (events: Event[], generationOnly?: boolean, interim?: boolean) => number;
   notify: ((convId: string, messageId: string, text: string) => Promise<void>) | null;
   activityTurn: (convId: string, change: OwnerTurnChange) => void;
   authHealth?: ReturnType<typeof watchAuthHealth>;
   remote?: RemoteControl;
 } | null = null;
 
-export function broadcast(events: Event[], generationOnly = false): number {
-  return host?.broadcast(events, generationOnly) ?? 0;
+export function broadcast(events: Event[], generationOnly = false, interim = false): number {
+  return host?.broadcast(events, generationOnly, interim) ?? 0;
 }
 
 export async function remoteStall(convId: string): Promise<Pick<RemoteSession, "convId" | "sessionId" | "state">> {
@@ -434,7 +434,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
     log,
     mint: null,
     hints: () => direct?.listening ? hints : undefined,
-    broadcast: (events, generationOnly) => hub.broadcast(events, generationOnly),
+    broadcast: (events, generationOnly, interim) => hub.broadcast(events, generationOnly, interim),
     notify: null,
     forget: (deviceKeys) => {
       for (const key of deviceKeys) {

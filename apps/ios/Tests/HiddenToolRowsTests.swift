@@ -167,7 +167,7 @@ import YorozuWire
     }
 
     @Test(arguments: [false, true])
-    func anExplicitlyPreviousFailureLeavesTheCurrentTurnWorking(previousStartObserved: Bool) async throws {
+    func anEarlierTurnsFailureLeavesTheCurrentTurnWorking(previousStartObserved: Bool) async throws {
         let old = WireEvent.newId()
         let earlier = ChatItem(id: old, kind: .user, text: "Earlier", ts: start - 10, status: .delivered)
         let current = ChatItem(id: messageId, kind: .user, text: "Current", ts: start, status: .delivered)
@@ -183,12 +183,10 @@ import YorozuWire
         await transport.emit(.event(.error(ErrorInfo(code: ChatItem.runFailed, message: "Earlier failed",
             convId: convId, messageId: old, reason: "timed_out"))))
         try #require(await harness.settled { model.conversations[convId]?.transcript.contains { $0.id == "error:\(old)" } == true })
-        #expect(model.typing.contains(convId) == previousStartObserved)
-        #expect(model.hostWorking(convId) == previousStartObserved)
-        if previousStartObserved {
-            #expect(model.awaitingReply.contains(convId))
-            #expect(model.typingTimers[convId] == timer)
-        }
+        #expect(model.typing.contains(convId))
+        #expect(model.hostWorking(convId))
+        #expect(model.awaitingReply.contains(convId))
+        #expect(model.typingTimers[convId] == timer)
 
         await transport.emit(.event(.error(ErrorInfo(code: ChatItem.runFailed, message: "Current failed",
             convId: convId, messageId: messageId, reason: "timed_out"))))
@@ -358,6 +356,38 @@ import YorozuWire
             try await hostStops(transport, model)
         }
         try await hostTypes(transport, model)
+        model.stallTimerFired(convId)
+        try await tool(transport, model, "a", .running)
+        #expect(!model.stalled.contains(convId))
+    }
+
+    @Test func progressOfAnEarlierTurnKnownOnlyByItsToolsRowDoesNotClearTheStallBannerAfterAReconnect() async throws {
+        let old = WireEvent.newId()
+        let tools = ChatItem(id: "tools:\(old)", kind: .tools, text: "", ts: start - 10, tools: [ToolCall(id: "z", name: "search", status: .running)])
+        let (model, transport) = try await running(after: [tools])
+        try #require(model.conversations[convId]?.items.contains { $0.id == old } == false)
+        let before = model.sessionsOpened
+        await transport.emit(.state(.offline))
+        await transport.emit(.state(.ready))
+        await transport.emit(.sessionOpen(PeerInfo(app: "test")))
+        try #require(await harness.settled { model.sessionsOpened > before })
+        try await hostTypes(transport, model)
+        model.stallTimerFired(convId)
+        try await tool(transport, model, "z", .done, for: old)
+        #expect(model.stalled.contains(convId))
+        try await tool(transport, model, "a", .running)
+        #expect(!model.stalled.contains(convId))
+    }
+
+    @Test func progressOfTheRunningTurnClearsTheStallBannerWhileAFollowUpWaits() async throws {
+        let (model, transport) = try await running()
+        let queued = WireEvent.newId()
+        await transport.emit(.event(.history(History(convId: convId, items: [
+            HistoryItem(kind: .user, id: messageId, seq: 1, ts: start, text: "Hello"),
+            HistoryItem(kind: .user, id: queued, seq: 2, ts: start + 1, text: "And this"),
+        ], more: false, rev: 2))))
+        try #require(await harness.settled { model.conversations[convId]?.transcript.last?.id == queued })
+        try #require(model.conversations[convId]?.transcript.last?.status == .read)
         model.stallTimerFired(convId)
         try await tool(transport, model, "a", .running)
         #expect(!model.stalled.contains(convId))

@@ -33,6 +33,8 @@ import { acceptHandshake, b64u, HANDSHAKE_MAX_AGE_MS, type AcceptedHandshake, ty
 
 const TAKEN_MS = 24 * 60 * 60 * 1000;
 const TAKEN_MAX = 10_000;
+const TYPING_REPEAT_MS = 10_000;
+const TYPING_SHOWN_MS = 30_000;
 
 const untagged = <T extends { requestId?: string }>(data: T): T => ({ ...data, requestId: undefined });
 
@@ -154,6 +156,7 @@ export class Hub {
   private readonly answered = new Map<string, number>();
   private readonly browserChallenges = new Map<string, BrowserChallenge>();
   private readonly taken = new Map<string, number>();
+  private readonly typing = new Map<string, { event: Extract<Event, { kind: "typing" }>; at: number }>();
   private readonly opts: HubOptions;
 
   constructor(opts: HubOptions) {
@@ -317,7 +320,9 @@ export class Hub {
         if (answer.kind === "history") return [{ kind: "history", data: untagged(answer.data) }];
         return [answer];
       });
-      const allowed = now.browser ? answers.flatMap(browserOutput) : answers.map((answer) => downgrade(answer, now.peer));
+      const current = answers.flatMap((answer) => answer.kind === "history" && "items" in answer.data && answer.data.before === undefined
+        ? [answer, ...this.working(answer.data.convId)] : [answer]);
+      const allowed = now.browser ? current.flatMap(browserOutput) : current.map((answer) => downgrade(answer, now.peer));
       if (allowed.length) now.link.send(allowed.map((answer) => seal(now.session, answer)));
       for (const answer of allowed) {
         if (answer.kind === "auth_health") now.authHealthKey = JSON.stringify(answer.data);
@@ -380,6 +385,8 @@ export class Hub {
           log?.warn(`yorozu: session report send failed: ${String(error)}`);
         }
       }
+      const typing = this.recentTyping();
+      if (typing.length) reply(typing);
       return log?.info(`yorozu: peer_info received (protocol ${PROTOCOL_VERSION})`);
     }
     if (entry.browser && !["message", "history", "conv_list", "foreground", "peer_info"].includes(event.kind)) {
@@ -439,7 +446,38 @@ export class Hub {
     if (!(await this.opts.dispatch(request))) refuse({ code: "unsupported", message: `a device cannot send "${event.kind}"`, ...answering(event) });
   }
 
-  broadcast(events: Event[], generationOnly = false): number {
+  private pruneTyping() {
+    const now = Date.now();
+    for (const [turn, { at }] of this.typing) if (now - at >= TYPING_SHOWN_MS) this.typing.delete(turn);
+  }
+
+  private recentTyping(): Event[] {
+    this.pruneTyping();
+    const recent = [...this.typing.values()].map(({ event }) => event);
+    return [...new Set(recent.map((event) => event.data.convId))].flatMap((convId) => {
+      const working = this.working(convId);
+      return working.length ? working : recent.filter(({ data }) => data.convId === convId && !data.active).slice(-1);
+    });
+  }
+
+  private working(convId: string): Event[] {
+    const now = Date.now();
+    return [...this.typing.values()]
+      .filter(({ event: { data }, at }) => data.convId === convId && data.active && now - at < TYPING_REPEAT_MS)
+      .map(({ event }) => event).slice(-1);
+  }
+
+  private noteTyping(event: Extract<Event, { kind: "typing" }>): boolean {
+    this.pruneTyping();
+    const { convId, generation, turnId, active } = event.data;
+    this.typing.set(JSON.stringify([convId, generation, turnId]), { event, at: Date.now() });
+    return active || !this.working(convId).length;
+  }
+
+  broadcast(events: Event[], generationOnly = false, interim = false): number {
+    events = events.filter((event) => event.kind !== "typing" || this.noteTyping(event));
+    const last = events.at(-1);
+    if (interim && last?.kind === "reply") events = [...events, ...this.working(last.data.convId)];
     const live = [...this.served.values()].filter((entry) => entry.phase === "live");
     const takes = (event: Event, peer: PeerInfo, browser?: true) =>
       generationOnly && (browser || !supportsGeneration(peer)) ? false :
