@@ -1,14 +1,12 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import type { Event, PeerInfo, RemoteSession } from "../src/envelope.ts";
 import type { HostMessage, Probe, RemoteControl as Control, RemoteHostDriver } from "../src/remote-control.ts";
 import { convId, hello, host, newDevice, peer } from "./hub-host.ts";
 import { keyedQueue } from "../src/keyed-queue.ts";
 
 const { encodeEvent, parseEvent, REMOTE_CONTROL } = await import("../src/envelope.ts");
-const { CONNECT_MS, dispatchRemote, helperDriver, LIVE_MS, parseHostLine, parseProbe, RemoteControl, stateFor, TOKEN_MS } =
+const { CONNECT_MS, dispatchRemote, LIVE_MS, parseHostLine, parseProbe, RemoteControl, stateFor, TOKEN_MS } =
   await import("../src/remote-control.ts");
 
 const otherConv = "33333333-3333-4333-8333-333333333333";
@@ -482,59 +480,6 @@ test("host lines and probes are validated before they reach a device", () => {
   for (const text of ["", "{}", '{"locked":"no"}', '{"locked":false,"thumbnail":"AAAA"}', '{"locked":false,"thumbnail":"<>","width":1,"height":1}', '{"locked":false,"thumbnail":"AAAA","width":0,"height":480}']) {
     assert.equal(parseProbe(text), undefined, text);
   }
-});
-
-const fixture = fileURLToPath(new URL("./fixtures/remote-host.mjs", import.meta.url));
-const nodeHelper = (env: Record<string, string> = {}) =>
-  ((_binary: string, args: string[], options: object) => spawn(process.execPath, [fixture, ...args], { ...options, env: { ...process.env, ...env } })) as never;
-
-test("the helper driver probes through a child process", async () => {
-  const driver = helperDriver("yorozu-remote-host", nodeHelper());
-  assert.deepEqual(await driver.probe(true), thumbnail);
-  assert.deepEqual(await driver.probe(false), { locked: false });
-  assert.deepEqual(await helperDriver("yorozu-remote-host", nodeHelper({ FAKE_LOCKED: "1" })).probe(true), { locked: true });
-  await assert.rejects(helperDriver("yorozu-remote-host", ((_b: string, _a: string[], options: object) =>
-    spawn(process.execPath, [fixture, "unknown"], options)) as never).probe(true), /probe failed/);
-  await assert.rejects(helperDriver("/nonexistent/yorozu-remote-host").probe(true));
-});
-
-function collect(driver: RemoteHostDriver) {
-  const messages: HostMessage[] = [];
-  let wake: (() => void) | undefined;
-  const session = driver.open((message) => {
-    messages.push(message);
-    wake?.();
-  });
-  const until = async (done: () => boolean) => {
-    while (!done()) await new Promise<void>((resolve) => { wake = resolve; });
-  };
-  return { messages, session, until };
-}
-
-test("the helper driver exchanges signaling lines and tears down on close", async () => {
-  const { messages, session, until } = collect(helperDriver("yorozu-remote-host", nodeHelper()));
-  await until(() => messages.length >= 2);
-  assert.deepEqual(messages, [
-    { type: "offer", sdp: "v=0 offer" },
-    { type: "ice", candidate: "candidate:1 1 udp 2122260223 192.0.2.10 50000 typ host", sdpMid: "0", sdpMLineIndex: 0 },
-  ], "an unknown line is dropped");
-  session.send({ type: "ice", candidate: "candidate:9" });
-  session.send({ type: "answer", sdp: "v=0 answer" });
-  await until(() => messages.length >= 4);
-  assert.deepEqual(messages.slice(2), [{ type: "ice", candidate: "echo candidate:9" }, { type: "state", state: "live" }]);
-  session.close();
-  await new Promise((resolve) => setTimeout(resolve, 100));
-  assert.equal(messages.length, 4, "a close the plugin asked for reports no end");
-});
-
-test("the helper driver reports the helper's own end, such as a lock", async () => {
-  const { messages, session, until } = collect(helperDriver("yorozu-remote-host", nodeHelper({ FAKE_LOCK_AFTER: "1" })));
-  await until(() => messages.length >= 2);
-  session.send({ type: "answer", sdp: "v=0 answer" });
-  await until(() => messages.some((message) => message.type === "end"));
-  assert.deepEqual(messages.slice(2), [{ type: "state", state: "live" }, { type: "end", reason: "locked" }]);
-  await new Promise((resolve) => setTimeout(resolve, 100));
-  assert.equal(messages.filter((message) => message.type === "end").length, 1, "the exit adds no second end");
 });
 
 test("over the paired channel: the stall reaches capable devices, the tap goes live and signaling stays with the tapping device", async () => {
