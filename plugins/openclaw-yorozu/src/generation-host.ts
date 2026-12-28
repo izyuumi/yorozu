@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
@@ -21,6 +22,7 @@ export class GenerationHost {
   private readonly agent: string;
   readonly journal: GenerationJournal;
   private readonly unlock: () => Promise<void>;
+  private readonly channelScope = AsyncLocalStorage.snapshot();
   private constructor(agent: string, journal: GenerationJournal, unlock: () => Promise<void>) {
     this.agent = agent;
     this.journal = journal;
@@ -52,7 +54,7 @@ export class GenerationHost {
 
   serial<T>(task: () => Promise<T>): Promise<T> {
     if (this.stopping) return Promise.reject(new Error("conversation host stopping"));
-    const result = this.tail.then(task);
+    const result = this.tail.then(() => this.channelScope(task));
     this.tail = result.then(() => {}, () => {});
     return result;
   }
@@ -104,8 +106,13 @@ export class GenerationHost {
   emit(message: Message, events: Event[], final: boolean, send: (events: Event[]) => void) {
     return this.serial(async () => {
       const row = await this.refresh(message.convId);
-      if (!this.current(message)) return false;
       const { generation, turnId } = message;
+      const stamp = { generation, ...(turnId && { turnId }) };
+      if (!this.current(message)) {
+        const stops = events.flatMap(event => event.kind === "typing" && !event.data.active ? [{ ...event, data: { ...event.data, ...stamp } }] : []);
+        if (stops.length) send(stops);
+        return false;
+      }
       const seen = new Set<string>();
       events = events.filter(event => {
         if (event.kind !== "reply") return true;
@@ -124,7 +131,6 @@ export class GenerationHost {
         transcriptRev = this.journal.stamp(message.convId, row.generation, evidence)?.transcriptRev;
       }
       send(events.map(event => {
-        const stamp = { generation, ...(turnId && { turnId }) };
         if (event.kind === "reply") return { ...event, data: { ...event.data, ...stamp, transcriptRev,
           ...(turnId && final && event === replies.at(-1) && { finalAnswer: true }) } };
         return { ...event, data: { ...event.data, ...stamp } } as Event;

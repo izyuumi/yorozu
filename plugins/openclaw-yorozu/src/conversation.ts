@@ -225,10 +225,12 @@ function deliveryOrigin(convId: string) {
   return origin?.message.convId === convId ? origin : undefined;
 }
 
+const broadcastInterim = (events: Event[]) => broadcast(events, false, true);
+
 async function sendDelivery(convId: string, events: Event[]) {
   const origin = deliveryOrigin(convId);
-  if (!origin) { broadcast(events); return; }
-  if (!await origin.host.emit(origin.message, events, false, broadcast)) throw new Error("conversation generation changed");
+  if (!origin) { broadcastInterim(events); return; }
+  if (!await origin.host.emit(origin.message, events, false, broadcastInterim)) throw new Error("conversation generation changed");
 }
 
 function saveDeliveryCard(convId: string, key: string, card: Parameters<typeof storeCard>[2], keepText = false, log?: ChannelGatewayContext["log"]) {
@@ -486,7 +488,7 @@ export async function handleMessage(
                 const carrier = replies.at(-1);
                 const signIn = codeForReply?.();
                 if (signIn && carrier?.kind === "reply") carrier.data.signIn = signIn;
-                await emit(replies, info.kind === "final");
+                await (info.kind === "final" ? emit(replies, true) : emit(replies, false, broadcastInterim));
                 if (!current()) return;
                 if (card.presentation && carrier?.kind === "reply") {
                   const { presentation } = card;
@@ -717,7 +719,7 @@ export async function sendConversationText(params: Delivery & { threadId?: strin
       await host.refresh(convId);
       const stamp = host.journal.stamp(convId, row.generation, [{ id: messageId }]);
       if (!stamp) throw new Error("conversation generation changed");
-      broadcast([{ kind: "reply", data: { ...reply.data, generation: stamp.generation, transcriptRev: stamp.transcriptRev } }]);
+      broadcastInterim([{ kind: "reply", data: { ...reply.data, generation: stamp.generation, transcriptRev: stamp.transcriptRev } }]);
       return messageId;
     });
   }

@@ -2,7 +2,7 @@
   "version": 1,
   "id": "interim-reply-more-tools-final-reply",
   "title": "Interim reply, more tool work, then the final reply",
-  "proves": "An interim reply clears typing like any reply; the tool call after it does not raise typing, the host's next keepalive does, and the final reply clears it for good.",
+  "proves": "An interim reply clears typing like any reply; the typing the host sends right behind it raises typing again, tool calls do not change it, keepalives hold it, and the final reply clears it for good.",
   "optionalSteps": [],
   "start": {
     "clockMs": 1800000000000,
@@ -164,6 +164,37 @@
       "why": "An interim reply looks like a final one on the wire: it clears typing at once."
     },
     {
+      "op": "wire",
+      "event": {
+        "kind": "typing",
+        "data": {
+          "convId": "00000000-0000-4000-8000-00000000c001",
+          "active": true
+        }
+      },
+      "note": "the host is still working, so its typing follows the interim reply in the same batch"
+    },
+    {
+      "op": "expect",
+      "invariant": true,
+      "state": {
+        "typing": true,
+        "transcript": [
+          {
+            "kind": "user",
+            "id": "00000000-0000-4000-8000-0000000000a1",
+            "text": "Please check the report."
+          },
+          {
+            "kind": "agent",
+            "id": "00000000-0000-4000-8000-0000000000b1",
+            "text": "Looking into it."
+          }
+        ]
+      },
+      "why": "The host says it is still working: no gap until the next keepalive."
+    },
+    {
       "op": "advance",
       "ms": 1000
     },
@@ -184,7 +215,7 @@
       "op": "expect",
       "invariant": true,
       "state": {
-        "typing": false,
+        "typing": true,
         "transcript": [
           {
             "kind": "user",
@@ -198,7 +229,7 @@
           }
         ]
       },
-      "why": "A tool event never raises or holds typing."
+      "why": "A tool event leaves typing as the host set it."
     },
     {
       "op": "advance",
@@ -213,7 +244,7 @@
           "active": true
         }
       },
-      "note": "keepalive, 8 s after the host's last typing"
+      "note": "keepalive, 8 s after the run's first typing"
     },
     {
       "op": "expect",
@@ -233,7 +264,7 @@
           }
         ]
       },
-      "why": "The host's keepalive raises typing again: the turn is still working."
+      "why": "The host's keepalive holds typing: the turn is still working."
     },
     {
       "op": "advance",
