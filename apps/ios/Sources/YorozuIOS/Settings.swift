@@ -13,6 +13,9 @@ enum CommandReturnSends {
 struct SettingsView: View {
     private enum LocalRemoval { case forget, revoke }
     let model: AppModel
+    #if os(macOS)
+    let remoteHost: RemoteHostControl
+    #endif
     var onUnpair: () -> Void = {}
 
     @AppStorage(NoticeHaptics.key) private var haptics = true
@@ -82,19 +85,25 @@ struct SettingsView: View {
 
     @ViewBuilder private var content: some View {
         #if os(macOS)
-        TabView {
-            tab { general }
+        TabView(selection: Binding(get: { model.isDemo && remoteHost.settingsTab == .host ? .general : remoteHost.settingsTab },
+            set: { remoteHost.settingsTab = $0 })) {
+            page { general }
                 .tabItem { Label(String(localized: "General"), systemImage: "gearshape") }
-            tab { deviceSections }
+                .tag(MacSettingsTab.general)
+            page { deviceSections }
                 .tabItem { Label(String(localized: "Devices"), systemImage: "laptopcomputer.and.iphone") }
-            tab { VoiceInputSection() }
+                .tag(MacSettingsTab.devices)
+            page { VoiceInputSection() }
                 .tabItem { Label(String(localized: "Voice Input"), systemImage: "mic") }
+                .tag(MacSettingsTab.voice)
             if !model.isDemo {
-                tab { host }
+                page { host }
                     .tabItem { Label(String(localized: "Host"), systemImage: "server.rack") }
+                    .tag(MacSettingsTab.host)
             }
             MacAboutTab(model: model)
                 .tabItem { Label(String(localized: "About"), systemImage: "info.circle") }
+                .tag(MacSettingsTab.about)
         }
         #else
         Form {
@@ -115,7 +124,7 @@ struct SettingsView: View {
     }
 
     #if os(macOS)
-    private func tab(@ViewBuilder _ sections: () -> some View) -> some View {
+    private func page(@ViewBuilder _ sections: () -> some View) -> some View {
         SettingsTab { sections() }
     }
     #else
@@ -302,6 +311,9 @@ struct SettingsView: View {
                 Text("Model sign-in")
             }
         }
+        #if os(macOS)
+        RemoteHostSection(control: remoteHost)
+        #endif
         localNetwork
     }
 
@@ -465,6 +477,7 @@ private struct AccentSwatch: View {
     }
 }
 
+#if os(iOS)
 struct SettingsSheet: View {
     let model: AppModel
     @Environment(\.dismiss) private var dismiss
@@ -483,3 +496,4 @@ struct SettingsSheet: View {
         }
     }
 }
+#endif

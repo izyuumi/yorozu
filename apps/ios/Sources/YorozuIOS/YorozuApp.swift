@@ -11,13 +11,46 @@ struct YorozuApp: App {
     init() {
         FeatureTips.configure()
         #if os(macOS)
+        AppDelegate.remoteHostSystem = .live
+        MenuBarMode.background = MenuBarMode.requested()
         MacUpdates.restoreBackground()
         #endif
     }
 
+    private var root: some View {
+        #if os(macOS)
+        RootView(model: delegate.model, remoteHost: delegate.remoteHost)
+        #else
+        RootView(model: delegate.model)
+        #endif
+    }
+
     var body: some Scene {
-        WindowGroup {
-            RootView(model: delegate.model)
+        #if os(macOS)
+        mainWindow
+            .defaultLaunchBehavior(MenuBarMode.background ? .suppressed : .automatic)
+            .restorationBehavior(MenuBarMode.background ? .disabled : .automatic)
+            .commands { ZoomCommands() }
+        MenuBarExtra(isInserted: Binding(get: { delegate.remoteHost.enabled }, set: { _ in })) {
+            RemoteHostMenu(control: delegate.remoteHost)
+        } label: {
+            RemoteHostMenuLabel(model: delegate.model)
+        }
+        Settings {
+            SettingsView(model: delegate.model, remoteHost: delegate.remoteHost)
+                .yorozuTint()
+                .zoomable()
+        }
+        .commands { MacAppCommands(model: delegate.model) }
+        #else
+        mainWindow
+            .commands { ZoomCommands() }
+        #endif
+    }
+
+    private var mainWindow: some Scene {
+        WindowGroup(id: mainWindowId) {
+            root
                 .zoomable()
                 #if DEBUG
                 .task {
@@ -34,16 +67,8 @@ struct YorozuApp: App {
                     MacUpdates.start(model: delegate.model)
                 }
                 .frame(minWidth: LayoutMetrics.windowMinWidth, minHeight: LayoutMetrics.windowMinHeight)
+                .onAppear { MenuBarMode.leave() }
                 #endif
         }
-        .commands { ZoomCommands() }
-        #if os(macOS)
-        Settings {
-            SettingsView(model: delegate.model)
-                .yorozuTint()
-                .zoomable()
-        }
-        .commands { MacAppCommands(model: delegate.model) }
-        #endif
     }
 }

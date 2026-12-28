@@ -35,10 +35,12 @@ struct ConversationsView: View {
     }
 
     var body: some View {
+        #if os(iOS)
         list.sheet(isPresented: $showingSettings) { SettingsSheet(model: model) }
-            #if os(iOS)
             .task { await AppStoreUpdate.shared.check(isDemo: model.isDemo) }
-            #endif
+        #else
+        list
+        #endif
     }
 
     private var pane: Binding<Pane?> {

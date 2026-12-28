@@ -6,6 +6,10 @@ import YorozuWire
 @MainActor
 final class AppDelegate: NSObject, UNUserNotificationCenterDelegate {
     let model = AppModel()
+    #if os(macOS)
+    static var remoteHostSystem = RemoteHostControl.System()
+    private(set) lazy var remoteHost = RemoteHostControl(system: Self.remoteHostSystem)
+    #endif
 
     override init() {
         super.init()
@@ -41,6 +45,9 @@ final class AppDelegate: NSObject, UNUserNotificationCenterDelegate {
         await MainActor.run {
             guard !model.isDemo else { return }
             if let convId = model.conversation(convId: id, ref: ref) { model.requestedConversation = convId }
+            #if os(macOS)
+            if NSApp.activationPolicy() == .accessory { MenuBarMode.openApp() }
+            #endif
         }
     }
 
@@ -71,9 +78,46 @@ extension AppDelegate: UIApplicationDelegate {
 }
 #else
 extension AppDelegate: NSApplicationDelegate {
-    func applicationDidFinishLaunching(_ notification: Notification) { launched() }
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        if MenuBarMode.background { NSApp.setActivationPolicy(.accessory) }
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        remoteHost.follow(model)
+        if MenuBarMode.background, !MenuBarMode.staysHidden(background: true, hostEnabled: remoteHost.enabled) {
+            MenuBarMode.quitting = .system
+            return NSApp.terminate(nil)
+        }
+        launched()
+        let workspace = NSWorkspace.shared.notificationCenter
+        workspace.addObserver(self, selector: #selector(woke), name: NSWorkspace.didWakeNotification, object: nil)
+        workspace.addObserver(self, selector: #selector(poweringOff), name: NSWorkspace.willPowerOffNotification, object: nil)
+    }
+
+    @objc private func woke() { remoteHost.detect() }
+
+    @objc private func poweringOff() { MenuBarMode.quitting = .system }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        if MenuBarMode.quitting == .system { MenuBarMode.quitting = .user }
+        remoteHost.check()
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        guard MenuBarMode.openWindow != nil else { return true }
+        MenuBarMode.showMainWindow()
+        return false
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func applicationWillTerminate(_ notification: Notification) { remoteHost.stop() }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard QuitPolicy.decide(MenuBarMode.quitRequest(), hostEnabled: remoteHost.enabled) == .terminate else {
+            MenuBarMode.enter()
+            return .terminateCancel
+        }
         guard model.hasUnsent else { return .terminateNow }
         Task {
             _ = await model.waitUntilSent(limit: .seconds(10))
