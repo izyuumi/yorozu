@@ -115,19 +115,25 @@ class Link {
     deadline.unref();
     let pending: Buffer = Buffer.alloc(0);
     socket.on("data", (chunk: Buffer) => {
+      if (this.closed) return;
       pending = Buffer.concat([pending, chunk]);
       for (let end = pending.indexOf(0x0a); end >= 0 && end <= LINE_MAX && !this.closed; end = pending.indexOf(0x0a)) {
         const line = pending.toString("utf8", 0, end);
         pending = pending.subarray(end + 1);
         this.receive(line);
       }
+      if (this.closed) return void (pending = Buffer.alloc(0));
       const end = pending.indexOf(0x0a);
-      if ((end < 0 ? pending.length : end) > LINE_MAX) this.fail();
+      if ((end < 0 ? pending.length : end) > LINE_MAX) {
+        pending = Buffer.alloc(0);
+        this.fail();
+      }
       if (this.state === "ready") clearTimeout(deadline);
     });
     socket.on("error", () => this.fail());
     socket.on("close", () => {
       clearTimeout(deadline);
+      pending = Buffer.alloc(0);
       this.fail();
     });
   }

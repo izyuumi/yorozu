@@ -206,11 +206,11 @@ test("a missing socket, a refused peer, a bad host proof, a missing permission a
   }
 });
 
-async function script(t: TestContext, talk: (socket: Socket, lines: AsyncIterator<string>) => Promise<void> | void) {
+async function script(t: TestContext, talk: (socket: Socket, lines: AsyncIterator<string>) => Promise<void> | void, allowHalfOpen = false) {
   const directory = await home(t);
   const received: string[] = [];
   const closed: Promise<void>[] = [];
-  const server = createServer((socket) => {
+  const server = createServer({ allowHalfOpen }, (socket) => {
     socket.on("error", () => {});
     closed.push(new Promise((resolve) => socket.on("close", () => resolve())));
     const input = createInterface({ input: socket }).on("line", (line) => received.push(line));
@@ -283,6 +283,32 @@ test("every frame from the app is held to 1 MiB of UTF-8, complete or not", asyn
     const bytes = answer(id, max + 1, "あ");
     for (let at = 0; at < bytes.length; at += 50_001) socket.write(bytes.subarray(at, at + 50_001));
   }), /closed the connection/, "unfinished");
+});
+
+test("data after the final answer or a closure is discarded, not buffered", async (t) => {
+  const concat = t.mock.method(Buffer, "concat");
+  const trailing = Buffer.concat([Buffer.from("x\n"), Buffer.alloc(4 * 1024 * 1024, 0x61)]);
+  for (const together of [false, true]) {
+    let flushed: Promise<void> | undefined;
+    const { driver } = await script(t, async (socket, lines) => {
+      socket.write(challenge());
+      await lines.next();
+      socket.write(line({ type: "ready" }));
+      const { value } = await lines.next();
+      const answer = Buffer.from(line({ type: "probe", id: JSON.parse(value).id, locked: false }));
+      const ended = lines.next();
+      socket.write(together ? Buffer.from(`${answer}x\n`) : answer);
+      await ended;
+      flushed = new Promise((resolve) => socket.end(trailing, () => resolve()));
+    }, true);
+    concat.mock.resetCalls();
+    assert.deepEqual(await driver.probe(false), { locked: false });
+    await eventually(() => flushed !== undefined);
+    await flushed;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const largest = Math.max(...concat.mock.calls.map((call) => call.result?.length ?? 0));
+    assert.ok(largest < 1024, `buffered ${largest} bytes`);
+  }
 });
 
 test("a socket or folder others could reach is not dialled", async (t) => {

@@ -49,6 +49,13 @@ private struct Peer: Sendable {
         }.value
     }
 
+    func closed() async -> Bool {
+        await Task.detached {
+            var byte: UInt8 = 0
+            return read(fd, &byte, 1) == 0
+        }.value
+    }
+
     func object() async -> [String: String] {
         guard let line = await line() else { return [:] }
         return (try? JSONDecoder().decode([String: String].self, from: Data(line.utf8))) ?? ["raw": line]
@@ -164,11 +171,13 @@ private struct Peer: Sendable {
         let (largest, larger) = (frame(Signal.maxLine), frame(Signal.maxLine + 1))
         #expect(largest.utf8.count == Signal.maxLine)
         let over = try Peer(world.files.socket)
+        defer { close(over.fd) }
         #expect(await over.trust())
         await Task.detached { over.say(larger) }.value
-        #expect(await over.line() == nil)
+        #expect(await over.closed(), "EOF, not a timeout")
         #expect(world.sessions.isEmpty)
         let fits = try Peer(world.files.socket)
+        defer { close(fits.fd) }
         #expect(await fits.trust())
         await Task.detached { fits.say(largest) }.value
         #expect(await settled { world.sessions.count == 1 })
