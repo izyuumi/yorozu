@@ -12,6 +12,7 @@ import YorozuWire
         var loginItem = false
         var answers = false
         var listenFails = false
+        var markFails = false
         var checks = 0
         var prompts: [String] = []
         var probes: [Int] = []
@@ -30,7 +31,10 @@ import YorozuWire
                 requestAccessibility: { self.prompts.append("accessibility") },
                 loginItem: { self.loginItem },
                 setLoginItem: { self.loginItem = $0 },
-                mark: { room in if let room { try? self.files.mark(room: room) } else { self.files.unmark() } },
+                mark: { room in
+                    if self.markFails { throw CocoaError(.fileWriteUnknown) }
+                    if let room { try self.files.mark(room: room) } else { try self.files.unmark() }
+                },
                 listen: { room in
                     if self.listenFails { throw CocoaError(.fileWriteUnknown) }
                     self.room = room
@@ -195,6 +199,48 @@ import YorozuWire
         world.listenFails = false
         control.check()
         #expect(control.status == .ready)
+        control.stop()
+    }
+
+    @Test func aMarkerThatCannotBeWrittenIsShownAndTriedAgain() {
+        defer { world.clean() }
+        world.grant()
+        world.markFails = true
+        let control = control()
+        control.update(host())
+        control.enable()
+        #expect(control.enabled)
+        #expect(world.room == "room", "it still serves while open")
+        #expect(control.status == .notWakeable)
+        control.check()
+        #expect(control.status == .notWakeable)
+        world.markFails = false
+        control.check()
+        #expect(world.marker == "room\n")
+        #expect(control.status == .ready)
+        control.stop()
+    }
+
+    @Test func aMarkerThatCannotBeDeletedIsShownAndTriedAgain() {
+        defer { world.clean() }
+        world.grant()
+        let control = control()
+        control.update(host())
+        control.enable()
+        world.markFails = true
+        control.disable()
+        #expect(!control.enabled)
+        #expect(world.room == nil)
+        #expect(!world.loginItem)
+        #expect(control.status == .markerLeft)
+        #expect(world.marker == "room\n")
+        control.enable()
+        #expect(control.status == .notWakeable, "a failed delete leaves the marker unknown")
+        control.disable()
+        world.markFails = false
+        control.check()
+        #expect(world.marker == nil)
+        #expect(control.status == .off)
         control.stop()
     }
 

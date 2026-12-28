@@ -32726,6 +32726,162 @@
           }
         }
       }
+    },
+    "Setting not fully saved" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "設定を保存しきれていません"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设置未完全保存"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "設定未完全儲存"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "설정이 완전히 저장되지 않음"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El ajuste no se guardó del todo"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Réglage incomplètement enregistré"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Einstellung nicht vollständig gesichert"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ajuste não foi salvo por completo"
+          }
+        }
+      }
+    },
+    "Remote control works while Yorozu is open, but your host can’t open Yorozu after you quit it. Yorozu keeps trying to save this setting." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yorozuを開いている間はリモート操作を使えますが、終了したあとにホストからYorozuを開くことはできません。設定の保存は自動で再試行されます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yorozu 打开时可以远程控制，但退出后主机无法打开 Yorozu。Yorozu 会继续尝试保存此设置。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yorozu 打開時可以遠端控制，但結束後主機無法打開 Yorozu。Yorozu 會繼續嘗試儲存此設定。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yorozu가 열려 있는 동안에는 원격 제어를 사용할 수 있지만, 종료한 뒤에는 호스트가 Yorozu를 열 수 없습니다. 설정 저장을 계속 다시 시도합니다."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El control remoto funciona mientras Yorozu está abierto, pero tu host no puede abrir Yorozu después de que salgas. Yorozu sigue intentando guardar este ajuste."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le contrôle à distance fonctionne tant que Yorozu est ouvert, mais votre hôte ne peut pas ouvrir Yorozu une fois que vous l’avez quitté. Yorozu continue d’essayer d’enregistrer ce réglage."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Fernsteuerung funktioniert, solange Yorozu geöffnet ist, aber dein Host kann Yorozu nach dem Beenden nicht öffnen. Yorozu versucht weiter, diese Einstellung zu sichern."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O controle remoto funciona enquanto o Yorozu está aberto, mas o host não consegue abrir o Yorozu depois que você o encerra. O Yorozu continua tentando salvar este ajuste."
+          }
+        }
+      }
+    },
+    "Remote control is off, but your host may still try to open Yorozu. Yorozu keeps trying to save this setting." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リモート操作はオフですが、ホストがYorozuを開こうとすることがあります。設定の保存は自動で再試行されます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "远程控制已关闭，但主机可能仍会尝试打开 Yorozu。Yorozu 会继续尝试保存此设置。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "遠端控制已關閉，但主機可能仍會嘗試打開 Yorozu。Yorozu 會繼續嘗試儲存此設定。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "원격 제어가 꺼져 있지만 호스트가 Yorozu를 열려고 할 수 있습니다. 설정 저장을 계속 다시 시도합니다."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El control remoto está desactivado, pero tu host aún podría intentar abrir Yorozu. Yorozu sigue intentando guardar este ajuste."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le contrôle à distance est désactivé, mais votre hôte peut encore essayer d’ouvrir Yorozu. Yorozu continue d’essayer d’enregistrer ce réglage."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Fernsteuerung ist ausgeschaltet, aber dein Host versucht möglicherweise weiterhin, Yorozu zu öffnen. Yorozu versucht weiter, diese Einstellung zu sichern."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O controle remoto está desativado, mas o host ainda pode tentar abrir o Yorozu. O Yorozu continua tentando salvar este ajuste."
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

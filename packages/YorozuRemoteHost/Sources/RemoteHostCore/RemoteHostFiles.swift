@@ -42,7 +42,7 @@ public struct RemoteHostFiles: Sendable {
         }
     }
 
-    public func unmark() {
-        unlink(marker)
+    public func unmark() throws {
+        guard unlink(marker) == 0 || errno == ENOENT else { throw Failure.system(errno) }
     }
 }

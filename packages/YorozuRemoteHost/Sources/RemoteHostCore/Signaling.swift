@@ -68,10 +68,11 @@ public struct LineBuffer: Sendable {
         var lines: [Data] = []
         while let newline = pending.firstIndex(of: 0x0a) {
             let line = pending[pending.startIndex..<newline]
+            guard line.count <= Signal.maxLine else { break }
             if !line.isEmpty { lines.append(Data(line)) }
             pending = Data(pending[pending.index(after: newline)...])
         }
-        if pending.count > Signal.maxLine {
+        if (pending.firstIndex(of: 0x0a) ?? pending.endIndex) - pending.startIndex > Signal.maxLine {
             pending = Data()
             overflowed = true
         }

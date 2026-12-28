@@ -72,7 +72,7 @@ type User = { line: (message: Record<string, unknown>, text: string) => void; go
 
 class Link {
   closed = false;
-  private ready = false;
+  private state: "awaiting_challenge" | "awaiting_ready" | "ready" = "awaiting_challenge";
   private socket?: Socket;
   private queue: string[] = [];
   private readonly users = new Map<string, User>();
@@ -90,7 +90,7 @@ class Link {
 
   send(id: string, message: Record<string, unknown>): void {
     const line = `${JSON.stringify({ ...message, id })}\n`;
-    if (this.ready) this.socket?.write(line);
+    if (this.state === "ready") this.socket?.write(line);
     else if (!this.closed) this.queue.push(line);
   }
 
@@ -113,14 +113,17 @@ class Link {
     this.socket = socket;
     const deadline = setTimeout(() => this.fail(), this.opts.handshakeMs ?? HANDSHAKE_MS);
     deadline.unref();
-    let text = "";
-    socket.setEncoding("utf8");
-    socket.on("data", (chunk: string) => {
-      const lines = (text + chunk).split("\n");
-      text = lines.pop()!;
-      for (const line of lines) this.receive(line);
-      if (text.length > LINE_MAX) this.fail();
-      if (this.ready) clearTimeout(deadline);
+    let pending: Buffer = Buffer.alloc(0);
+    socket.on("data", (chunk: Buffer) => {
+      pending = Buffer.concat([pending, chunk]);
+      for (let end = pending.indexOf(0x0a); end >= 0 && end <= LINE_MAX && !this.closed; end = pending.indexOf(0x0a)) {
+        const line = pending.toString("utf8", 0, end);
+        pending = pending.subarray(end + 1);
+        this.receive(line);
+      }
+      const end = pending.indexOf(0x0a);
+      if ((end < 0 ? pending.length : end) > LINE_MAX) this.fail();
+      if (this.state === "ready") clearTimeout(deadline);
     });
     socket.on("error", () => this.fail());
     socket.on("close", () => {
@@ -151,15 +154,17 @@ class Link {
       const value: unknown = JSON.parse(line);
       if (value && typeof value === "object") message = value as Record<string, unknown>;
     } catch {}
-    if (this.ready) {
+    if (this.state === "ready") {
+      if (message?.type === "challenge" || message?.type === "ready") return this.fail();
       if (typeof message?.id === "string") this.users.get(message.id)?.line(message, line);
       return;
     }
     const { signing, room } = this.opts.keys;
-    if (message?.type === "challenge" && validNonce(message.nonce)) {
+    if (this.state === "awaiting_challenge" && message?.type === "challenge" && validNonce(message.nonce)) {
+      this.state = "awaiting_ready";
       this.socket?.write(`${JSON.stringify({ type: "auth", pubkey: b64u(signing.publicKey), sig: signFrame(signing.privateKey, remoteHostProofText(room, message.nonce)) })}\n`);
-    } else if (message?.type === "ready") {
-      this.ready = true;
+    } else if (this.state === "awaiting_ready" && message?.type === "ready") {
+      this.state = "ready";
       for (const queued of this.queue.splice(0)) this.socket?.write(queued);
     } else this.fail();
   }
@@ -170,7 +175,7 @@ class Link {
     this.socket?.destroy();
     const users = [...this.users.values()];
     this.users.clear();
-    for (const user of users) user.gone(this.ready);
+    for (const user of users) user.gone(this.state === "ready");
   }
 }
 

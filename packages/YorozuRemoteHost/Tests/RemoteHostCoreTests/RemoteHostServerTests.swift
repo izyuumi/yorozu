@@ -139,8 +139,39 @@ private struct Peer: Sendable {
         #expect(mode(world.files.directory) == 0o700)
         #expect(try String(contentsOfFile: world.files.marker, encoding: .utf8) == "room\n")
         #expect(try FileManager.default.contentsOfDirectory(atPath: world.files.directory) == ["enabled"])
-        world.files.unmark()
+        try world.files.unmark()
         #expect(mode(world.files.marker) == nil)
+        try world.files.unmark()
+        try RemoteHostFiles(directory: world.files.directory + "/absent").unmark()
+    }
+
+    @Test func markerFailuresAreReported() throws {
+        try world.files.prepare()
+        try FileManager.default.createDirectory(atPath: world.files.marker + "/kept", withIntermediateDirectories: true)
+        #expect(throws: RemoteHostFiles.Failure.self) { try world.files.unmark() }
+        #expect(throws: RemoteHostFiles.Failure.self) { try world.files.mark(room: "room") }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: world.files.directory) == ["enabled"], "no temporary file is left")
+    }
+
+    @Test func anOversizedFrameClosesTheConnectionUnread() async throws {
+        let server = world.server()
+        try server.start()
+        defer { server.stop() }
+        let frame = { (bytes: Int) in
+            let head = #"{"type":"session","id":"s","pad":""#
+            return head + String(repeating: "あ", count: (bytes - head.utf8.count - 2) / 3) + String(repeating: "a", count: (bytes - head.utf8.count - 2) % 3) + #""}"#
+        }
+        let (largest, larger) = (frame(Signal.maxLine), frame(Signal.maxLine + 1))
+        #expect(largest.utf8.count == Signal.maxLine)
+        let over = try Peer(world.files.socket)
+        #expect(await over.trust())
+        await Task.detached { over.say(larger) }.value
+        #expect(await over.line() == nil)
+        #expect(world.sessions.isEmpty)
+        let fits = try Peer(world.files.socket)
+        #expect(await fits.trust())
+        await Task.detached { fits.say(largest) }.value
+        #expect(await settled { world.sessions.count == 1 })
     }
 
     @Test func anotherUserABadProofAndASilentPeerAreDropped() async throws {

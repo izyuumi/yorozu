@@ -238,6 +238,29 @@ struct SignalingTests {
         #expect(buffer.append(Data("{\"type\":\"end\"}\n".utf8)).map { Signal(line: $0) } == [.end(nil)], "a dropped line does not poison the next")
     }
 
+    @Test func everyFrameIsHeldToTheByteLimit() {
+        let newline = Data([0x0a])
+        let full = Data(repeating: 0x61, count: Signal.maxLine)
+        var fits = LineBuffer()
+        #expect(fits.append(full + newline) == [full])
+        #expect(!fits.overflowed)
+
+        var complete = LineBuffer()
+        #expect(complete.append(Data("{}\n".utf8) + full + Data("a\n{}\n".utf8)) == [Data("{}".utf8)], "nothing at or after the oversized frame")
+        #expect(complete.overflowed)
+
+        var fragmented = LineBuffer()
+        #expect(fragmented.append(full).isEmpty)
+        #expect(!fragmented.overflowed)
+        #expect(fragmented.append(Data("a\n".utf8)).isEmpty)
+        #expect(fragmented.overflowed)
+
+        let wide = Data(String(repeating: "あ", count: Signal.maxLine / 3 + 1).utf8)
+        var multibyte = LineBuffer()
+        #expect(multibyte.append(wide + newline).isEmpty)
+        #expect(multibyte.overflowed)
+    }
+
     @Test func probeOutputMatchesThePluginsReader() throws {
         #expect(String(decoding: ProbeOutput.line(locked: true, jpeg: Data([1]), size: PixelSize(width: 1, height: 1)), as: UTF8.self) == #"{"locked":true}"# + "\n")
         #expect(String(decoding: ProbeOutput.line(locked: false), as: UTF8.self) == #"{"locked":false}"# + "\n")

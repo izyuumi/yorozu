@@ -206,6 +206,85 @@ test("a missing socket, a refused peer, a bad host proof, a missing permission a
   }
 });
 
+async function script(t: TestContext, talk: (socket: Socket, lines: AsyncIterator<string>) => Promise<void> | void) {
+  const directory = await home(t);
+  const received: string[] = [];
+  const closed: Promise<void>[] = [];
+  const server = createServer((socket) => {
+    socket.on("error", () => {});
+    closed.push(new Promise((resolve) => socket.on("close", () => resolve())));
+    const input = createInterface({ input: socket }).on("line", (line) => received.push(line));
+    void talk(socket, input[Symbol.asyncIterator]());
+  });
+  const file = path.join(directory, "host.sock");
+  await new Promise<void>((resolve) => server.listen(file, resolve));
+  await fs.chmod(file, 0o600);
+  t.after(() => server.close());
+  return { driver: socketDriver({ keys, directory }), received, closed: () => Promise.all(closed) };
+}
+
+const line = (message: object) => `${JSON.stringify(message)}\n`;
+const challenge = () => line({ type: "challenge", nonce: b64u(randomBytes(32)) });
+
+test("handshake messages out of order or repeated close the connection and leak no request", async (t) => {
+  const cases: [string, () => string, string[]][] = [
+    ["ready before the challenge", () => line({ type: "ready" }), []],
+    ["ready before the challenge, then a challenge", () => line({ type: "ready" }) + challenge(), []],
+    ["a second challenge", () => challenge() + challenge(), ["auth"]],
+    ["a malformed nonce", () => line({ type: "challenge", nonce: "short" }) + line({ type: "ready" }), []],
+    ["a probe answer before ready", () => challenge() + line({ type: "probe", id: "x", locked: false }), ["auth"]],
+  ];
+  for (const [name, opening, allowed] of cases) {
+    const { driver, received, closed } = await script(t, (socket) => void socket.write(opening()));
+    await assert.rejects(driver.probe(true), /not listening or refused/, name);
+    await closed();
+    assert.ok(received.every((text) => allowed.includes(JSON.parse(text).type)), name);
+  }
+  for (const late of [challenge(), line({ type: "ready" })]) {
+    const { driver, received, closed } = await script(t, async (socket, lines) => {
+      socket.write(challenge());
+      await lines.next();
+      socket.write(line({ type: "ready" }));
+      await lines.next();
+      socket.write(late);
+    });
+    await assert.rejects(driver.probe(true), /closed the connection/);
+    await closed();
+    assert.deepEqual(received.map((text) => JSON.parse(text).type), ["auth", "probe"]);
+  }
+});
+
+test("every frame from the app is held to 1 MiB of UTF-8, complete or not", async (t) => {
+  const max = 1024 * 1024;
+  const answer = (id: string, bytes: number, fill: string) => {
+    const empty = JSON.stringify({ type: "probe", id, locked: false, pad: "" });
+    const room = bytes - Buffer.byteLength(empty);
+    const width = Buffer.byteLength(fill);
+    const text = JSON.stringify({ type: "probe", id, locked: false, pad: fill.repeat(Math.floor(room / width)) + "a".repeat(room % width) });
+    assert.equal(Buffer.byteLength(text), bytes);
+    return Buffer.from(text);
+  };
+  const probe = async (send: (socket: Socket, id: string) => void) => {
+    const { driver } = await script(t, async (socket, lines) => {
+      socket.write(challenge());
+      await lines.next();
+      socket.write(line({ type: "ready" }));
+      const { value } = await lines.next();
+      send(socket, JSON.parse(value).id);
+    });
+    return driver.probe(false);
+  };
+  const newline = Buffer.from("\n");
+  for (const fill of ["a", "あ"]) {
+    assert.deepEqual(await probe((socket, id) => void socket.write(Buffer.concat([answer(id, max, fill), newline]))), { locked: false }, `${fill} at the limit`);
+    await assert.rejects(probe((socket, id) => void socket.write(Buffer.concat([answer(id, max + 1, fill), newline]))), /closed the connection/, `${fill} over it`);
+  }
+  await assert.rejects(probe((socket, id) => {
+    const bytes = answer(id, max + 1, "あ");
+    for (let at = 0; at < bytes.length; at += 50_001) socket.write(bytes.subarray(at, at + 50_001));
+  }), /closed the connection/, "unfinished");
+});
+
 test("a socket or folder others could reach is not dialled", async (t) => {
   const directory = await home(t);
   const { seen } = await app(t, directory);

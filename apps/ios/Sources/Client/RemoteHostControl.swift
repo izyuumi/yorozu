@@ -20,7 +20,7 @@ final class RemoteHostControl {
     enum Place: Equatable { case unknown, thisMac, elsewhere, undetectable }
 
     enum Status: Equatable, CaseIterable {
-        case off, undetectable, needsScreenRecording, needsAccessibility, notListening, notInBackground, ready
+        case off, undetectable, needsScreenRecording, needsAccessibility, notListening, notWakeable, markerLeft, notInBackground, ready
     }
 
     struct System {
@@ -30,7 +30,7 @@ final class RemoteHostControl {
         var requestAccessibility: () -> Void = {}
         var loginItem: () -> Bool = { false }
         var setLoginItem: (Bool) -> Void = { _ in }
-        var mark: (String?) -> Void = { _ in }
+        var mark: (String?) throws -> Void = { _ in }
         var listen: (String) throws -> Void = { _ in }
         var endSession: (String) -> Void = { _ in }
         var stopListening: () -> Void = {}
@@ -51,6 +51,7 @@ final class RemoteHostControl {
     private var accessibility = false
     private var inBackground = false
     private var listening = false
+    private var markerFailed = false
     @ObservationIgnored private var marked: Bool?
     @ObservationIgnored private var detection: Task<Void, Never>?
     @ObservationIgnored private var poller: Task<Void, Never>?
@@ -70,10 +71,14 @@ final class RemoteHostControl {
     var offersPill: Bool { place == .thisMac && host.room != nil && !enabled && dismissedRoom != host.room }
 
     var status: Status {
-        guard enabled else { return place == .undetectable ? .undetectable : .off }
+        guard enabled else {
+            if markerFailed { return .markerLeft }
+            return place == .undetectable ? .undetectable : .off
+        }
         if !screenRecording { return .needsScreenRecording }
         if !accessibility { return .needsAccessibility }
         if !listening { return .notListening }
+        if markerFailed { return .notWakeable }
         return inBackground ? .ready : .notInBackground
     }
 
@@ -135,11 +140,12 @@ final class RemoteHostControl {
     }
 
     func check() {
-        if host.known, marked != enabled {
-            system.mark(enabled ? host.room : nil)
-            marked = enabled
+        syncMarker()
+        guard enabled, let room = host.room else {
+            stop()
+            if markerFailed { poll() }
+            return
         }
-        guard enabled, let room = host.room else { return stop() }
         let permitted = screenRecording && accessibility
         screenRecording = system.screenRecording()
         accessibility = system.accessibility()
@@ -153,6 +159,23 @@ final class RemoteHostControl {
                 Self.log.error("remote host socket failed: \(String(describing: error), privacy: .public)")
             }
         }
+        poll()
+    }
+
+    private func syncMarker() {
+        guard host.known, marked != enabled else { return }
+        do {
+            try system.mark(enabled ? host.room : nil)
+            marked = enabled
+            markerFailed = false
+        } catch {
+            marked = nil
+            markerFailed = true
+            Self.log.error("remote host marker failed: \(String(describing: error), privacy: .public)")
+        }
+    }
+
+    private func poll() {
         guard poller == nil else { return }
         poller = Task { [weak self] in
             while true {

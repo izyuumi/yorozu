@@ -10,6 +10,7 @@ extension RemoteHostControl.Status {
         case .needsScreenRecording: String(localized: "Needs Screen Recording permission")
         case .needsAccessibility: String(localized: "Needs Accessibility permission")
         case .notListening: String(localized: "Couldn’t start")
+        case .notWakeable, .markerLeft: String(localized: "Setting not fully saved")
         case .notInBackground: String(localized: "Won’t start when you log in")
         case .ready: String(localized: "Ready for remote control")
         }
@@ -48,6 +49,10 @@ struct RemoteHostSection: View {
             Text("Turn on Yorozu in System Settings. macOS may ask you to reopen Yorozu afterward.")
         case .notInBackground:
             Text("Turn on Yorozu in Login Items so that it comes back after you log in or restart.")
+        case .notWakeable:
+            Text("Remote control works while Yorozu is open, but your host can’t open Yorozu after you quit it. Yorozu keeps trying to save this setting.")
+        case .markerLeft:
+            Text("Remote control is off, but your host may still try to open Yorozu. Yorozu keeps trying to save this setting.")
         case .undetectable:
             Text("Direct connections are off on your host, so Yorozu can’t check whether it runs on this Mac. Turn this on only if it does.")
         case .off where control.place == .elsewhere:

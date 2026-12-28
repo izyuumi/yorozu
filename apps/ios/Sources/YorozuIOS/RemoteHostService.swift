@@ -17,7 +17,7 @@ extension RemoteHostControl.System {
             requestAccessibility: { _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary) },
             loginItem: { SMAppService.mainApp.status == .enabled },
             setLoginItem: { service.setLoginItem($0) },
-            mark: { service.mark($0) },
+            mark: { try service.mark($0) },
             listen: { try service.listen(room: $0) },
             endSession: { service.server?.endSession($0) },
             stopListening: { service.stop() },
@@ -63,11 +63,8 @@ private final class RemoteHostService {
         }
     }
 
-    func mark(_ room: String?) {
-        guard let room else { return files.unmark() }
-        do { try files.mark(room: room) } catch {
-            Self.log.error("remote host marker failed: \(String(describing: error), privacy: .public)")
-        }
+    func mark(_ room: String?) throws {
+        if let room { try files.mark(room: room) } else { try files.unmark() }
     }
 }
 #endif

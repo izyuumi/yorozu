@@ -24,6 +24,7 @@ case "session":
             for line in input.append(data) {
                 if let signal = Signal(line: line) { session.receive(signal) }
             }
+            if input.overflowed { session.end("error") }
         }
     }
     session.start()
