@@ -1862,6 +1862,7 @@ final class AppModel {
     private func setTyping(_ convId: String, _ active: Bool) {
         guard active else {
             typingDeadlines[convId] = nil
+            runStarts[convId] = nil
             return hideTyping(convId)
         }
         typing.insert(convId)
@@ -1871,7 +1872,6 @@ final class AppModel {
     }
 
     private func hideTyping(_ convId: String) {
-        runStarts[convId] = nil
         typingTimers.removeValue(forKey: convId)?.cancel()
         typing.remove(convId)
         stallTimers.removeValue(forKey: convId)?.cancel()

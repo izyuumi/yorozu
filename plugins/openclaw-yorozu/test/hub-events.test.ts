@@ -4,7 +4,8 @@ import type { DirectHints, Event, HistoryItem, PeerInfo } from "../src/envelope.
 import { answer, convId, hello, host, messageId, newDevice, peer } from "./hub-host.ts";
 
 const { downgrade } = await import("../src/hub.ts");
-const { ATTACHMENTS, DIRECT, encodeEvent, HOST_STATE, LIMITS, REACTIONS, REPLIES, SESSION_REPORT } = await import("../src/envelope.ts");
+const { ATTACHMENTS, CONVERSATION_GENERATION, DIRECT, encodeEvent, HISTORY_REQUEST_ID, HOST_STATE, LIMITS, REACTIONS, REPLIES, SESSION_REPORT } =
+  await import("../src/envelope.ts");
 
 const otherId = "33333333-3333-4333-8333-333333333333";
 const can = (...capabilities: string[]): PeerInfo => ({ ...peer, capabilities });
@@ -280,4 +281,40 @@ test("a turn's stop does not hide the typing of another turn still working in th
   assert.deepEqual(shown(), [true], "the turn a reset replaced");
   h.hub.broadcast([turn(false, "c", 2)]);
   assert.deepEqual(shown(), [false], "the last turn to end stops typing");
+});
+
+test("typing left by a generation a reset replaced neither holds back a newer generation's stop nor comes back", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const h = host({ dispatch: async ({ event, reply }) => {
+    assert.ok(event.kind === "history");
+    reply([{ kind: "history", data: { ...event.data, items: [], more: false, rev: 2 } }]);
+    return true;
+  } });
+  const device = await h.connect();
+  await device.send(hello);
+  const turn = (active: boolean, turnId: string, generation: number): Event => ({ kind: "typing", data: { convId, active, generation, turnId } });
+  h.hub.broadcast([turn(true, "a", 1)]);
+  t.mock.timers.tick(1_000);
+  h.hub.broadcast([turn(true, "c", 3)]);
+  t.mock.timers.tick(1_000);
+  h.hub.broadcast([turn(false, "c", 3)]);
+  assert.deepEqual(device.drain(), [typing(true), typing(true), typing(false)]);
+
+  h.hub.broadcast([turn(true, "a", 1)]);
+  assert.deepEqual(device.drain(), [], "a late keepalive of the replaced generation is dropped");
+  await device.send({ kind: "history", data: { convId } });
+  assert.deepEqual(device.drain().map((event) => event.kind), ["history"]);
+  const back = await h.connect(newDevice());
+  await back.send(hello);
+  assert.deepEqual(back.drain(), [typing(false)]);
+});
+
+test("a reconnect gets the typing updated last, not the one that started last", async () => {
+  const h = host();
+  const turn = (turnId: string): Event => ({ kind: "typing", data: { convId, active: true, generation: 1, turnId } });
+  h.hub.broadcast([turn("a"), turn("b"), turn("a")]);
+  const device = await h.connect();
+  Object.assign(h.hub.served.get(h.deviceKey)!, { offeredGeneration: true });
+  await device.send(helloWith(CONVERSATION_GENERATION, HISTORY_REQUEST_ID));
+  assert.deepEqual(device.drain(), [turn("a")]);
 });

@@ -470,7 +470,16 @@ export class Hub {
   private noteTyping(event: Extract<Event, { kind: "typing" }>): boolean {
     this.pruneTyping();
     const { convId, generation, turnId, active } = event.data;
-    this.typing.set(JSON.stringify([convId, generation, turnId]), { event, at: Date.now() });
+    if (generation !== undefined) {
+      for (const [turn, { event: { data } }] of this.typing) {
+        if (data.convId !== convId || data.generation === undefined) continue;
+        if (data.generation > generation) return !active && !this.working(convId).length;
+        if (data.generation < generation) this.typing.delete(turn);
+      }
+    }
+    const key = JSON.stringify([convId, generation, turnId]);
+    this.typing.delete(key);
+    this.typing.set(key, { event, at: Date.now() });
     return active || !this.working(convId).length;
   }
 

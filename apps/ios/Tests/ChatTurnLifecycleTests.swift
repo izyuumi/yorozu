@@ -395,6 +395,23 @@ import YorozuWire
         #expect(model.hostWorking(convId))
     }
 
+    @Test(arguments: ["internal", "run_failed"])
+    func anErrorForAWaitingFollowUpAfterAnInterimReplyKeepsTheRunningTurnsTyping(code: String) async throws {
+        let (model, transport) = try await running()
+        let followUp = WireEvent.newId()
+        model.send("And this", in: convId, messageId: followUp)
+        _ = try await reply(transport, model)
+        #expect(ended(model))
+        try await hostTypes(transport, model)
+        await transport.emit(.event(.error(ErrorInfo(code: code, message: "no", convId: convId, messageId: followUp))))
+        try #require(await harness.settled { rows(model).contains { $0.id == "error:\(followUp)" } })
+        #expect(shown(model))
+        #expect(model.hostWorking(convId))
+        await transport.emit(.event(.error(ErrorInfo(code: ChatItem.runFailed, message: "boom", convId: convId, messageId: messageId))))
+        try #require(await harness.settled { rows(model).contains { $0.id == "error:\(messageId)" } })
+        #expect(ended(model))
+    }
+
     @Test func aMissingAttachmentDoesNotEndTheTurnThatRunsWithoutIt() async throws {
         let (model, transport) = try await running()
         await transport.emit(.event(.error(ErrorInfo(code: "attachment_missing", message: "a.png", convId: convId, messageId: messageId))))
