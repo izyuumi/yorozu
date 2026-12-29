@@ -139,6 +139,16 @@ struct HomeView: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { detailWidth = $0 }
             .remoteHostPill(remoteHost)
         }
+        .onDisappear {
+            guard let convId = route.selection else { return }
+            Task { @MainActor in model.dropUnlistedAttachments(for: convId) }
+        }
+        .onChange(of: route.selection) { old, _ in
+            guard let old else { return }
+            Task { @MainActor in
+                if route.selection != old { model.dropUnlistedAttachments(for: old) }
+            }
+        }
         .onChange(of: storedSource, initial: true) { _, new in
             pageItem = nil
             if !new.isPage { chatSource = new }

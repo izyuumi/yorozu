@@ -35,5 +35,20 @@ extension AppModel {
         attachmentDrafts[convId] = [file]
         return convId
     }
+
+    func takeAttachments(for convId: String) -> [ChatAttachment] {
+        attachmentDrafts.removeValue(forKey: convId) ?? []
+    }
+
+    func keepAttachments(_ files: [ChatAttachment], for convId: String, inDemo: Bool) {
+        guard !files.isEmpty else { return }
+        guard paired, isDemo == inDemo, deleted != convId else { return files.forEach(AttachmentFiles.remove) }
+        attachmentDrafts[convId] = files
+    }
+
+    func dropUnlistedAttachments(for convId: String) {
+        guard conversations[convId] == nil else { return }
+        takeAttachments(for: convId).forEach(AttachmentFiles.remove)
+    }
 }
 #endif

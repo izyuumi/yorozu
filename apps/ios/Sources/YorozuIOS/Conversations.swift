@@ -44,6 +44,15 @@ struct ConversationsView: View {
     private struct SearchInput: Equatable {
         let query: String
         let revision: Int?
+        let active: Bool
+    }
+
+    private var active: Bool {
+        #if os(macOS)
+        shown
+        #else
+        true
+        #endif
     }
 
     var body: some View {
@@ -222,7 +231,8 @@ struct ConversationsView: View {
         #else
         .searchable(text: $query, prompt: Text("Search Conversations"))
         #endif
-        .task(id: SearchInput(query: query, revision: ConversationSearch(query).isEmpty ? nil : ConversationSearch.revision(searched))) {
+        .task(id: SearchInput(query: query, revision: !active || ConversationSearch(query).isEmpty ? nil : ConversationSearch.revision(searched), active: active)) {
+            guard active else { return }
             let search = ConversationSearch(query)
             guard !search.isEmpty else {
                 found = nil
@@ -288,7 +298,7 @@ struct ConversationsView: View {
         .navigationTitle("Chats")
         #endif
         .navigationBarTitleDisplayMode(.inline)
-        .statusBanner(StatusBanner(model: model, convId: nil), model: model)
+        .statusBanner(StatusBanner(model: model, convId: nil), model: model, announces: active)
         #if os(iOS)
         .navigationSubtitleIfAvailable(subtitle)
         #endif

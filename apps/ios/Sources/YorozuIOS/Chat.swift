@@ -80,11 +80,9 @@ struct ChatView: View {
             automation = seed
             model.automationDrafts[convId] = nil
         }
-        .onChange(of: model.attachmentDrafts[convId], initial: true) { _, seed in
-            guard let seed else { return }
-            files += seed
-            model.attachmentDrafts[convId] = nil
-        }
+        #if os(macOS)
+        .modifier(AttachmentPersistence(model: model, convId: convId, files: $files))
+        #endif
         .navigationTitle(model.conversations[convId]?.displayTitle ?? String(localized: "New Conversation"))
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarStaysVisible()
@@ -1030,6 +1028,31 @@ private struct LeftwardPan: UIGestureRecognizerRepresentable {
                                shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
             !(other.view is UIScrollView)
         }
+    }
+}
+#endif
+
+#if os(macOS)
+private struct AttachmentPersistence: ViewModifier {
+    let model: AppModel
+    let convId: String
+    @Binding var files: [ChatAttachment]
+    @State private var inDemo: Bool
+
+    init(model: AppModel, convId: String, files: Binding<[ChatAttachment]>) {
+        self.model = model
+        self.convId = convId
+        _files = files
+        _inDemo = State(initialValue: model.isDemo)
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { files += model.takeAttachments(for: convId) }
+            .onDisappear {
+                model.keepAttachments(files, for: convId, inDemo: inDemo)
+                files = []
+            }
     }
 }
 #endif

@@ -307,6 +307,7 @@ final class AppModel {
         chatReadingAnchors = [:]
         cache.wipe()
         transfers.pairingReset()
+        dropAttachmentDrafts()
         AttachmentFiles.wipe()
         downloads.removeAll()
         conversations = [:]
@@ -355,6 +356,7 @@ final class AppModel {
         chatReadingAnchors = [:]
         cache.wipe()
         transfers.pairingReset()
+        dropAttachmentDrafts()
         AttachmentFiles.wipe()
         downloads.removeAll()
         ShareInbox.clear()
@@ -525,6 +527,11 @@ final class AppModel {
         downloads.bind(to: pairing?.downloadsKey)
     }
 
+    private func dropAttachmentDrafts() {
+        attachmentDrafts.values.joined().forEach(AttachmentFiles.remove)
+        attachmentDrafts = [:]
+    }
+
     private func clearTurns() {
         runStarts.removeAll()
         for timer in typingTimers.values { timer.cancel() }
@@ -561,7 +568,7 @@ final class AppModel {
         foreground = nil
         activeSent = false
         automationDrafts = [:]
-        attachmentDrafts = [:]
+        dropAttachmentDrafts()
         devices = nil
         devicesError = nil
         invite = nil
@@ -1789,7 +1796,7 @@ final class AppModel {
         }
         setTyping(convId, false)
         automationDrafts[convId] = nil
-        attachmentDrafts[convId] = nil
+        attachmentDrafts.removeValue(forKey: convId)?.forEach(AttachmentFiles.remove)
         updateBadge()
         publishShareDirectory()
         publishWidgets()

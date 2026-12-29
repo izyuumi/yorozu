@@ -63,6 +63,71 @@ import YorozuWire
         #expect(await !s.transport.all.contains { if case .upload = $0 { true } else { false } })
     }
 
+    @Test func anUnsentAttachmentSurvivesLeavingTheChatAndIsThenSent() async throws {
+        let s = try await FlowSession([Attachment.capability])
+        let entry = try download("beach.png", Data("picture".utf8))
+        defer { AttachmentFiles.remove(entry.attachment) }
+        let convId = try s.model.newConversation(attaching: entry)
+        let composed = s.model.takeAttachments(for: convId)
+        defer { composed.forEach(AttachmentFiles.remove) }
+        #expect(composed.count == 1)
+        #expect(s.model.attachmentDrafts.isEmpty)
+
+        s.model.keepAttachments(composed, for: convId, inDemo: false)
+        #expect(s.model.idleUpdateInputs(automatic: true, lastInput: Date()).draft)
+        let restored = s.model.takeAttachments(for: convId)
+        #expect(restored == composed)
+        #expect(restored.allSatisfy { AttachmentFiles.local($0) != nil })
+
+        s.model.send("Look", attachments: restored, in: convId)
+        s.model.keepAttachments([], for: convId, inDemo: false)
+        #expect(s.model.conversations[convId]?.items.first?.attachments?.map(\.id) == composed.map(\.id))
+        #expect(s.model.attachmentDrafts.isEmpty)
+        #expect(!s.model.idleUpdateInputs(automatic: true, lastInput: Date()).draft)
+    }
+
+    @Test func leavingAnUnlistedNewChatForGoodRemovesItsFile() async throws {
+        let s = try await FlowSession([Attachment.capability])
+        let entry = try download("beach.png", Data("picture".utf8))
+        defer { AttachmentFiles.remove(entry.attachment) }
+        let convId = try s.model.newConversation(attaching: entry)
+        let staged = try #require(s.model.attachmentDrafts[convId])
+        s.model.dropUnlistedAttachments(for: convId)
+        #expect(s.model.attachmentDrafts.isEmpty)
+        #expect(staged.allSatisfy { AttachmentFiles.local($0) == nil })
+        #expect(AttachmentFiles.local(entry.attachment) != nil)
+
+        let kept = try AttachmentStaging.stage(data: Data([1]), name: "kept.png", mime: "image/png", limit: 1)
+        defer { AttachmentFiles.remove(kept) }
+        s.model.keepAttachments([kept], for: s.id, inDemo: false)
+        s.model.dropUnlistedAttachments(for: s.id)
+        #expect(s.model.attachmentDrafts[s.id] == [kept])
+    }
+
+    @Test func deletingTheChatOrUnpairingRemovesUnsentFiles() async throws {
+        let s = try await FlowSession([Attachment.capability])
+        func stage() throws -> ChatAttachment {
+            try AttachmentStaging.stage(data: Data([1]), name: "unsent.png", mime: "image/png", limit: 1)
+        }
+        let first = try stage()
+        s.model.keepAttachments([first], for: s.id, inDemo: false)
+        await s.transport.emit(.event(.convUpdate(ConvUpdate(convId: s.id, deleted: true))))
+        try #require(await s.harness.settled { s.model.conversations[s.id] == nil })
+        #expect(s.model.attachmentDrafts.isEmpty)
+        #expect(AttachmentFiles.local(first) == nil)
+
+        let late = try stage()
+        s.model.keepAttachments([late], for: s.id, inDemo: false)
+        #expect(s.model.attachmentDrafts.isEmpty)
+        #expect(AttachmentFiles.local(late) == nil)
+
+        let other = try stage()
+        s.model.keepAttachments([other], for: WireEvent.newId(), inDemo: false)
+        s.model.unpair()
+        #expect(s.model.attachmentDrafts.isEmpty)
+        #expect(AttachmentFiles.local(other) == nil)
+    }
+
     @Test func newChatRefusesAFileOverTheHostLimitOrGone() async throws {
         let s = try await FlowSession([Attachment.capability])
         let entry = try download("gone.png", Data("picture".utf8))
