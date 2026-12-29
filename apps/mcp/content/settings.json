@@ -55,6 +55,18 @@
       "location": "Settings › Voice Input › Dictionary",
       "description": "Names and words voice input gets wrong, up to 200, each with an optional Heard As. Every model is told to expect the words (Apple Speech's contextual strings, Whisper's prompt, Nemotron's custom vocabulary, LFM3-Audio's instruction), and wherever a transcript has a Heard As, the word replaces it, whole words only in spaced languages. The dictionary stays on the device and isn't in Copy Diagnostics."
     },
+    "ChatSource": {
+      "title": "Selected list",
+      "platforms": ["macos"],
+      "location": "The left column of the main window",
+      "description": "Which list the Mac app shows and reopens with: All Chats, Unread, one of your sections, Automations, Downloads or Archived. Stored per device."
+    },
+    "ChatDeviceFilter": {
+      "title": "Filter: Started on",
+      "platforms": ["macos"],
+      "location": "The filter button above the chat list, shown when two or more devices are paired",
+      "description": "Shows only chats started on the chosen devices. With none chosen every chat is listed. Stored per device."
+    },
     "YorozuZoomStep": {
       "title": "Zoom",
       "platforms": ["ios", "macos"],

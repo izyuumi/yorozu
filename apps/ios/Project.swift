@@ -238,7 +238,7 @@ let project = Project(
                 "Sources/Client/Store.swift", "Sources/Client/SupportDirectory.swift", "Sources/Client/StoredNamesMigration.swift",
                 "Sources/Client/WidgetPublisher.swift", "Sources/Client/ActivityReports.swift", "Sources/Client/CronSchedule.swift",
                 "Sources/Client/ConnectionRoute.swift", "Sources/Client/LocalPairingFile.swift", "Sources/Client/PairingEntry.swift",
-                "Sources/Client/SceneLifecycle.swift", "Sources/Client/RequestQueue.swift", "Sources/Client/ConversationActions.swift",
+                "Sources/Client/SceneLifecycle.swift", "Sources/Client/RequestQueue.swift", "Sources/Client/ConversationActions.swift", "Sources/Client/ChatSource.swift",
                 "Sources/Client/ComposerFocus.swift", "Sources/Client/OutageMemory.swift", "Sources/Client/ConversationSearch.swift",
                 "Sources/Client/SignInHealth.swift", "Sources/Client/ComposerDraftStore.swift", "Sources/Client/RemoteControlStore.swift",
                 "Sources/WidgetShared/Model/**", "Sources/WidgetShared/Interface/WidgetLink.swift",

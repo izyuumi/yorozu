@@ -14,6 +14,8 @@ struct HomeView: View {
     @State private var windowWidth: CGFloat = 0
     @State private var dragging = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #else
+    @AppStorage(ChatSource.key) private var storedSource = ChatSource.all
     #endif
 
     var body: some View {
@@ -29,7 +31,7 @@ struct HomeView: View {
             #if os(iOS)
             route.openRequested(convId)
             #else
-            route.open(convId)
+            open(convId, automation: nil)
             #endif
             model.requestedConversation = nil
         }
@@ -93,25 +95,39 @@ struct HomeView: View {
         }
         #else
         NavigationSplitView(columnVisibility: $route.columns) {
-            ConversationsView(model: model, selection: $route.selection, section: $route.section, showsCrons: true)
-                #if os(macOS)
+            SourceList(model: model, source: source)
+                .navigationSplitViewColumnWidth(min: LayoutMetrics.sourceMinWidth, ideal: LayoutMetrics.sourceIdealWidth,
+                    max: LayoutMetrics.sourceMaxWidth)
+        } content: {
+            ConversationsView(model: model, selection: $route.selection, source: source, showsCrons: true)
                 .navigationSplitViewColumnWidth(min: LayoutMetrics.sidebarMinWidth, ideal: LayoutMetrics.sidebarIdealWidth,
                     max: LayoutMetrics.sidebarMaxWidth)
-                #endif
         } detail: {
-            if route.section == .crons {
-                CronsView(model: model, open: open)
-            } else if route.section == .downloads {
-                DownloadsView(model: model, open: openMessage)
-            } else if let selection = route.selection {
-                ChatView(model: model, convId: selection).id(selection)
-            } else {
-                Color.clear
+            Group {
+                if storedSource == .automations {
+                    CronsView(model: model, open: open)
+                } else if storedSource == .downloads {
+                    DownloadsView(model: model, open: openMessage)
+                } else if let selection = route.selection {
+                    ChatView(model: model, convId: selection).id(selection)
+                } else {
+                    Color.clear
+                }
+            }
+            .toolbar {
+                DetailTitle(text: detailTitle)
+                ToolbarItem(placement: .primaryAction) {
+                    Button(String(localized: "New Conversation"), systemImage: "square.and.pencil") { show(model.newConversationId()) }
+                        .keyboardShortcut("n")
+                        .help(String(localized: "New Conversation"))
+                        .accessibilityIdentifier("conversations.new")
+                }
             }
         }
         #endif
     }
 
+    #if os(iOS)
     private var tabs: some View {
         TabView(selection: $route.section) {
             Tab(String(localized: "Chats"), systemImage: "bubble.left.and.bubble.right", value: Section.chats) {
@@ -120,9 +136,7 @@ struct HomeView: View {
                         .navigationDestination(item: $route.selection) { convId in
                             ChatView(model: model, convId: convId)
                                 .id(convId)
-                                #if os(iOS)
                                 .safeAreaInset(edge: .top, spacing: 0) { PairSwitcher(model: model, selection: $route.selection, pair: $pair) }
-                                #endif
                                 .toolbar {
                                     if model.conversations[convId]?.items.isEmpty == false {
                                         ToolbarItem(placement: .pinnedAction) {
@@ -132,9 +146,7 @@ struct HomeView: View {
                                     }
                                 }
                         }
-                        #if os(iOS)
                         .toolbar(route.selection == nil ? .visible : .hidden, for: .tabBar)
-                        #endif
                 }
             }
             Tab(String(localized: "Automations"), systemImage: "clock", value: Section.crons) {
@@ -145,15 +157,32 @@ struct HomeView: View {
             }
         }
     }
+    #else
+    private var detailTitle: String {
+        if storedSource.isPage { return storedSource.title }
+        return route.selection.flatMap { model.conversations[$0] }?.displayTitle ?? String(localized: "New Conversation")
+    }
+
+    private var source: Binding<ChatSource> {
+        Binding(get: { storedSource.resolved(in: model.sections) }, set: { storedSource = $0 })
+    }
+    #endif
+
+    private func show(_ convId: String) {
+        #if os(macOS)
+        if storedSource.isPage { storedSource = .all }
+        #endif
+        route.open(convId)
+    }
 
     private func open(_ convId: String, automation: CronJob?) {
         if let automation { model.automationDrafts[convId] = automation }
-        route.open(convId)
+        show(convId)
     }
 
     private func openMessage(_ convId: String, messageId: String) {
         model.requestedMessage = messageId.isEmpty ? nil : AppModel.MessageRequest(convId: convId, messageId: messageId)
-        route.open(convId)
+        show(convId)
     }
 }
 

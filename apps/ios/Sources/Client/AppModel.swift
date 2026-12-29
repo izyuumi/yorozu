@@ -1710,6 +1710,21 @@ final class AppModel {
         patch(ConvPatch(convId: convId, section: .some(section))) { $0.section = section }
     }
 
+    var sections: [String] { Set(conversations.values.compactMap(\.section)).sorted() }
+
+    func renameSection(_ name: String, to value: String) -> String? {
+        let value = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, value.utf16.count <= 64 else { return nil }
+        if value != name { moveSection(name, to: value) }
+        return value
+    }
+
+    func deleteSection(_ name: String) { moveSection(name, to: "") }
+
+    private func moveSection(_ name: String, to value: String) {
+        for conversation in conversations.values where conversation.section == name { setSection(conversation.id, to: value) }
+    }
+
     func setPinned(_ convId: String, _ pinned: Bool) {
         patch(ConvPatch(convId: convId, pinned: pinned)) { $0.pinnedAt = pinned ? $0.pinnedAt ?? self.now() : nil }
     }

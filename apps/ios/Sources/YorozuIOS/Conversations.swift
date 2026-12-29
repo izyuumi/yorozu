@@ -7,15 +7,26 @@ struct ConversationsView: View {
 
     let model: AppModel
     @Binding var selection: String?
+    #if os(macOS)
+    @Binding var source: ChatSource
+    #else
     @Binding var section: HomeView.Section
+    #endif
     let showsCrons: Bool
     var openBeside: ((String) -> Void)?
     var side: (String) -> PaneSide? = { _ in nil }
     var dragStarted: () -> Void = {}
     @State private var showingSettings = false
     @AppStorage(VoiceModel.enabledKey) private var voiceEnabled = false
+    #if os(iOS)
     @State private var showingArchived = false
+    #endif
+    #if os(macOS)
+    @AppStorage(DeviceFilter.key) private var storedFilter = ""
+    @State private var kept: String?
+    #else
     @State private var mode = ThreadViewMode.all
+    #endif
     @State private var organizing: Conversation?
     @State private var sectionName = ""
     @State private var renaming: Conversation?
@@ -41,6 +52,34 @@ struct ConversationsView: View {
             #endif
     }
 
+    #if os(macOS)
+    private var filter: Binding<DeviceFilter> {
+        Binding { DeviceFilter(rawValue: storedFilter) } set: { storedFilter = $0.rawValue }
+    }
+
+    private var mode: ThreadViewMode { filter.wrappedValue.mode(for: model.devices ?? []) }
+
+    private var listed: [Conversation] {
+        (source == .archived ? model.archivedList : model.list).filter(shows)
+    }
+
+    private func shows(_ conversation: Conversation) -> Bool {
+        (source.includes(conversation) || source == .unread && kept == conversation.id) && mode.includes(conversation.originDeviceId)
+    }
+
+    private var pane: Binding<Pane?> {
+        Binding { source.isPage ? nil : selection.map(Pane.chat) } set: { pane in
+            guard case .chat(let convId) = pane else { return }
+            if source.isPage { source = .all }
+            kept = convId
+            selection = convId
+        }
+    }
+    #else
+    private var listed: [Conversation] { model.list.filter(shows) }
+
+    private func shows(_ conversation: Conversation) -> Bool { mode.includes(conversation.originDeviceId) }
+
     private var pane: Binding<Pane?> {
         Binding {
             guard showsCrons else { return selection.map(Pane.chat) }
@@ -62,17 +101,18 @@ struct ConversationsView: View {
             }
         }
     }
+    #endif
 
     private var list: some View {
-        let conversations = model.list.filter { mode.includes($0.originDeviceId) }
+        let conversations = listed
         return List(selection: showsCrons ? pane : nil) {
+            #if os(iOS)
             if model.isDemo {
                 Label(String(localized: "Demo"), systemImage: "play.rectangle")
                     .textStyle(.caption)
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("demo.indicator")
             }
-            #if os(iOS)
             if let update = AppStoreUpdate.shared.available {
                 Section {
                     HStack {
@@ -100,7 +140,7 @@ struct ConversationsView: View {
                 }
             }
             if let found {
-                ForEach(found.groups.filter { mode.includes(model.conversations[$0.convId]?.originDeviceId) }) { group in
+                ForEach(found.groups.filter { model.conversations[$0.convId].map(shows) == true }) { group in
                     Section {
                         ForEach(group.hits) { hit in
                             Button {
@@ -127,6 +167,9 @@ struct ConversationsView: View {
                     }
                 }
             } else {
+                #if os(macOS)
+                threadRows(conversations)
+                #else
                 if showsCrons {
                     Label(String(localized: "Automations"), systemImage: "clock").zoomedFont().tag(Pane.crons)
                     Label(String(localized: "Downloads"), systemImage: "arrow.down.circle").zoomedFont().tag(Pane.downloads)
@@ -147,9 +190,6 @@ struct ConversationsView: View {
                         }
                         .zoomedFont()
                         .foregroundStyle(.primary)
-                        #if os(macOS)
-                        .buttonStyle(.plain)
-                        #endif
                         .accessibilityValue(showingArchived ? Text("Shown") : Text("Hidden"))
                         .accessibilityIdentifier("conversations.archived")
                         if showingArchived, mode != .sections, mode != .devices { ForEach(archived, content: row) }
@@ -158,10 +198,20 @@ struct ConversationsView: View {
                         threadRows(archived)
                     }
                 }
+                #endif
             }
         }
         .font(nil)
+        #if os(macOS)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            SearchField(text: $query, prompt: String(localized: "Search Conversations"))
+                .padding(.horizontal, LayoutMetrics.stack)
+                .padding(.vertical, LayoutMetrics.inner)
+                .background(.background)
+        }
+        #else
         .searchable(text: $query, prompt: Text("Search Conversations"))
+        #endif
         .task(id: SearchInput(query: query, revision: ConversationSearch(query).isEmpty ? nil : ConversationSearch.revision(model.conversations.values))) {
             let search = ConversationSearch(query)
             guard !search.isEmpty else {
@@ -177,10 +227,10 @@ struct ConversationsView: View {
             found = result
             foundQuery = query
         }
-        .alert("Thread Section", isPresented: Binding(get: { organizing != nil }, set: { if !$0 { organizing = nil } }), presenting: organizing) { conversation in
-            TextField("Section name", text: $sectionName)
-            Button("Save") { model.setSection(conversation.id, to: sectionName) }
-            Button("Cancel", role: .cancel) {}
+        .alert(Self.newSectionTitle, isPresented: Binding(get: { organizing != nil }, set: { if !$0 { organizing = nil } }), presenting: organizing) { conversation in
+            TextField(String(localized: "Section name"), text: $sectionName)
+            Button(String(localized: "Save")) { model.setSection(conversation.id, to: sectionName) }
+            Button(String(localized: "Cancel"), role: .cancel) {}
         }
         .alert(String(localized: "Rename Conversation"), isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }),
             presenting: renaming) { conversation in
@@ -204,7 +254,9 @@ struct ConversationsView: View {
         }
         .overlay {
             if let found {
-                if found.groups.isEmpty { ContentUnavailableView.search(text: foundQuery).zoomedFont() }
+                if !found.groups.contains(where: { model.conversations[$0.convId].map(shows) == true }) { ContentUnavailableView.search(text: foundQuery).zoomedFont() }
+            } else if emptySource {
+                ContentUnavailableView(String(localized: "No Chats"), systemImage: "bubble.left.and.bubble.right").zoomedFont()
             } else if conversations.isEmpty && model.archivedList.isEmpty {
                 ContentUnavailableView {
                     Label("No conversations yet", systemImage: "bubble.left.and.bubble.right").zoomedFont(.title3)
@@ -213,10 +265,15 @@ struct ConversationsView: View {
                 }
             }
         }
+        #if os(macOS)
+        .navigationTitle(source.isPage ? ChatSource.all.title : source.title)
+        .onChange(of: source) { kept = nil }
+        #else
         .navigationTitle("Chats")
+        #endif
         .navigationBarTitleDisplayMode(.inline)
         .statusBanner(StatusBanner(model: model, convId: nil), model: model)
-        .navigationSubtitleIfAvailable(model.outage != nil ? "" : model.state.label)
+        .navigationSubtitleIfAvailable(subtitle)
         .toolbar {
             #if os(iOS)
             ToolbarItem(placement: .topBarLeading) {
@@ -225,17 +282,22 @@ struct ConversationsView: View {
                     .popoverTip(VoiceSetup.supported && !voiceEnabled ? VoiceSetupTip() : nil)
             }
             #endif
+            #if os(macOS)
+            if let devices = model.devices, DeviceFilter.available(for: devices) {
+                ToolbarItem { DeviceFilterButton(filter: filter, devices: devices) }
+            }
+            #else
             ToolbarItem(placement: .primaryAction) {
-                ThreadFilter(mode: $mode, devices: model.devices ?? [], sidebar: true)
+                ThreadFilter(mode: $mode, devices: model.devices ?? [])
                     .labelStyle(.iconOnly)
             }
             ToolbarItem(placement: .primaryAction) { compose }
+            #endif
         }
     }
 
     @ViewBuilder private func threadRows(_ conversations: [Conversation]) -> some View {
-        let pinned = conversations.filter { $0.pinnedAt != nil }.sorted { ($0.pinnedAt ?? 0) > ($1.pinnedAt ?? 0) }
-        let rest = conversations.filter { $0.pinnedAt == nil }
+        let (pinned, rest) = conversations.pinnedApart
         if mode == .sections || mode == .devices {
             ForEach(mode.threads(pinned + rest, devices: model.devices ?? [])) { group in
                 Section {
@@ -255,21 +317,46 @@ struct ConversationsView: View {
             Section {
                 ForEach(rest, content: row)
             } header: {
+                #if os(iOS)
                 if showsCrons || !pinned.isEmpty { Text("Chats").zoomedFont(.subheadline) }
+                #endif
             }
         }
     }
 
+    private var subtitle: String {
+        #if os(macOS)
+        if model.isDemo { return String(localized: "Demo") }
+        #endif
+        return model.outage != nil ? "" : model.state.label
+    }
+
+    private var emptySource: Bool {
+        #if os(macOS)
+        listed.isEmpty && !(model.list.isEmpty && model.archivedList.isEmpty)
+        #else
+        false
+        #endif
+    }
+
+    #if os(macOS)
+    private static let sectionMenuTitle = String(localized: "Move to Section")
+    private static let newSectionTitle = String(localized: "New Section")
+    #else
+    private static let sectionMenuTitle = "Thread Section"
+    private static let newSectionTitle = "Thread Section"
+    #endif
+
     private func sectionMenu(_ conversation: Conversation) -> some View {
-        Menu("Thread Section", systemImage: "folder") {
-            Button("New Section…") {
+        Menu(Self.sectionMenuTitle, systemImage: "folder") {
+            Button(String(localized: "New Section…")) {
                 sectionName = ""
                 organizing = conversation
             }
             if conversation.section != nil {
-                Button("Remove from Section") { model.setSection(conversation.id, to: "") }
+                Button(String(localized: "Remove from Section")) { model.setSection(conversation.id, to: "") }
             }
-            ForEach(Set(model.conversations.values.compactMap(\.section)).sorted(), id: \.self) { name in
+            ForEach(model.sections, id: \.self) { name in
                 Button(name, systemImage: conversation.section == name ? "checkmark" : "folder") {
                     model.setSection(conversation.id, to: name)
                 }
@@ -277,12 +364,14 @@ struct ConversationsView: View {
         }
     }
 
+    #if os(iOS)
     private var compose: some View {
         Button(String(localized: "New Conversation"), systemImage: "square.and.pencil") { pane.wrappedValue = .chat(model.newConversationId()) }
             .keyboardShortcut("n")
             .help(String(localized: "New Conversation"))
             .accessibilityIdentifier("conversations.new")
     }
+    #endif
 
     private func row(_ conversation: Conversation) -> some View {
         let archived = conversation.archived == true
@@ -302,7 +391,7 @@ struct ConversationsView: View {
                 #if os(iOS)
                 if openBeside != nil { label.conversationDrag(conversation.id, started: dragStarted) } else { label }
                 #else
-                label
+                label.conversationDrag(conversation.id, started: dragStarted)
                 #endif
             } else {
                 Button { selection = conversation.id } label: { label }
@@ -379,6 +468,29 @@ private struct ConversationRow: View {
     let side: PaneSide?
 
     var body: some View {
+        #if os(macOS)
+        let pinned = conversation.pinnedAt != nil
+        VStack(alignment: .leading, spacing: LayoutMetrics.hair) {
+            HStack(alignment: .firstTextBaseline, spacing: LayoutMetrics.inner) {
+                marker(pinned ? "pin.fill" : "circle.fill", pinned ? .secondary : dot)
+                Text(conversation.displayTitle)
+                    .bold(conversation.unreadCount > 0)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                Text(Self.relativeTime(conversation.updatedAt))
+                    .textStyle(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: LayoutMetrics.inner) {
+                marker("circle.fill", pinned ? dot : nil)
+                preview
+            }
+        }
+        .padding(.vertical, LayoutMetrics.tight)
+        .zoomedFont()
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(status)
+        #else
         VStack(alignment: .leading, spacing: LayoutMetrics.hair) {
             HStack(alignment: .firstTextBaseline) {
                 Text(conversation.displayTitle)
@@ -396,21 +508,53 @@ private struct ConversationRow: View {
                         .accessibilityLabel(side == .left ? Text("Open on the left") : Text("Open on the right"))
                 }
             }
-            Group {
-                if typing {
-                    Text("Typing…").foregroundStyle(.tint)
-                } else {
-                    Text(conversation.lastText)
-                }
-            }
-            .textStyle(.subheadline)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
+            preview
         }
         .zoomedFont()
         .accessibilityElement(children: .combine)
-        .accessibilityValue(conversation.needsAttention ? Text("Needs attention") : conversation.unreadCount > 0 ? Text("Unread") : Text(""))
+        .accessibilityValue(status)
+        #endif
     }
+
+    private var preview: some View {
+        Group {
+            if typing {
+                Text("Typing…").foregroundStyle(.tint)
+            } else {
+                Text(conversation.lastText)
+            }
+        }
+        .textStyle(.subheadline)
+        .foregroundStyle(.secondary)
+        .lineLimit(1)
+    }
+
+    private var status: Text {
+        conversation.needsAttention ? Text("Needs attention") : conversation.unreadCount > 0 ? Text("Unread") : Text("")
+    }
+
+    #if os(macOS)
+    private func marker(_ symbol: String, _ color: Color?) -> some View {
+        Image(systemName: "circle.fill")
+            .hidden()
+            .overlay { if let color { Image(systemName: symbol).foregroundStyle(color) } }
+            .textStyle(.caption2)
+            .accessibilityHidden(true)
+    }
+
+    static func relativeTime(_ ms: Int64) -> String {
+        let date = Date(timeIntervalSince1970: TimeInterval(ms) / 1000)
+        let calendar = Calendar.current
+        if calendar.isDateInYesterday(date) {
+            let formatter = DateFormatter()
+            formatter.dateStyle = .medium
+            formatter.doesRelativeDateFormatting = true
+            return formatter.string(from: date)
+        }
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: .now)).day ?? 0
+        return (2...6).contains(days) ? date.formatted(.dateTime.weekday(.wide)) : time(ms)
+    }
+    #endif
 
     private var dot: Color? {
         if conversation.needsAttention { return .orange }
@@ -450,15 +594,14 @@ private struct SearchHitRow: View {
     }
 }
 
-
+#if os(iOS)
 struct ThreadFilter: View {
     @Binding var mode: ThreadViewMode
     let devices: [DeviceInfo]
-    let sidebar: Bool
 
     private var label: String {
         switch mode {
-        case .all: sidebar ? "All chats" : "All messages"
+        case .all: "All chats"
         case .sections: "Sectioned by folder"
         case .devices: "Sectioned by device"
         case .only(let ids): ids.sorted().map { devices.label($0) }.joined(separator: ", ")
@@ -468,9 +611,9 @@ struct ThreadFilter: View {
     var body: some View {
         Menu {
             Button("All") { mode = .all }
-            if sidebar { Button("Sectioned by folder") { mode = .sections } }
+            Button("Sectioned by folder") { mode = .sections }
             Button("Sectioned by device") { mode = .devices }
-            Section(sidebar ? "Started on" : "Sent from") {
+            Section("Started on") {
                 ForEach(devices) { device in
                     Toggle(isOn: Binding(get: { mode != .all && mode != .sections && mode != .devices && mode.includes(device.id) },
                                          set: { _ in mode.toggle(device.id) })) {
@@ -485,3 +628,4 @@ struct ThreadFilter: View {
         .help(label)
     }
 }
+#endif

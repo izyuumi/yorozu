@@ -25,7 +25,9 @@ actor DemoTransport: ClientTransport {
     private var histories = DemoData.histories
     private var titles = DemoData.titles
     private var archived: Set<String> = [DemoData.archiveID]
-    private var pins: [String: Int64] = [:]
+    private var pins = Dictionary(uniqueKeysWithValues: DemoData.samples.filter(\.pinned).map { ($0.id, DemoTransport.now - $0.minutesAgo) })
+    private var sections = Dictionary(uniqueKeysWithValues: DemoData.samples.compactMap { sample in sample.section.map { (sample.id, $0) } })
+    private let origins = Dictionary(uniqueKeysWithValues: DemoData.samples.map { ($0.id, $0.device) })
     private var seen: Set<String> = []
 
     func updates() -> AsyncStream<RelayConnection.Update> {
@@ -39,7 +41,8 @@ actor DemoTransport: ClientTransport {
         running = true
         continuation?.yield(.state(.ready))
         continuation?.yield(.route(.wifi))
-        continuation?.yield(.sessionOpen(PeerInfo(app: "Demo", name: "Demo", capabilities: [Devices.capability])))
+        continuation?.yield(.sessionOpen(PeerInfo(app: "Demo", name: "Demo", 
+            capabilities: [Devices.capability] + (DemoData.samples.isEmpty ? [] : ["thread-sections"]))))
     }
 
     func reconnect() { start() }
@@ -62,8 +65,13 @@ actor DemoTransport: ClientTransport {
         case .convList:
             emit(.convList(ConvList(conversations: histories.map { id, items in
                 ConvSummary(convId: id, updatedAt: items.last?.ts ?? Self.now, rev: items.last?.seq ?? 0,
-                    title: titles[id], archived: archived.contains(id) ? true : nil, pinnedAt: pins[id])
+                    title: titles[id], archived: archived.contains(id) ? true : nil, pinnedAt: pins[id],
+                    section: sections[id], originDeviceId: origins[id])
             })))
+            for sample in DemoData.samples where !sample.unread {
+                guard let last = histories[sample.id]?.last else { continue }
+                emit(.readCursor(ReadCursor(convId: sample.id, messageId: last.id, ts: last.ts, unread: false)))
+            }
         case .historyRequest(let request):
             let all = histories[request.convId] ?? []
             #if DEBUG
@@ -110,16 +118,19 @@ actor DemoTransport: ClientTransport {
                 if let value = patch.archived {
                     if value { archived.insert(patch.convId); pins[patch.convId] = nil } else { archived.remove(patch.convId) }
                 }
+                if let value = patch.section { sections[patch.convId] = value }
                 if let value = patch.pinned, !archived.contains(patch.convId) { pins[patch.convId] = value ? pins[patch.convId] ?? Self.now : nil }
             }
             emit(.convUpdate(ConvUpdate(convId: patch.convId, title: titles[patch.convId],
-                archived: archived.contains(patch.convId) ? true : nil, pinnedAt: pins[patch.convId], deleted: patch.deleted)))
+                archived: archived.contains(patch.convId) ? true : nil, pinnedAt: pins[patch.convId], deleted: patch.deleted,
+                section: sections[patch.convId], originDeviceId: origins[patch.convId])))
         case .message(let message):
             guard seen.insert(message.messageId).inserted else { return true }
             append(.user, id: message.messageId, text: message.text, to: message.convId)
             if titles[message.convId] == nil {
                 titles[message.convId] = String(message.text.prefix(60))
-                emit(.convUpdate(ConvUpdate(convId: message.convId, title: titles[message.convId], pinnedAt: pins[message.convId])))
+                emit(.convUpdate(ConvUpdate(convId: message.convId, title: titles[message.convId], pinnedAt: pins[message.convId],
+                    section: sections[message.convId], originDeviceId: origins[message.convId])))
             }
             let previous = replies[message.convId]
             let task = Task { [weak self] in
