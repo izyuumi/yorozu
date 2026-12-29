@@ -66,7 +66,7 @@ struct ConversationsView: View {
     }
 
     private func shows(_ conversation: Conversation) -> Bool {
-        ChatScope(source: source, devices: mode, kept: kept).includes(conversation)
+        ChatScope(source: source, devices: mode, kept: kept, selection: selection).includes(conversation)
     }
 
     private var searched: [Conversation] { model.conversations.values.filter(shows) }

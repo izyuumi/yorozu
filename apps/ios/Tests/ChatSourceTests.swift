@@ -89,10 +89,10 @@ import YorozuWire
     }
 
     @Test(arguments: [
-        ChatScope(source: .section("Work"), devices: .all, kept: nil),
-        ChatScope(source: .all, devices: .only(["phone"]), kept: nil),
-        ChatScope(source: .archived, devices: .all, kept: nil),
-        ChatScope(source: .unread, devices: .all, kept: "wanted"),
+        ChatScope(source: .section("Work"), devices: .all),
+        ChatScope(source: .all, devices: .only(["phone"])),
+        ChatScope(source: .archived, devices: .all),
+        ChatScope(source: .unread, devices: .all, kept: "wanted", selection: "wanted"),
     ])
     func searchFindsAnOlderMatchBehindACapFullOfOtherChats(_ scope: ChatScope) {
         func matching(_ id: String, at ts: Int64, count: Int) -> [ChatItem] {
@@ -119,10 +119,26 @@ import YorozuWire
 
     @Test func aChatOpenedFromUnreadStaysListedOnlyThere() {
         let read = chat("read", section: "Work", device: "phone")
-        #expect(ChatScope(source: .unread, devices: .all, kept: "read").includes(read))
-        #expect(!ChatScope(source: .unread, devices: .all, kept: nil).includes(read))
-        #expect(!ChatScope(source: .unread, devices: .only(["mac"]), kept: "read").includes(read))
-        #expect(!ChatScope(source: .section("Home"), devices: .all, kept: "read").includes(read))
+        #expect(ChatScope(source: .unread, devices: .all, kept: "read", selection: "read").includes(read))
+        #expect(!ChatScope(source: .unread, devices: .all, selection: "read").includes(read))
+        #expect(!ChatScope(source: .unread, devices: .only(["mac"]), kept: "read", selection: "read").includes(read))
+        #expect(!ChatScope(source: .section("Home"), devices: .all, kept: "read", selection: "read").includes(read))
+    }
+
+    @Test func archivingAChatOpenedFromUnreadDropsItFromListAndSearch() {
+        var opened = chat("opened")
+        let scope = ChatScope(source: .unread, devices: .all, kept: "opened", selection: "opened")
+        #expect(ConversationSearch("reply").run([opened].filter(scope.includes)).groups.map(\.convId) == ["opened"])
+        opened.archived = true
+        #expect(!scope.includes(opened))
+        #expect(ConversationSearch("reply").run([opened].filter(scope.includes)).groups.isEmpty)
+    }
+
+    @Test(arguments: ["new-chat", "chat-from-notice", nil])
+    func leavingAChatOpenedFromUnreadDropsIt(_ selection: String?) {
+        let opened = chat("opened"), other = chat("chat-from-notice")
+        let scope = ChatScope(source: .unread, devices: .all, kept: "opened", selection: selection)
+        #expect(![opened, other].contains(where: scope.includes))
     }
 
     @Test func renamingAndDeletingASectionPatchesEveryMemberOnly() async throws {

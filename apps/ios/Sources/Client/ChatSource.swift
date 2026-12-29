@@ -53,10 +53,15 @@ enum ChatSource: Hashable, RawRepresentable {
 struct ChatScope {
     let source: ChatSource
     let devices: ThreadViewMode
-    let kept: String?
+    var kept: String?
+    var selection: String?
 
     func includes(_ conversation: Conversation) -> Bool {
-        (source.includes(conversation) || source == .unread && kept == conversation.id) && devices.includes(conversation.originDeviceId)
+        (source.includes(conversation) || keeps(conversation)) && devices.includes(conversation.originDeviceId)
+    }
+
+    private func keeps(_ conversation: Conversation) -> Bool {
+        source == .unread && kept == conversation.id && selection == conversation.id && conversation.archived != true
     }
 }
 
