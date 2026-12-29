@@ -69,10 +69,10 @@ All paths are under `apps/ios/Sources/YorozuIOS/`.
   compact widths. Chats uses a navigation stack at compact width and a list/detail split
   at regular width. A regular-width iPad keeps Automations and Downloads in the sidebar.
   The device idiom distinguishes iPhone from iPad. Nothing branches on the device model.
-- On a cold launch the split view shows its sidebar (`LaunchColumns.initial`, `.all`) on the
-  iPad and the Mac. A conversation opened by a link, widget, notification or intent sets an
-  iPad's shown sidebar back to `.automatic`, so the system hides it wherever it would cover
-  the conversation; a side-by-side pair (`.detailOnly`) stays as it is.
+- On a cold launch the split view shows its sidebar (`LaunchColumns.initial`, `.all`) on
+  Mac and at regular width on iPhone and iPad. On iPhone and iPad, opening a chat from a
+  link, widget, notification or intent changes `.all` to `.automatic` so the system can
+  hide the sidebar where it would cover the chat. A pair in `.detailOnly` stays as it is.
 - iPhone and iPad split view only (`#if os(iOS)`): when two conversations open side by side,
   `ChatPairView` in `Pair.swift` measures its width with `onGeometryChange` and hides the
   sidebar when each pane would get less than `comfortablePane` (360 points).

@@ -346,6 +346,9 @@ extension ChatView {
     }
 
     private func readIfActive() {
+        #if os(iOS)
+        guard model.onScreen.contains(convId) else { return }
+        #endif
         if scenePhase == .active { model.markRead(convId, explicit: false) }
     }
 
