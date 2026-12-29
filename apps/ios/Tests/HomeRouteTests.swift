@@ -2,6 +2,13 @@ import SwiftUI
 import Testing
 
 @Suite struct HomeRouteTests {
+    @Test func onlyRegularWidthIPadShowsSidebarPages() {
+        #expect(!HomeRoute.showsSidebarPages(phone: true, compact: false))
+        #expect(!HomeRoute.showsSidebarPages(phone: true, compact: true))
+        #expect(HomeRoute.showsSidebarPages(phone: false, compact: false))
+        #expect(!HomeRoute.showsSidebarPages(phone: false, compact: true))
+    }
+
     @Test func requestedOpenFromAutomationsShowsTheConversation() {
         var route = HomeRoute(section: .crons)
         route.openRequested("c1")

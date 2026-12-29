@@ -3,6 +3,10 @@ import SwiftUI
 struct HomeRoute: Equatable {
     enum Section: Hashable { case chats, crons, downloads }
 
+    static func showsSidebarPages(phone: Bool, compact: Bool) -> Bool {
+        !phone && !compact
+    }
+
     var section = Section.chats
     var selection: String?
     var columns = LaunchColumns.initial

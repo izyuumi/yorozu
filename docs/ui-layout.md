@@ -65,9 +65,9 @@ All paths are under `apps/ios/Sources/YorozuIOS/`.
   chat's own title is a toolbar item (`DetailTitle` in `SourceList.swift`) capped at
   the measured chat width less `detailToolbarReserve`, the room its New Conversation button needs. That item also gives the chat its own toolbar region; without an item there,
   SwiftUI moves the chat list's filter button over the chat.
-- iPhone vs. iPad: `HomeView` in `Crons.swift` picks tabs for a compact horizontal size
-  class (an iPhone in portrait, an iPad in a narrow multitasking width) and a split view for
-  a regular one; the Mac always uses the split view. Nothing branches on the device model.
+- `HomeView` in `Crons.swift` uses system tabs on iPhone at every width and on iPad at
+  compact widths. Chats uses a navigation stack at compact width and a list/detail split
+  at regular width. A regular-width iPad keeps Automations and Downloads in the sidebar.
 - On a cold launch the split view shows its sidebar (`LaunchColumns.initial`, `.all`) on the
   iPad and the Mac. A conversation opened by a link, widget, notification or intent sets an
   iPad's shown sidebar back to `.automatic`, so the system hides it wherever it would cover
