@@ -114,6 +114,7 @@ extension ChatSource {
 
 struct DetailTitle: ToolbarContent {
     let text: String
+    let maxWidth: CGFloat
 
     var body: some ToolbarContent {
         if #available(macOS 26, *) {
@@ -128,7 +129,7 @@ struct DetailTitle: ToolbarContent {
         Text(text)
             .textStyle(.headline)
             .lineLimit(1)
-            .frame(maxWidth: LayoutMetrics.detailTitleMaxWidth, alignment: .leading)
+            .frame(maxWidth: maxWidth, alignment: .leading)
             .help(text)
             .accessibilityAddTraits(.isHeader)
     }

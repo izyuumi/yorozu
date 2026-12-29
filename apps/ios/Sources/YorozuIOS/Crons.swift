@@ -16,6 +16,7 @@ struct HomeView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #else
     @AppStorage(ChatSource.key) private var storedSource = ChatSource.all
+    @State private var detailWidth: CGFloat = 0
     #endif
 
     var body: some View {
@@ -114,8 +115,9 @@ struct HomeView: View {
                     Color.clear
                 }
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { detailWidth = $0 }
             .toolbar {
-                DetailTitle(text: detailTitle)
+                DetailTitle(text: detailTitle, maxWidth: max(0, detailWidth - LayoutMetrics.detailToolbarReserve))
                 ToolbarItem(placement: .primaryAction) {
                     Button(String(localized: "New Conversation"), systemImage: "square.and.pencil") { show(model.newConversationId()) }
                         .keyboardShortcut("n")
