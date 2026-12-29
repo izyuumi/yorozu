@@ -19,6 +19,8 @@ struct ChatView: View {
     #if os(macOS)
     @State private var composerId = UUID()
     @State private var voiceActive = false
+    #else
+    @State private var isOnScreen = false
     #endif
     @State private var replyingTo: ChatItem?
     @State private var highlighted: String?
@@ -184,6 +186,9 @@ extension ChatView {
         .onChange(of: typing) { if following && !restoringAnchor { scrollToEnd() } }
         .onChange(of: approvals) { if following && !restoringAnchor { scrollToEnd() } }
         .onAppear {
+            #if os(iOS)
+            isOnScreen = true
+            #endif
             model.markRead(convId, explicit: true)
             model.setOnScreen(convId, true)
             if focus != .unfocused { model.setVisible(convId) }
@@ -201,6 +206,9 @@ extension ChatView {
         .onDisappear { model.setUnsent(composerId, false) }
         #endif
         .onDisappear {
+            #if os(iOS)
+            isOnScreen = false
+            #endif
             model.setOnScreen(convId, false)
             model.setVisible(nil, leaving: convId)
             if model.paired, !restoringAnchor, opening != .cached {
@@ -347,7 +355,7 @@ extension ChatView {
 
     private func readIfActive() {
         #if os(iOS)
-        guard model.onScreen.contains(convId) else { return }
+        guard isOnScreen else { return }
         #endif
         if scenePhase == .active { model.markRead(convId, explicit: false) }
     }
