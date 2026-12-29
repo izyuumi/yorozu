@@ -6,7 +6,6 @@ extension UTType {
     static let yorozuConversation = UTType(exportedAs: "to.yumi.yorozu.conversation")
 }
 
-#if os(iOS)
 extension View {
     func conversationDrag(_ convId: String, started: @escaping () -> Void) -> some View {
         onDrag {
@@ -21,6 +20,7 @@ extension View {
     }
 }
 
+#if os(iOS)
 struct SidebarToggle: View {
     let shown: Bool
     @Binding var columns: NavigationSplitViewVisibility

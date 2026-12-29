@@ -15,10 +15,14 @@ public enum LayoutMetrics {
         public static let cardRadius: CGFloat = 10
         public static let bubbleRadius: CGFloat = 10
         public static let noticeRadius: CGFloat = 12
+        public static let sourceMinWidth: CGFloat = 160
+        public static let sourceIdealWidth: CGFloat = 190
+        public static let sourceMaxWidth: CGFloat = 260
         public static let sidebarMinWidth: CGFloat = 220
-        public static let sidebarIdealWidth: CGFloat = 270
+        public static let sidebarIdealWidth: CGFloat = 300
         public static let sidebarMaxWidth: CGFloat = 340
-        public static let windowMinWidth: CGFloat = 640
+        public static let detailToolbarReserve: CGFloat = 96
+        public static let windowMinWidth: CGFloat = 760
         public static let windowMinHeight: CGFloat = 420
         public static let settingsWidth: CGFloat = 520
     #else

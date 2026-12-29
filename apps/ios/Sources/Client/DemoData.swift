@@ -28,6 +28,25 @@ enum DemoData {
     }()
     #endif
 
+    struct Sample {
+        let id: String
+        let title: String
+        let ask: String
+        let answer: String
+        let minutesAgo: Int64
+        var section: String?
+        var pinned = false
+        var unread = false
+        var device = "demo-device"
+    }
+
+    static let samples: [Sample] = {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--demo-sections") { return sectionSamples }
+        #endif
+        return []
+    }()
+
     private static let content: Content = {
         let parts = (Locale.preferredLanguages.first ?? "en").split(separator: "-").map(String.init)
         switch parts.first ?? "" {
@@ -53,6 +72,7 @@ enum DemoData {
         if let title = PreviewScene.cardTitle { titles[PreviewScene.cardID] = title }
         if longChatCount != nil { titles[longChatID] = "Long chat" }
         #endif
+        for sample in samples { titles[sample.id] = sample.title }
         return titles
     }
 
@@ -84,6 +104,10 @@ enum DemoData {
         if let card = PreviewScene.card(at: now - 60_000) { histories[PreviewScene.cardID] = card }
         if let count = longChatCount { histories[longChatID] = thread(longChat(count), age: Int64(count + 1) * 30_000) }
         #endif
+        if !samples.isEmpty { histories = histories.filter { $0.key == archiveID } }
+        for sample in samples {
+            histories[sample.id] = thread([(.user, sample.ask), (.agent, sample.answer)], age: sample.minutesAgo * 60_000 + 30_000)
+        }
         return histories
     }
 
@@ -93,6 +117,12 @@ enum DemoData {
         """
         var devices = (try? JSONDecoder().decode([DeviceInfo].self, from: Data(json.utf8))) ?? []
         if !devices.isEmpty { devices[0].name = String(localized: "Demo Device") }
+        if !samples.isEmpty, var phone = devices.first {
+            phone.id = "demo-phone"
+            phone.name = "iPhone"
+            phone.current = false
+            devices.append(phone)
+        }
         return devices
     }
 
@@ -129,6 +159,28 @@ enum DemoData {
 
 #if DEBUG
 private extension DemoData {
+    static let sectionSamples: [Sample] = {
+        func id(_ number: Int) -> String { "d0000000-0000-4000-8000-0000000001\(number)" }
+        return [
+            Sample(id: id(10), title: "Q2 Product Strategy", ask: "What are the main goals for Q2?",
+                answer: "Let’s align on the roadmap and key milestones.", minutesAgo: 4, section: "Work", pinned: true),
+            Sample(id: id(11), title: "Onboarding Plan", ask: "Draft an onboarding plan.",
+                answer: "Here’s the draft plan for new team members.", minutesAgo: 1_440, section: "Garden Club", pinned: true, unread: true, device: "demo-phone"),
+            Sample(id: id(12), title: "Marketing Campaign Review", ask: "Review the campaign schedule.",
+                answer: "Can we move the launch to mid-May?", minutesAgo: 25, section: "Work", unread: true),
+            Sample(id: id(13), title: "API Integration Help", ask: "The endpoint fails. Can you look?",
+                answer: "The 500 error comes from a missing header.", minutesAgo: 50, section: "Work", unread: true, device: "demo-phone"),
+            Sample(id: id(14), title: "Personal Website Feedback", ask: "What do you think of the new layout?",
+                answer: "Love the new layout. A few small suggestions.", minutesAgo: 1_500, section: "Personal"),
+            Sample(id: id(15), title: "Travel Plans", ask: "Help me plan next month’s trip.",
+                answer: "Here are three flight options for next month.", minutesAgo: 2_900, section: "Personal", unread: true, device: "demo-phone"),
+            Sample(id: id(16), title: "Seedling Rota", ask: "Who waters the seedlings this week?",
+                answer: "Tuesday and Friday are still open.", minutesAgo: 4_400, section: "Garden Club"),
+            Sample(id: id(17), title: "Home Renovation Ideas", ask: "I want a calmer living room.",
+                answer: "Start with the lighting, then the walls.", minutesAgo: 5_800),
+        ]
+    }()
+
     static func longChat(_ count: Int) -> [(HistoryItem.Kind, String)] {
         (0..<count).map { index -> (HistoryItem.Kind, String) in
             let turn = index / 2, number = turn + 1

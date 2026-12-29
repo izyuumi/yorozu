@@ -60,6 +60,11 @@ All paths are under `apps/ios/Sources/YorozuIOS/`.
 
 - Titles are system titles (`.navigationTitle`), never a custom `.principal` view: the bar
   truncates them on every device.
+- The Mac has three columns (`HomeView` in `Crons.swift`): the source list, the chat list and the chat.
+  A Mac window has one system title, and it names the selected source above the chat list, so the
+  chat's own title is a toolbar item (`DetailTitle` in `SourceList.swift`) capped at
+  the measured chat width less `detailToolbarReserve`, the room its New Conversation button needs. That item also gives the chat its own toolbar region; without an item there,
+  SwiftUI moves the chat list's filter button over the chat.
 - iPhone vs. iPad: `HomeView` in `Crons.swift` picks tabs for a compact horizontal size
   class (an iPhone in portrait, an iPad in a narrow multitasking width) and a split view for
   a regular one; the Mac always uses the split view. Nothing branches on the device model.
