@@ -1,15 +1,24 @@
 import CoreMedia
 import Foundation
+import OSLog
 import RemoteHostCore
 import ScreenCaptureKit
 import WebRTC
 
-final class HostSession: NSObject {
+let hostLog = Logger(subsystem: "to.yumi.yorozu", category: "remote-host")
+
+public final class HostSession: NSObject, RemoteHostSession {
     static let iceServers = ["stun:stun.cloudflare.com:3478"]
     static let maxBitrate = 8_000_000
     static let disconnectGrace: TimeInterval = 5
 
-    private let factory: RTCPeerConnectionFactory
+    private static let factory: RTCPeerConnectionFactory = {
+        RTCInitializeSSL()
+        return RTCPeerConnectionFactory(encoderFactory: RTCDefaultVideoEncoderFactory(), decoderFactory: RTCDefaultVideoDecoderFactory())
+    }()
+
+    private let output: (Signal) -> Void
+    private let finished: () -> Void
     private var peer: RTCPeerConnection?
     private var source: RTCVideoSource?
     private var capturer: RTCVideoCapturer?
@@ -21,22 +30,20 @@ final class HostSession: NSObject {
     private var injector: Injector?
     private var described = false
     private var early: [RTCIceCandidate] = []
-    private var stdin = LineBuffer()
     private var observers: [NSObjectProtocol] = []
     private var lockPoll: Timer?
     private var disconnectTimer: Timer?
     private var gate = LiveGate()
     private var ended = false
 
-    override init() {
-        RTCInitializeSSL()
-        factory = RTCPeerConnectionFactory(encoderFactory: RTCDefaultVideoEncoderFactory(), decoderFactory: RTCDefaultVideoDecoderFactory())
+    public init(output: @escaping (Signal) -> Void, finished: @escaping () -> Void = {}) {
+        self.output = output
+        self.finished = finished
         super.init()
     }
 
-    func start() {
+    public func start() {
         guard Screen.lockState() == .unlocked else { return end("locked") }
-        readInput()
         watchLock()
         Task { @MainActor in
             do {
@@ -59,14 +66,14 @@ final class HostSession: NSObject {
         configuration.bundlePolicy = .maxBundle
         configuration.continualGatheringPolicy = .gatherContinually
         let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
-        guard !ended, let peer = factory.peerConnection(with: configuration, constraints: constraints, delegate: self) else { return }
+        guard !ended, let peer = Self.factory.peerConnection(with: configuration, constraints: constraints, delegate: self) else { return }
         self.peer = peer
 
-        let source = factory.videoSource()
+        let source = Self.factory.videoSource()
         source.adaptOutputFormat(toWidth: Int32(size.width), height: Int32(size.height), fps: 30)
         self.source = source
         capturer = RTCVideoCapturer(delegate: source)
-        let sender = peer.add(factory.videoTrack(with: source, trackId: "screen"), streamIds: ["screen"])
+        let sender = peer.add(Self.factory.videoTrack(with: source, trackId: "screen"), streamIds: ["screen"])
         if let sender {
             let parameters = sender.parameters
             for encoding in parameters.encodings {
@@ -90,6 +97,10 @@ final class HostSession: NSObject {
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: frames)
         self.stream = stream
         try await stream.startCapture()
+        guard !ended else {
+            try? await stream.stopCapture()
+            return
+        }
 
         let offer = try await peer.offer(for: constraints)
         try await peer.setLocalDescription(offer)
@@ -97,20 +108,7 @@ final class HostSession: NSObject {
         emit(.offer(offer.sdp))
     }
 
-    private func readInput() {
-        FileHandle.standardInput.readabilityHandler = { [weak self] handle in
-            let data = handle.availableData
-            DispatchQueue.main.async {
-                guard let self else { return }
-                if data.isEmpty { return self.end("ended") }
-                for line in self.stdin.append(data) {
-                    if let signal = Signal(line: line) { self.receive(signal) }
-                }
-            }
-        }
-    }
-
-    private func receive(_ signal: Signal) {
+    public func receive(_ signal: Signal) {
         switch signal {
         case .answer(let sdp):
             peer?.setRemoteDescription(RTCSessionDescription(type: .answer, sdp: sdp)) { [weak self] error in
@@ -178,46 +176,44 @@ final class HostSession: NSObject {
         }
     }
 
-    func end(_ reason: String) {
+    public func end(_ reason: String) {
         guard !ended else { return }
         ended = true
-        FileHandle.standardInput.readabilityHandler = nil
         lockPoll?.invalidate()
         disconnectTimer?.invalidate()
         for observer in observers { DistributedNotificationCenter.default().removeObserver(observer) }
         injector?.releaseAll()
-        emit(.end(reason))
         let stream = stream
         self.stream = nil
         channel?.close()
         peer?.close()
-        Task {
+        emit(.end(reason))
+        Task { @MainActor [finished] in
             try? await stream?.stopCapture()
-            RTCCleanupSSL()
-            exit(0)
+            finished()
         }
     }
 
     private func emit(_ signal: Signal) {
-        FileHandle.standardOutput.write(signal.line())
+        output(signal)
     }
 
     private func log(_ message: String) {
-        FileHandle.standardError.write(Data("yorozu-remote-host: \(message)\n".utf8))
+        hostLog.error("\(message, privacy: .public)")
     }
 }
 
 extension HostSession: RTCPeerConnectionDelegate {
-    func peerConnection(_ peerConnection: RTCPeerConnection, didChange stateChanged: RTCSignalingState) {}
-    func peerConnection(_ peerConnection: RTCPeerConnection, didAdd stream: RTCMediaStream) {}
-    func peerConnection(_ peerConnection: RTCPeerConnection, didRemove stream: RTCMediaStream) {}
-    func peerConnectionShouldNegotiate(_ peerConnection: RTCPeerConnection) {}
-    func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) {}
-    func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceGatheringState) {}
-    func peerConnection(_ peerConnection: RTCPeerConnection, didRemove candidates: [RTCIceCandidate]) {}
-    func peerConnection(_ peerConnection: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {}
+    public func peerConnection(_ peerConnection: RTCPeerConnection, didChange stateChanged: RTCSignalingState) {}
+    public func peerConnection(_ peerConnection: RTCPeerConnection, didAdd stream: RTCMediaStream) {}
+    public func peerConnection(_ peerConnection: RTCPeerConnection, didRemove stream: RTCMediaStream) {}
+    public func peerConnectionShouldNegotiate(_ peerConnection: RTCPeerConnection) {}
+    public func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) {}
+    public func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceGatheringState) {}
+    public func peerConnection(_ peerConnection: RTCPeerConnection, didRemove candidates: [RTCIceCandidate]) {}
+    public func peerConnection(_ peerConnection: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {}
 
-    func peerConnection(_ peerConnection: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) {
+    public func peerConnection(_ peerConnection: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) {
         let signal = Signal.ice(candidate: candidate.sdp, sdpMid: candidate.sdpMid, sdpMLineIndex: candidate.sdpMLineIndex)
         DispatchQueue.main.async { [weak self] in
             guard let self, !self.ended else { return }
@@ -225,13 +221,13 @@ extension HostSession: RTCPeerConnectionDelegate {
         }
     }
 
-    func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCPeerConnectionState) {
+    public func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCPeerConnectionState) {
         DispatchQueue.main.async { [weak self] in self?.connectionChanged(newState) }
     }
 }
 
 extension HostSession: RTCDataChannelDelegate {
-    func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {
+    public func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {
         let state: LiveGate.Channel = switch dataChannel.readyState {
         case .connecting: .connecting
         case .open: .open
@@ -244,7 +240,7 @@ extension HostSession: RTCDataChannelDelegate {
         }
     }
 
-    func dataChannel(_ dataChannel: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {
+    public func dataChannel(_ dataChannel: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {
         guard !buffer.isBinary, buffer.data.count <= 16 * 1024 else { return }
         let data = buffer.data
         DispatchQueue.main.async { [weak self] in
@@ -257,7 +253,7 @@ extension HostSession: RTCDataChannelDelegate {
 }
 
 extension HostSession: SCStreamOutput, SCStreamDelegate {
-    func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
+    public func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
         guard type == .screen, sampleBuffer.isValid, let pixels = sampleBuffer.imageBuffer, let source, let capturer,
               let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
               let raw = attachments.first?[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete else { return }
@@ -266,7 +262,7 @@ extension HostSession: SCStreamOutput, SCStreamDelegate {
         source.capturer(capturer, didCapture: frame)
     }
 
-    func stream(_ stream: SCStream, didStopWithError error: Error) {
+    public func stream(_ stream: SCStream, didStopWithError error: Error) {
         DispatchQueue.main.async { [weak self] in
             self?.log("capture stopped: \(error.localizedDescription)")
             self?.end("error")

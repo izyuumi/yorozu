@@ -24,7 +24,7 @@ The model starts with an existing ready session. It abstracts first connect, rec
 
 Yielded states can wait before the listen task applies them. O1 and O2 require an app stop or resume to run during that window.
 
-Last confirmed in sync at `d7b7567f`.
+Last confirmed in sync at `56fbb266`.
 
 ## Run
 
@@ -69,3 +69,7 @@ The pq1 pin changes do not alter what this model describes. `RacingConnection` n
 ## Model alignment at `01f863fd`
 
 Merging main into the push-preview branch added an optional `previewKeys` hook next to `pinPQ` on `RacingConnection` and `RelayConnection` inits. It is forwarded the same way and does not go through `set`, `stop`, or `reconnect`. `AppModel` still applies outage state as before; on iOS it also rotates the PQ preview key after a pq1 session opens, which is outside this model's coverage. The previous sync `29565c6c` is not an ancestor of main after #809's squash, so the record is re-anchored here. Both invariants and bounds are unchanged.
+
+## Model alignment at `56fbb266`
+
+`Direct.swift` gained `Direct.verifyRemoteHost`, the check of the plugin's proof on the Mac app's remote-host socket, and `verifyProbe` now shares its private signature helper. Both are pure functions outside `RacingConnection`. `set`, `stop`, `reconnect`, the race and the yielded states are unchanged, and so is `OutageMemory.swift`. In `AppModel` the order of every `outageMemory` call and its stop or reconnect is the same as at `d7b7567f`: `suspend` now returns its task, and `prewarm` and `disconnect` also clear unrelated turn, history and remote-control state. Both invariants and bounds are unchanged.

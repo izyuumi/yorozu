@@ -3,14 +3,22 @@ import YorozuWire
 
 struct RootView: View {
     let model: AppModel
+    #if os(macOS)
+    let remoteHost: RemoteHostControl
+    #endif
     @Environment(\.scenePhase) private var scenePhase
     @State private var explainingLocalNetwork = false
 
     var body: some View {
         Group {
             if model.paired {
+                #if os(macOS)
+                HomeView(model: model, remoteHost: remoteHost)
+                    .id(model.isDemo)
+                #else
                 HomeView(model: model)
                     .id(model.isDemo)
+                #endif
             } else {
                 PairingView(model: model)
             }

@@ -1,3 +1,5 @@
+let mainWindowId = "main"
+
 struct SceneLifecycle: Equatable {
     struct Visit: Equatable {
         fileprivate let number: UInt64

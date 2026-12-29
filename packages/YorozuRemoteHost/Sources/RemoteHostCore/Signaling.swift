@@ -9,6 +9,7 @@ public enum Signal: Equatable, Sendable {
 
     private struct Line: Codable {
         var type: String
+        var id: String?
         var sdp: String?
         var candidate: String?
         var sdpMid: String?
@@ -19,14 +20,15 @@ public enum Signal: Equatable, Sendable {
 
     public static let maxLine = 256 * 1024
 
-    public func line() -> Data {
-        let fields: Line = switch self {
+    public func line(id: String? = nil) -> Data {
+        var fields: Line = switch self {
         case .offer(let sdp): Line(type: "offer", sdp: sdp)
         case .answer(let sdp): Line(type: "answer", sdp: sdp)
         case .ice(let candidate, let mid, let index): Line(type: "ice", candidate: candidate, sdpMid: mid, sdpMLineIndex: index)
         case .live: Line(type: "state", state: "live")
         case .end(let reason): Line(type: "end", reason: reason)
         }
+        fields.id = id
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         return ((try? encoder.encode(fields)) ?? Data(#"{"type":"end","reason":"error"}"#.utf8)) + Data([0x0a])
@@ -66,10 +68,11 @@ public struct LineBuffer: Sendable {
         var lines: [Data] = []
         while let newline = pending.firstIndex(of: 0x0a) {
             let line = pending[pending.startIndex..<newline]
+            guard line.count <= Signal.maxLine else { break }
             if !line.isEmpty { lines.append(Data(line)) }
             pending = Data(pending[pending.index(after: newline)...])
         }
-        if pending.count > Signal.maxLine {
+        if (pending.firstIndex(of: 0x0a) ?? pending.endIndex) - pending.startIndex > Signal.maxLine {
             pending = Data()
             overflowed = true
         }
@@ -78,8 +81,12 @@ public struct LineBuffer: Sendable {
 }
 
 public enum ProbeOutput {
-    public static func line(locked: Bool, jpeg: Data? = nil, size: PixelSize? = nil) -> Data {
+    public static func line(locked: Bool, jpeg: Data? = nil, size: PixelSize? = nil, id: String? = nil) -> Data {
         var fields: [String: Any] = ["locked": locked]
+        if let id {
+            fields["type"] = "probe"
+            fields["id"] = id
+        }
         if !locked, let jpeg, let size {
             fields["thumbnail"] = jpeg.base64EncodedString()
             fields["width"] = size.width

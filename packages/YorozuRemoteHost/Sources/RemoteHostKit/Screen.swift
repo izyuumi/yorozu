@@ -42,20 +42,20 @@ enum Screen {
     }
 }
 
-enum Probe {
-    static func run(thumbnail: Bool) async -> Data {
-        guard Screen.lockState() == .unlocked else { return ProbeOutput.line(locked: true) }
-        guard thumbnail else { return ProbeOutput.line(locked: false) }
+public enum Probe {
+    public static func run(thumbnail: Bool, id: String? = nil) async -> Data {
+        guard Screen.lockState() == .unlocked else { return ProbeOutput.line(locked: true, id: id) }
+        guard thumbnail else { return ProbeOutput.line(locked: false, id: id) }
         do {
             let display = try await Screen.mainDisplay()
             let size = Screen.pixelSize(of: display).thumbnail
             let image = try await SCScreenshotManager.captureImage(
                 contentFilter: SCContentFilter(display: display, excludingWindows: []), configuration: Screen.configuration(size))
             guard let jpeg = Screen.jpeg(image) else { throw CocoaError(.fileWriteUnknown) }
-            return ProbeOutput.line(locked: Screen.lockState() == .locked, jpeg: jpeg, size: PixelSize(width: image.width, height: image.height))
+            return ProbeOutput.line(locked: Screen.lockState() == .locked, jpeg: jpeg, size: PixelSize(width: image.width, height: image.height), id: id)
         } catch {
-            FileHandle.standardError.write(Data("yorozu-remote-host: thumbnail failed: \(error.localizedDescription)\n".utf8))
-            return ProbeOutput.line(locked: Screen.lockState() == .locked)
+            hostLog.error("thumbnail failed: \(error.localizedDescription, privacy: .public)")
+            return ProbeOutput.line(locked: Screen.lockState() == .locked, id: id)
         }
     }
 }
