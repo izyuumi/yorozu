@@ -5,6 +5,9 @@ struct HomeView: View {
     typealias Section = HomeRoute.Section
 
     let model: AppModel
+    #if os(macOS)
+    let remoteHost: RemoteHostControl
+    #endif
 
     @State private var route = HomeRoute()
     @State private var pair = ChatPair()
@@ -125,6 +128,7 @@ struct HomeView: View {
                         .accessibilityIdentifier("conversations.new")
                 }
             }
+            .remoteHostPill(remoteHost)
         }
         #endif
     }

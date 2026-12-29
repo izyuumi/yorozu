@@ -1,13 +1,10 @@
-import { spawn as nodeSpawn } from "node:child_process";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { createInterface } from "node:readline";
 import type { Event, RemoteSession, RemoteSignal, RemoteState, RemoteStatus } from "./envelope.js";
 import type { Request } from "./hub.js";
 
 export const TOKEN_MS = 120_000;
 export const CONNECT_MS = 30_000;
 export const LIVE_MS = 30 * 60_000;
-const PROBE_MS = 15_000;
 const OFFERS_MAX = 8;
 const SPENT_MAX = 256;
 const THUMBNAIL_MAX = 512 * 1024;
@@ -326,67 +323,4 @@ export async function dispatchRemote(remote: RemoteControl | undefined, request:
   if (event.kind !== "remote_signal") return false;
   if (!remote.signal(deviceKey, event.data)) log?.info("yorozu: remote signal for no live session dropped");
   return true;
-}
-
-type Spawn =(command: string, args: string[], options: { stdio: ["ignore" | "pipe", "pipe", "ignore"] }) => {
-  stdin: NodeJS.WritableStream & { destroyed?: boolean } | null;
-  stdout: NodeJS.ReadableStream | null;
-  exitCode: number | null;
-  kill: (signal?: NodeJS.Signals) => boolean;
-  on(event: "error", listener: (error: Error) => void): unknown;
-  on(event: "close", listener: (code: number | null) => void): unknown;
-};
-
-export function helperDriver(binary = process.env.YOROZU_REMOTE_HOST || "yorozu-remote-host", spawn: Spawn = nodeSpawn as unknown as Spawn): RemoteHostDriver {
-  return {
-    probe: (thumbnail) => new Promise((resolve, reject) => {
-      const child = spawn(binary, ["probe", ...(thumbnail ? ["--thumbnail"] : [])], { stdio: ["ignore", "pipe", "ignore"] });
-      const chunks: Buffer[] = [];
-      const timer = setTimeout(() => child.kill("SIGKILL"), PROBE_MS);
-      timer.unref();
-      child.stdout?.on("data", (chunk: Buffer) => chunks.push(chunk));
-      child.on("error", (error) => {
-        clearTimeout(timer);
-        reject(error);
-      });
-      child.on("close", (code) => {
-        clearTimeout(timer);
-        const probe = code === 0 ? parseProbe(Buffer.concat(chunks).toString("utf8")) : undefined;
-        if (probe) resolve(probe);
-        else reject(new Error(`remote host probe failed (${code ?? "killed"})`));
-      });
-    }),
-    open: (listener) => {
-      const child = spawn(binary, ["session"], { stdio: ["pipe", "pipe", "ignore"] });
-      let ended = false;
-      const end = (reason: string) => {
-        if (ended) return;
-        ended = true;
-        listener({ type: "end", reason });
-      };
-      if (child.stdout) {
-        createInterface({ input: child.stdout }).on("line", (line) => {
-          const message = parseHostLine(line);
-          if (!message || ended) return;
-          if (message.type === "end") end(message.reason ?? "ended");
-          else listener(message);
-        });
-      }
-      child.stdin?.on("error", () => end("error"));
-      child.on("error", () => end("host_unavailable"));
-      child.on("close", (code) => end(code === 0 ? "ended" : "error"));
-      return {
-        send: (message) => {
-          if (!ended && child.stdin && !child.stdin.destroyed) child.stdin.write(`${JSON.stringify(message)}\n`);
-        },
-        close: () => {
-          ended = true;
-          child.stdin?.end();
-          setTimeout(() => {
-            if (child.exitCode === null) child.kill("SIGKILL");
-          }, 2_000).unref();
-        },
-      };
-    },
-  };
 }

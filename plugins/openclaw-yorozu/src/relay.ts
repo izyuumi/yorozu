@@ -116,7 +116,7 @@ export function broadcast(events: Event[], generationOnly = false, interim = fal
 }
 
 export async function remoteStall(convId: string): Promise<Pick<RemoteSession, "convId" | "sessionId" | "state">> {
-  if (!host?.remote) throw new Error("remote control is unavailable: the yorozu channel is not running on a Mac with the remote host helper");
+  if (!host?.remote) throw new Error("remote control is unavailable: the yorozu channel is not running on a Mac");
   const { sessionId, state } = await host.remote.stall(convId);
   return { convId, sessionId, state };
 }

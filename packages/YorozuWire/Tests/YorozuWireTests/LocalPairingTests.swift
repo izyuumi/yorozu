@@ -150,6 +150,33 @@ struct LocalPairingTests {
         #expect(silent.closed)
     }
 
+    @Test func aLoopbackProbeMatchesOnlyThePairedRoomAndAsksForNothingElse() async {
+        let urls = LocalPairing.urls(port: 8738)
+        let socket = scripted()
+        #expect(await LocalPairing.hostAnswers(room: room, urls: urls, timeout: .seconds(5)) { _ in socket })
+        #expect(socket.sent.map { $0["type"] as? String } == ["probe"], "no local_pair")
+        #expect(socket.closed)
+        #expect(await !LocalPairing.hostAnswers(room: "another", urls: urls, timeout: .seconds(5)) { _ in scripted() })
+        #expect(await !LocalPairing.hostAnswers(room: room, urls: urls, timeout: .seconds(5)) { _ in scripted(signer: Curve25519.Signing.PrivateKey()) })
+        #expect(await LocalPairing.hostAnswers(room: room, urls: urls, timeout: .milliseconds(100)) { url in
+            url.host() == "127.0.0.1" ? ScriptedSocket { _ in [] } : scripted()
+        }, "only ::1 answers")
+        #expect(await !LocalPairing.hostAnswers(room: room, urls: urls, timeout: .milliseconds(50)) { _ in ScriptedSocket { _ in [] } })
+    }
+
+    @Test func theRemoteHostProofMatchesThePluginAndHasItsOwnDomain() throws {
+        let key = "6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw"
+        let room = "_oEsEvOrTOasXbaaw1L5BssbEe9D-zPiUu9_9VImOIk"
+        let nonce = "CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk"
+        let sig = "fE-paMnu55ago96iGXfOLslPnmaXaqXuxJISXQoOCJ_LU2OYxDjreYXSzX2Vf2qYH0MPk76DXLI5fsZHIprkBQ"
+        #expect(Direct.verifyRemoteHost(room: room, nonce: nonce, pubkey: key, sig: sig))
+        #expect(!Direct.verifyRemoteHost(room: room, nonce: Direct.newNonce(), pubkey: key, sig: sig))
+        #expect(!Direct.verifyRemoteHost(room: self.room, nonce: nonce, pubkey: key, sig: sig), "another host's room")
+        #expect(!Direct.verifyProbe(room: room, nonce: nonce, pubkey: key, sig: sig))
+        let probe = try host.signature(for: Data("yorozu-direct|\(self.room)|\(nonce)".utf8)).base64URLEncodedString()
+        #expect(!Direct.verifyRemoteHost(room: self.room, nonce: nonce, pubkey: pubkey, sig: probe), "a direct probe's answer proves nothing here")
+    }
+
     @Test func itTriesIPv4LoopbackThenIPv6() async throws {
         #expect(LocalPairing.urls(port: 8738).map(\.absoluteString) == ["ws://127.0.0.1:8738", "ws://[::1]:8738"])
         let (silent, good) = (scripted(reply: nil), scripted())

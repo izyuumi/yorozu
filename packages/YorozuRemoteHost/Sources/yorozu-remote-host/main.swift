@@ -1,4 +1,6 @@
 import Foundation
+import RemoteHostCore
+import RemoteHostKit
 
 signal(SIGPIPE, SIG_IGN)
 let arguments = Array(CommandLine.arguments.dropFirst())
@@ -12,7 +14,19 @@ case "probe":
     }
     dispatchMain()
 case "session":
-    let session = HostSession()
+    var input = LineBuffer()
+    let session = HostSession(output: { FileHandle.standardOutput.write($0.line()) }, finished: { exit(0) })
+    FileHandle.standardInput.readabilityHandler = { handle in
+        let data = handle.availableData
+        if data.isEmpty { handle.readabilityHandler = nil }
+        DispatchQueue.main.async {
+            if data.isEmpty { return session.end("ended") }
+            for line in input.append(data) {
+                if let signal = Signal(line: line) { session.receive(signal) }
+            }
+            if input.overflowed { session.end("error") }
+        }
+    }
     session.start()
     RunLoop.main.run()
 default:

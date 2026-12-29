@@ -50,11 +50,14 @@ enum MacUpdates {
 
     private static func updateReady(_ install: @escaping () -> Void) {
         idle.ready {
-            if NSApp.isActive {
+            if NSApp.activationPolicy() == .accessory {
+                UserDefaults.standard.set(["menubar", build], forKey: relaunchKey)
+            } else if NSApp.isActive {
                 UserDefaults.standard.removeObject(forKey: relaunchKey)
             } else {
                 UserDefaults.standard.set([NSApp.isHidden ? "hidden" : "background", build], forKey: relaunchKey)
             }
+            MenuBarMode.quitting = .update
             install()
         }
         poller?.cancel()
@@ -70,6 +73,7 @@ enum MacUpdates {
         guard let saved = UserDefaults.standard.stringArray(forKey: relaunchKey) else { return }
         UserDefaults.standard.removeObject(forKey: relaunchKey)
         guard saved.count == 2, saved[1] != build else { return }
+        guard saved[0] != "menubar" else { return MenuBarMode.background = true }
         let front = NSWorkspace.shared.frontmostApplication
         relaunched = NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification).first().sink { _ in
             relaunched = nil
@@ -120,6 +124,16 @@ enum MacUpdates {
             nonisolated(unsafe) let install = immediateInstallHandler
             MainActor.assumeIsolated { MacUpdates.updateReady(install) }
             return true
+        }
+
+        func updaterWillRelaunchApplication(_ updater: SPUUpdater) {
+            MainActor.assumeIsolated { MenuBarMode.quitting = .update }
+        }
+
+        func updater(_ updater: SPUUpdater, didAbortWithError error: any Error) {
+            MainActor.assumeIsolated {
+                if MenuBarMode.quitting == .update { MenuBarMode.quitting = .user }
+            }
         }
 
         func updaterDidNotFindUpdate(_ updater: SPUUpdater) {

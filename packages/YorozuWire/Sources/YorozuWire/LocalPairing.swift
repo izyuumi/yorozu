@@ -21,6 +21,18 @@ public enum LocalPairing {
         try await find(urls: urls(port: port), timeout: timeout) { URLSessionPairingSocket(urlSession.webSocketTask(with: $0)) }
     }
 
+    public static func hostAnswers(room: String, port: Int = Direct.port, timeout: Duration = LocalPairing.timeout,
+        urlSession: URLSession = .shared) async -> Bool {
+        await hostAnswers(room: room, urls: urls(port: port), timeout: timeout) { URLSessionPairingSocket(urlSession.webSocketTask(with: $0)) }
+    }
+
+    static func hostAnswers(room: String, urls: [URL], timeout: Duration, connect: @Sendable (URL) -> any LocalPairingSocket) async -> Bool {
+        for url in urls {
+            if let answer = try? await race(connect(url), timeout: timeout, identify), answer.room == room { return true }
+        }
+        return false
+    }
+
     static func urls(port: Int) -> [URL] {
         ["127.0.0.1", "[::1]"].compactMap { URL(string: "ws://\($0):\(port)") }
     }
@@ -39,8 +51,14 @@ public enum LocalPairing {
 
     static func ask(_ socket: any LocalPairingSocket, timeout: Duration,
         sleep: @escaping RacingConnection.Sleep = { try await Task.sleep(for: $0) }) async throws -> Found {
-        try await withThrowingTaskGroup(of: Found.self) { group in
-            group.addTask { try await exchange(socket) }
+        try await race(socket, timeout: timeout, sleep: sleep, exchange)
+    }
+
+    private static func race<Answer: Sendable>(_ socket: any LocalPairingSocket, timeout: Duration,
+        sleep: @escaping RacingConnection.Sleep = { try await Task.sleep(for: $0) },
+        _ talk: @escaping @Sendable (any LocalPairingSocket) async throws -> Answer) async throws -> Answer {
+        try await withThrowingTaskGroup(of: Answer.self) { group in
+            group.addTask { try await talk(socket) }
             group.addTask {
                 try await sleep(timeout)
                 throw Failure.notFound
@@ -54,7 +72,7 @@ public enum LocalPairing {
         }
     }
 
-    static func exchange(_ socket: any LocalPairingSocket) async throws -> Found {
+    @Sendable private static func identify(_ socket: any LocalPairingSocket) async throws -> (room: String, key: Data) {
         let nonce = Direct.newNonce()
         try await socket.send(text(["type": "probe", "nonce": nonce]))
         let answer = try await object(socket.receive())
@@ -62,6 +80,11 @@ public enum LocalPairing {
               let room = verify(nonce: nonce, pubkey: pubkey, sig: sig), let key = Data(base64URLEncoded: pubkey) else {
             throw Failure.notFound
         }
+        return (room, key)
+    }
+
+    @Sendable static func exchange(_ socket: any LocalPairingSocket) async throws -> Found {
+        let (room, key) = try await identify(socket)
         try await socket.send(text(["type": "local_pair"]))
         let reply = try await object(socket.receive())
         guard reply["type"] as? String == "local_pair" else { throw Failure.notFound }

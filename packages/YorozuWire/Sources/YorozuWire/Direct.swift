@@ -17,9 +17,17 @@ extension Direct {
     static func probeText(room: String, nonce: String) -> Data { Data("yorozu-direct|\(room)|\(nonce)".utf8) }
 
     public static func verifyProbe(room: String, nonce: String, pubkey: String, sig: String) -> Bool {
+        verify(probeText(room: room, nonce: nonce), room: room, pubkey: pubkey, sig: sig)
+    }
+
+    public static func verifyRemoteHost(room: String, nonce: String, pubkey: String, sig: String) -> Bool {
+        verify(Data("yorozu-remote-host|\(room)|\(nonce)".utf8), room: room, pubkey: pubkey, sig: sig)
+    }
+
+    private static func verify(_ text: Data, room: String, pubkey: String, sig: String) -> Bool {
         guard let key = Data(base64URLEncoded: pubkey), key.count == 32, let signature = Data(base64URLEncoded: sig),
               Data(SHA256.hash(data: key)).base64URLEncodedString() == room else { return false }
-        return YorozuCrypto.verifyFrame(pub: key, data: probeText(room: room, nonce: nonce), signature: signature)
+        return YorozuCrypto.verifyFrame(pub: key, data: text, signature: signature)
     }
 }
 
