@@ -6,6 +6,10 @@ import SwiftUI
 import UniformTypeIdentifiers
 import YorozuWire
 
+extension EnvironmentValues {
+    @Entry var composerWindow = UUID()
+}
+
 struct PageDetail: View {
     let model: AppModel
     let detail: SplitPanes.Detail
@@ -108,6 +112,7 @@ private struct DownloadDetail: View {
     let open: (_ convId: String, _ automation: CronJob?) -> Void
 
     @State private var refusal: String?
+    @Environment(\.composerWindow) private var window
 
     var body: some View {
         content
@@ -159,7 +164,7 @@ private struct DownloadDetail: View {
     private func newConversation() { open(model.newConversationId(), nil) }
 
     private func newChat() {
-        do { open(try model.newConversation(attaching: entry), nil) } catch { refusal = error.localizedDescription }
+        do { open(try model.newConversation(attaching: entry, in: window), nil) } catch { refusal = error.localizedDescription }
     }
 }
 

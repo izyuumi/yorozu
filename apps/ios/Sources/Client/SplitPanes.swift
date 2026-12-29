@@ -29,26 +29,32 @@ struct SplitPanes: Equatable {
 }
 
 extension AppModel {
-    func newConversation(attaching entry: DownloadEntry) throws -> String {
+    func newConversation(attaching entry: DownloadEntry, in window: UUID) throws -> String {
         let file = try AttachmentStaging.stage(file: entry.url, limit: mediaMaxBytes)
         let convId = newConversationId()
-        attachmentDrafts[convId] = [file]
+        attachmentDrafts[window, default: [:]][convId] = [file]
         return convId
     }
 
-    func takeAttachments(for convId: String) -> [ChatAttachment] {
-        attachmentDrafts.removeValue(forKey: convId) ?? []
+    func takeAttachments(for convId: String, in window: UUID) -> [ChatAttachment] {
+        let files = attachmentDrafts[window]?.removeValue(forKey: convId) ?? []
+        if attachmentDrafts[window]?.isEmpty == true { attachmentDrafts[window] = nil }
+        return files
     }
 
-    func keepAttachments(_ files: [ChatAttachment], for convId: String, inDemo: Bool) {
+    func keepAttachments(_ files: [ChatAttachment], for convId: String, in window: UUID, inDemo: Bool) {
         guard !files.isEmpty else { return }
         guard paired, isDemo == inDemo, deleted != convId else { return files.forEach(AttachmentFiles.remove) }
-        attachmentDrafts[convId] = files
+        attachmentDrafts[window, default: [:]][convId, default: []] += files
     }
 
-    func dropUnlistedAttachments(for convId: String) {
+    func dropUnlistedAttachments(for convId: String, in window: UUID) {
         guard conversations[convId] == nil else { return }
-        takeAttachments(for: convId).forEach(AttachmentFiles.remove)
+        takeAttachments(for: convId, in: window).forEach(AttachmentFiles.remove)
+    }
+
+    func dropAttachments(in window: UUID) {
+        attachmentDrafts.removeValue(forKey: window)?.values.joined().forEach(AttachmentFiles.remove)
     }
 }
 #endif

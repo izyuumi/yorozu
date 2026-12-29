@@ -1037,6 +1037,7 @@ private struct AttachmentPersistence: ViewModifier {
     let model: AppModel
     let convId: String
     @Binding var files: [ChatAttachment]
+    @Environment(\.composerWindow) private var window
     @State private var inDemo: Bool
 
     init(model: AppModel, convId: String, files: Binding<[ChatAttachment]>) {
@@ -1048,9 +1049,9 @@ private struct AttachmentPersistence: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .onAppear { files += model.takeAttachments(for: convId) }
+            .onAppear { files += model.takeAttachments(for: convId, in: window) }
             .onDisappear {
-                model.keepAttachments(files, for: convId, inDemo: inDemo)
+                model.keepAttachments(files, for: convId, in: window, inDemo: inDemo)
                 files = []
             }
     }

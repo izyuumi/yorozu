@@ -44,7 +44,8 @@ final class AppModel {
     private(set) var crons: [CronJob]?
     private(set) var cronsError: String?
     var automationDrafts: [String: CronJob] = [:]
-    var attachmentDrafts: [String: [ChatAttachment]] = [:]
+    var attachmentDrafts: [UUID: [String: [ChatAttachment]]] = [:]
+    @ObservationIgnored var demoAttachments = DemoData.hasDownloads
     @ObservationIgnored let drafts: ComposerDraftStore
     @ObservationIgnored var chatReadingAnchors: [String: String] = [:]
     @ObservationIgnored private(set) var onScreen: Set<String> = []
@@ -164,7 +165,7 @@ final class AppModel {
         self.migration = migration
         self.cache = cache
         self.drafts = drafts ?? ComposerDraftStore(file: clientDirectory("Drafts").appending(path: "composer.json"))
-        let downloads = downloads ?? DownloadsLedger(file: DemoData.hasDownloads ? nil : clientDirectory("Downloads").appending(path: "downloads.json"))
+        let downloads = downloads ?? DownloadsLedger(file: clientDirectory("Downloads").appending(path: "downloads.json"))
         self.downloads = downloads
         makeTransport = transport
         pendingShares = shares
@@ -479,6 +480,7 @@ final class AppModel {
         disconnect()
         drafts.flush()
         drafts.persists = false
+        if demoAttachments { downloads.persists = false }
         resetTransientState()
         runtime = .demo(saved: saved)
         pairing = nil
@@ -492,9 +494,13 @@ final class AppModel {
     func exitDemo() {
         guard case .demo(let saved) = runtime else { return }
         disconnect()
+        if demoAttachments {
+            for item in conversations.values.flatMap(\.items) { item.attachments?.forEach(AttachmentFiles.remove) }
+        }
         resetTransientState()
         runtime = .live
         drafts.persists = true
+        downloads.persists = true
         drafts.reload()
         pairing = saved?.pairing
         conversations = saved?.conversations ?? [:]
@@ -528,7 +534,7 @@ final class AppModel {
     }
 
     private func dropAttachmentDrafts() {
-        attachmentDrafts.values.joined().forEach(AttachmentFiles.remove)
+        attachmentDrafts.values.flatMap { $0.values.joined() }.forEach(AttachmentFiles.remove)
         attachmentDrafts = [:]
     }
 
@@ -950,7 +956,9 @@ final class AppModel {
 
     private func send(_ text: String, attachments: [ChatAttachment], in convId: String, messageId: String, storedReplyTo: ReplyTo?,
         notice: String? = nil) {
-        guard !isDemo || attachments.isEmpty else { return }
+        guard !isDemo || attachments.isEmpty || demoAttachments else { return }
+        var attachments = attachments
+        if isDemo { for index in attachments.indices { attachments[index].uploaded = true } }
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !attachments.isEmpty, WireEvent.isId(convId), WireEvent.isId(messageId) else { return }
         var item = ChatItem(id: messageId, kind: .user, text: text, ts: now(), status: .queued,
@@ -967,7 +975,7 @@ final class AppModel {
         pumpOutbox(resend: false)
     }
 
-    var attachmentsAvailable: Bool { isDemo ? DemoData.hasDownloads : (hostInfo.map { $0.capabilities.contains(Attachment.capability) } ?? true) }
+    var attachmentsAvailable: Bool { isDemo ? demoAttachments : (hostInfo.map { $0.capabilities.contains(Attachment.capability) } ?? true) }
     var mediaMaxBytes: Int { hostInfo?.mediaMaxBytes ?? Attachment.defaultMaxBytes }
     var repliesAvailable: Bool { !isDemo && (hostInfo.map { $0.capabilities.contains(ReplyTo.capability) } ?? true) }
     var reactionsAvailable: Bool { !isDemo && hostInfo?.capabilities.contains(Reaction.capability) == true }
@@ -1790,13 +1798,16 @@ final class AppModel {
         let retained = gone.items.filter { $0.kind == .user && ($0.status ?? .queued) < .delivered && waiting.contains($0.id) }
         for item in retained { append(item, to: WireEvent.newId()) }
         if !retained.isEmpty { pumpOutbox(resend: true) }
-        if !isDemo {
+        if !isDemo || demoAttachments {
             for file in gone.items.filter({ item in !retained.contains(where: { $0.id == item.id }) })
                 .flatMap({ $0.attachments ?? [] }) { AttachmentFiles.remove(file) }
         }
         setTyping(convId, false)
         automationDrafts[convId] = nil
-        attachmentDrafts.removeValue(forKey: convId)?.forEach(AttachmentFiles.remove)
+        for window in attachmentDrafts.keys {
+            attachmentDrafts[window]?.removeValue(forKey: convId)?.forEach(AttachmentFiles.remove)
+        }
+        attachmentDrafts = attachmentDrafts.filter { !$0.value.isEmpty }
         updateBadge()
         publishShareDirectory()
         publishWidgets()

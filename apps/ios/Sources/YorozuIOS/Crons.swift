@@ -22,6 +22,7 @@ struct HomeView: View {
     @State private var detailWidth: CGFloat = 0
     @State private var pageItem: String?
     @State private var chatSource = ChatSource.all
+    @State private var window = UUID()
     #endif
 
     var body: some View {
@@ -139,14 +140,14 @@ struct HomeView: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { detailWidth = $0 }
             .remoteHostPill(remoteHost)
         }
+        .environment(\.composerWindow, window)
         .onDisappear {
-            guard let convId = route.selection else { return }
-            Task { @MainActor in model.dropUnlistedAttachments(for: convId) }
+            Task { @MainActor in model.dropAttachments(in: window) }
         }
         .onChange(of: route.selection) { old, _ in
             guard let old else { return }
             Task { @MainActor in
-                if route.selection != old { model.dropUnlistedAttachments(for: old) }
+                if route.selection != old { model.dropUnlistedAttachments(for: old, in: window) }
             }
         }
         .onChange(of: storedSource, initial: true) { _, new in
