@@ -68,6 +68,7 @@ All paths are under `apps/ios/Sources/YorozuIOS/`.
 - `HomeView` in `Crons.swift` uses system tabs on iPhone at every width and on iPad at
   compact widths. Chats uses a navigation stack at compact width and a list/detail split
   at regular width. A regular-width iPad keeps Automations and Downloads in the sidebar.
+  The device idiom distinguishes iPhone from iPad. Nothing branches on the device model.
 - On a cold launch the split view shows its sidebar (`LaunchColumns.initial`, `.all`) on the
   iPad and the Mac. A conversation opened by a link, widget, notification or intent sets an
   iPad's shown sidebar back to `.automatic`, so the system hides it wherever it would cover
