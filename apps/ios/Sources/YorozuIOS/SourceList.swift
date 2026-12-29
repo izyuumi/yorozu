@@ -115,6 +115,7 @@ extension ChatSource {
 struct DetailTitle: ToolbarContent {
     let text: String
     let maxWidth: CGFloat
+    var fills = false
 
     var body: some ToolbarContent {
         if #available(macOS 26, *) {
@@ -129,7 +130,8 @@ struct DetailTitle: ToolbarContent {
         Text(text)
             .textStyle(.headline)
             .lineLimit(1)
-            .frame(maxWidth: maxWidth, alignment: .leading)
+            .padding(.leading, fills ? LayoutMetrics.inner : 0)
+            .frame(minWidth: fills ? maxWidth : nil, maxWidth: maxWidth, alignment: .leading)
             .help(text)
             .accessibilityAddTraits(.isHeader)
     }
@@ -138,6 +140,7 @@ struct DetailTitle: ToolbarContent {
 struct SearchField: NSViewRepresentable {
     @Binding var text: String
     let prompt: String
+    var identifier = "conversations.search"
     @Environment(\.textZoom) private var zoom
 
     final class Field: NSSearchField {
@@ -172,7 +175,7 @@ struct SearchField: NSViewRepresentable {
         let field = Field()
         field.delegate = context.coordinator
         field.placeholderString = prompt
-        field.setAccessibilityIdentifier("conversations.search")
+        field.setAccessibilityIdentifier(identifier)
         return field
     }
 

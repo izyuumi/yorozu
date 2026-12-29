@@ -80,6 +80,11 @@ struct ChatView: View {
             automation = seed
             model.automationDrafts[convId] = nil
         }
+        .onChange(of: model.attachmentDrafts[convId], initial: true) { _, seed in
+            guard let seed else { return }
+            files += seed
+            model.attachmentDrafts[convId] = nil
+        }
         .navigationTitle(model.conversations[convId]?.displayTitle ?? String(localized: "New Conversation"))
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarStaysVisible()

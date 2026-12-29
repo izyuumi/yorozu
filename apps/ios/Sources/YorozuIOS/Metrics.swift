@@ -22,6 +22,8 @@ public enum LayoutMetrics {
         public static let sidebarIdealWidth: CGFloat = 300
         public static let sidebarMaxWidth: CGFloat = 340
         public static let detailToolbarReserve: CGFloat = 96
+        public static let detailToolbarButton: CGFloat = 36
+        public static let downloadRowMinHeight: CGFloat = 52
         public static let windowMinWidth: CGFloat = 760
         public static let windowMinHeight: CGFloat = 420
         public static let settingsWidth: CGFloat = 520

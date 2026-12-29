@@ -65,6 +65,10 @@ All paths are under `apps/ios/Sources/YorozuIOS/`.
   chat's own title is a toolbar item (`DetailTitle` in `SourceList.swift`) capped at
   the measured chat width less `detailToolbarReserve`, the room its New Conversation button needs. That item also gives the chat its own toolbar region; without an item there,
   SwiftUI moves the chat list's filter button over the chat.
+- Downloads and Automations use the same three columns (`SplitPanes`): the page's list takes the chat list's place, and
+  the picked item fills the chat's place (`PageDetail.swift`), or "No Selection" when nothing is picked. Its title fills
+  the measured width less `detailToolbarButton` per button, so it stays at the column's leading edge when the list has
+  no toolbar items. An image scales down to the column and never above its own size; other files use the native Quick Look view.
 - iPhone vs. iPad: `HomeView` in `Crons.swift` picks tabs for a compact horizontal size
   class (an iPhone in portrait, an iPad in a narrow multitasking width) and a split view for
   a regular one; the Mac always uses the split view. Nothing branches on the device model.

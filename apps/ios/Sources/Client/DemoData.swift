@@ -47,6 +47,14 @@ enum DemoData {
         return []
     }()
 
+    static let hasDownloads: Bool = {
+        #if DEBUG && os(macOS)
+        return Set(["--demo", "--demo-downloads"]).isSubset(of: ProcessInfo.processInfo.arguments)
+        #else
+        return false
+        #endif
+    }()
+
     private static let content: Content = {
         let parts = (Locale.preferredLanguages.first ?? "en").split(separator: "-").map(String.init)
         switch parts.first ?? "" {
@@ -108,6 +116,9 @@ enum DemoData {
         for sample in samples {
             histories[sample.id] = thread([(.user, sample.ask), (.agent, sample.answer)], age: sample.minutesAgo * 60_000 + 30_000)
         }
+        #if DEBUG && os(macOS)
+        if hasDownloads { attachDownloads(to: &histories) }
+        #endif
         return histories
     }
 
@@ -142,6 +153,9 @@ enum DemoData {
             jobs[index].name = cron.name
             jobs[index].scheduleText = cron.scheduleText
         }
+        #if DEBUG && os(macOS)
+        if hasDownloads { return detailed(jobs) }
+        #endif
         return jobs
     }
 

@@ -70,6 +70,10 @@ struct AttachmentFileMenu: View {
 
 struct DownloadsView: View {
     let model: AppModel
+    #if os(macOS)
+    @Binding var selection: String?
+    @Environment(\.textZoom) private var zoom
+    #endif
     let open: (_ convId: String, _ messageId: String) -> Void
 
     @State private var filter = DownloadsFilter()
@@ -88,13 +92,7 @@ struct DownloadsView: View {
         let valid = filter.available(in: entries)
         let scoped = entries.filter(valid.inScope)
         let shown = valid.apply(entries)
-        List {
-            ForEach(shown) { row($0) }
-        }
-        #if os(iOS)
-        .listStyle(.insetGrouped)
-        #endif
-        .searchable(text: $filter.query, prompt: Text("Search Downloads"))
+        list(shown)
         .onAppear { model.reloadDownloads() }
         .task(id: entries.map(\.id)) { model.downloads.adopt(model.downloadEntries) }
         .onChange(of: valid) { if filter != valid { filter = valid } }
@@ -122,8 +120,8 @@ struct DownloadsView: View {
             }
         }
         .toolbar {
-            ToolbarItem(placement: .primaryAction) { filters(DownloadsFilter.threads(scoped)) }
-            ToolbarItem(placement: .primaryAction) {
+            ToolbarItem(placement: Self.toolbarPlacement) { filters(DownloadsFilter.threads(scoped)) }
+            ToolbarItem(placement: Self.toolbarPlacement) {
                 Button(String(localized: "Clear List"), systemImage: "trash") { model.downloads.hide(shown.map(\.id)) }
                     .disabled(shown.isEmpty)
                     .help(String(localized: "Clear List"))
@@ -142,6 +140,41 @@ struct DownloadsView: View {
         }
         #endif
     }
+
+    #if os(macOS)
+    private static let toolbarPlacement = ToolbarItemPlacement.automatic
+
+    private func list(_ shown: [DownloadEntry]) -> some View {
+        List(selection: $selection) {
+            ForEach(shown) { row($0) }
+        }
+        .environment(\.defaultMinListRowHeight, LayoutMetrics.downloadRowMinHeight * zoom)
+        .contextMenu(forSelectionType: String.self) { ids in
+            if let entry = shown.first(where: { ids.contains($0.id) }) { menu(entry) }
+        } primaryAction: { ids in
+            if let entry = shown.first(where: { ids.contains($0.id) }) { openFile(entry) }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            SearchField(text: $filter.query, prompt: String(localized: "Search Downloads"), identifier: "downloads.search")
+                .padding(.horizontal, LayoutMetrics.stack)
+                .padding(.vertical, LayoutMetrics.inner)
+                .background(.background)
+        }
+        .onChange(of: shown.map(\.id)) { _, ids in
+            if let selection, !ids.contains(selection) { self.selection = nil }
+        }
+    }
+    #else
+    private static let toolbarPlacement = ToolbarItemPlacement.primaryAction
+
+    private func list(_ shown: [DownloadEntry]) -> some View {
+        List {
+            ForEach(shown) { row($0) }
+        }
+        .listStyle(.insetGrouped)
+        .searchable(text: $filter.query, prompt: Text("Search Downloads"))
+    }
+    #endif
 
     private func filters(_ threads: [DownloadsFilter.Thread]) -> some View {
         Menu {
@@ -171,16 +204,26 @@ struct DownloadsView: View {
     }
 
     private func row(_ entry: DownloadEntry) -> some View {
-        Button { openFile(entry) } label: { DownloadRow(model: model, entry: entry).contentShape(.rect) }
-            .buttonStyle(.plain)
+        rowContent(entry)
             .modifier(AttachmentDrag(url: entry.exists ? entry.url : nil, name: entry.name))
+            #if os(iOS)
             .contextMenu { menu(entry) }
+            #endif
             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                 Button(String(localized: "Remove from List"), systemImage: "minus.circle", role: .destructive) {
                     model.downloads.hide([entry.id])
                 }
             }
             .accessibilityIdentifier("downloads.row.\(entry.id)")
+    }
+
+    private func rowContent(_ entry: DownloadEntry) -> some View {
+        #if os(macOS)
+        DownloadRow(model: model, entry: entry).contentShape(.rect)
+        #else
+        Button { openFile(entry) } label: { DownloadRow(model: model, entry: entry).contentShape(.rect) }
+            .buttonStyle(.plain)
+        #endif
     }
 
     @ViewBuilder private func menu(_ entry: DownloadEntry) -> some View {
@@ -226,7 +269,7 @@ private struct DownloadRow: View {
                 } else if entry.exists {
                     FileThumbnail(url: entry.url, side: thumbnailSide * zoom)
                 } else {
-                    Image(systemName: "exclamationmark.triangle").foregroundStyle(YorozuPalette.warning)
+                    Image(systemName: "exclamationmark.triangle").modifier(RowStatusStyle(color: YorozuPalette.warning))
                 }
             }
             .textStyle(.title2)
@@ -235,7 +278,7 @@ private struct DownloadRow: View {
                 Text(entry.name).lineLimit(1).truncationMode(.middle)
                 Text(verbatim: detail).textStyle(.caption).foregroundStyle(.secondary).lineLimit(2)
                 if !entry.exists {
-                    Text("File missing").textStyle(.caption).foregroundStyle(YorozuPalette.warning)
+                    Text("File missing").textStyle(.caption).modifier(RowStatusStyle(color: YorozuPalette.warning))
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -253,5 +296,14 @@ private struct DownloadRow: View {
             entry.downloadedAt.formatted(date: .abbreviated, time: .shortened), entry.title]
         if entry.sender == .user { parts.append(String(localized: "Sent by you")) }
         return parts.joined(separator: " · ")
+    }
+}
+
+struct RowStatusStyle: ViewModifier {
+    let color: Color
+    @Environment(\.backgroundProminence) private var prominence
+
+    func body(content: Content) -> some View {
+        content.foregroundStyle(prominence == .increased ? AnyShapeStyle(.primary) : AnyShapeStyle(color))
     }
 }

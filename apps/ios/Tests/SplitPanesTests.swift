@@ -1,0 +1,75 @@
+import Foundation
+import Testing
+import YorozuWire
+
+@MainActor
+@Suite struct SplitPanesTests {
+    private func panes(_ source: ChatSource, item: String? = nil) -> SplitPanes { SplitPanes(source: source, chat: "chat", item: item) }
+
+    @Test func pagesFillTheMiddlePane() {
+        #expect(panes(.downloads).list == .downloads)
+        #expect(panes(.automations).list == .automations)
+    }
+
+    @Test(arguments: [ChatSource.all, .unread, .section("Work"), .archived])
+    func chatSourcesKeepTheChatListAndTheChat(_ source: ChatSource) {
+        #expect(panes(source, item: "left over").list == .chats)
+        #expect(panes(source, item: "left over").detail == .chat("chat"))
+    }
+
+    @Test func aPickedItemFillsTheRightPane() {
+        #expect(panes(.downloads, item: "file").detail == .download("file"))
+        #expect(panes(.automations, item: "job").detail == .automation("job"))
+    }
+
+    @Test(arguments: [ChatSource.downloads, .automations])
+    func aPageWithNothingPickedShowsNoChat(_ source: ChatSource) {
+        #expect(panes(source).detail == .empty)
+    }
+
+    private func download(_ name: String, _ data: Data) throws -> DownloadEntry {
+        let file = try AttachmentStaging.stage(data: data, name: name, mime: "image/png", limit: data.count)
+        return DownloadEntry(attachment: file, downloadedAt: Date(), convId: WireEvent.newId(), title: "Trip", messageId: WireEvent.newId(),
+            sender: .agent, url: AttachmentFiles.url(file), exists: true, savedAs: nil)
+    }
+
+    @Test func newChatStagesACopyOfTheDownloadAndSendsNothing() async throws {
+        let s = try await FlowSession([Attachment.capability])
+        #expect(!s.model.isDemo)
+        #expect(s.model.attachmentsAvailable)
+        let bytes = Data("picture".utf8), entry = try download("beach.png", bytes)
+        defer { AttachmentFiles.remove(entry.attachment) }
+        let before = s.model.conversations
+
+        let convId = try s.model.newConversation(attaching: entry)
+
+        let staged = try #require(s.model.attachmentDrafts[convId])
+        defer { staged.forEach(AttachmentFiles.remove) }
+        #expect(staged.map(\.name) == ["beach.png"])
+        #expect(staged.first?.isImage == true)
+        #expect(staged.first?.id != entry.id)
+        let copy = try #require(staged.first.flatMap(AttachmentFiles.local))
+        #expect(try Data(contentsOf: copy) == bytes)
+        #expect(s.model.composeRequest?.convId == convId)
+        #expect(s.model.conversations == before)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await s.transport.messages.isEmpty)
+        #expect(await !s.transport.all.contains { if case .upload = $0 { true } else { false } })
+    }
+
+    @Test func newChatRefusesAFileOverTheHostLimitOrGone() async throws {
+        let s = try await FlowSession([Attachment.capability])
+        let entry = try download("gone.png", Data("picture".utf8))
+        AttachmentFiles.remove(entry.attachment)
+        #expect(throws: AttachmentStaging.Failure.self) { try s.model.newConversation(attaching: entry) }
+        #expect(s.model.attachmentDrafts.isEmpty)
+
+        let large = try download("large.png", Data([1]))
+        defer { AttachmentFiles.remove(large.attachment) }
+        let handle = try FileHandle(forWritingTo: large.url)
+        try handle.truncate(atOffset: UInt64(s.model.mediaMaxBytes) + 1)
+        try handle.close()
+        #expect(throws: AttachmentStaging.Failure.self) { try s.model.newConversation(attaching: large) }
+        #expect(s.model.attachmentDrafts.isEmpty)
+    }
+}

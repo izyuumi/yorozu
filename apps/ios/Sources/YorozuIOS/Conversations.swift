@@ -72,9 +72,8 @@ struct ConversationsView: View {
     private var searched: [Conversation] { model.conversations.values.filter(shows) }
 
     private var pane: Binding<Pane?> {
-        Binding { source.isPage ? nil : selection.map(Pane.chat) } set: { pane in
+        Binding { selection.map(Pane.chat) } set: { pane in
             guard case .chat(let convId) = pane else { return }
-            if source.isPage { source = .all }
             kept = convId
             selection = convId
         }
@@ -281,7 +280,7 @@ struct ConversationsView: View {
             }
         }
         #if os(macOS)
-        .navigationTitle(source.isPage ? ChatSource.all.title : source.title)
+        .navigationTitle(source.title)
         .onChange(of: source) { kept = nil }
         .onChange(of: selection) { kept = ChatScope.kept(kept, after: selection) }
         #else

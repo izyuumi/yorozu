@@ -44,6 +44,7 @@ final class AppModel {
     private(set) var crons: [CronJob]?
     private(set) var cronsError: String?
     var automationDrafts: [String: CronJob] = [:]
+    var attachmentDrafts: [String: [ChatAttachment]] = [:]
     @ObservationIgnored let drafts: ComposerDraftStore
     @ObservationIgnored var chatReadingAnchors: [String: String] = [:]
     @ObservationIgnored private(set) var onScreen: Set<String> = []
@@ -163,7 +164,7 @@ final class AppModel {
         self.migration = migration
         self.cache = cache
         self.drafts = drafts ?? ComposerDraftStore(file: clientDirectory("Drafts").appending(path: "composer.json"))
-        let downloads = downloads ?? DownloadsLedger(file: clientDirectory("Downloads").appending(path: "downloads.json"))
+        let downloads = downloads ?? DownloadsLedger(file: DemoData.hasDownloads ? nil : clientDirectory("Downloads").appending(path: "downloads.json"))
         self.downloads = downloads
         makeTransport = transport
         pendingShares = shares
@@ -560,6 +561,7 @@ final class AppModel {
         foreground = nil
         activeSent = false
         automationDrafts = [:]
+        attachmentDrafts = [:]
         devices = nil
         devicesError = nil
         invite = nil
@@ -958,7 +960,7 @@ final class AppModel {
         pumpOutbox(resend: false)
     }
 
-    var attachmentsAvailable: Bool { !isDemo && (hostInfo.map { $0.capabilities.contains(Attachment.capability) } ?? true) }
+    var attachmentsAvailable: Bool { isDemo ? DemoData.hasDownloads : (hostInfo.map { $0.capabilities.contains(Attachment.capability) } ?? true) }
     var mediaMaxBytes: Int { hostInfo?.mediaMaxBytes ?? Attachment.defaultMaxBytes }
     var repliesAvailable: Bool { !isDemo && (hostInfo.map { $0.capabilities.contains(ReplyTo.capability) } ?? true) }
     var reactionsAvailable: Bool { !isDemo && hostInfo?.capabilities.contains(Reaction.capability) == true }
@@ -1787,6 +1789,7 @@ final class AppModel {
         }
         setTyping(convId, false)
         automationDrafts[convId] = nil
+        attachmentDrafts[convId] = nil
         updateBadge()
         publishShareDirectory()
         publishWidgets()

@@ -20,6 +20,7 @@ struct HomeView: View {
     #else
     @AppStorage(ChatSource.key) private var storedSource = ChatSource.all
     @State private var detailWidth: CGFloat = 0
+    @State private var pageItem: String?
     #endif
 
     var body: some View {
@@ -103,33 +104,37 @@ struct HomeView: View {
                 .navigationSplitViewColumnWidth(min: LayoutMetrics.sourceMinWidth, ideal: LayoutMetrics.sourceIdealWidth,
                     max: LayoutMetrics.sourceMaxWidth)
         } content: {
-            ConversationsView(model: model, selection: $route.selection, source: source, showsCrons: true)
-                .navigationSplitViewColumnWidth(min: LayoutMetrics.sidebarMinWidth, ideal: LayoutMetrics.sidebarIdealWidth,
-                    max: LayoutMetrics.sidebarMaxWidth)
+            Group {
+                switch panes.list {
+                case .automations: CronsView(model: model, selection: $pageItem, open: open)
+                case .downloads: DownloadsView(model: model, selection: $pageItem, open: openMessage)
+                case .chats: ConversationsView(model: model, selection: $route.selection, source: source, showsCrons: true)
+                }
+            }
+            .navigationSplitViewColumnWidth(min: LayoutMetrics.sidebarMinWidth, ideal: LayoutMetrics.sidebarIdealWidth,
+                max: LayoutMetrics.sidebarMaxWidth)
         } detail: {
             Group {
-                if storedSource == .automations {
-                    CronsView(model: model, open: open)
-                } else if storedSource == .downloads {
-                    DownloadsView(model: model, open: openMessage)
-                } else if let selection = route.selection {
-                    ChatView(model: model, convId: selection).id(selection)
+                if storedSource.isPage {
+                    PageDetail(model: model, detail: panes.detail, width: detailWidth, open: open)
                 } else {
-                    Color.clear
+                    Group {
+                        if case .chat(let convId) = panes.detail {
+                            ChatView(model: model, convId: convId).id(convId)
+                        } else {
+                            Color.clear
+                        }
+                    }
+                    .toolbar {
+                        DetailTitle(text: detailTitle, maxWidth: max(0, detailWidth - LayoutMetrics.detailToolbarReserve))
+                        ToolbarItem(placement: .primaryAction) { NewConversationButton { show(model.newConversationId()) } }
+                    }
                 }
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { detailWidth = $0 }
-            .toolbar {
-                DetailTitle(text: detailTitle, maxWidth: max(0, detailWidth - LayoutMetrics.detailToolbarReserve))
-                ToolbarItem(placement: .primaryAction) {
-                    Button(String(localized: "New Conversation"), systemImage: "square.and.pencil") { show(model.newConversationId()) }
-                        .keyboardShortcut("n")
-                        .help(String(localized: "New Conversation"))
-                        .accessibilityIdentifier("conversations.new")
-                }
-            }
             .remoteHostPill(remoteHost)
         }
+        .onChange(of: storedSource) { pageItem = nil }
         #endif
     }
 
@@ -165,9 +170,10 @@ struct HomeView: View {
     }
     #else
     private var detailTitle: String {
-        if storedSource.isPage { return storedSource.title }
-        return route.selection.flatMap { model.conversations[$0] }?.displayTitle ?? String(localized: "New Conversation")
+        route.selection.flatMap { model.conversations[$0] }?.displayTitle ?? String(localized: "New Conversation")
     }
+
+    private var panes: SplitPanes { SplitPanes(source: storedSource, chat: route.selection, item: pageItem) }
 
     private var source: Binding<ChatSource> {
         Binding(get: { storedSource.resolved(in: model.sections) }, set: { storedSource = $0 })
@@ -194,13 +200,16 @@ struct HomeView: View {
 
 struct CronsView: View {
     let model: AppModel
+    #if os(macOS)
+    @Binding var selection: String?
+    #endif
     let open: (_ convId: String, _ automation: CronJob?) -> Void
 
     @State private var failure: CronJob?
 
     var body: some View {
         let jobs = model.crons ?? []
-        List {
+        list {
             if let error = model.cronsError {
                 Section {
                     Label { Text("Couldn’t read the automations: \(error)") } icon: {
@@ -213,6 +222,13 @@ struct CronsView: View {
             } footer: {
                 if !jobs.isEmpty {
                     Text("To add or change an automation, use Edit in Chat: the agent makes the change.")
+                        #if os(macOS)
+                        .textStyle(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(nil)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, LayoutMetrics.tight)
+                        #endif
                 }
             }
         }
@@ -245,23 +261,36 @@ struct CronsView: View {
         }
     }
 
+    private func list(@ViewBuilder _ rows: () -> some View) -> some View {
+        #if os(macOS)
+        List(selection: $selection, content: rows)
+        #else
+        List(content: rows)
+        #endif
+    }
+
     private func row(_ job: CronJob) -> some View {
         HStack(spacing: LayoutMetrics.stack) {
+            #if os(macOS)
+            CronRow(job: job)
+            #else
             if let convId = job.convId {
                 Button { open(convId, nil) } label: { CronRow(job: job).contentShape(Rectangle()) }
                     .buttonStyle(.plain)
             } else {
                 CronRow(job: job)
             }
+            #endif
             if job.lastStatus == "error" {
                 Button { failure = job } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(YorozuPalette.warning)
+                    Image(systemName: "xmark.circle.fill").modifier(RowStatusStyle(color: YorozuPalette.warning))
                         .frame(minWidth: controlTarget, minHeight: controlTarget)
                 }
                 .buttonStyle(.borderless)
                 .help(String(localized: "Last run failed. Show the error"))
                 .accessibilityLabel(Text("Last run failed. Show the error"))
             }
+            #if os(iOS)
             Button { editInChat(job) } label: {
                 Image(systemName: "square.and.pencil").frame(minWidth: controlTarget, minHeight: controlTarget)
             }
@@ -269,8 +298,14 @@ struct CronsView: View {
             .help(String(localized: "Edit in Chat"))
             .accessibilityLabel(Text("Edit in Chat"))
             .accessibilityIdentifier("crons.edit.\(job.id)")
+            #endif
         }
         .contextMenu {
+            #if os(macOS)
+            if let convId = job.convId {
+                Button(String(localized: "Open Conversation"), systemImage: "bubble.left") { open(convId, nil) }
+            }
+            #endif
             Button(String(localized: "Edit in Chat"), systemImage: "square.and.pencil") { editInChat(job) }
             if job.lastStatus == "error" {
                 Button(String(localized: "Show Error"), systemImage: "xmark.circle") { failure = job }
@@ -316,7 +351,7 @@ private struct CronRow: View {
     @ViewBuilder private var status: some View {
         switch job.lastStatus {
         case "ok":
-            Image(systemName: "checkmark.circle").foregroundStyle(.green).accessibilityLabel(Text("Last run succeeded")).help(String(localized: "Last run succeeded"))
+            Image(systemName: "checkmark.circle").modifier(RowStatusStyle(color: .green)).accessibilityLabel(Text("Last run succeeded")).help(String(localized: "Last run succeeded"))
         case "skipped":
             Image(systemName: "forward.circle").foregroundStyle(.secondary).accessibilityLabel(Text("Last run skipped")).help(String(localized: "Last run skipped"))
         default:
