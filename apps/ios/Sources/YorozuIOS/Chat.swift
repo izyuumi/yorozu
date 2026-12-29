@@ -327,8 +327,14 @@ extension ChatView {
         files = []
         automation = nil
         replyingTo = nil
+        #if os(macOS)
+        let inDemo = model.isDemo
+        #endif
         VoiceSends.shared.add(clip, in: convId) { [model, convId] transcript in
             let text = typed.isEmpty ? transcript : typed + " " + transcript
+            #if os(macOS)
+            guard model.keepsVoiceSend(startedInDemo: inDemo, attachments: staged) else { return }
+            #endif
             model.send(Self.message(text, automation: cron), attachments: staged, in: convId, replyingTo: target)
         }
     }

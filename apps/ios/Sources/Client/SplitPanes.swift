@@ -53,6 +53,12 @@ extension AppModel {
         takeAttachments(for: convId, in: window).forEach(AttachmentFiles.remove)
     }
 
+    func keepsVoiceSend(startedInDemo: Bool, attachments: [ChatAttachment]) -> Bool {
+        guard startedInDemo, !isDemo else { return true }
+        attachments.forEach(AttachmentFiles.remove)
+        return false
+    }
+
     func dropAttachments(in window: UUID) {
         attachmentDrafts.removeValue(forKey: window)?.values.joined().forEach(AttachmentFiles.remove)
     }

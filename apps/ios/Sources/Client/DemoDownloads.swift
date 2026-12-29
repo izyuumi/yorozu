@@ -6,7 +6,7 @@ import YorozuWire
 
 extension DemoData {
     static func attachDownloads(to histories: inout [String: [HistoryItem]]) {
-        for (convId, files) in sampleFiles {
+        for (convId, files) in sampleFiles() {
             guard let index = histories[convId]?.firstIndex(where: { $0.kind == .agent }) else { continue }
             histories[convId]?[index].attachments = files
         }
@@ -34,7 +34,7 @@ extension DemoData {
         return jobs
     }
 
-    private static let sampleFiles: [String: [Attachment]] = [
+    private static func sampleFiles() -> [String: [Attachment]] { [
         travelID: [
             store("Kyoto at dusk.png", id: 1, minutesAgo: 12, picture(width: 1_600, height: 1_067, draw: dusk)),
             store("Kyoto itinerary.pdf", id: 2, minutesAgo: 14, itinerary()),
@@ -50,7 +50,7 @@ extension DemoData {
 
         """.utf8))],
         archiveID: [store("Reading list backup.zip", id: 5, minutesAgo: 2_900, Data([0x50, 0x4B, 0x05, 0x06] + [UInt8](repeating: 0, count: 18)))],
-    ].mapValues { $0.compactMap(\.self) }
+    ].mapValues { $0.compactMap(\.self) } }
 
     private static func store(_ name: String, id: Int, minutesAgo: Double, _ data: Data?) -> Attachment? {
         guard let data, let type = UTType(filenameExtension: (name as NSString).pathExtension) else { return nil }
