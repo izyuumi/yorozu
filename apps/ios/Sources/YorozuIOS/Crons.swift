@@ -21,6 +21,7 @@ struct HomeView: View {
     @AppStorage(ChatSource.key) private var storedSource = ChatSource.all
     @State private var detailWidth: CGFloat = 0
     @State private var pageItem: String?
+    @State private var chatSource = ChatSource.all
     #endif
 
     var body: some View {
@@ -104,11 +105,15 @@ struct HomeView: View {
                 .navigationSplitViewColumnWidth(min: LayoutMetrics.sourceMinWidth, ideal: LayoutMetrics.sourceIdealWidth,
                     max: LayoutMetrics.sourceMaxWidth)
         } content: {
-            Group {
+            ZStack {
+                ConversationsView(model: model, selection: $route.selection, source: listedSource, shown: panes.list == .chats, showsCrons: true)
+                    .opacity(panes.list == .chats ? 1 : 0)
+                    .disabled(panes.list != .chats)
+                    .accessibilityHidden(panes.list != .chats)
                 switch panes.list {
                 case .automations: CronsView(model: model, selection: $pageItem, open: open)
                 case .downloads: DownloadsView(model: model, selection: $pageItem, open: openMessage)
-                case .chats: ConversationsView(model: model, selection: $route.selection, source: source, showsCrons: true)
+                case .chats: EmptyView()
                 }
             }
             .navigationSplitViewColumnWidth(min: LayoutMetrics.sidebarMinWidth, ideal: LayoutMetrics.sidebarIdealWidth,
@@ -126,7 +131,7 @@ struct HomeView: View {
                         }
                     }
                     .toolbar {
-                        DetailTitle(text: detailTitle, maxWidth: max(0, detailWidth - LayoutMetrics.detailToolbarReserve))
+                        DetailTitle(text: detailTitle, columnWidth: detailWidth)
                         ToolbarItem(placement: .primaryAction) { NewConversationButton { show(model.newConversationId()) } }
                     }
                 }
@@ -134,7 +139,10 @@ struct HomeView: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { detailWidth = $0 }
             .remoteHostPill(remoteHost)
         }
-        .onChange(of: storedSource) { pageItem = nil }
+        .onChange(of: storedSource, initial: true) { _, new in
+            pageItem = nil
+            if !new.isPage { chatSource = new }
+        }
         #endif
     }
 
@@ -174,6 +182,10 @@ struct HomeView: View {
     }
 
     private var panes: SplitPanes { SplitPanes(source: storedSource, chat: route.selection, item: pageItem) }
+
+    private var listedSource: Binding<ChatSource> {
+        Binding(get: { panes.chatSource(last: chatSource).resolved(in: model.sections) }, set: { storedSource = $0 })
+    }
 
     private var source: Binding<ChatSource> {
         Binding(get: { storedSource.resolved(in: model.sections) }, set: { storedSource = $0 })
@@ -283,7 +295,7 @@ struct CronsView: View {
             #endif
             if job.lastStatus == "error" {
                 Button { failure = job } label: {
-                    Image(systemName: "xmark.circle.fill").modifier(RowStatusStyle(color: YorozuPalette.warning))
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(YorozuPalette.warning)
                         .frame(minWidth: controlTarget, minHeight: controlTarget)
                 }
                 .buttonStyle(.borderless)
@@ -300,6 +312,9 @@ struct CronsView: View {
             .accessibilityIdentifier("crons.edit.\(job.id)")
             #endif
         }
+        #if os(macOS)
+        .modifier(GrayRowSelection(selected: selection == job.id))
+        #endif
         .contextMenu {
             #if os(macOS)
             if let convId = job.convId {
@@ -351,7 +366,7 @@ private struct CronRow: View {
     @ViewBuilder private var status: some View {
         switch job.lastStatus {
         case "ok":
-            Image(systemName: "checkmark.circle").modifier(RowStatusStyle(color: .green)).accessibilityLabel(Text("Last run succeeded")).help(String(localized: "Last run succeeded"))
+            Image(systemName: "checkmark.circle").foregroundStyle(.green).accessibilityLabel(Text("Last run succeeded")).help(String(localized: "Last run succeeded"))
         case "skipped":
             Image(systemName: "forward.circle").foregroundStyle(.secondary).accessibilityLabel(Text("Last run skipped")).help(String(localized: "Last run skipped"))
         default:

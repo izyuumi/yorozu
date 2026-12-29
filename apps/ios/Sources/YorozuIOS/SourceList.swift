@@ -114,8 +114,12 @@ extension ChatSource {
 
 struct DetailTitle: ToolbarContent {
     let text: String
-    let maxWidth: CGFloat
-    var fills = false
+    let columnWidth: CGFloat
+    var buttons = 1
+
+    private var width: CGFloat {
+        max(1, columnWidth - 2 * LayoutMetrics.gutter - CGFloat(buttons) * LayoutMetrics.detailToolbarButton)
+    }
 
     var body: some ToolbarContent {
         if #available(macOS 26, *) {
@@ -130,8 +134,8 @@ struct DetailTitle: ToolbarContent {
         Text(text)
             .textStyle(.headline)
             .lineLimit(1)
-            .padding(.leading, fills ? LayoutMetrics.inner : 0)
-            .frame(minWidth: fills ? maxWidth : nil, maxWidth: maxWidth, alignment: .leading)
+            .padding(.leading, LayoutMetrics.inner)
+            .frame(width: width, alignment: .leading)
             .help(text)
             .accessibilityAddTraits(.isHeader)
     }
@@ -154,7 +158,7 @@ struct SearchField: NSViewRepresentable {
         }
 
         override func performKeyEquivalent(with event: NSEvent) -> Bool {
-            guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command, event.charactersIgnoringModifiers == "f" else {
+            guard isEnabled, event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command, event.charactersIgnoringModifiers == "f" else {
                 return super.performKeyEquivalent(with: event)
             }
             return window?.makeFirstResponder(self) ?? false
@@ -183,6 +187,9 @@ struct SearchField: NSViewRepresentable {
         context.coordinator.text = $text
         field.font = .preferred(.body, zoom: zoom)
         if field.stringValue != text { field.stringValue = text }
+        let enabled = context.environment.isEnabled
+        if !enabled, field.currentEditor() != nil { field.window?.makeFirstResponder(nil) }
+        field.isEnabled = enabled
     }
 }
 

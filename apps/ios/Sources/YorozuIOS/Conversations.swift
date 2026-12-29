@@ -9,6 +9,7 @@ struct ConversationsView: View {
     @Binding var selection: String?
     #if os(macOS)
     @Binding var source: ChatSource
+    var shown = true
     #else
     @Binding var section: HomeView.Section
     #endif
@@ -280,7 +281,7 @@ struct ConversationsView: View {
             }
         }
         #if os(macOS)
-        .navigationTitle(source.title)
+        .background { if shown { Color.clear.navigationTitle(source.title).navigationSubtitleIfAvailable(subtitle) } }
         .onChange(of: source) { kept = nil }
         .onChange(of: selection) { kept = ChatScope.kept(kept, after: selection) }
         #else
@@ -288,7 +289,9 @@ struct ConversationsView: View {
         #endif
         .navigationBarTitleDisplayMode(.inline)
         .statusBanner(StatusBanner(model: model, convId: nil), model: model)
+        #if os(iOS)
         .navigationSubtitleIfAvailable(subtitle)
+        #endif
         .toolbar {
             #if os(iOS)
             ToolbarItem(placement: .topBarLeading) {
@@ -298,7 +301,7 @@ struct ConversationsView: View {
             }
             #endif
             #if os(macOS)
-            if let devices = model.devices, DeviceFilter.available(for: devices) {
+            if shown, let devices = model.devices, DeviceFilter.available(for: devices) {
                 ToolbarItem { DeviceFilterButton(filter: filter, devices: devices) }
             }
             #else

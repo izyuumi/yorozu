@@ -146,7 +146,7 @@ struct DownloadsView: View {
 
     private func list(_ shown: [DownloadEntry]) -> some View {
         List(selection: $selection) {
-            ForEach(shown) { row($0) }
+            Section { ForEach(shown) { row($0) } }
         }
         .environment(\.defaultMinListRowHeight, LayoutMetrics.downloadRowMinHeight * zoom)
         .contextMenu(forSelectionType: String.self) { ids in
@@ -219,7 +219,7 @@ struct DownloadsView: View {
 
     private func rowContent(_ entry: DownloadEntry) -> some View {
         #if os(macOS)
-        DownloadRow(model: model, entry: entry).contentShape(.rect)
+        DownloadRow(model: model, entry: entry).contentShape(.rect).modifier(GrayRowSelection(selected: selection == entry.id))
         #else
         Button { openFile(entry) } label: { DownloadRow(model: model, entry: entry).contentShape(.rect) }
             .buttonStyle(.plain)
@@ -269,17 +269,21 @@ private struct DownloadRow: View {
                 } else if entry.exists {
                     FileThumbnail(url: entry.url, side: thumbnailSide * zoom)
                 } else {
-                    Image(systemName: "exclamationmark.triangle").modifier(RowStatusStyle(color: YorozuPalette.warning))
+                    Image(systemName: "exclamationmark.triangle").foregroundStyle(YorozuPalette.warning)
                 }
             }
             .textStyle(.title2)
             .foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: LayoutMetrics.hair) {
                 Text(entry.name).lineLimit(1).truncationMode(.middle)
+                #if os(macOS)
+                subtitle.textStyle(.caption).lineLimit(1)
+                #else
                 Text(verbatim: detail).textStyle(.caption).foregroundStyle(.secondary).lineLimit(2)
                 if !entry.exists {
-                    Text("File missing").textStyle(.caption).modifier(RowStatusStyle(color: YorozuPalette.warning))
+                    Text("File missing").textStyle(.caption).foregroundStyle(YorozuPalette.warning)
                 }
+                #endif
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if !entry.exists, progress == nil {
@@ -291,19 +295,18 @@ private struct DownloadRow: View {
         .accessibilityElement(children: .combine)
     }
 
+    #if os(macOS)
+    private var subtitle: Text {
+        let detail = Text(verbatim: detail).foregroundStyle(.secondary)
+        guard !entry.exists else { return detail }
+        return Text("\(Text("File missing").foregroundStyle(YorozuPalette.warning))\(Text(verbatim: " · ").foregroundStyle(.secondary))\(detail)")
+    }
+    #endif
+
     private var detail: String {
         var parts = [AttachmentStaging.Failure.format(entry.attachment.size),
             entry.downloadedAt.formatted(date: .abbreviated, time: .shortened), entry.title]
         if entry.sender == .user { parts.append(String(localized: "Sent by you")) }
         return parts.joined(separator: " · ")
-    }
-}
-
-struct RowStatusStyle: ViewModifier {
-    let color: Color
-    @Environment(\.backgroundProminence) private var prominence
-
-    func body(content: Content) -> some View {
-        content.foregroundStyle(prominence == .increased ? AnyShapeStyle(.primary) : AnyShapeStyle(color))
     }
 }

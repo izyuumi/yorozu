@@ -38,10 +38,45 @@ struct PageDetail: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .accessibilityIdentifier("page.empty")
             .toolbar {
-                DetailTitle(text: "", maxWidth: titleWidth(width, buttons: 1), fills: true)
+                DetailTitle(text: "", columnWidth: width)
                 ToolbarItem(placement: .primaryAction) { NewConversationButton { open(model.newConversationId(), nil) } }
             }
     }
+}
+
+struct GrayRowSelection: ViewModifier {
+    let selected: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .background { TableHighlightOff() }
+            .listRowBackground(
+                RoundedRectangle(cornerRadius: LayoutMetrics.rowSelectionRadius, style: .continuous)
+                    .fill(selected ? Color(nsColor: .unemphasizedSelectedContentBackgroundColor) : .clear)
+                    .padding(.horizontal, LayoutMetrics.rowSelectionInset))
+    }
+}
+
+private struct TableHighlightOff: NSViewRepresentable {
+    final class Probe: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            apply()
+        }
+
+        func apply() {
+            var view = superview
+            while let current = view, !(current is NSTableView) { view = current.superview }
+            guard let table = view as? NSTableView, table.selectionHighlightStyle != .none else { return }
+            table.selectionHighlightStyle = .none
+        }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+
+    func makeNSView(context: Context) -> Probe { Probe() }
+
+    func updateNSView(_ probe: Probe, context: Context) { probe.apply() }
 }
 
 struct NewConversationButton: View {
@@ -64,10 +99,6 @@ private extension View {
                 .accessibilityHidden(true)
         }
     }
-
-    func titleWidth(_ width: CGFloat, buttons: Int) -> CGFloat {
-        max(0, width - 2 * LayoutMetrics.gutter - CGFloat(buttons) * LayoutMetrics.detailToolbarButton)
-    }
 }
 
 private struct DownloadDetail: View {
@@ -82,7 +113,7 @@ private struct DownloadDetail: View {
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .toolbar {
-                DetailTitle(text: entry.name, maxWidth: titleWidth(width, buttons: entry.exists ? 3 : 1), fills: true)
+                DetailTitle(text: entry.name, columnWidth: width, buttons: entry.exists ? 3 : 1)
                 if entry.exists {
                     ToolbarItemGroup(placement: .primaryAction) {
                         Button(String(localized: "Open"), systemImage: "arrow.up.forward.app") { AttachmentFileActions.open(entry.url) }
@@ -269,7 +300,7 @@ private struct AutomationDetail: View {
         .formStyle(.grouped)
         .zoomedFont()
         .toolbar {
-            DetailTitle(text: job.name, maxWidth: titleWidth(width, buttons: job.convId == nil ? 1 : 2), fills: true)
+            DetailTitle(text: job.name, columnWidth: width, buttons: job.convId == nil ? 1 : 2)
             ToolbarItemGroup(placement: .primaryAction) {
                 if let convId = job.convId {
                     Button(String(localized: "Open Conversation"), systemImage: "bubble.left") { open(convId, nil) }

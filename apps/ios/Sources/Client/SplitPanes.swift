@@ -17,6 +17,8 @@ struct SplitPanes: Equatable {
         }
     }
 
+    func chatSource(last: ChatSource) -> ChatSource { list == .chats ? source : last }
+
     var detail: Detail {
         switch list {
         case .chats: chat.map(Detail.chat) ?? .empty

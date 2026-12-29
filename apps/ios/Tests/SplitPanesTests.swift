@@ -27,6 +27,12 @@ import YorozuWire
         #expect(panes(source).detail == .empty)
     }
 
+    @Test(arguments: [ChatSource.downloads, .automations])
+    func theHiddenChatListKeepsItsSource(_ page: ChatSource) {
+        #expect(panes(page).chatSource(last: .section("Work")) == .section("Work"))
+        #expect(panes(.unread).chatSource(last: .section("Work")) == .unread)
+    }
+
     private func download(_ name: String, _ data: Data) throws -> DownloadEntry {
         let file = try AttachmentStaging.stage(data: data, name: name, mime: "image/png", limit: data.count)
         return DownloadEntry(attachment: file, downloadedAt: Date(), convId: WireEvent.newId(), title: "Trip", messageId: WireEvent.newId(),
