@@ -85,6 +85,17 @@ import UniformTypeIdentifiers
         #expect(!entries(conversations).contains { $0.id == Self.report.id })
     }
 
+    @Test func aDemoLeavesTheSavedListAlone() throws {
+        let ledger = DownloadsLedger(file: root.appending(path: "downloads.json"))
+        ledger.hide(["live"])
+        ledger.persists = false
+        ledger.hide(["demo"])
+        #expect(ledger.record.hidden == ["live", "demo"])
+        #expect(DownloadsLedger(file: root.appending(path: "downloads.json")).record.hidden == ["live"])
+        ledger.persists = true
+        #expect(ledger.record.hidden == ["live"])
+    }
+
     @Test func filtersBySearchTypeThreadAndScope() throws {
         try store(Self.report, modified: Date(timeIntervalSince1970: 300))
         try store(Self.photo, modified: Date(timeIntervalSince1970: 200))
