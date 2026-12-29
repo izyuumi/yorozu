@@ -50,6 +50,16 @@ enum ChatSource: Hashable, RawRepresentable {
     }
 }
 
+struct ChatScope {
+    let source: ChatSource
+    let devices: ThreadViewMode
+    let kept: String?
+
+    func includes(_ conversation: Conversation) -> Bool {
+        (source.includes(conversation) || source == .unread && kept == conversation.id) && devices.includes(conversation.originDeviceId)
+    }
+}
+
 struct DeviceFilter: RawRepresentable, Equatable {
     static let key = "ChatDeviceFilter"
 

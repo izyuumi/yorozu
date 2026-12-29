@@ -66,8 +66,10 @@ struct ConversationsView: View {
     }
 
     private func shows(_ conversation: Conversation) -> Bool {
-        (source.includes(conversation) || source == .unread && kept == conversation.id) && mode.includes(conversation.originDeviceId)
+        ChatScope(source: source, devices: mode, kept: kept).includes(conversation)
     }
+
+    private var searched: [Conversation] { model.conversations.values.filter(shows) }
 
     private var pane: Binding<Pane?> {
         Binding { source.isPage ? nil : selection.map(Pane.chat) } set: { pane in
@@ -81,6 +83,8 @@ struct ConversationsView: View {
     private var listed: [Conversation] { model.list.filter(shows) }
 
     private func shows(_ conversation: Conversation) -> Bool { mode.includes(conversation.originDeviceId) }
+
+    private var searched: [Conversation] { Array(model.conversations.values) }
 
     private var pane: Binding<Pane?> {
         Binding {
@@ -214,7 +218,7 @@ struct ConversationsView: View {
         #else
         .searchable(text: $query, prompt: Text("Search Conversations"))
         #endif
-        .task(id: SearchInput(query: query, revision: ConversationSearch(query).isEmpty ? nil : ConversationSearch.revision(model.conversations.values))) {
+        .task(id: SearchInput(query: query, revision: ConversationSearch(query).isEmpty ? nil : ConversationSearch.revision(searched))) {
             let search = ConversationSearch(query)
             guard !search.isEmpty else {
                 found = nil
@@ -222,7 +226,7 @@ struct ConversationsView: View {
             }
             try? await Task.sleep(for: .milliseconds(200))
             guard !Task.isCancelled else { return }
-            let conversations = Array(model.conversations.values)
+            let conversations = searched
             let worker = Task.detached(priority: .userInitiated) { search.run(conversations) }
             let result = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
             guard !Task.isCancelled else { return }
@@ -472,19 +476,22 @@ private struct ConversationRow: View {
     var body: some View {
         #if os(macOS)
         let pinned = conversation.pinnedAt != nil
-        VStack(alignment: .leading, spacing: LayoutMetrics.hair) {
-            HStack(alignment: .firstTextBaseline, spacing: LayoutMetrics.inner) {
-                marker(pinned ? "pin.fill" : "circle.fill", pinned ? .secondary : dot)
-                Text(conversation.displayTitle)
-                    .bold(conversation.unreadCount > 0)
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-                Text(Self.relativeTime(conversation.updatedAt))
-                    .textStyle(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            HStack(alignment: .firstTextBaseline, spacing: LayoutMetrics.inner) {
-                marker("circle.fill", pinned ? dot : nil)
+        HStack(alignment: .firstTextBaseline, spacing: LayoutMetrics.inner) {
+            Image(systemName: "circle.fill")
+                .textStyle(.caption2)
+                .foregroundStyle(dot ?? .clear)
+                .accessibilityLabel(Text("Pinned"))
+                .accessibilityHidden(!pinned)
+            VStack(alignment: .leading, spacing: LayoutMetrics.hair) {
+                HStack(alignment: .firstTextBaseline, spacing: LayoutMetrics.inner) {
+                    Text(conversation.displayTitle)
+                        .bold(conversation.unreadCount > 0)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    Text(Self.relativeTime(conversation.updatedAt))
+                        .textStyle(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 preview
             }
         }
@@ -536,14 +543,6 @@ private struct ConversationRow: View {
     }
 
     #if os(macOS)
-    private func marker(_ symbol: String, _ color: Color?) -> some View {
-        Image(systemName: "circle.fill")
-            .hidden()
-            .overlay { if let color { Image(systemName: symbol).foregroundStyle(color) } }
-            .textStyle(.caption2)
-            .accessibilityHidden(true)
-    }
-
     static func relativeTime(_ ms: Int64) -> String {
         let date = Date(timeIntervalSince1970: TimeInterval(ms) / 1000)
         let calendar = Calendar.current

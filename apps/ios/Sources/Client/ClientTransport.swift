@@ -41,7 +41,7 @@ actor DemoTransport: ClientTransport {
         running = true
         continuation?.yield(.state(.ready))
         continuation?.yield(.route(.wifi))
-        continuation?.yield(.sessionOpen(PeerInfo(app: "Demo", name: "Demo", 
+        continuation?.yield(.sessionOpen(PeerInfo(app: "Demo", name: "Demo",
             capabilities: [Devices.capability] + (DemoData.samples.isEmpty ? [] : ["thread-sections"]))))
     }
 

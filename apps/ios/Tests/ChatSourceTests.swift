@@ -88,20 +88,67 @@ import YorozuWire
         #expect(ChatSource.unread.resolved(in: []) == .unread)
     }
 
-    @Test func renamingAndDeletingASectionPatchesItsChats() async throws {
+    @Test(arguments: [
+        ChatScope(source: .section("Work"), devices: .all, kept: nil),
+        ChatScope(source: .all, devices: .only(["phone"]), kept: nil),
+        ChatScope(source: .archived, devices: .all, kept: nil),
+        ChatScope(source: .unread, devices: .all, kept: "wanted"),
+    ])
+    func searchFindsAnOlderMatchBehindACapFullOfOtherChats(_ scope: ChatScope) {
+        func matching(_ id: String, at ts: Int64, count: Int) -> [ChatItem] {
+            (0..<count).map { ChatItem(id: "\(id)-\($0)", kind: .user, text: "tick", ts: ts + Int64($0)) }
+        }
+        var wanted = chat("wanted", section: "Work", device: "phone")
+        wanted.items = matching("wanted", at: 1, count: 1)
+        if scope.source == .archived { wanted.archived = true }
+        let others = (0..<11).map { index in
+            let id = "other-\(index)", ts = Int64(1_000 * (index + 1))
+            return Conversation(id: id, createdAt: ts, updatedAt: ts, items: matching(id, at: ts, count: 20), section: "Home", originDeviceId: "mac")
+        }
+        let all = others + [wanted], search = ConversationSearch("tick")
+        let unscoped = search.run(all)
+        #expect(unscoped.truncated)
+        #expect(!unscoped.groups.contains { $0.convId == "wanted" })
+
+        let eligible = all.filter(scope.includes)
+        let scoped = search.run(eligible)
+        #expect(scoped.groups.map(\.convId) == ["wanted"])
+        #expect(!scoped.truncated)
+        #expect(ConversationSearch.revision(eligible) != ConversationSearch.revision(all))
+    }
+
+    @Test func aChatOpenedFromUnreadStaysListedOnlyThere() {
+        let read = chat("read", section: "Work", device: "phone")
+        #expect(ChatScope(source: .unread, devices: .all, kept: "read").includes(read))
+        #expect(!ChatScope(source: .unread, devices: .all, kept: nil).includes(read))
+        #expect(!ChatScope(source: .unread, devices: .only(["mac"]), kept: "read").includes(read))
+        #expect(!ChatScope(source: .section("Home"), devices: .all, kept: "read").includes(read))
+    }
+
+    @Test func renamingAndDeletingASectionPatchesEveryMemberOnly() async throws {
         let s = try await FlowSession(["thread-sections"])
-        await s.transport.emit(.event(.convUpdate(ConvUpdate(convId: s.id, section: "Work"))))
-        try #require(await s.harness.settled { s.model.sections == ["Work"] })
+        let second = WireEvent.newId(), unrelated = WireEvent.newId()
+        for (id, section) in [(s.id, "Work"), (second, "Work"), (unrelated, "Home")] {
+            await s.transport.emit(.event(.convUpdate(ConvUpdate(convId: id, section: section))))
+        }
+        try #require(await s.harness.settled { s.model.conversations[unrelated]?.section == "Home" })
+        #expect(s.model.sections == ["Home", "Work"])
         #expect(s.model.renameSection("Work", to: "  ") == nil)
         #expect(s.model.renameSection("Work", to: String(repeating: "a", count: 65)) == nil)
+
+        func patches() async -> [String: ConvPatch] {
+            var latest: [String: ConvPatch] = [:]
+            for event in await s.transport.all { if case .convPatch(let patch) = event { latest[patch.convId] = patch } }
+            return latest
+        }
         #expect(s.model.renameSection("Work", to: " Office ") == "Office")
-        let rename: ConvPatch = try await s.next("rename") { if case .convPatch(let patch) = $0 { patch } else { nil } }
-        #expect(rename == ConvPatch(convId: s.id, section: "Office"))
-        try #require(await s.harness.settled { s.model.sections == ["Office"] })
+        try #require(await s.harness.settled { [s.id, second].allSatisfy { s.model.conversations[$0]?.section == "Office" } })
+        #expect(await patches() == [s.id: ConvPatch(convId: s.id, section: "Office"), second: ConvPatch(convId: second, section: "Office")])
+
         s.model.deleteSection("Office")
-        let clear: ConvPatch = try await s.next("clear") { if case .convPatch(let patch) = $0 { patch } else { nil } }
-        #expect(clear == ConvPatch(convId: s.id, section: .some(nil)))
-        try #require(await s.harness.settled { s.model.sections.isEmpty })
-        #expect(s.model.conversations[s.id] != nil)
+        try #require(await s.harness.settled { s.model.sections == ["Home"] })
+        #expect(await patches() == [s.id: ConvPatch(convId: s.id, section: .some(nil)), second: ConvPatch(convId: second, section: .some(nil))])
+        #expect(Set([s.id, second, unrelated]).isSubset(of: s.model.conversations.keys))
+        #expect(s.model.conversations[unrelated]?.section == "Home")
     }
 }
