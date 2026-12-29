@@ -121,10 +121,12 @@ struct ConversationsView: View {
     }
     #endif
 
+    private var usesListSelection: Bool { showsCrons || openBeside != nil }
+
     private var list: some View {
         let conversations = listed
         let shows = shows
-        return List(selection: showsCrons ? pane : nil) {
+        return List(selection: usesListSelection ? pane : nil) {
             #if os(iOS)
             if model.isDemo {
                 Label(String(localized: "Demo"), systemImage: "play.rectangle")
@@ -415,7 +417,7 @@ struct ConversationsView: View {
         let delete = { (title: String) in Button(title, systemImage: "trash", role: .destructive) { deleting = conversation } }
         let label = ConversationRow(conversation: conversation, typing: model.typing.contains(conversation.id), side: side(conversation.id))
         return Group {
-            if showsCrons {
+            if usesListSelection {
                 #if os(iOS)
                 if openBeside != nil { label.conversationDrag(conversation.id, started: dragStarted) } else { label }
                 #else

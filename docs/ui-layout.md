@@ -71,13 +71,14 @@ All paths are under `apps/ios/Sources/YorozuIOS/`.
   scales down to the column and never above its own size; other files use the native Quick Look view.
 - The Downloads list keeps its rows in a `Section`. With a bare `ForEach`, macOS 27 often left the top rows at the default
   24-point height the first time the list appeared.
-- iPhone vs. iPad: `HomeView` in `Crons.swift` picks tabs for a compact horizontal size
-  class (an iPhone in portrait, an iPad in a narrow multitasking width) and a split view for
-  a regular one; the Mac always uses the split view. Nothing branches on the device model.
-- On a cold launch the split view shows its sidebar (`LaunchColumns.initial`, `.all`) on the
-  iPad and the Mac. A conversation opened by a link, widget, notification or intent sets an
-  iPad's shown sidebar back to `.automatic`, so the system hides it wherever it would cover
-  the conversation; a side-by-side pair (`.detailOnly`) stays as it is.
+- `HomeView` in `Crons.swift` uses system tabs on iPhone at every width and on iPad at
+  compact widths. Chats uses a navigation stack at compact width and a list/detail split
+  at regular width. A regular-width iPad keeps Automations and Downloads in the sidebar.
+  The device idiom distinguishes iPhone from iPad. Nothing branches on the device model.
+- On a cold launch the split view shows its sidebar (`LaunchColumns.initial`, `.all`) on
+  Mac and at regular width on iPhone and iPad. On iPhone and iPad, opening a chat from a
+  link, widget, notification or intent changes `.all` to `.automatic` so the system can
+  hide the sidebar where it would cover the chat. A pair in `.detailOnly` stays as it is.
 - iPhone and iPad split view only (`#if os(iOS)`): when two conversations open side by side,
   `ChatPairView` in `Pair.swift` measures its width with `onGeometryChange` and hides the
   sidebar when each pane would get less than `comfortablePane` (360 points).

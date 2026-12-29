@@ -28,7 +28,7 @@ struct HomeView: View {
     var body: some View {
         Group {
             #if os(iOS)
-            if sizeClass == .compact { tabs } else { split }
+            if showsSidebarPages { split } else { tabs }
             #else
             split
             #endif
@@ -82,15 +82,15 @@ struct HomeView: View {
     private var split: some View {
         #if os(iOS)
         NavigationSplitView(columnVisibility: $route.columns) {
-            ConversationsView(model: model, selection: $route.selection, section: $route.section, showsCrons: true,
+            ConversationsView(model: model, selection: $route.selection, section: $route.section, showsCrons: showsSidebarPages,
                 openBeside: { convId in withAnimation(reduceMotion ? nil : .snappy) { pair.openBeside(convId, selection: &route.selection) } }, side: side,
                 dragStarted: { dragging = true })
                 .toolbar(removing: route.ownsSidebarToggle ? .sidebarToggle : nil)
         } detail: {
-            if route.section == .crons {
+            if showsSidebarPages, route.section == .crons {
                 CronsView(model: model, open: open)
                     .modifier(SidebarToggleBar(columns: $route.columns, windowWidth: windowWidth))
-            } else if route.section == .downloads {
+            } else if showsSidebarPages, route.section == .downloads {
                 DownloadsView(model: model, open: openMessage)
                     .modifier(SidebarToggleBar(columns: $route.columns, windowWidth: windowWidth))
             } else if route.selection != nil {
@@ -158,26 +158,34 @@ struct HomeView: View {
     }
 
     #if os(iOS)
+    private var showsSidebarPages: Bool {
+        HomeRoute.showsSidebarPages(phone: UIDevice.current.userInterfaceIdiom == .phone, compact: sizeClass == .compact)
+    }
+
+    private var compactChats: some View {
+        NavigationStack {
+            ConversationsView(model: model, selection: $route.selection, section: $route.section, showsCrons: false, side: side)
+                .navigationDestination(item: $route.selection) { convId in
+                    ChatView(model: model, convId: convId)
+                        .id(convId)
+                        .safeAreaInset(edge: .top, spacing: 0) { PairSwitcher(model: model, selection: $route.selection, pair: $pair) }
+                        .toolbar {
+                            if model.conversations[convId]?.items.isEmpty == false {
+                                ToolbarItem(placement: .pinnedAction) {
+                                    Button(String(localized: "New Conversation"), systemImage: "square.and.pencil") { route.selection = model.newConversationId() }
+                                        .accessibilityIdentifier("chat.new")
+                                }
+                            }
+                        }
+                }
+                .toolbar(route.selection == nil ? .visible : .hidden, for: .tabBar)
+        }
+    }
+
     private var tabs: some View {
         TabView(selection: $route.section) {
             Tab(String(localized: "Chats"), systemImage: "bubble.left.and.bubble.right", value: Section.chats) {
-                NavigationStack {
-                    ConversationsView(model: model, selection: $route.selection, section: $route.section, showsCrons: false, side: side)
-                        .navigationDestination(item: $route.selection) { convId in
-                            ChatView(model: model, convId: convId)
-                                .id(convId)
-                                .safeAreaInset(edge: .top, spacing: 0) { PairSwitcher(model: model, selection: $route.selection, pair: $pair) }
-                                .toolbar {
-                                    if model.conversations[convId]?.items.isEmpty == false {
-                                        ToolbarItem(placement: .pinnedAction) {
-                                            Button(String(localized: "New Conversation"), systemImage: "square.and.pencil") { route.selection = model.newConversationId() }
-                                                .accessibilityIdentifier("chat.new")
-                                        }
-                                    }
-                                }
-                        }
-                        .toolbar(route.selection == nil ? .visible : .hidden, for: .tabBar)
-                }
+                if besideList { split } else { compactChats }
             }
             Tab(String(localized: "Automations"), systemImage: "clock", value: Section.crons) {
                 NavigationStack { CronsView(model: model, open: open) }
