@@ -60,6 +60,8 @@ struct ChatScope {
         (source.includes(conversation) || keeps(conversation)) && devices.includes(conversation.originDeviceId)
     }
 
+    static func kept(_ kept: String?, after selection: String?) -> String? { kept == selection ? kept : nil }
+
     private func keeps(_ conversation: Conversation) -> Bool {
         source == .unread && kept == conversation.id && selection == conversation.id && conversation.archived != true
     }

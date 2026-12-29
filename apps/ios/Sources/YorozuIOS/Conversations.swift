@@ -65,8 +65,8 @@ struct ConversationsView: View {
         (source == .archived ? model.archivedList : model.list).filter(shows)
     }
 
-    private func shows(_ conversation: Conversation) -> Bool {
-        ChatScope(source: source, devices: mode, kept: kept, selection: selection).includes(conversation)
+    private var shows: (Conversation) -> Bool {
+        ChatScope(source: source, devices: mode, kept: kept, selection: selection).includes
     }
 
     private var searched: [Conversation] { model.conversations.values.filter(shows) }
@@ -82,7 +82,10 @@ struct ConversationsView: View {
     #else
     private var listed: [Conversation] { model.list.filter(shows) }
 
-    private func shows(_ conversation: Conversation) -> Bool { mode.includes(conversation.originDeviceId) }
+    private var shows: (Conversation) -> Bool {
+        let mode = mode
+        return { mode.includes($0.originDeviceId) }
+    }
 
     private var searched: [Conversation] { Array(model.conversations.values) }
 
@@ -111,6 +114,7 @@ struct ConversationsView: View {
 
     private var list: some View {
         let conversations = listed
+        let shows = shows
         return List(selection: showsCrons ? pane : nil) {
             #if os(iOS)
             if model.isDemo {
@@ -260,7 +264,12 @@ struct ConversationsView: View {
         }
         .overlay {
             if let found {
-                if !found.groups.contains(where: { model.conversations[$0.convId].map(shows) == true }) { ContentUnavailableView.search(text: foundQuery).zoomedFont() }
+                #if os(macOS)
+                let empty = !found.groups.contains { model.conversations[$0.convId].map(shows) == true }
+                #else
+                let empty = found.groups.isEmpty
+                #endif
+                if empty { ContentUnavailableView.search(text: foundQuery).zoomedFont() }
             } else if emptySource {
                 ContentUnavailableView(String(localized: "No Chats"), systemImage: "bubble.left.and.bubble.right").zoomedFont()
             } else if conversations.isEmpty && model.archivedList.isEmpty {
@@ -274,6 +283,7 @@ struct ConversationsView: View {
         #if os(macOS)
         .navigationTitle(source.isPage ? ChatSource.all.title : source.title)
         .onChange(of: source) { kept = nil }
+        .onChange(of: selection) { kept = ChatScope.kept(kept, after: selection) }
         #else
         .navigationTitle("Chats")
         #endif

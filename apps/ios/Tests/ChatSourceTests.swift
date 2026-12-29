@@ -141,6 +141,18 @@ import YorozuWire
         #expect(![opened, other].contains(where: scope.includes))
     }
 
+    @Test func reopeningAChatFromOutsideTheListDoesNotKeepItAgain() {
+        let opened = chat("opened")
+        var kept: String? = "opened"
+        func listed(_ selection: String) -> Bool {
+            kept = ChatScope.kept(kept, after: selection)
+            return ChatScope(source: .unread, devices: .all, kept: kept, selection: selection).includes(opened)
+        }
+        #expect(listed("opened"))
+        #expect(!listed("new-chat"))
+        #expect(!listed("opened"))
+    }
+
     @Test func renamingAndDeletingASectionPatchesEveryMemberOnly() async throws {
         let s = try await FlowSession(["thread-sections"])
         let second = WireEvent.newId(), unrelated = WireEvent.newId()
