@@ -110,7 +110,12 @@ STAGE="$DIST/stage"
 mkdir -p "$STAGE"
 cp -R "$APP" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
-hdiutil create -volname Yorozu -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null
+for try in 1 2 3 4 5; do
+    hdiutil create -volname Yorozu -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null && break
+    [ "$try" = 5 ] && exit 1
+    rm -f "$DMG"
+    sleep 5
+done
 rm -rf "$STAGE" "$APP"
 codesign --force --timestamp --sign "$IDENTITY" "$DMG"
 for try in 1 2 3; do
