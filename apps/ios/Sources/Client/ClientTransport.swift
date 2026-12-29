@@ -126,7 +126,7 @@ actor DemoTransport: ClientTransport {
                 section: sections[patch.convId], originDeviceId: origins[patch.convId])))
         case .message(let message):
             guard seen.insert(message.messageId).inserted else { return true }
-            append(.user, id: message.messageId, text: message.text, to: message.convId)
+            append(.user, id: message.messageId, text: message.text, attachments: message.attachments, to: message.convId)
             if titles[message.convId] == nil {
                 titles[message.convId] = String(message.text.prefix(60))
                 emit(.convUpdate(ConvUpdate(convId: message.convId, title: titles[message.convId], pinnedAt: pins[message.convId],
@@ -191,9 +191,9 @@ actor DemoTransport: ClientTransport {
         return running && !Task.isCancelled
     }
 
-    private func append(_ kind: HistoryItem.Kind, id: String, text: String?, to convID: String) {
+    private func append(_ kind: HistoryItem.Kind, id: String, text: String?, attachments: [Attachment]? = nil, to convID: String) {
         var items = histories[convID] ?? []
-        items.append(HistoryItem(kind: kind, id: id, seq: (items.last?.seq ?? 0) + 1, ts: Self.now, text: text))
+        items.append(HistoryItem(kind: kind, id: id, seq: (items.last?.seq ?? 0) + 1, ts: Self.now, text: text, attachments: attachments))
         histories[convID] = items
     }
 

@@ -1,6 +1,7 @@
 import Foundation
 import SpeechEngines
 import Testing
+import YorozuWire
 
 extension VoiceSessionTests {
     @MainActor
@@ -22,6 +23,30 @@ extension VoiceSessionTests {
             try? await Task.sleep(for: .milliseconds(200))
             #expect(sent.isEmpty)
             #expect((sends.pending[conv] ?? []).isEmpty)
+        }
+
+        @Test func aDemoVoiceSendFinishedAfterLeavingTheDemoReachesNoHost() async throws {
+            PreviewScene.transcript = nil
+            let harness = try ModelHarness()
+            _ = try harness.store(paired: true)
+            let model = harness.makeModel(demo: true)
+            let file = try AttachmentStaging.stage(data: Data([1]), name: "demo.png", mime: "image/png", limit: 1)
+            defer { AttachmentFiles.remove(file) }
+            let convId = WireEvent.newId(), engine = HeldEngine(), sends = VoiceSends()
+            let inDemo = model.isDemo
+            var finished = false
+            sends.add(clip(engine), in: convId) { text in
+                finished = true
+                guard model.keepsVoiceSend(startedInDemo: inDemo, attachments: [file]) else { return }
+                model.send(text, attachments: [file], in: convId)
+            }
+            #expect(await engine.reaches(1))
+            model.exitDemo()
+            #expect(!model.isDemo)
+            await engine.answer(.success("hello"))
+            #expect(await eventually { finished })
+            #expect(model.conversations[convId] == nil)
+            #expect(AttachmentFiles.local(file) == nil)
         }
 
         @Test func retryWhileTranscribingSendsOnce() async throws {

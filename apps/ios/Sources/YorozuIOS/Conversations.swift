@@ -9,6 +9,7 @@ struct ConversationsView: View {
     @Binding var selection: String?
     #if os(macOS)
     @Binding var source: ChatSource
+    var shown = true
     #else
     @Binding var section: HomeView.Section
     #endif
@@ -43,6 +44,15 @@ struct ConversationsView: View {
     private struct SearchInput: Equatable {
         let query: String
         let revision: Int?
+        let active: Bool
+    }
+
+    private var active: Bool {
+        #if os(macOS)
+        shown
+        #else
+        true
+        #endif
     }
 
     var body: some View {
@@ -72,9 +82,8 @@ struct ConversationsView: View {
     private var searched: [Conversation] { model.conversations.values.filter(shows) }
 
     private var pane: Binding<Pane?> {
-        Binding { source.isPage ? nil : selection.map(Pane.chat) } set: { pane in
+        Binding { selection.map(Pane.chat) } set: { pane in
             guard case .chat(let convId) = pane else { return }
-            if source.isPage { source = .all }
             kept = convId
             selection = convId
         }
@@ -224,7 +233,8 @@ struct ConversationsView: View {
         #else
         .searchable(text: $query, prompt: Text("Search Conversations"))
         #endif
-        .task(id: SearchInput(query: query, revision: ConversationSearch(query).isEmpty ? nil : ConversationSearch.revision(searched))) {
+        .task(id: SearchInput(query: query, revision: !active || ConversationSearch(query).isEmpty ? nil : ConversationSearch.revision(searched), active: active)) {
+            guard active else { return }
             let search = ConversationSearch(query)
             guard !search.isEmpty else {
                 found = nil
@@ -283,15 +293,17 @@ struct ConversationsView: View {
             }
         }
         #if os(macOS)
-        .navigationTitle(source.isPage ? ChatSource.all.title : source.title)
+        .background { if shown { Color.clear.navigationTitle(source.title).navigationSubtitleIfAvailable(subtitle) } }
         .onChange(of: source) { kept = nil }
         .onChange(of: selection) { kept = ChatScope.kept(kept, after: selection) }
         #else
         .navigationTitle("Chats")
         #endif
         .navigationBarTitleDisplayMode(.inline)
-        .statusBanner(StatusBanner(model: model, convId: nil), model: model)
+        .statusBanner(StatusBanner(model: model, convId: nil), model: model, announces: active)
+        #if os(iOS)
         .navigationSubtitleIfAvailable(subtitle)
+        #endif
         .toolbar {
             #if os(iOS)
             ToolbarItem(placement: .topBarLeading) {
@@ -301,7 +313,7 @@ struct ConversationsView: View {
             }
             #endif
             #if os(macOS)
-            if let devices = model.devices, DeviceFilter.available(for: devices) {
+            if shown, let devices = model.devices, DeviceFilter.available(for: devices) {
                 ToolbarItem { DeviceFilterButton(filter: filter, devices: devices) }
             }
             #else

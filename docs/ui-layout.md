@@ -62,9 +62,15 @@ All paths are under `apps/ios/Sources/YorozuIOS/`.
   truncates them on every device.
 - The Mac has three columns (`HomeView` in `Crons.swift`): the source list, the chat list and the chat.
   A Mac window has one system title, and it names the selected source above the chat list, so the
-  chat's own title is a toolbar item (`DetailTitle` in `SourceList.swift`) capped at
-  the measured chat width less `detailToolbarReserve`, the room its New Conversation button needs. That item also gives the chat its own toolbar region; without an item there,
-  SwiftUI moves the chat list's filter button over the chat.
+  chat's own title is a toolbar item (`DetailTitle` in `SourceList.swift`). It fills the measured column width less
+  `detailToolbarButton` for each button, so it stays at the column's leading edge and truncates before the buttons. That
+  item also gives the chat its own toolbar region; without an item there, SwiftUI moves the chat list's filter button over the chat.
+- Downloads and Automations use the same three columns (`SplitPanes`): the page's list covers the chat list, and the picked
+  item fills the chat's place (`PageDetail.swift`), or "No Selection" when nothing is picked. The chat list stays alive under
+  the page, disabled and without its title and toolbar items, so its search and scroll position are there on return. An image
+  scales down to the column and never above its own size; other files use the native Quick Look view.
+- The Downloads list keeps its rows in a `Section`. With a bare `ForEach`, macOS 27 often left the top rows at the default
+  24-point height the first time the list appeared.
 - `HomeView` in `Crons.swift` uses system tabs on iPhone at every width and on iPad at
   compact widths. Chats uses a navigation stack at compact width and a list/detail split
   at regular width. A regular-width iPad keeps Automations and Downloads in the sidebar.

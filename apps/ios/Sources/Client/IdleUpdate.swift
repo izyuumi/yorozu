@@ -61,7 +61,7 @@ extension AppModel {
         }
         let unseenRemote = pairing != nil && state == .ready && remoteAvailable && now() < remoteUnseenUntil
         return .init(automatic: automatic, agentIdle: agentIdle, lastInput: lastInput,
-            draft: !unsentComposers.isEmpty || voiceHeld,
+            draft: !unsentComposers.isEmpty || !attachmentDrafts.isEmpty || voiceHeld,
             remote: remote.active || (hostReports ? hostState?.remote != nil : unseenRemote))
     }
 }

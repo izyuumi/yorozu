@@ -250,6 +250,7 @@ let project = Project(
                 "Sources/YorozuIOS/ProseText.swift",
                 "Sources/YorozuIOS/HomeRoute.swift",
                 "Sources/Client/AppModel.swift", "Sources/Client/ClientTransport.swift", "Sources/Client/DemoData.swift",
+                "Sources/Client/DemoDownloads.swift", "Sources/Client/SplitPanes.swift",
                 "Sources/Client/DeviceCodePairing.swift", "Sources/Client/Transfers.swift", "Sources/Client/FailedTurn.swift",
                 "Sources/Client/Downloads.swift", "Sources/Client/IdleUpdate.swift",
                 "Sources/Client/RemoteHostControl.swift", "Sources/Client/MenuBarMode.swift",

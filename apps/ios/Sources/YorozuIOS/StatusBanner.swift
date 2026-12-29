@@ -40,14 +40,15 @@ enum StatusBanner: Equatable {
 }
 
 extension View {
-    func statusBanner(_ banner: StatusBanner?, model: AppModel) -> some View {
-        modifier(TopBanners(banner: banner, model: model))
+    func statusBanner(_ banner: StatusBanner?, model: AppModel, announces: Bool = true) -> some View {
+        modifier(TopBanners(banner: banner, model: model, announces: announces))
     }
 }
 
 private struct TopBanners: ViewModifier {
     let banner: StatusBanner?
     let model: AppModel
+    let announces: Bool
     private var signIn: [AuthHealth.Provider] { model.signInBanner }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -62,10 +63,10 @@ private struct TopBanners: ViewModifier {
         .animation(.snappy, value: banner)
         .animation(.snappy, value: signIn)
         .onChange(of: banner) { _, new in
-            if let new { StatusBanner.announce(new.text) }
+            if announces, let new { StatusBanner.announce(new.text) }
         }
         .onChange(of: signIn) { _, new in
-            if !new.isEmpty { StatusBanner.announce(SignInHealth.sentence(new)) }
+            if announces, !new.isEmpty { StatusBanner.announce(SignInHealth.sentence(new)) }
         }
     }
 

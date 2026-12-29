@@ -112,6 +112,13 @@ final class DownloadsLedger {
     private(set) var failure: String?
     @ObservationIgnored private let file: URL?
     @ObservationIgnored private var unreadable = false
+    @ObservationIgnored var persists = true {
+        didSet {
+            guard persists, !oldValue else { return }
+            record = DownloadsRecord()
+            load()
+        }
+    }
 
     init(file: URL?) {
         self.file = file
@@ -186,7 +193,7 @@ final class DownloadsLedger {
     }
 
     private func save() {
-        guard let file else { return }
+        guard persists, let file else { return }
         guard !unreadable else { return }
         do {
             var options: Data.WritingOptions = [.atomic]
