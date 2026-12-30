@@ -28,7 +28,8 @@ export type RemoteControlOptions = {
   driver: RemoteHostDriver;
   broadcast: (events: Event[]) => void;
   sendTo: (deviceKey: string, events: Event[]) => boolean;
-  peers: () => string[];
+  peers: (reachableOnly?: boolean) => string[];
+  hostStatePeers?: () => string[];
   changed?: () => void;
   now?: () => number;
   setTimer?: (callback: () => void, ms: number) => Timer;
@@ -103,6 +104,7 @@ export function stateFor(reason: string, wasLive: boolean): RemoteState {
 }
 
 export class RemoteControl {
+  private readonly probing = new Map<string, Promise<RemoteSession>>();
   private readonly offers = new Map<string, Offer>();
   private readonly spent = new Map<string, string>();
   private session?: Live;
@@ -127,7 +129,27 @@ export class RemoteControl {
     return this.offers.size;
   }
 
+  private hasViewer(peers: string[], tokens?: Map<string, string>): boolean {
+    const macs = new Set(this.opts.hostStatePeers?.());
+    return peers.some((key) => !macs.has(key) && (!tokens || tokens.has(key)));
+  }
+
   async stall(convId: string): Promise<RemoteSession> {
+    for (const offer of this.offers.values()) {
+      if (offer.convId !== convId) continue;
+      if (this.now() < offer.expiresAt && this.hasViewer(this.opts.peers(true), offer.tokens)) {
+        return { convId, sessionId: offer.sessionId, state: "pending", expiresAt: offer.expiresAt };
+      }
+      this.expire(offer.sessionId);
+    }
+    const pending = this.probing.get(convId);
+    if (pending) return pending;
+    const result = this.offer(convId).finally(() => this.probing.delete(convId));
+    this.probing.set(convId, result);
+    return result;
+  }
+
+  private async offer(convId: string): Promise<RemoteSession> {
     const probe = await this.opts.driver.probe(true);
     if (this.stopped) throw new Error("remote control is stopped");
     const sessionId = randomUUID();
@@ -139,8 +161,10 @@ export class RemoteControl {
       this.opts.log?.warn("yorozu: remote stall without a screen capture");
       return this.emit({ convId, sessionId, state: "failed", reason: "capture_failed" });
     }
+    const peers = this.opts.peers(true);
+    if (!this.hasViewer(peers)) throw new Error("remote control has no connected device");
     while (this.offers.size >= OFFERS_MAX) this.expire(this.offers.keys().next().value!);
-    const tokens = new Map(this.opts.peers().map((deviceKey) => [deviceKey, randomBytes(32).toString("base64url")]));
+    const tokens = new Map(peers.map((deviceKey) => [deviceKey, randomBytes(32).toString("base64url")]));
     const expiresAt = this.now() + TOKEN_MS;
     const timer = this.set(() => this.expire(sessionId), TOKEN_MS);
     this.offers.set(sessionId, { convId, sessionId, tokens, expiresAt, timer });

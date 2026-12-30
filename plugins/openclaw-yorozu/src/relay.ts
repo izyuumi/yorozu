@@ -16,6 +16,7 @@ import {
   answering,
   BROWSER_INVITE,
   DIRECT,
+  HOST_STATE,
   LIVE_ACTIVITY_PUSH,
   PUSH_PROXY,
   PEER_INFO,
@@ -38,6 +39,7 @@ import { LocalPairingFile, localPairingPath } from "./localpair.js";
 import { Announcer, mintCode, pairer, pairingQuery, PendingPairings } from "./pairing.js";
 import { hostStateFeed } from "./host-state.js";
 import { RelaySession } from "./relay-session.js";
+import { optedIn, remoteHostDirectory } from "./remote-host.js";
 import { dispatchRemote, RemoteControl, type RemoteHostDriver } from "./remote-control.js";
 import { devicePreviewKey, firstLine, previewPlaintext, pushTitle, sealPreview, threadRef } from "./push.js";
 import { listCursors, mergeCursor } from "./reads.js";
@@ -98,6 +100,7 @@ const MINT_TIMEOUT_MS = 10_000;
 
 const pending = new PendingPairings();
 let host: {
+  agent?: string;
   relayUrl: string;
   keys: HostKeys;
   log?: ChannelGatewayContext["log"];
@@ -113,6 +116,10 @@ let host: {
 
 export function broadcast(events: Event[], generationOnly = false, interim = false): number {
   return host?.broadcast(events, generationOnly, interim) ?? 0;
+}
+
+export function remoteAvailable(agent: string): boolean {
+  return !!host?.remote && host.agent === agent && optedIn(remoteHostDirectory(), host.keys.room);
 }
 
 export async function remoteStall(convId: string): Promise<Pick<RemoteSession, "convId" | "sessionId" | "state">> {
@@ -268,7 +275,8 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
     driver: opts.remoteHost,
     broadcast: (events) => void hub.broadcast(events),
     sendTo: (deviceKey, events) => hub.sendTo(deviceKey, events),
-    peers: () => hub.peers(REMOTE_CONTROL),
+    peers: (reachableOnly) => hub.peers(REMOTE_CONTROL, reachableOnly),
+    hostStatePeers: () => hub.peers(HOST_STATE),
     changed,
     log,
   }));
@@ -429,6 +437,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
   });
 
   me = (host = {
+    agent: opts.agent,
     relayUrl: opts.relayUrl,
     keys,
     log,
@@ -580,6 +589,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
             );
           case "registered": {
             registered = true;
+            relayLink.noPhones = msg.phones === 0;
             const generation = activities.relayConnecting({ liveActivity: msg.liveActivity, activityTimestamp: msg.activityTimestamp, activityGeneration: msg.activityGeneration });
             relaySession.registered({ send, frames: sendFrames, pushProxy: msg.pushProxy === true });
             me.notify = notifyHere;
@@ -648,7 +658,9 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
             return;
           }
           case "phones":
-            if (msg.count === 0) hub.relayGone();
+            if (typeof msg.count !== "number") return;
+            relayLink.noPhones = msg.count === 0;
+            if (relayLink.noPhones) hub.relayGone();
             return;
           default:
             return;
@@ -680,7 +692,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
         if (registered) {
           relaySession.closed();
           hub.browserRelayDown(relayLink);
-          for (const [key, entry] of hub.served) if (entry.link === relayLink) remote?.gone(key);
+          hub.relayGone(relayLink);
           activities.relayDown();
           me.mint = null;
           me.notify = null;

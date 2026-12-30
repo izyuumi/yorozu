@@ -12,7 +12,7 @@ import type { Event } from "../src/envelope.ts";
 import type { HostMessage, RemoteHostDriver } from "../src/remote-control.ts";
 
 const { RemoteControl } = await import("../src/remote-control.ts");
-const { launchApp, remoteHostDirectory, remoteHostProofText, socketDriver } = await import("../src/remote-host.ts");
+const { optedIn, launchApp, remoteHostDirectory, remoteHostProofText, socketDriver } = await import("../src/remote-host.ts");
 const { b64u, fromB64u, roomId, signFrame, verifyFrame } = await import("../src/wire.ts");
 
 const pair = () => {
@@ -325,6 +325,10 @@ test("a socket or folder others could reach is not dialled", async (t) => {
 test("the app is never launched without this host's private opt-in marker", async (t) => {
   const directory = await home(t);
   const marker = path.join(directory, "enabled");
+  assert.equal(optedIn(directory, keys.room), false);
+  await fs.writeFile(marker, keys.room, { mode: 0o600 });
+  assert.equal(optedIn(directory, keys.room), true);
+  await fs.rm(marker);
   let launches = 0;
   const driver = socketDriver({ keys, directory, wakeMs: 50, launch: () => void launches++ });
   await assert.rejects(driver.probe(true));

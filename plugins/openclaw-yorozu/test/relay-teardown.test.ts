@@ -40,7 +40,7 @@ const stubs: Record<string, string> = {
   "./push.js": stub(`export const devicePreviewKey = () => undefined; export const firstLine = (text) => text;
     export const previewPlaintext = () => undefined; export const pushTitle = async () => "";
     export const sealPreview = () => ({}); export const threadRef = (id) => id;`),
-  "./direct.js": stub("export const bindAddresses = () => []; export const serveDirect = async () => ({ listening: false, close: async () => {} });"),
+  "./direct.js": stub("export const validNonce = () => false; export const bindAddresses = () => []; export const serveDirect = async () => ({ listening: false, close: async () => {} });"),
   "./hints.js": stub("export const watchDirect = async () => async () => {};"),
   "./bonjour.js": stub("export const serveBonjour = async () => ({ update: async () => {}, close: async () => {} });"),
 };
@@ -73,7 +73,7 @@ async function until<T>(read: () => T | undefined, description: string): Promise
   assert.fail(`timed out waiting for ${description}`);
 }
 
-test("runRelayHost answers a host-state peer, reports turns and a remote-control offer, then tears down cleanly and stops watching turns", { timeout: 20_000 }, async (t) => {
+for (const mobile of [false, true]) test(mobile ? "relay close and buffered frames cannot make an absent phone a viewer" : "runRelayHost answers a host-state peer, reports turns and a remote-control offer, then tears down cleanly and stops watching turns", { timeout: 20_000 }, async (t) => {
   const status = Object.getOwnPropertyDescriptor(RemoteControl.prototype, "status")!;
   let published = 0;
   Object.defineProperty(RemoteControl.prototype, "status", { ...status, get() { published++; return status.get!.call(this); } });
@@ -86,6 +86,7 @@ test("runRelayHost answers a host-state peer, reports turns and a remote-control
   host.stores.set("devices", new Map([[deviceKey, { signingPub: deviceKey, staticPub: b64u(device.static.publicKey), pairedAt: Date.now() }]]));
 
   const controller = new AbortController();
+  const before = FakeSocket.all.length;
   const running: Promise<void> = runRelayHost({
     relayUrl: "ws://relay.invalid", keys, signal: controller.signal, mediaMaxBytes: 1024,
     onStatus() {}, onMessage() {}, onReaction() {},
@@ -97,7 +98,7 @@ test("runRelayHost answers a host-state peer, reports turns and a remote-control
     await outcome;
   });
 
-  const socket = await until(() => FakeSocket.all[0], "the relay socket");
+  const socket = await until(() => FakeSocket.all[before], "the relay socket");
   socket.emit("message", JSON.stringify({ type: "nonce", nonce: "synthetic-challenge" }));
   await until(() => socket.sent.find((m) => m.type === "register"), "register");
   socket.emit("message", JSON.stringify({ type: "registered" }));
@@ -127,9 +128,31 @@ test("runRelayHost answers a host-state peer, reports turns and a remote-control
   const hello = await received("the host's peer_info");
   assert.ok(hello.kind === "peer_info" && hello.data.capabilities.includes(HOST_STATE));
 
-  const peer: PeerInfo = { app: "teardown-test", protocolMin: hello.data.protocolMin, protocolMax: hello.data.protocolMax, capabilities: [HOST_STATE, REMOTE_CONTROL] };
+  const peer: PeerInfo = { app: "teardown-test", protocolMin: hello.data.protocolMin, protocolMax: hello.data.protocolMax, capabilities: mobile ? [REMOTE_CONTROL] : [HOST_STATE, REMOTE_CONTROL] };
   const acked = send(session.seal(encodeEvent({ kind: "peer_info", data: peer })));
   await until(() => socket.sent.some((m) => m.type === "ack" && m.seq === acked) || undefined, "the peer_info acknowledgement");
+  if (mobile) {
+    const convId = randomUUID();
+    assert.equal((await remoteStall(convId)).state, "pending");
+    socket.close();
+    await assert.rejects(remoteStall(convId), /no connected device/);
+    const next = await until(() => FakeSocket.all.findLast((s) => s.readyState === FakeSocket.OPEN), "reconnect");
+    next.emit("message", JSON.stringify({ type: "registered", phones: 0 }));
+    const frame = async () => {
+      const payload = session.seal(encodeEvent({ kind: "peer_info", data: peer }));
+      next.emit("message", JSON.stringify({ type: "frame", payload, sig: signFrame(device.signing.privateKey, payload), seq: ++seq }));
+      await until(() => next.sent.some((m) => m.type === "ack" && m.seq === seq) || undefined, "frame acknowledgement");
+    };
+    await frame();
+    await assert.rejects(remoteStall(convId), /no connected device/);
+    next.emit("message", JSON.stringify({ type: "phones", count: 1 }));
+    await frame();
+    assert.equal((await remoteStall(convId)).state, "pending");
+    next.emit("message", JSON.stringify({ type: "phones", count: 0 }));
+    await frame();
+    await assert.rejects(remoteStall(convId), /no connected device/);
+    return;
+  }
   assert.deepEqual(await received("the host_state snapshot"), { kind: "host_state", data: { turns: [] } },
     "peer_info from a host-state peer is answered with host_state");
 
@@ -139,6 +162,13 @@ test("runRelayHost answers a host-state peer, reports turns and a remote-control
   release();
   assert.deepEqual(await received("the idle host_state"), { kind: "host_state", data: { turns: [] } });
 
+  await assert.rejects(remoteStall(convId), /no connected device/, "the Mac alone cannot display a preview");
+  const { Hub } = await import("../src/hub.ts");
+  const peers = Hub.prototype.peers;
+  t.mock.method(Hub.prototype, "peers", function (this: InstanceType<typeof Hub>, capability: string) {
+    const keys = peers.call(this, capability);
+    return capability === REMOTE_CONTROL ? [...keys, "phone"] : keys;
+  });
   const { sessionId } = await remoteStall(convId);
   assert.deepEqual(await received("the offer's host_state"), { kind: "host_state", data: { turns: [], remote: "pending" } });
   const offer = await received("the remote-control offer");

@@ -6,7 +6,7 @@ import { yorozuPlugin } from "./src/channel.js";
 import { listDevices } from "./src/devices.js";
 import { isId } from "./src/envelope.js";
 import { prepareToolPresentation } from "./src/presentation.js";
-import { beginPairing, modelCallEnded, remoteStall, unpairDevice } from "./src/relay.js";
+import { beginPairing, modelCallEnded, remoteAvailable, remoteStall, unpairDevice } from "./src/relay.js";
 import { yorozuRuntime } from "./src/runtime.js";
 import { prefix } from "./src/sessions.js";
 import { setPluginUpdateRoot } from "./src/updates.js";
@@ -15,11 +15,20 @@ export { yorozuRuntime };
 
 export type DeviceRow = { id: string; name?: string; pairedAt: number; kex?: "pq1" | "classical" };
 
-const ownSession = (ctx: { agentId?: string; sessionKey?: string }): boolean => {
+type Session = { agentId?: string; sessionKey?: string };
+
+const thread = (ctx: Session) => {
   const agent = ctx.agentId ?? ctx.sessionKey?.match(/^agent:([^:]+):/)?.[1];
   const start = agent ? prefix(agent) : undefined;
-  return !!start && !!ctx.sessionKey?.startsWith(start) && isId(ctx.sessionKey.slice(start.length));
+  const convId = start && ctx.sessionKey?.startsWith(start) ? ctx.sessionKey.slice(start.length) : undefined;
+  return agent && isId(convId) ? { agent, convId } : undefined;
 };
+
+const ownSession = (ctx: Session) => !!thread(ctx);
+const name = "yorozu_remote_session";
+const guidance = 'Call yorozu_remote_session when only a person can complete an on-screen Mac step (password, permission, login, 2FA or CAPTCHA), or when asked to see or control the Mac ("show me the Mac", "let me take over"). Use the password manager for saved logins when it works. After offering, wait for the user. Never ask them to walk to the Mac or paste a secret.';
+const unavailable = "Remote session unavailable. Check Remote Control in Yorozu Settings → Host. Ask the user to open Yorozu on their iPhone or iPad before retrying.";
+const result = (text: string) => ({ content: [{ type: "text" as const, text }], details: {} });
 
 const method =
   (run: (params: Record<string, unknown>) => Promise<unknown>) =>
@@ -55,6 +64,30 @@ export default defineChannelPluginEntry({
       const presentation = prepareToolPresentation(params.presentation);
       return presentation !== params.presentation ? { params: { ...params, presentation } } : undefined;
     });
+    api.registerTool((ctx) => {
+      const current = thread(ctx);
+      if (ctx.messageChannel !== "yorozu" || !current || !remoteAvailable(current.agent)) return null;
+      return {
+        name, label: "Offer Mac remote session", description: guidance,
+        parameters: { type: "object", properties: {}, additionalProperties: false },
+        async execute() {
+          const turn = thread(ctx);
+          if (ctx.messageChannel !== "yorozu" || turn?.agent !== current.agent || turn.convId !== current.convId) {
+            return result("Remote session not available here. Use a Yorozu conversation.");
+          }
+          if (!remoteAvailable(current.agent)) return result(unavailable);
+          try {
+            const { state } = await remoteStall(current.convId);
+            if (state === "pending") return result("Remote session offered. Wait for the user to tap the preview on an iPhone or iPad connected when offered.");
+            if (state === "locked") return result("Mac locked. Wait for the user to unlock it before retrying.");
+            if (state === "failed") return result("Screen capture failed. Wait for the user to check Screen Recording access for Yorozu before retrying.");
+          } catch {
+            return result(unavailable);
+          }
+          return result(unavailable);
+        },
+      };
+    }, { name, promptGuidance: guidance });
     const admin = { scope: "operator.admin" } as const;
     api.registerGatewayMethod("yorozu.pair.begin", method(() => beginPairing()), admin);
     api.registerGatewayMethod("yorozu.pair.browser", method(() => beginPairing(true)), admin);

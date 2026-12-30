@@ -68,7 +68,7 @@ function clock() {
   };
 }
 
-function setup(probes: (Probe | Error | Promise<Probe>)[] = [thumbnail], peers = ["phone", "tablet"]) {
+function setup(probes: (Probe | Error | Promise<Probe>)[] = [thumbnail], peers = ["phone", "tablet"], macs: string[] = []) {
   const fake = fakeDriver(probes);
   const time = clock();
   const broadcasts: RemoteSession[] = [];
@@ -92,6 +92,7 @@ function setup(probes: (Probe | Error | Promise<Probe>)[] = [thumbnail], peers =
       return reachable.value;
     },
     peers: () => peers,
+    hostStatePeers: () => macs,
     changed: () => {
       if (statuses.at(-1) !== control.status) statuses.push(control.status);
     },
@@ -638,3 +639,77 @@ test("without a remote host the plugin refuses remote kinds", async () => {
   assert.equal(refused!.data.code, "unsupported");
   assert.equal(h.hub.sendTo("unknown", []), false);
 });
+
+test("concurrent and repeated stalls share a pending offer until dismissal or expiry", async () => {
+  const probe = deferred();
+  const t = setup([probe.promise]);
+  const first = t.control.stall(convId);
+  const racing = t.control.stall(convId);
+  probe.resolve(thumbnail);
+  const { sessionId } = await first;
+  assert.equal((await racing).sessionId, sessionId);
+  const before = new Map(t.tokens);
+  t.time.advance(TOKEN_MS - 1);
+  assert.equal((await t.control.stall(convId)).sessionId, sessionId);
+  assert.deepEqual(t.tokens, before);
+  assert.deepEqual(t.fake.calls.probes, [true]);
+  assert.notEqual((await t.control.stall(otherConv)).sessionId, sessionId);
+  t.time.skew(1);
+  const next = await t.control.stall(convId);
+  assert.notEqual(next.sessionId, sessionId);
+  await t.request("phone", { convId, sessionId: next.sessionId, action: "end" });
+  assert.notEqual((await t.control.stall(convId)).sessionId, next.sessionId);
+});
+
+test("a reconnect cannot reuse an offer whose last token was revoked", async () => {
+  const t = setup([thumbnail, thumbnail], ["phone", "mac"], ["mac"]);
+  const first = await t.control.stall(convId);
+  t.control.gone("phone");
+  const next = await t.control.stall(convId);
+  assert.notEqual(next.sessionId, first.sessionId);
+  assert.equal(t.control.pending, 1);
+  assert.ok(t.tokens.has(`${next.sessionId} phone`));
+});
+
+test("no capable peer leaves no pending offer to block a later retry", async () => {
+  const t = setup([thumbnail, thumbnail], []);
+  await assert.rejects(t.control.stall(convId), /no connected device/);
+  assert.equal(t.control.pending, 0);
+  t.peers.push("phone");
+  assert.equal((await t.control.stall(convId)).state, "pending");
+  assert.equal(t.tokens.size, 1);
+});
+
+test("a joining phone cannot refresh a valid iPad offer", async () => {
+  const t = setup([thumbnail], ["tablet"]);
+  const first = await t.control.stall(convId);
+  t.peers.push("phone");
+  assert.equal((await t.control.stall(convId)).sessionId, first.sessionId);
+  assert.equal(t.tokens.size, 1);
+});
+
+for (const closed of [false, true]) for (const mac of [false, true]) {
+  test(`first offer after ${closed ? "relay close" : "zero phones"} with Mac=${mac} waits for authenticated traffic`, async () => {
+    const h = host({ peerInfo: () => remotePeer });
+    const phone = await h.connect();
+    phone.link.path = "relay";
+    await phone.send({ kind: "peer_info", data: remotePeer });
+    if (mac) {
+      const desktop = await h.connect(newDevice());
+      await desktop.send({ kind: "peer_info", data: { ...remotePeer, capabilities: [REMOTE_CONTROL, "host-state"] } });
+    }
+    const control = new RemoteControl({
+      driver: fakeDriver([thumbnail, thumbnail]).driver,
+      peers: (reachable) => h.hub.peers(REMOTE_CONTROL, reachable),
+      hostStatePeers: () => h.hub.peers("host-state"),
+      broadcast: () => {}, sendTo: (key, events) => h.hub.sendTo(key, events),
+    });
+    h.hub.relayGone(closed ? phone.link : undefined);
+    assert.ok(h.hub.peers(REMOTE_CONTROL).includes(phone.deviceKey));
+    await assert.rejects(control.stall(convId), /no connected device/);
+    assert.equal(control.pending, 0);
+    await phone.send({ kind: "peer_info", data: remotePeer });
+    assert.equal((await control.stall(convId)).state, "pending");
+    control.stop();
+  });
+}

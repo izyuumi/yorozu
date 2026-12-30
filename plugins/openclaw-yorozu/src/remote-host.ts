@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { lstatSync, readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import { connect, type Socket } from "node:net";
 import { homedir } from "node:os";
@@ -41,13 +42,13 @@ const code = (error: unknown): unknown => (error as NodeJS.ErrnoException | unde
 const notListening = (error: unknown): boolean => code(error) === "ENOENT" || code(error) === "ECONNREFUSED";
 const own = (stat: { uid: number; mode: number }): boolean => stat.uid === process.getuid?.() && (stat.mode & 0o077) === 0;
 
-async function optedIn(directory: string, room: string): Promise<boolean> {
+export function optedIn(directory: string, room: string): boolean {
   try {
-    const folder = await fs.lstat(directory);
+    const folder = lstatSync(directory);
     const file = path.join(directory, "enabled");
-    const marker = await fs.lstat(file);
+    const marker = lstatSync(file);
     if (!folder.isDirectory() || !own(folder) || !marker.isFile() || !own(marker) || marker.size > 256) return false;
-    return (await fs.readFile(file, "utf8")).trim() === room;
+    return readFileSync(file, "utf8").trim() === room;
   } catch {
     return false;
   }
@@ -140,7 +141,7 @@ class Link {
 
   private async wake(directory: string): Promise<Socket> {
     const { launch, keys } = this.opts;
-    if (!launch || !(await optedIn(directory, keys.room))) throw new Error("Yorozu is not listening");
+    if (!launch || !optedIn(directory, keys.room)) throw new Error("Yorozu is not listening");
     launch();
     const until = Date.now() + (this.opts.wakeMs ?? WAKE_MS);
     for (let delay = 100; ; delay = Math.min(delay * 2, 800)) {
