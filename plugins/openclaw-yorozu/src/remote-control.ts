@@ -130,7 +130,6 @@ export class RemoteControl {
   }
 
   private hasViewer(peers: string[], tokens?: Map<string, string>): boolean {
-    // Macs advertise remote-control for update coordination but show no preview.
     const macs = new Set(this.opts.hostStatePeers?.());
     return peers.some((key) => !macs.has(key) && (!tokens || tokens.has(key)));
   }
