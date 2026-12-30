@@ -38,6 +38,7 @@ import { LocalPairingFile, localPairingPath } from "./localpair.js";
 import { Announcer, mintCode, pairer, pairingQuery, PendingPairings } from "./pairing.js";
 import { hostStateFeed } from "./host-state.js";
 import { RelaySession } from "./relay-session.js";
+import { optedIn, remoteHostDirectory } from "./remote-host.js";
 import { dispatchRemote, RemoteControl, type RemoteHostDriver } from "./remote-control.js";
 import { devicePreviewKey, firstLine, previewPlaintext, pushTitle, sealPreview, threadRef } from "./push.js";
 import { listCursors, mergeCursor } from "./reads.js";
@@ -98,6 +99,7 @@ const MINT_TIMEOUT_MS = 10_000;
 
 const pending = new PendingPairings();
 let host: {
+  agent?: string;
   relayUrl: string;
   keys: HostKeys;
   log?: ChannelGatewayContext["log"];
@@ -113,6 +115,10 @@ let host: {
 
 export function broadcast(events: Event[], generationOnly = false, interim = false): number {
   return host?.broadcast(events, generationOnly, interim) ?? 0;
+}
+
+export function remoteAvailable(agent: string): boolean {
+  return !!host?.remote && host.agent === agent && optedIn(remoteHostDirectory(), host.keys.room);
 }
 
 export async function remoteStall(convId: string): Promise<Pick<RemoteSession, "convId" | "sessionId" | "state">> {
@@ -429,6 +435,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
   });
 
   me = (host = {
+    agent: opts.agent,
     relayUrl: opts.relayUrl,
     keys,
     log,

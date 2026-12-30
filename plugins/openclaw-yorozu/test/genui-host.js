@@ -244,7 +244,8 @@ export const broadcast = (events, ...rest) => host.broadcast ? host.broadcast(ev
 export const activityTurn = (convId, change) => host.calls?.push({ kind: "activity", convId, change });
 export const requestAuthHealthCheck = () => {};
 export const modelCallEnded = () => {};
-export const remoteStall = async (convId) => ({ convId, sessionId: convId, state: "pending" });
+export const remoteAvailable = (agent) => agent === "main" && !!host.stall;
+export const remoteStall = (convId) => host.stall(convId);
 export const notifyReply = async (...args) => { host.notifications.push(args); };
 export const noteFirstMessage = async () => {};
 export const isTemporary = () => false;

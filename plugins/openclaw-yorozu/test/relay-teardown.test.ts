@@ -40,7 +40,7 @@ const stubs: Record<string, string> = {
   "./push.js": stub(`export const devicePreviewKey = () => undefined; export const firstLine = (text) => text;
     export const previewPlaintext = () => undefined; export const pushTitle = async () => "";
     export const sealPreview = () => ({}); export const threadRef = (id) => id;`),
-  "./direct.js": stub("export const bindAddresses = () => []; export const serveDirect = async () => ({ listening: false, close: async () => {} });"),
+  "./direct.js": stub("export const validNonce = () => false; export const bindAddresses = () => []; export const serveDirect = async () => ({ listening: false, close: async () => {} });"),
   "./hints.js": stub("export const watchDirect = async () => async () => {};"),
   "./bonjour.js": stub("export const serveBonjour = async () => ({ update: async () => {}, close: async () => {} });"),
 };

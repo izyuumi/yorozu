@@ -54,7 +54,7 @@ test("the tarball is a public package with compiled entries, the manifest at its
   const manifest = readFileSync(path.join(root, "openclaw.plugin.json"), "utf8");
   assert.equal(manifest, readFileSync(path.join(plugin, "openclaw.plugin.json"), "utf8"), "the manifest is copied unchanged");
   assert.equal(JSON.parse(manifest).id, "yorozu");
-  assert.deepEqual(JSON.parse(manifest).contracts, { conversationAccess: ["read"] }, "the before_prompt_build hook needs conversation read access");
+  assert.deepEqual(JSON.parse(manifest).contracts, { conversationAccess: ["read"], tools: ["yorozu_remote_session"] }, "the before_prompt_build hook needs conversation read access");
   assert.ok(existsSync(path.join(root, "LICENSE")) && existsSync(path.join(root, "README.md")));
 
   assert.deepEqual(packaged.openclaw.extensions, ["./dist/index.js"]);

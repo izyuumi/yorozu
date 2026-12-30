@@ -12,9 +12,16 @@ type Params = Record<string, unknown>;
 type Hook = (event: { toolName: string; params: Params }, ctx: { agentId?: string; sessionKey?: string }) => { params: Params } | undefined;
 type PromptHook = (event: unknown, ctx: { agentId?: string; sessionKey?: string }) => { appendSystemContext: string } | undefined;
 const hooks = new Map<string, unknown>();
+let factory: (context: Record<string, string>) => { description: string; execute: (id: string, params: unknown) => Promise<{content: {text: string}[]}> } | null;
+let guidance: string;
 const registrations: string[] = [];
 (entry as unknown as { registerFull(api: unknown): void }).registerFull({
   on(name: string, handler: unknown) { assert.ok(!hooks.has(name)); hooks.set(name, handler); registrations.push(name); },
+  registerTool(create: typeof factory, options: { name: string; promptGuidance: string }) {
+    assert.equal(options.name, "yorozu_remote_session");
+    factory = create;
+    guidance = options.promptGuidance;
+  },
   registerGatewayMethod(name: string) { registrations.push(name); },
 });
 assert.deepEqual([...hooks.keys()].sort(), ["before_model_request", "before_prompt_build", "before_tool_call", "model_call_ended"]);
@@ -135,4 +142,42 @@ test("message-tool table survives hook, pinned core normalization and wire deliv
   const wire = JSON.parse(encodeEvent(reply).toString("utf8"));
   assert.equal(wire.data.text, "Keep text");
   assert.deepEqual(wire.data.presentation.blocks, [{ ...pin.normalized.blocks[0], alt: "Balances\nWho, Paid\nA, 120\nB, 0" }]);
+});
+
+test("remote tool is confined to the active Yorozu thread and gives a safe next step", async () => {
+  const turn = { ...ctx, messageChannel: "yorozu" };
+  assert.equal(factory(turn), null);
+  const calls: string[] = [];
+  let state = "pending";
+  host.stall = async (id: string) => {
+    calls.push(id);
+    if (state === "error") throw new Error("private diagnostic");
+    return { state };
+  };
+  for (const invalid of [
+    ctx, { ...turn, messageChannel: "signal" }, { ...turn, sessionKey: ctx.sessionKey + ":child" },
+    { ...turn, sessionKey: ctx.sessionKey.replace("yorozu", "signal") },
+    { ...turn, agentId: "other", sessionKey: ctx.sessionKey.replace("main", "other") },
+  ]) assert.equal(factory(invalid), null);
+  const tool = factory(turn)!;
+  for (const text of [tool.description, guidance]) {
+    assert.match(text, /show me the Mac/);
+    assert.match(text, /password manager/);
+  }
+  const call = async () => (await tool.execute("call", { convId: "other" })).content[0]!.text;
+  turn.messageChannel = "signal";
+  assert.match(await call(), /not available here/i);
+  assert.deepEqual(calls, []);
+  turn.messageChannel = "yorozu";
+  assert.match(await call(), /offered.*wait/i);
+  assert.deepEqual(calls, [convId]);
+  state = "locked";
+  assert.match(await call(), /Mac locked.*unlock/i);
+  state = "failed";
+  assert.match(await call(), /capture failed.*Screen Recording/i);
+  state = "error";
+  assert.match(await call(), /unavailable.*Remote Control/);
+  host.stall = undefined;
+  assert.match(await call(), /unavailable.*Remote Control/);
+  assert.equal(calls.length, 4);
 });

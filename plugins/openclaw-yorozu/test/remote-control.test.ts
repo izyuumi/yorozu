@@ -638,3 +638,24 @@ test("without a remote host the plugin refuses remote kinds", async () => {
   assert.equal(refused!.data.code, "unsupported");
   assert.equal(h.hub.sendTo("unknown", []), false);
 });
+
+test("concurrent and repeated stalls share a pending offer until dismissal or expiry", async () => {
+  const probe = deferred();
+  const t = setup([probe.promise]);
+  const first = t.control.stall(convId);
+  const racing = t.control.stall(convId);
+  probe.resolve(thumbnail);
+  const { sessionId } = await first;
+  assert.equal((await racing).sessionId, sessionId);
+  const before = new Map(t.tokens);
+  t.time.advance(TOKEN_MS - 1);
+  assert.equal((await t.control.stall(convId)).sessionId, sessionId);
+  assert.deepEqual(t.tokens, before);
+  assert.deepEqual(t.fake.calls.probes, [true]);
+  assert.notEqual((await t.control.stall(otherConv)).sessionId, sessionId);
+  t.time.skew(1);
+  const next = await t.control.stall(convId);
+  assert.notEqual(next.sessionId, sessionId);
+  await t.request("phone", { convId, sessionId: next.sessionId, action: "end" });
+  assert.notEqual((await t.control.stall(convId)).sessionId, next.sessionId);
+});

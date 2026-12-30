@@ -103,6 +103,7 @@ export function stateFor(reason: string, wasLive: boolean): RemoteState {
 }
 
 export class RemoteControl {
+  private readonly probing = new Map<string, Promise<RemoteSession>>();
   private readonly offers = new Map<string, Offer>();
   private readonly spent = new Map<string, string>();
   private session?: Live;
@@ -128,6 +129,21 @@ export class RemoteControl {
   }
 
   async stall(convId: string): Promise<RemoteSession> {
+    for (const offer of this.offers.values()) {
+      if (offer.convId !== convId) continue;
+      if (this.now() < offer.expiresAt) {
+        return { convId, sessionId: offer.sessionId, state: "pending", expiresAt: offer.expiresAt };
+      }
+      this.expire(offer.sessionId);
+    }
+    const pending = this.probing.get(convId);
+    if (pending) return pending;
+    const result = this.offer(convId).finally(() => this.probing.delete(convId));
+    this.probing.set(convId, result);
+    return result;
+  }
+
+  private async offer(convId: string): Promise<RemoteSession> {
     const probe = await this.opts.driver.probe(true);
     if (this.stopped) throw new Error("remote control is stopped");
     const sessionId = randomUUID();

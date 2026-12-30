@@ -6,7 +6,7 @@
   "categories": ["channels"],
   "channels": ["yorozu"],
   "cliCommands": [{ "name": "yorozu", "description": "Pair and manage Yorozu devices", "hasSubcommands": true }],
-  "contracts": { "conversationAccess": ["read"] },
+  "contracts": { "conversationAccess": ["read"], "tools": ["yorozu_remote_session"] },
   "configSchema": {
     "type": "object",
     "additionalProperties": false,
