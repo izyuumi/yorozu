@@ -78,7 +78,7 @@ export default defineChannelPluginEntry({
           if (!remoteAvailable(current.agent)) return result(unavailable);
           try {
             const { state } = await remoteStall(current.convId);
-            if (state === "pending") return result("Remote session offered. Wait for the user to tap the preview.");
+            if (state === "pending") return result("Remote session offered. Wait for the user to tap the preview on an iPhone or iPad connected when offered.");
             if (state === "locked") return result("Mac locked. Wait for the user to unlock it before retrying.");
             if (state === "failed") return result("Screen capture failed. Wait for the user to check Screen Recording access for Yorozu before retrying.");
           } catch {

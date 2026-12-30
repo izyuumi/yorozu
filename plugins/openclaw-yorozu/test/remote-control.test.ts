@@ -68,7 +68,7 @@ function clock() {
   };
 }
 
-function setup(probes: (Probe | Error | Promise<Probe>)[] = [thumbnail], peers = ["phone", "tablet"]) {
+function setup(probes: (Probe | Error | Promise<Probe>)[] = [thumbnail], peers = ["phone", "tablet"], macs: string[] = []) {
   const fake = fakeDriver(probes);
   const time = clock();
   const broadcasts: RemoteSession[] = [];
@@ -92,6 +92,7 @@ function setup(probes: (Probe | Error | Promise<Probe>)[] = [thumbnail], peers =
       return reachable.value;
     },
     peers: () => peers,
+    hostStatePeers: () => macs,
     changed: () => {
       if (statuses.at(-1) !== control.status) statuses.push(control.status);
     },
@@ -661,7 +662,7 @@ test("concurrent and repeated stalls share a pending offer until dismissal or ex
 });
 
 test("a reconnect cannot reuse an offer whose last token was revoked", async () => {
-  const t = setup([thumbnail, thumbnail], ["phone"]);
+  const t = setup([thumbnail, thumbnail], ["phone", "mac"], ["mac"]);
   const first = await t.control.stall(convId);
   t.control.gone("phone");
   const next = await t.control.stall(convId);
@@ -676,5 +677,13 @@ test("no capable peer leaves no pending offer to block a later retry", async () 
   assert.equal(t.control.pending, 0);
   t.peers.push("phone");
   assert.equal((await t.control.stall(convId)).state, "pending");
+  assert.equal(t.tokens.size, 1);
+});
+
+test("a joining phone cannot refresh a valid iPad offer", async () => {
+  const t = setup([thumbnail], ["tablet"]);
+  const first = await t.control.stall(convId);
+  t.peers.push("phone");
+  assert.equal((await t.control.stall(convId)).sessionId, first.sessionId);
   assert.equal(t.tokens.size, 1);
 });

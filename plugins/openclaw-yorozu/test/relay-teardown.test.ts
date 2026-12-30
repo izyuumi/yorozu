@@ -139,6 +139,13 @@ test("runRelayHost answers a host-state peer, reports turns and a remote-control
   release();
   assert.deepEqual(await received("the idle host_state"), { kind: "host_state", data: { turns: [] } });
 
+  await assert.rejects(remoteStall(convId), /no connected device/, "the Mac alone cannot display a preview");
+  const { Hub } = await import("../src/hub.ts");
+  const peers = Hub.prototype.peers;
+  t.mock.method(Hub.prototype, "peers", function (this: InstanceType<typeof Hub>, capability: string) {
+    const keys = peers.call(this, capability);
+    return capability === REMOTE_CONTROL ? [...keys, "phone"] : keys;
+  });
   const { sessionId } = await remoteStall(convId);
   assert.deepEqual(await received("the offer's host_state"), { kind: "host_state", data: { turns: [], remote: "pending" } });
   const offer = await received("the remote-control offer");

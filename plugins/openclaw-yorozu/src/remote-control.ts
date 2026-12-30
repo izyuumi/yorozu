@@ -29,6 +29,7 @@ export type RemoteControlOptions = {
   broadcast: (events: Event[]) => void;
   sendTo: (deviceKey: string, events: Event[]) => boolean;
   peers: () => string[];
+  hostStatePeers?: () => string[];
   changed?: () => void;
   now?: () => number;
   setTimer?: (callback: () => void, ms: number) => Timer;
@@ -128,10 +129,16 @@ export class RemoteControl {
     return this.offers.size;
   }
 
+  private hasViewer(peers: string[], tokens?: Map<string, string>): boolean {
+    // Macs advertise remote-control for update coordination but show no preview.
+    const macs = new Set(this.opts.hostStatePeers?.());
+    return peers.some((key) => !macs.has(key) && (!tokens || tokens.has(key)));
+  }
+
   async stall(convId: string): Promise<RemoteSession> {
     for (const offer of this.offers.values()) {
       if (offer.convId !== convId) continue;
-      if (this.now() < offer.expiresAt && this.opts.peers().some((key) => offer.tokens.has(key))) {
+      if (this.now() < offer.expiresAt && this.hasViewer(this.opts.peers(), offer.tokens)) {
         return { convId, sessionId: offer.sessionId, state: "pending", expiresAt: offer.expiresAt };
       }
       this.expire(offer.sessionId);
@@ -156,7 +163,7 @@ export class RemoteControl {
       return this.emit({ convId, sessionId, state: "failed", reason: "capture_failed" });
     }
     const peers = this.opts.peers();
-    if (!peers.length) throw new Error("remote control has no connected device");
+    if (!this.hasViewer(peers)) throw new Error("remote control has no connected device");
     while (this.offers.size >= OFFERS_MAX) this.expire(this.offers.keys().next().value!);
     const tokens = new Map(peers.map((deviceKey) => [deviceKey, randomBytes(32).toString("base64url")]));
     const expiresAt = this.now() + TOKEN_MS;

@@ -16,6 +16,7 @@ import {
   answering,
   BROWSER_INVITE,
   DIRECT,
+  HOST_STATE,
   LIVE_ACTIVITY_PUSH,
   PUSH_PROXY,
   PEER_INFO,
@@ -275,6 +276,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
     broadcast: (events) => void hub.broadcast(events),
     sendTo: (deviceKey, events) => hub.sendTo(deviceKey, events),
     peers: () => hub.peers(REMOTE_CONTROL),
+    hostStatePeers: () => hub.peers(HOST_STATE),
     changed,
     log,
   }));
