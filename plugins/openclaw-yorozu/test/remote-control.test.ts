@@ -659,3 +659,22 @@ test("concurrent and repeated stalls share a pending offer until dismissal or ex
   await t.request("phone", { convId, sessionId: next.sessionId, action: "end" });
   assert.notEqual((await t.control.stall(convId)).sessionId, next.sessionId);
 });
+
+test("a reconnect cannot reuse an offer whose last token was revoked", async () => {
+  const t = setup([thumbnail, thumbnail], ["phone"]);
+  const first = await t.control.stall(convId);
+  t.control.gone("phone");
+  const next = await t.control.stall(convId);
+  assert.notEqual(next.sessionId, first.sessionId);
+  assert.equal(t.control.pending, 1);
+  assert.ok(t.tokens.has(`${next.sessionId} phone`));
+});
+
+test("no capable peer leaves no pending offer to block a later retry", async () => {
+  const t = setup([thumbnail, thumbnail], []);
+  await assert.rejects(t.control.stall(convId), /no connected device/);
+  assert.equal(t.control.pending, 0);
+  t.peers.push("phone");
+  assert.equal((await t.control.stall(convId)).state, "pending");
+  assert.equal(t.tokens.size, 1);
+});

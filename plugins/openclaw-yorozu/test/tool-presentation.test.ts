@@ -176,8 +176,8 @@ test("remote tool is confined to the active Yorozu thread and gives a safe next 
   state = "failed";
   assert.match(await call(), /capture failed.*Screen Recording/i);
   state = "error";
-  assert.match(await call(), /unavailable.*Remote Control/);
+  assert.match(await call(), /unavailable.*Remote Control.*open Yorozu/);
   host.stall = undefined;
-  assert.match(await call(), /unavailable.*Remote Control/);
+  assert.match(await call(), /unavailable.*Remote Control.*open Yorozu/);
   assert.equal(calls.length, 4);
 });

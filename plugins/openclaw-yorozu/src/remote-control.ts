@@ -131,7 +131,7 @@ export class RemoteControl {
   async stall(convId: string): Promise<RemoteSession> {
     for (const offer of this.offers.values()) {
       if (offer.convId !== convId) continue;
-      if (this.now() < offer.expiresAt) {
+      if (this.now() < offer.expiresAt && this.opts.peers().some((key) => offer.tokens.has(key))) {
         return { convId, sessionId: offer.sessionId, state: "pending", expiresAt: offer.expiresAt };
       }
       this.expire(offer.sessionId);
@@ -155,8 +155,10 @@ export class RemoteControl {
       this.opts.log?.warn("yorozu: remote stall without a screen capture");
       return this.emit({ convId, sessionId, state: "failed", reason: "capture_failed" });
     }
+    const peers = this.opts.peers();
+    if (!peers.length) throw new Error("remote control has no connected device");
     while (this.offers.size >= OFFERS_MAX) this.expire(this.offers.keys().next().value!);
-    const tokens = new Map(this.opts.peers().map((deviceKey) => [deviceKey, randomBytes(32).toString("base64url")]));
+    const tokens = new Map(peers.map((deviceKey) => [deviceKey, randomBytes(32).toString("base64url")]));
     const expiresAt = this.now() + TOKEN_MS;
     const timer = this.set(() => this.expire(sessionId), TOKEN_MS);
     this.offers.set(sessionId, { convId, sessionId, tokens, expiresAt, timer });

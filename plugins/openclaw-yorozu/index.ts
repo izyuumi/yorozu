@@ -27,7 +27,7 @@ const thread = (ctx: Session) => {
 const ownSession = (ctx: Session) => !!thread(ctx);
 const name = "yorozu_remote_session";
 const guidance = 'Call yorozu_remote_session when only a person can complete an on-screen Mac step (password, permission, login, 2FA or CAPTCHA), or when asked to see or control the Mac ("show me the Mac", "let me take over"). Use the password manager for saved logins when it works. After offering, wait for the user. Never ask them to walk to the Mac or paste a secret.';
-const unavailable = "Remote session unavailable. Check Remote Control in Yorozu Settings → Host and try again.";
+const unavailable = "Remote session unavailable. Check Remote Control in Yorozu Settings → Host. Ask the user to open Yorozu on their iPhone or iPad before retrying.";
 const result = (text: string) => ({ content: [{ type: "text" as const, text }], details: {} });
 
 const method =
@@ -79,8 +79,8 @@ export default defineChannelPluginEntry({
           try {
             const { state } = await remoteStall(current.convId);
             if (state === "pending") return result("Remote session offered. Wait for the user to tap the preview.");
-            if (state === "locked") return result("Mac locked. Wait until it is unlocked, then try again.");
-            if (state === "failed") return result("Screen capture failed. Check Screen Recording access for Yorozu and retry.");
+            if (state === "locked") return result("Mac locked. Wait for the user to unlock it before retrying.");
+            if (state === "failed") return result("Screen capture failed. Wait for the user to check Screen Recording access for Yorozu before retrying.");
           } catch {
             return result(unavailable);
           }
