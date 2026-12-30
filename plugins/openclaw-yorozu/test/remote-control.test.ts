@@ -687,3 +687,29 @@ test("a joining phone cannot refresh a valid iPad offer", async () => {
   assert.equal((await t.control.stall(convId)).sessionId, first.sessionId);
   assert.equal(t.tokens.size, 1);
 });
+
+for (const closed of [false, true]) for (const mac of [false, true]) {
+  test(`first offer after ${closed ? "relay close" : "zero phones"} with Mac=${mac} waits for authenticated traffic`, async () => {
+    const h = host({ peerInfo: () => remotePeer });
+    const phone = await h.connect();
+    phone.link.path = "relay";
+    await phone.send({ kind: "peer_info", data: remotePeer });
+    if (mac) {
+      const desktop = await h.connect(newDevice());
+      await desktop.send({ kind: "peer_info", data: { ...remotePeer, capabilities: [REMOTE_CONTROL, "host-state"] } });
+    }
+    const control = new RemoteControl({
+      driver: fakeDriver([thumbnail, thumbnail]).driver,
+      peers: (reachable) => h.hub.peers(REMOTE_CONTROL, reachable),
+      hostStatePeers: () => h.hub.peers("host-state"),
+      broadcast: () => {}, sendTo: (key, events) => h.hub.sendTo(key, events),
+    });
+    h.hub.relayGone(closed ? phone.link : undefined);
+    assert.ok(h.hub.peers(REMOTE_CONTROL).includes(phone.deviceKey));
+    await assert.rejects(control.stall(convId), /no connected device/);
+    assert.equal(control.pending, 0);
+    await phone.send({ kind: "peer_info", data: remotePeer });
+    assert.equal((await control.stall(convId)).state, "pending");
+    control.stop();
+  });
+}

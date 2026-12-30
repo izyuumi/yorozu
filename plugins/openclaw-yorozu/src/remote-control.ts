@@ -28,7 +28,7 @@ export type RemoteControlOptions = {
   driver: RemoteHostDriver;
   broadcast: (events: Event[]) => void;
   sendTo: (deviceKey: string, events: Event[]) => boolean;
-  peers: () => string[];
+  peers: (reachableOnly?: boolean) => string[];
   hostStatePeers?: () => string[];
   changed?: () => void;
   now?: () => number;
@@ -137,7 +137,7 @@ export class RemoteControl {
   async stall(convId: string): Promise<RemoteSession> {
     for (const offer of this.offers.values()) {
       if (offer.convId !== convId) continue;
-      if (this.now() < offer.expiresAt && this.hasViewer(this.opts.peers(), offer.tokens)) {
+      if (this.now() < offer.expiresAt && this.hasViewer(this.opts.peers(true), offer.tokens)) {
         return { convId, sessionId: offer.sessionId, state: "pending", expiresAt: offer.expiresAt };
       }
       this.expire(offer.sessionId);
@@ -161,7 +161,7 @@ export class RemoteControl {
       this.opts.log?.warn("yorozu: remote stall without a screen capture");
       return this.emit({ convId, sessionId, state: "failed", reason: "capture_failed" });
     }
-    const peers = this.opts.peers();
+    const peers = this.opts.peers(true);
     if (!this.hasViewer(peers)) throw new Error("remote control has no connected device");
     while (this.offers.size >= OFFERS_MAX) this.expire(this.offers.keys().next().value!);
     const tokens = new Map(peers.map((deviceKey) => [deviceKey, randomBytes(32).toString("base64url")]));

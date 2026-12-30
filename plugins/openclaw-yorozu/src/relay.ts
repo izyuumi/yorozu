@@ -275,7 +275,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
     driver: opts.remoteHost,
     broadcast: (events) => void hub.broadcast(events),
     sendTo: (deviceKey, events) => hub.sendTo(deviceKey, events),
-    peers: () => hub.peers(REMOTE_CONTROL),
+    peers: (reachableOnly) => hub.peers(REMOTE_CONTROL, reachableOnly),
     hostStatePeers: () => hub.peers(HOST_STATE),
     changed,
     log,
@@ -689,7 +689,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
         if (registered) {
           relaySession.closed();
           hub.browserRelayDown(relayLink);
-          for (const [key, entry] of hub.served) if (entry.link === relayLink) remote?.gone(key);
+          hub.relayGone(relayLink);
           activities.relayDown();
           me.mint = null;
           me.notify = null;
