@@ -589,6 +589,7 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
             );
           case "registered": {
             registered = true;
+            relayLink.noPhones = msg.phones === 0;
             const generation = activities.relayConnecting({ liveActivity: msg.liveActivity, activityTimestamp: msg.activityTimestamp, activityGeneration: msg.activityGeneration });
             relaySession.registered({ send, frames: sendFrames, pushProxy: msg.pushProxy === true });
             me.notify = notifyHere;
@@ -657,7 +658,9 @@ export async function runRelayHost(opts: RelayHostOptions): Promise<void> {
             return;
           }
           case "phones":
-            if (msg.count === 0) hub.relayGone();
+            if (typeof msg.count !== "number") return;
+            relayLink.noPhones = msg.count === 0;
+            if (relayLink.noPhones) hub.relayGone();
             return;
           default:
             return;

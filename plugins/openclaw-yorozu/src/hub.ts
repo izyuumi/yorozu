@@ -42,7 +42,7 @@ export const CLOSE = { unauthorized: 4101, replaced: 4102, tooLarge: 4103 } as c
 
 export type Log = { info: (message: string) => void; warn: (message: string) => void };
 export type Path = "relay" | "direct";
-export type Link = { path: Path; send: (payloads: string[]) => void; close?: (code: number, reason: string) => void };
+export type Link = { path: Path; noPhones?: boolean; send: (payloads: string[]) => void; close?: (code: number, reason: string) => void };
 export type DeviceSession = { browser?: true } & (
   | { phase: "awaitingPeer"; offeredGeneration?: boolean; session: Session; link: Link }
   | { phase: "live"; session: Session; link: Link; peer: PeerInfo; unreachable?: boolean; foreground?: string; active?: boolean; authHealthKey?: string });
@@ -258,7 +258,7 @@ export class Hub {
       this.opts.log?.info(`yorozu: dropped a frame no open session can read (${deviceKey ? "undecryptable" : "unknown session"})`);
       return null;
     }
-    if (entry.phase === "live") entry.unreachable = false;
+    if (entry.phase === "live" && !link.noPhones) entry.unreachable = false;
     return { deviceKey, entry, plain };
   }
 
@@ -526,7 +526,7 @@ export class Hub {
   }
 
   peers(capability: string, reachableOnly = false): string[] {
-    return [...this.served].filter(([, entry]) => entry.phase === "live" && !entry.browser && (!reachableOnly || !entry.unreachable) && entry.peer.capabilities.includes(capability))
+    return [...this.served].filter(([, entry]) => entry.phase === "live" && !entry.browser && (!reachableOnly || (!entry.unreachable && !entry.link.noPhones)) && entry.peer.capabilities.includes(capability))
       .map(([key]) => key);
   }
 
