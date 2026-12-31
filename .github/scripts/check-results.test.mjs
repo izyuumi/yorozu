@@ -142,10 +142,15 @@ test('checks.yml, the selector and this script name the same jobs and lanes', ()
     assert.match(blocks[job], /^    needs: changes$/m, job);
   }
 
-  for (const [job, destination] of [['app-ios', 'generic/platform=iOS'], ['app-mac', 'platform=macOS']]) {
-    const build = `          env -u SDKROOT xcodebuild build -workspace apps/ios/Yorozu.xcworkspace -scheme YorozuIOS \\\n            -destination '${destination}' `;
-    assert.deepEqual(Object.keys(blocks).filter(name => blocks[name].includes(build)), [job]);
-    assert.doesNotMatch(blocks[job].slice(blocks[job].indexOf('    steps:\n')), /^ +(- )?if:|\|\| true/m, job);
+  for (const [job, name, destination, dir] of [['app-ios', 'iPhone and iPad', 'generic/platform=iOS', 'xcode-ios'], ['app-mac', 'Mac', 'platform=macOS', 'xcode-mac']]) {
+    const steps = blocks[job].slice(blocks[job].indexOf('    steps:\n')).split(/\n(?=      - )/).slice(1);
+    assert.equal(steps.find(step => step.startsWith(`      - name: ${name}\n`))?.trimEnd(), `      - name: ${name}
+        run: |
+          env -u SDKROOT xcodebuild build -workspace apps/ios/Yorozu.xcworkspace -scheme YorozuIOS \\
+            -destination '${destination}' -derivedDataPath .build/${dir} \\
+            -clonedSourcePackagesDirPath .build/xcode-packages -skipPackagePluginValidation -quiet \\
+            CODE_SIGNING_ALLOWED=NO`);
+    assert.doesNotMatch(steps.join('\n'), /^ +(- )?if:|\|\|(?! brew install mise$)/m, job);
   }
 
   assert.equal(blocks.app.replace(/checkout@.*/, 'checkout').trimEnd(), `  app:
