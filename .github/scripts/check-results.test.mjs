@@ -11,7 +11,8 @@ const script = fileURLToPath(new URL('./check-results.mjs', import.meta.url));
 const selector = fileURLToPath(new URL('./check-paths.mjs', import.meta.url));
 const workflow = readFileSync(new URL('../workflows/checks.yml', import.meta.url), 'utf8');
 const outputs = [...new Set(Object.values(lanes))];
-const run = needs => spawnSync(process.execPath, [script], { encoding: 'utf8', env: { ...process.env, NEEDS: needs } });
+const gate = ['changes', 'app-mac', 'app-ios'];
+const run = (needs, ...jobs) => spawnSync(process.execPath, [script, ...jobs], { encoding: 'utf8', env: { ...process.env, NEEDS: needs } });
 
 function fixture(...selected) {
   const chosen = Object.fromEntries(outputs.map(name => [name, String(selected.includes(name))]));
@@ -51,8 +52,8 @@ test('a job missing from needs fails, selected or not', () => {
 test('an unselected lane that did not skip fails', () => {
   for (const result of ['success', 'failure', 'cancelled']) {
     const needs = fixture('relay');
-    needs.app.result = result;
-    assert.deepEqual(problems(needs), [`app: expected skipped, got ${result}`]);
+    needs['app-ios'].result = result;
+    assert.deepEqual(problems(needs), [`app-ios: expected skipped, got ${result}`]);
   }
 });
 
@@ -81,17 +82,42 @@ test('release-guards runs for every pull request, so a skip fails', () => {
 });
 
 test('a job this script does not know fails', () => {
-  assert.deepEqual(problems({ ...fixture(), extra: { result: 'success' } }), ['extra: not listed in check-results.mjs']);
+  assert.deepEqual(problems({ ...fixture(), extra: { result: 'success' } }), ['extra: not expected here']);
 });
 
 test('the command exits 0 only for a good result and 1 for a bad, empty or malformed one', () => {
   assert.equal(run(JSON.stringify(fixture('relay'))).status, 0);
   const bad = fixture('app');
-  bad.app.result = 'skipped';
+  bad['app-ios'].result = 'skipped';
   const failed = run(JSON.stringify(bad));
   assert.equal(failed.status, 1);
-  assert.match(failed.stdout, /::error::app: expected success, got skipped/);
+  assert.match(failed.stdout, /::error::app-ios: expected success, got skipped/);
   for (const needs of ['', '{}', 'null', '[]', 'not json']) assert.notEqual(run(needs).status, 0, needs);
+});
+
+test('the required app check fails unless both builds succeeded when selected and skipped when not', () => {
+  const needs = (...selected) => Object.fromEntries(Object.entries(fixture(...selected)).filter(([job]) => gate.includes(job)));
+  const status = value => run(JSON.stringify(value), ...gate).status;
+  assert.equal(status(needs('app')), 0);
+  assert.equal(status(needs('relay')), 0);
+  for (const selected of [['app'], []]) {
+    for (const job of gate) {
+      for (const result of ['success', 'failure', 'cancelled', 'skipped', '', undefined]) {
+        const changed = needs(...selected);
+        if (changed[job].result === result) continue;
+        changed[job].result = result;
+        assert.equal(status(changed), 1, `${job} ${result} selected=${selected}`);
+      }
+      const missing = needs(...selected);
+      delete missing[job];
+      assert.equal(status(missing), 1, `${job} missing selected=${selected}`);
+    }
+  }
+  for (const value of [undefined, '', 'TRUE']) {
+    const changed = needs();
+    changed.changes.outputs.app = value;
+    assert.equal(status(changed), 1, `selector ${value}`);
+  }
 });
 
 test('the command still checks when it is run through a symlink', t => {
@@ -109,13 +135,30 @@ test('checks.yml, the selector and this script name the same jobs and lanes', ()
   const manual = Object.keys(blocks).filter(job => condition(job) === "github.event_name == 'workflow_dispatch'");
   assert.deepEqual(manual, ['verify-ios', 'verify-ios-locale']);
   assert.deepEqual(Object.keys(blocks).filter(job => !manual.includes(job) && job !== 'all-checks').sort(), [...always, ...Object.keys(lanes)].sort());
-  for (const job of always) assert.equal(condition(job), "github.event_name == 'pull_request'", job);
+  for (const job of always) assert.equal(condition(job), `${job === 'app' ? 'always() && ' : ''}github.event_name == 'pull_request'`, job);
   for (const [job, output] of Object.entries(lanes)) {
     const selected = `needs.changes.outputs.${output} == 'true'`;
     assert.ok([selected, `github.event_name == 'pull_request' && ${selected}`].includes(condition(job)), job);
     assert.match(blocks[job], /^    needs: changes$/m, job);
   }
 
+  for (const [job, destination] of [['app-ios', 'generic/platform=iOS'], ['app-mac', 'platform=macOS']]) {
+    const build = `          env -u SDKROOT xcodebuild build -workspace apps/ios/Yorozu.xcworkspace -scheme YorozuIOS \\\n            -destination '${destination}' `;
+    assert.deepEqual(Object.keys(blocks).filter(name => blocks[name].includes(build)), [job]);
+    assert.doesNotMatch(blocks[job].slice(blocks[job].indexOf('    steps:\n')), /^ +(- )?if:|\|\| true/m, job);
+  }
+
+  assert.equal(blocks.app.replace(/checkout@.*/, 'checkout').trimEnd(), `  app:
+    needs: [${gate.join(', ')}]
+    if: always() && github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout
+        with: { sparse-checkout: .github/scripts }
+      - name: Both app builds ran and succeeded when selected
+        env:
+          NEEDS: \${{ toJSON(needs) }}
+        run: node .github/scripts/check-results.mjs ${gate.join(' ')}`);
   assert.equal(blocks['all-checks'].replace(/checkout@.*/, 'checkout').trimEnd(), `  all-checks:
     needs: [${[...always, ...Object.keys(lanes)].join(', ')}]
     if: always() && github.event_name == 'pull_request'

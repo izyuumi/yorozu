@@ -45,7 +45,7 @@ jobs:
         run: node scripts/generate-design-tokens.mjs --check
       - run: node --test .github/scripts/check-paths.test.mjs .github/scripts/check-results.test.mjs .github/scripts/plugin-skips.test.mjs
 
-  app:
+  app-mac:
     needs: changes
     if: needs.changes.outputs.app == 'true'
     runs-on: xcode-27
@@ -66,12 +66,6 @@ jobs:
       - run: tuist generate --no-open --path apps/ios
       - name: Notification service has no ActivityKit
         run: python3 apps/ios/scripts/check-nse-no-activitykit.py
-      - name: iPhone and iPad
-        run: |
-          env -u SDKROOT xcodebuild build -workspace apps/ios/Yorozu.xcworkspace -scheme YorozuIOS \
-            -destination 'generic/platform=iOS' -derivedDataPath .build/xcode-ios \
-            -clonedSourcePackagesDirPath .build/xcode-packages -skipPackagePluginValidation -quiet \
-            CODE_SIGNING_ALLOWED=NO
       - name: Mac
         run: |
           env -u SDKROOT xcodebuild build -workspace apps/ios/Yorozu.xcworkspace -scheme YorozuIOS \
@@ -90,6 +84,44 @@ jobs:
         run: env -u SDKROOT swift test --package-path packages/YorozuWire --scratch-path .build/wire
       - name: Remote host package tests
         run: env -u SDKROOT swift test --package-path packages/YorozuRemoteHost --scratch-path .build/remote-host
+
+  app-ios:
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
+        with: { xcode-version: '27.1' }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+      - name: Install Tuist (mise.toml)
+        run: |
+          command -v mise >/dev/null || brew install mise
+          tuist=$(sed -n 's/^tuist = "\(.*\)"/\1/p' mise.toml)
+          mise use -g "tuist@$tuist"
+          mise bin-paths "tuist@$tuist" >> "$GITHUB_PATH"
+      - run: tuist generate --no-open --path apps/ios
+      - name: iPhone and iPad
+        run: |
+          env -u SDKROOT xcodebuild build -workspace apps/ios/Yorozu.xcworkspace -scheme YorozuIOS \
+            -destination 'generic/platform=iOS' -derivedDataPath .build/xcode-ios \
+            -clonedSourcePackagesDirPath .build/xcode-packages -skipPackagePluginValidation -quiet \
+            CODE_SIGNING_ALLOWED=NO
+
+  app:
+    needs: [changes, app-mac, app-ios]
+    if: always() && github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { sparse-checkout: .github/scripts }
+      - name: Both app builds ran and succeeded when selected
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: node .github/scripts/check-results.mjs changes app-mac app-ios
 
   plugin:
     needs: changes
@@ -452,7 +484,7 @@ jobs:
           retention-days: 14
 
   all-checks:
-    needs: [changes, release-guards, app, plugin, plugin-sdk-floor, relay, mcp, web, windows-core, windows-core-macos, verify-ios-ownership]
+    needs: [changes, release-guards, app, app-mac, app-ios, plugin, plugin-sdk-floor, relay, mcp, web, windows-core, windows-core-macos, verify-ios-ownership]
     if: always() && github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
