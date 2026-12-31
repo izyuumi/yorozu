@@ -6,7 +6,7 @@ const paths = {
   relay: /^(apps\/relay\/|apps\/ios\/Tests\/Fixtures\/|plugins\/openclaw-yorozu\/src\/)/,
   mcp: /^(packages\/YorozuVoice\/Sources\/|apps\/mcp\/|apps\/ios\/|plugins\/openclaw-yorozu\/|docs\/|README\.md$|apps\/web\/worker\.mjs$)/,
   web: /^(docs\/|README\.md$|plugins\/openclaw-yorozu\/README\.md$|apps\/web\/|apps\/mcp\/)/,
-  plugin: /^(LICENSE$|packages\/YorozuWire\/Tests\/YorozuWireTests\/Fixtures\/|testdata\/|plugins\/openclaw-yorozu\/|apps\/ios\/Tests\/Fixtures\/)/,
+  plugin: /^(\.github\/(openclaw-sdk\/|scripts\/plugin-skips(\.test)?\.mjs$)|apps\/relay\/(src\/|package\.json$)|apps\/web\/browser\/(src\/|package\.json$|pnpm-(lock|workspace)\.yaml$)|LICENSE$|packages\/YorozuWire\/Tests\/YorozuWireTests\/Fixtures\/|testdata\/|plugins\/openclaw-yorozu\/|apps\/ios\/Tests\/Fixtures\/)/,
   windows_core: /^(plugins\/openclaw-yorozu\/test\/fixtures\/|apps\/ios\/Resources\/Localizable\.xcstrings$|testdata\/|apps\/windows\/|packages\/YorozuWire\/Tests\/YorozuWireTests\/Fixtures\/|plugins\/openclaw-yorozu\/src\/|apps\/relay\/src\/|apps\/relay\/package\.json$)/,
 };
 const shared = new Set([

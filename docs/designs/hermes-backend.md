@@ -661,7 +661,7 @@ Red tests:
 24. The `/backend` claim warning (F9), the one test, as described under "Routing and commands (H3)": through `startAccount` with the genui-host claim stubs, in CI.
 25. Mirror timeout (R3 A-9): with `host.mirror === "hang"`, after 10 s of mock time the turn ends with one `run_failed` "…wasn't sent to Hermes.", one `warn` `hermes mirror timed out`, and one `warn` turn-end line `outcome=mirror_timeout`, `run=-`, tokens `null`; the fake server got no POST, nothing is parked, the `runs` entry is `settled`, and the FIFO's next message in that conversation runs.
 
-Guards: `genui-golden`, `prerun-error`, `hub-session`, `presentations` and the sync 01 tests. New check: `backend-passthrough`; run with `YOROZU_OPENCLAW_SDK=$HOME/openclaw`, it must pass; without it, it is skipped, as in CI.
+Guards: `genui-golden`, `prerun-error`, `hub-session`, `presentations` and the sync 01 tests. New check: `backend-passthrough`; run with `YOROZU_OPENCLAW_SDK=$HOME/openclaw`, it must pass; without it, it is skipped. CI sets it.
 
 ### Recordings feed back (H2; operator steps 8–11)
 
@@ -792,7 +792,7 @@ The Yorozu agent runs every step on the Mac mini, except where it says the owner
   - `tsc -p plugins/openclaw-yorozu/tsconfig.standalone.json --typeRoots <dir>/node_modules/@types` with TypeScript 7.0.2 and `@types/node` 26.6.2 installed in `<dir>`, as `plugin-typecheck.yml` does.
   - The full plugin typecheck against the OpenClaw checkout ([plugin README](../../plugins/openclaw-yorozu/README.md#typecheck)), with no errors in plugin files.
   - H1: `node apps/mcp/scripts/generate.ts --check`; `git diff --exit-code apps/mcp/src/content.json` after `node apps/mcp/scripts/generate.ts`; and CI's `mcp` job: `pnpm --filter @yorozu/help-mcp check`, `typecheck` and `test`.
-  - H3: `YOROZU_OPENCLAW_SDK=$HOME/openclaw node --test plugins/openclaw-yorozu/test/backend-passthrough.test.ts` (local only; CI skips it). The claim warning's test (red test 24) is in `hermes-turn.test.ts` and runs in CI.
+  - H3: `YOROZU_OPENCLAW_SDK=$HOME/openclaw node --test plugins/openclaw-yorozu/test/backend-passthrough.test.ts` (CI runs it against the oldest OpenClaw the plugin declares). The claim warning's test (red test 24) is in `hermes-turn.test.ts` and runs in CI.
   - Every PR: every CI job it starts passes (including `plugin`, `relay` and the Windows core job); `git diff --stat` shows no change to the guard files.
 
 ## Alternatives considered

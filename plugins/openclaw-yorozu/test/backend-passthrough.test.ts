@@ -164,8 +164,8 @@ test("with the Hermes backend off, /backend hermes reaches the agent verbatim an
   await handleMessage(turn, backend);
   const agentRequests = model.requests.filter((request) => request.path?.endsWith("/chat/completions"));
   assert.ok(agentRequests.length > 0, `the agent ran on the model: ${JSON.stringify({ requests: model.requests.map((r) => r.path), warnings })}`);
-  const lastUser = userTexts(agentRequests[0]!).at(-1) ?? "";
-  assert.ok(lastUser.includes("/backend hermes"), `the agent got /backend hermes verbatim: ${lastUser}`);
+  const users = userTexts(agentRequests[0]!);
+  assert.ok(users.some((text) => text.split("\n").includes("/backend hermes")), `the agent got /backend hermes verbatim: ${users.join("\n---\n")}`);
   assert.ok(replies(backend).some((event) => event.data.text.includes(REPLY)), "the device got only the agent's reply");
   assert.equal(sent.filter((event) => event.kind === "error").length, 0, JSON.stringify(sent));
 
