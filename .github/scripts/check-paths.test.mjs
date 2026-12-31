@@ -85,7 +85,7 @@ test('actual conflict resolution is selected from the merge tree', t => {
 
 test('check path policy changes trigger every check', t => {
   const { git, base, commit, merge, run } = fixture(t);
-  for (const [index, file] of ['.github/workflows/checks.yml', '.github/scripts/check-paths.mjs', '.github/scripts/check-paths.test.mjs'].entries()) {
+  for (const [index, file] of ['.github/workflows/checks.yml', '.github/scripts/check-paths.mjs', '.github/scripts/check-paths.test.mjs', '.github/scripts/check-results.mjs', '.github/scripts/check-results.test.mjs'].entries()) {
     git('checkout', '-b', `pr-${index}`, base);
     const head = commit('policy change', { [file]: 'change' });
     git('checkout', 'main');
