@@ -115,6 +115,7 @@ test('checks.yml, the selector and this script name the same jobs and lanes', ()
     const simulator = ['verify-ios', 'verify-ios-locale'].includes(job);
     assert.equal(condition(job), simulator ? "github.event_name != 'pull_request'" : "github.event_name == 'merge_group'", job);
   }
+  for (const job of ['app', 'relay']) assert.doesNotMatch(blocks[job], /^    name:/m, job);
   assert.match(blocks.typecheck, /uses: \.\/\.github\/workflows\/plugin-typecheck\.yml/);
   for (const [job, output] of Object.entries(lanes)) {
     assert.equal(condition(job), `needs.changes.outputs.${output} == 'true'`, job);

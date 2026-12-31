@@ -48,7 +48,6 @@ jobs:
       - run: node --test .github/scripts/check-paths.test.mjs .github/scripts/check-results.test.mjs .github/scripts/plugin-skips.test.mjs
 
   app:
-    name: ${{ github.event_name == 'workflow_dispatch' && 'manual-app' || 'app' }}
     needs: changes
     if: needs.changes.outputs.app == 'true'
     runs-on: xcode-27
@@ -169,7 +168,6 @@ jobs:
         run: BASE=$(git rev-parse HEAD^1) bash apps/windows/ci/commit-type.sh
 
   relay:
-    name: ${{ github.event_name == 'workflow_dispatch' && 'manual-relay' || 'relay' }}
     needs: changes
     if: needs.changes.outputs.relay == 'true'
     runs-on: ubuntu-latest
