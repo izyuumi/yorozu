@@ -1,7 +1,23 @@
 name: Yorozu browser client
 on:
   pull_request:
-    paths: ['apps/web/browser/**', 'apps/windows/app/src/components/shared/**', '.github/workflows/browser-client.yml']
+    paths:
+      - 'package.json'
+      - 'pnpm-workspace.yaml'
+      - 'pnpm-lock.yaml'
+      - 'tsconfig.base.json'
+      - 'mise.toml'
+      - '.tool-versions'
+      - '.node-version'
+      - '.nvmrc'
+      - '.npmrc'
+      - 'apps/web/browser/**'
+      - 'apps/windows/conformance/host/**'
+      - 'apps/relay/src/**'
+      - 'plugins/openclaw-yorozu/src/**'
+      - 'packages/YorozuWire/Tests/YorozuWireTests/Fixtures/**'
+      - 'apps/windows/app/src/components/shared/**'
+      - '.github/workflows/browser-client.yml'
   workflow_dispatch:
     inputs:
       target:

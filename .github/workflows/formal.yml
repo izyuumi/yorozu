@@ -2,6 +2,15 @@ name: Yorozu formal checks
 on:
   pull_request:
     paths:
+      - 'package.json'
+      - 'pnpm-workspace.yaml'
+      - 'pnpm-lock.yaml'
+      - 'tsconfig.base.json'
+      - 'mise.toml'
+      - '.tool-versions'
+      - '.node-version'
+      - '.nvmrc'
+      - '.npmrc'
       - 'plugins/openclaw-yorozu/src/ledger.ts'
       - 'plugins/openclaw-yorozu/src/runs.ts'
       - 'plugins/openclaw-yorozu/src/hub.ts'
