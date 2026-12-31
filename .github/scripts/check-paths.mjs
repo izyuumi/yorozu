@@ -1,14 +1,18 @@
 import { execFileSync } from 'node:child_process';
 
 const paths = {
-  app: /^(testdata\/|apps\/ios\/|packages\/|plugins\/)/,
+  app: /^(testdata\/|apps\/ios\/|packages\/|plugins\/|scripts\/voice_asset_pack\.sh$)/,
   verify_ios: /^(\.claude\/skills\/verify-yorozu\/(bin\/|test\/ownership\.test\.ts$)|\.github\/scripts\/verify-ios-locale\.sh$)/,
-  relay: /^(apps\/relay\/|apps\/ios\/Tests\/Fixtures\/|plugins\/openclaw-yorozu\/src\/|pnpm-lock\.yaml$)/,
-  mcp: /^(apps\/mcp\/|apps\/ios\/|plugins\/openclaw-yorozu\/|docs\/|README\.md$|apps\/web\/worker\.mjs$|pnpm-lock\.yaml$)/,
-  web: /^(apps\/web\/|apps\/mcp\/|pnpm-lock\.yaml$)/,
-  plugin: /^(testdata\/|plugins\/openclaw-yorozu\/|apps\/ios\/Tests\/Fixtures\/)/,
-  windows_core: /^(testdata\/|apps\/windows\/|packages\/YorozuWire\/Tests\/YorozuWireTests\/Fixtures\/|plugins\/openclaw-yorozu\/src\/|apps\/relay\/src\/|apps\/relay\/package\.json$|pnpm-lock\.yaml$)/,
+  relay: /^(apps\/relay\/|apps\/ios\/Tests\/Fixtures\/|plugins\/openclaw-yorozu\/src\/)/,
+  mcp: /^(packages\/YorozuVoice\/Sources\/|apps\/mcp\/|apps\/ios\/|plugins\/openclaw-yorozu\/|docs\/|README\.md$|apps\/web\/worker\.mjs$)/,
+  web: /^(docs\/|README\.md$|plugins\/openclaw-yorozu\/README\.md$|apps\/web\/|apps\/mcp\/)/,
+  plugin: /^(LICENSE$|packages\/YorozuWire\/Tests\/YorozuWireTests\/Fixtures\/|testdata\/|plugins\/openclaw-yorozu\/|apps\/ios\/Tests\/Fixtures\/)/,
+  windows_core: /^(plugins\/openclaw-yorozu\/test\/fixtures\/|apps\/ios\/Resources\/Localizable\.xcstrings$|testdata\/|apps\/windows\/|packages\/YorozuWire\/Tests\/YorozuWireTests\/Fixtures\/|plugins\/openclaw-yorozu\/src\/|apps\/relay\/src\/|apps\/relay\/package\.json$)/,
 };
+const shared = new Set([
+  'package.json', 'pnpm-workspace.yaml', 'pnpm-lock.yaml', 'tsconfig.base.json',
+  'mise.toml', '.tool-versions', '.node-version', '.nvmrc', '.npmrc',
+]);
 const policy = /^\.github\/(workflows\/checks\.yml|scripts\/check-(?:paths|results)(?:\.test)?\.mjs)$/;
 const sha = /^[0-9a-f]{40}$/;
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
@@ -30,7 +34,7 @@ try {
   files = null;
 }
 if (!files) console.error('Unable to verify pull request merge ancestry; selecting every check.');
-const all = !files || files.some(file => policy.test(file));
+const all = !files || files.some(file => shared.has(file) || policy.test(file));
 for (const [name, pattern] of Object.entries(paths)) {
   console.log(`${name}=${all || files.some(file => pattern.test(file))}`);
 }

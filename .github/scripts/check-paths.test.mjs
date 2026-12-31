@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -133,3 +133,46 @@ test('normal PR selects all and only the original affected path categories', t =
   merge(head);
   assert.deepEqual(run(base, head), selected('app', 'verify_ios', 'relay', 'mcp', 'plugin', 'windows_core'));
 });
+
+const shared = [
+  'package.json', 'pnpm-workspace.yaml', 'pnpm-lock.yaml', 'tsconfig.base.json',
+  'mise.toml', '.tool-versions', '.node-version', '.nvmrc', '.npmrc',
+];
+
+for (const [file, expected] of [
+  ...shared.map(file => [file, names]),
+  ['scripts/voice_asset_pack.sh', ['app']],
+  ['LICENSE', ['plugin']],
+  ['plugins/openclaw-yorozu/test/fixtures/genui-wire.json', ['app', 'mcp', 'plugin', 'windows_core']],
+  ['packages/YorozuVoice/Sources/VoiceText/VoiceCatalog.swift', ['app', 'mcp']],
+  ['docs/setup.md', ['mcp', 'web']],
+  ['README.md', ['mcp', 'web']],
+  ['plugins/openclaw-yorozu/README.md', ['app', 'mcp', 'web', 'plugin']],
+  ['apps/ios/Resources/Localizable.xcstrings', ['app', 'mcp', 'windows_core']],
+  ['packages/YorozuWire/Tests/YorozuWireTests/Fixtures/push-preview.json', ['app', 'plugin', 'windows_core']],
+]) {
+  test(`${file} selects its consumers`, t => {
+    const { git, base, commit, merge, run } = fixture(t);
+    git('checkout', '-b', 'pr', base);
+    const head = commit('shared input change', { [file]: 'broken' });
+    merge(head);
+    assert.deepEqual(run(base, head), selected(...expected));
+  });
+}
+
+const browserInputs = [
+  'apps/windows/conformance/host/**', 'apps/relay/src/**', 'apps/relay/package.json', 'plugins/openclaw-yorozu/src/**',
+  'packages/YorozuWire/Tests/YorozuWireTests/Fixtures/**',
+];
+
+for (const [workflow, inputs] of [
+  ['plugin-typecheck', shared],
+  ['formal', shared],
+  ['browser-client', [...shared, ...browserInputs]],
+]) {
+  test(`${workflow} covers shared inputs on pull requests`, () => {
+    const yaml = readFileSync(new URL(`../workflows/${workflow}.yml`, import.meta.url), 'utf8');
+    const paths = yaml.match(/^  pull_request:\n    paths:\n((?:      - .+\n)+)/m)[1].split('\n');
+    for (const file of inputs) assert.ok(paths.includes(`      - '${file}'`), file);
+  });
+}
