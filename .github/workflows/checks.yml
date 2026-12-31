@@ -1,6 +1,8 @@
 name: Checks
 on:
   pull_request:
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
     inputs:
       drive_timeout_minutes:
@@ -18,7 +20,7 @@ permissions:
 
 jobs:
   changes:
-    if: github.event_name == 'pull_request'
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     outputs:
       app: ${{ steps.diff.outputs.app }}
@@ -46,6 +48,7 @@ jobs:
       - run: node --test .github/scripts/check-paths.test.mjs .github/scripts/check-results.test.mjs .github/scripts/plugin-skips.test.mjs
 
   app:
+    name: ${{ github.event_name == 'workflow_dispatch' && 'manual-app' || 'app' }}
     needs: changes
     if: needs.changes.outputs.app == 'true'
     runs-on: xcode-27
@@ -135,7 +138,7 @@ jobs:
         run: node plugins/openclaw-yorozu/scripts/check-sdk-floor.mjs
 
   release-guards:
-    if: github.event_name == 'pull_request'
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -166,6 +169,7 @@ jobs:
         run: BASE=$(git rev-parse HEAD^1) bash apps/windows/ci/commit-type.sh
 
   relay:
+    name: ${{ github.event_name == 'workflow_dispatch' && 'manual-relay' || 'relay' }}
     needs: changes
     if: needs.changes.outputs.relay == 'true'
     runs-on: ubuntu-latest
@@ -285,7 +289,7 @@ jobs:
           if [[ -e "$keychain" ]]; then security delete-keychain "$keychain"; fi
 
   verify-ios:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name != 'pull_request'
     runs-on: xcode-27
     timeout-minutes: 52
     env:
@@ -324,7 +328,7 @@ jobs:
         id: drive
         timeout-minutes: 37
         env:
-          DRIVE_MINUTES: ${{ inputs.drive_timeout_minutes }}
+          DRIVE_MINUTES: ${{ inputs.drive_timeout_minutes || '16' }}
         shell: bash
         run: |
           export VERIFY_YOROZU_CI_WORK_TIMEOUT_S=2100
@@ -406,7 +410,7 @@ jobs:
 
   verify-ios-ownership:
     needs: changes
-    if: github.event_name == 'pull_request' && needs.changes.outputs.verify_ios == 'true'
+    if: needs.changes.outputs.verify_ios == 'true'
     runs-on: macos-15
     timeout-minutes: 10
     steps:
@@ -416,7 +420,7 @@ jobs:
       - run: node --test .claude/skills/verify-yorozu/test/ownership.test.ts
 
   verify-ios-locale:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name != 'pull_request'
     runs-on: xcode-27
     timeout-minutes: 21
     steps:
@@ -451,9 +455,95 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  typecheck:
+    if: github.event_name != 'workflow_dispatch'
+    uses: ./.github/workflows/plugin-typecheck.yml
+
+  formal:
+    if: github.event_name == 'merge_group'
+    uses: ./.github/workflows/formal.yml
+
+  desktop-mac:
+    if: github.event_name == 'merge_group'
+    uses: ./.github/workflows/desktop-mac.yml
+
+  paios-example:
+    if: github.event_name == 'merge_group'
+    uses: ./.github/workflows/paios-example.yml
+
+  browser:
+    if: github.event_name == 'merge_group'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 26
+      - run: pnpm install --frozen-lockfile --filter @yorozu/relay
+      - run: pnpm --dir apps/web/browser install --frozen-lockfile
+      - run: pnpm --dir apps/web/browser build
+      - name: Test with runner Chrome
+        run: |
+          chrome="$(command -v google-chrome)"
+          "$chrome" --version
+          YOROZU_CHROMIUM_PATH="$chrome" pnpm --dir apps/web/browser test
+
+  installer:
+    if: github.event_name == 'merge_group'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: apps/windows/app/package.json
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+          cache: pnpm
+          cache-dependency-path: apps/windows/app/pnpm-lock.yaml
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            apps/windows/target
+          key: windows-installer-${{ runner.os }}-${{ hashFiles('apps/windows/Cargo.lock', 'apps/windows/rust-toolchain.toml') }}
+          restore-keys: windows-installer-${{ runner.os }}-
+      - name: Stamp the shared version
+        shell: bash
+        run: |
+          v=$(bash apps/windows/ci/version.sh shared)
+          bash apps/windows/ci/version.sh set "$v"
+          bash apps/windows/ci/version.sh check "$v"
+          echo "YOROZU_VERSION=$v" >> "$GITHUB_ENV"
+          echo "shared version: $v"
+      - shell: pwsh
+        run: ./apps/windows/ci/app.ps1
+      - shell: bash
+        run: test -s "apps/windows/target/release/bundle/nsis/Yorozu_${YOROZU_VERSION}_x64-setup.exe"
+
+  attach-beta-test:
+    if: github.event_name == 'merge_group'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test attach-beta.sh
+        run: bash apps/windows/ci/attach-beta.test.sh
+
   all-checks:
-    needs: [changes, release-guards, app, plugin, plugin-sdk-floor, relay, mcp, web, windows-core, windows-core-macos, verify-ios-ownership]
-    if: always() && github.event_name == 'pull_request'
+    name: ${{ github.event_name == 'workflow_dispatch' && 'manual-all-checks' || 'all-checks' }}
+    needs: [changes, release-guards, typecheck, app, plugin, plugin-sdk-floor, relay, mcp, web, windows-core, windows-core-macos, verify-ios-ownership, verify-ios, verify-ios-locale, formal, desktop-mac, paios-example, browser, installer, attach-beta-test]
+    if: always() && github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

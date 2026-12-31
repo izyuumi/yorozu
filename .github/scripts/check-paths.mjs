@@ -33,7 +33,7 @@ try {
 } catch {
   files = null;
 }
-if (!files) console.error('Unable to verify pull request merge ancestry; selecting every check.');
+if (!files && process.env.GITHUB_EVENT_NAME !== 'merge_group') console.error('Unable to verify pull request merge ancestry; selecting every check.');
 const all = !files || files.some(file => shared.has(file) || policy.test(file));
 for (const [name, pattern] of Object.entries(paths)) {
   console.log(`${name}=${all || files.some(file => pattern.test(file))}`);

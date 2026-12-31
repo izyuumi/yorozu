@@ -1,5 +1,6 @@
 name: PAIOS example
 on:
+  workflow_call:
   pull_request:
     paths: ['examples/paios/**', '.github/workflows/paios-example.yml']
   push:

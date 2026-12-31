@@ -170,7 +170,6 @@ const browserInputs = [
 ];
 
 for (const [workflow, inputs] of [
-  ['plugin-typecheck', shared],
   ['formal', shared],
   ['browser-client', [...shared, ...browserInputs]],
 ]) {
@@ -180,3 +179,12 @@ for (const [workflow, inputs] of [
     for (const file of inputs) assert.ok(paths.includes(`      - '${file}'`), file);
   });
 }
+
+test('same docs tree selects only MCP and web on a PR and every lane in the queue', t => {
+  const { git, base, commit, merge, run } = fixture(t);
+  git('checkout', '-b', 'pr');
+  const head = commit('docs', { 'docs/release.md': 'update' });
+  merge(head);
+  assert.deepEqual(run(base, head), selected('mcp', 'web'));
+  assert.deepEqual(run(base, head, { GITHUB_EVENT_NAME: 'merge_group' }), selected(...names));
+});

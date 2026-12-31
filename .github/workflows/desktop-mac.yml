@@ -1,6 +1,7 @@
 name: Mac desktop artifact
 
 on:
+  workflow_call:
   pull_request:
     paths: ['apps/windows/**', '.github/workflows/desktop-mac.yml']
   workflow_dispatch:

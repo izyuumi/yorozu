@@ -1,5 +1,6 @@
 name: Yorozu formal checks
 on:
+  workflow_call:
   pull_request:
     paths:
       - 'package.json'
@@ -51,5 +52,5 @@ jobs:
       - name: Check model sync commits
         if: success() || failure()
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
         run: .claude/skills/verify-yorozu-run-ledger/bin/sync-check "$BASE_SHA"

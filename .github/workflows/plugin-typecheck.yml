@@ -1,18 +1,6 @@
 name: Plugin typecheck
 on:
-  pull_request:
-    paths:
-      - 'package.json'
-      - 'pnpm-workspace.yaml'
-      - 'pnpm-lock.yaml'
-      - 'tsconfig.base.json'
-      - 'mise.toml'
-      - '.tool-versions'
-      - '.node-version'
-      - '.nvmrc'
-      - '.npmrc'
-      - 'plugins/openclaw-yorozu/**'
-      - '.github/workflows/plugin-typecheck.yml'
+  workflow_call:
 
 concurrency:
   group: plugin-typecheck-${{ github.ref }}
