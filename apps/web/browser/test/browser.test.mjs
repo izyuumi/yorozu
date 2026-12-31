@@ -25,15 +25,17 @@ test('browser pairs, survives full browser restart, chats, waits for the offline
   const { mkdtemp, rm } = await import('node:fs/promises');
   const { tmpdir } = await import('node:os');
   const profile = await mkdtemp(`${tmpdir()}/yorozu-browser-`);
-  t.after(() => rm(profile, { recursive: true, force: true }));
   let context;
   t.after(() => context?.close());
+  t.after(() => rm(profile, { recursive: true, force: true }));
   const launch = () => chromium.launchPersistentContext(profile, {
     executablePath: process.env.YOROZU_CHROMIUM_PATH, args: ['--no-sandbox'],
   });
   async function open() {
     const page = context.pages()[0] ?? await context.newPage();
     await page.goto(url);
+    // A restored tab can hold the exclusive device lock across the restart.
+    for (const other of context.pages()) if (other !== page) await other.close();
     return page;
   }
   const found = (page, text) => page.getByText(text, { exact: true }).first().waitFor({timeout: 8000});
