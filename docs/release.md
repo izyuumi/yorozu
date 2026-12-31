@@ -110,7 +110,7 @@ Until App Store Connect has processed a version of a pack, the system knows no p
 
 ## Compile checks
 
-The commands `checks.yml` runs, without signing, uploading or touching `/Applications` (CI adds `-quiet`):
+The compile checks in `checks.yml` run without signing, uploading or touching `/Applications` (CI adds `-quiet`):
 
 ```sh
 mise install                                   # Tuist
@@ -125,6 +125,15 @@ env -u SDKROOT xcodebuild build -workspace apps/ios/Yorozu.xcworkspace -scheme Y
     -destination 'platform=macOS' -derivedDataPath .build/xcode-mac \
     -clonedSourcePackagesDirPath .build/xcode-packages -skipPackagePluginValidation \
     CODE_SIGNING_ALLOWED=NO
+```
+
+The next step runs the Mac unit tests with ad hoc signing. It shares the Mac build’s derived data so Xcode can reuse up-to-date dependencies while building the separate `YorozuTests` bundle.
+
+```sh
+env -u SDKROOT xcodebuild test -workspace apps/ios/Yorozu.xcworkspace -scheme YorozuTests \
+    -destination 'platform=macOS' -derivedDataPath .build/xcode-mac \
+    -clonedSourcePackagesDirPath .build/xcode-packages -skipPackagePluginValidation \
+    CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=
 ```
 
 Not in CI:

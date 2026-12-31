@@ -81,7 +81,7 @@ jobs:
       - name: Unit tests
         run: |
           env -u SDKROOT xcodebuild test -workspace apps/ios/Yorozu.xcworkspace -scheme YorozuTests \
-            -destination 'platform=macOS' -derivedDataPath .build/xcode-tests \
+            -destination 'platform=macOS' -derivedDataPath .build/xcode-mac \
             -clonedSourcePackagesDirPath .build/xcode-packages -skipPackagePluginValidation -quiet \
             CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=
       - name: Voice package tests
