@@ -24,7 +24,7 @@ export default async function* reporter(events) {
 
 export function problems({ results, version, floor }) {
   const found = [];
-  if (version !== floor) found.push(`tests ran against openclaw ${version}, but the plugin's floor is ${floor}; update .github/openclaw-sdk`);
+  if (version !== floor) found.push(`tests ran against openclaw ${version}, but the plugin's floor is ${floor}; update .github/vendor/openclaw-sdk`);
   for (const name of sdkTests) {
     const runs = results.filter(result => result.name === name);
     if (runs.length !== 1 || !runs[0].passed || runs[0].todo !== undefined || runs[0].xfail !== undefined) found.push(`did not run and pass once: ${name}`);
