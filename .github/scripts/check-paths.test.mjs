@@ -143,7 +143,7 @@ for (const [file, expected] of [
   ...shared.map(file => [file, names]),
   ['scripts/voice_asset_pack.sh', ['app']],
   ['LICENSE', ['plugin']],
-  ['.github/openclaw-sdk/package-lock.json', ['plugin']],
+  ['.github/vendor/openclaw-sdk/package-lock.json', ['plugin']],
   ['.github/scripts/plugin-skips.mjs', ['plugin']],
   ['apps/web/browser/src/connection.mjs', ['web', 'plugin']],
   ['apps/relay/src/index.ts', ['relay', 'plugin', 'windows_core']],
