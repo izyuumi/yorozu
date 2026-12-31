@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { allowed, problems } from './plugin-skips.mjs';
+import { runnerLimits, problems } from './plugin-skips.mjs';
 
-const ok = { version: '2026.10.5', floor: '2026.10.5', results: [{ name: 'a' }, ...allowed.map(name => ({ name, skip: 'no such device' }))] };
+const ok = { version: '2026.10.5', floor: '2026.10.5', results: [{ name: 'a' }, ...runnerLimits.map(name => ({ name, skip: 'no such device' }))] };
 
 test('passes when only the runner limits were skipped', () => assert.deepEqual(problems(ok), []));
 

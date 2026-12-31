@@ -2,8 +2,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-// What the Linux runner cannot provide. Any other skip fails the plugin job.
-export const allowed = [
+export const runnerLimits = [
   'IPv6 loopback Bonjour answers multicast and QU queries',
   '--out that spells the plugin folder in another letter case is refused where the filesystem ignores case',
 ];
@@ -19,7 +18,7 @@ export function problems({ results, version, floor }) {
   if (version !== floor) found.push(`tests ran against openclaw ${version}, but the plugin's floor is ${floor}; update .github/openclaw-sdk`);
   if (!results.length) found.push('no plugin test ran');
   for (const { name, skip } of results) {
-    if (skip !== undefined && skip !== false && !allowed.includes(name)) found.push(`skipped: ${name} (${skip})`);
+    if (skip !== undefined && skip !== false && !runnerLimits.includes(name)) found.push(`skipped: ${name} (${skip})`);
   }
   return found;
 }
