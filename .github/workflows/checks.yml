@@ -36,14 +36,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { fetch-depth: 0 }
-      - name: Check generated design tokens
-        run: node scripts/generate-design-tokens.mjs --check
-      - run: node --test .github/scripts/check-paths.test.mjs
       - id: diff
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: node .github/scripts/check-paths.mjs >> "$GITHUB_OUTPUT"
+      - name: Check generated design tokens
+        run: node scripts/generate-design-tokens.mjs --check
+      - run: node --test .github/scripts/check-paths.test.mjs .github/scripts/check-results.test.mjs
 
   app:
     needs: changes
@@ -434,10 +434,13 @@ jobs:
           retention-days: 14
 
   all-checks:
-    needs: [changes, app, plugin, plugin-sdk-floor, release-guards, relay, mcp, web, windows-core, windows-core-macos, verify-ios-ownership]
-    if: always()
+    needs: [changes, release-guards, app, plugin, plugin-sdk-floor, relay, mcp, web, windows-core, windows-core-macos, verify-ios-ownership]
+    if: always() && github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - env:
-          RESULTS: ${{ toJSON(needs.*.result) }}
-        run: jq -e 'all(.[]; . == "success" or . == "skipped")' <<< "$RESULTS"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { sparse-checkout: .github/scripts }
+      - name: Every selected job ran and succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: node .github/scripts/check-results.mjs

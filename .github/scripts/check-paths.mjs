@@ -9,7 +9,7 @@ const paths = {
   plugin: /^(testdata\/|plugins\/openclaw-yorozu\/|apps\/ios\/Tests\/Fixtures\/)/,
   windows_core: /^(testdata\/|apps\/windows\/|packages\/YorozuWire\/Tests\/YorozuWireTests\/Fixtures\/|plugins\/openclaw-yorozu\/src\/|apps\/relay\/src\/|apps\/relay\/package\.json$|pnpm-lock\.yaml$)/,
 };
-const policy = /^\.github\/(workflows\/checks\.yml|scripts\/check-paths(?:\.test)?\.mjs)$/;
+const policy = /^\.github\/(workflows\/checks\.yml|scripts\/check-(?:paths|results)(?:\.test)?\.mjs)$/;
 const sha = /^[0-9a-f]{40}$/;
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
 
