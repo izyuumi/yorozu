@@ -4,10 +4,10 @@ const paths = {
   app: /^(testdata\/|apps\/ios\/|packages\/|plugins\/|scripts\/voice_asset_pack\.sh$)/,
   verify_ios: /^(\.claude\/skills\/verify-yorozu\/(bin\/|test\/ownership\.test\.ts$)|\.github\/scripts\/verify-ios-locale\.sh$)/,
   relay: /^(apps\/relay\/|apps\/ios\/Tests\/Fixtures\/|plugins\/openclaw-yorozu\/src\/)/,
-  mcp: /^(apps\/mcp\/|apps\/ios\/|plugins\/openclaw-yorozu\/|docs\/|README\.md$|apps\/web\/worker\.mjs$)/,
-  web: /^(apps\/web\/|apps\/mcp\/)/,
+  mcp: /^(packages\/YorozuVoice\/Sources\/|apps\/mcp\/|apps\/ios\/|plugins\/openclaw-yorozu\/|docs\/|README\.md$|apps\/web\/worker\.mjs$)/,
+  web: /^(docs\/|README\.md$|plugins\/openclaw-yorozu\/README\.md$|apps\/web\/|apps\/mcp\/)/,
   plugin: /^(LICENSE$|packages\/YorozuWire\/Tests\/YorozuWireTests\/Fixtures\/|testdata\/|plugins\/openclaw-yorozu\/|apps\/ios\/Tests\/Fixtures\/)/,
-  windows_core: /^(apps\/ios\/Resources\/Localizable\.xcstrings$|testdata\/|apps\/windows\/|packages\/YorozuWire\/Tests\/YorozuWireTests\/Fixtures\/|plugins\/openclaw-yorozu\/src\/|apps\/relay\/src\/|apps\/relay\/package\.json$)/,
+  windows_core: /^(plugins\/openclaw-yorozu\/test\/fixtures\/|apps\/ios\/Resources\/Localizable\.xcstrings$|testdata\/|apps\/windows\/|packages\/YorozuWire\/Tests\/YorozuWireTests\/Fixtures\/|plugins\/openclaw-yorozu\/src\/|apps\/relay\/src\/|apps\/relay\/package\.json$)/,
 };
 const shared = new Set([
   'package.json', 'pnpm-workspace.yaml', 'pnpm-lock.yaml', 'tsconfig.base.json',

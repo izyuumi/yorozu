@@ -143,6 +143,11 @@ for (const [file, expected] of [
   ...shared.map(file => [file, names]),
   ['scripts/voice_asset_pack.sh', ['app']],
   ['LICENSE', ['plugin']],
+  ['plugins/openclaw-yorozu/test/fixtures/genui-wire.json', ['app', 'mcp', 'plugin', 'windows_core']],
+  ['packages/YorozuVoice/Sources/VoiceText/VoiceCatalog.swift', ['app', 'mcp']],
+  ['docs/setup.md', ['mcp', 'web']],
+  ['README.md', ['mcp', 'web']],
+  ['plugins/openclaw-yorozu/README.md', ['app', 'mcp', 'web', 'plugin']],
   ['apps/ios/Resources/Localizable.xcstrings', ['app', 'mcp', 'windows_core']],
   ['packages/YorozuWire/Tests/YorozuWireTests/Fixtures/push-preview.json', ['app', 'plugin', 'windows_core']],
 ]) {
@@ -156,7 +161,7 @@ for (const [file, expected] of [
 }
 
 const browserInputs = [
-  'apps/windows/conformance/host/**', 'apps/relay/src/**', 'plugins/openclaw-yorozu/src/**',
+  'apps/windows/conformance/host/**', 'apps/relay/src/**', 'apps/relay/package.json', 'plugins/openclaw-yorozu/src/**',
   'packages/YorozuWire/Tests/YorozuWireTests/Fixtures/**',
 ];
 
