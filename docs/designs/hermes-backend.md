@@ -792,7 +792,7 @@ The Yorozu agent runs every step on the Mac mini, except where it says the owner
   - `tsc -p plugins/openclaw-yorozu/tsconfig.standalone.json --typeRoots <dir>/node_modules/@types` with TypeScript 7.0.2 and `@types/node` 26.6.2 installed in `<dir>`, as `plugin-typecheck.yml` does.
   - The full plugin typecheck against the OpenClaw checkout ([plugin README](../../plugins/openclaw-yorozu/README.md#typecheck)), with no errors in plugin files.
   - H1: `node apps/mcp/scripts/generate.ts --check`; `git diff --exit-code apps/mcp/src/content.json` after `node apps/mcp/scripts/generate.ts`; and CI's `mcp` job: `pnpm --filter @yorozu/help-mcp check`, `typecheck` and `test`.
-  - H3: `YOROZU_OPENCLAW_SDK=$HOME/openclaw node --test plugins/openclaw-yorozu/test/backend-passthrough.test.ts` (local only; CI skips it). The claim warning's test (red test 24) is in `hermes-turn.test.ts` and runs in CI.
+  - H3: `YOROZU_OPENCLAW_SDK=$HOME/openclaw node --test plugins/openclaw-yorozu/test/backend-passthrough.test.ts` (CI runs it against the oldest OpenClaw the plugin declares). The claim warning's test (red test 24) is in `hermes-turn.test.ts` and runs in CI.
   - Every PR: every CI job it starts passes (including `plugin`, `relay` and the Windows core job); `git diff --stat` shows no change to the guard files.
 
 ## Alternatives considered

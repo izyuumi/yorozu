@@ -80,7 +80,7 @@ test('actual conflict resolution is selected from the merge tree', t => {
   assert.throws(() => git('merge', '--no-ff', '--no-commit', head));
   commit('resolved merge', { [file]: 'resolution' });
   assert.equal(git('rev-parse', 'HEAD^2'), head);
-  assert.deepEqual(run(base, head), selected('relay', 'windows_core'));
+  assert.deepEqual(run(base, head), selected('relay', 'plugin', 'windows_core'));
 });
 
 test('check path policy changes trigger every check', t => {
@@ -102,7 +102,7 @@ test('valid PR with a path renamed out of a relevant tree still selects the orig
   git('mv', 'apps/relay/src/foo.ts', 'foo.ts');
   const head = commit('move relay source', {});
   merge(head);
-  assert.deepEqual(run(base, head), selected('relay', 'windows_core'));
+  assert.deepEqual(run(base, head), selected('relay', 'plugin', 'windows_core'));
 });
 
 test('unverified checkout or metadata selects all checks', t => {
@@ -143,6 +143,10 @@ for (const [file, expected] of [
   ...shared.map(file => [file, names]),
   ['scripts/voice_asset_pack.sh', ['app']],
   ['LICENSE', ['plugin']],
+  ['.github/openclaw-sdk/package-lock.json', ['plugin']],
+  ['.github/scripts/plugin-skips.mjs', ['plugin']],
+  ['apps/web/browser/src/connection.mjs', ['web', 'plugin']],
+  ['apps/relay/src/index.ts', ['relay', 'plugin', 'windows_core']],
   ['plugins/openclaw-yorozu/test/fixtures/genui-wire.json', ['app', 'mcp', 'plugin', 'windows_core']],
   ['packages/YorozuVoice/Sources/VoiceText/VoiceCatalog.swift', ['app', 'mcp']],
   ['docs/setup.md', ['mcp', 'web']],
