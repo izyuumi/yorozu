@@ -34,7 +34,6 @@ test('browser pairs, survives full browser restart, chats, waits for the offline
   async function open() {
     const page = context.pages()[0] ?? await context.newPage();
     await page.goto(url);
-    // A restored tab can hold the exclusive device lock across the restart.
     for (const other of context.pages()) if (other !== page) await other.close();
     return page;
   }
