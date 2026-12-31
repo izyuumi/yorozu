@@ -107,7 +107,7 @@ jobs:
         id: sdk
         with:
           path: .github/openclaw-sdk/node_modules
-          key: openclaw-sdk-${{ runner.os }}-${{ hashFiles('.github/openclaw-sdk/package-lock.json') }}
+          key: openclaw-sdk-${{ runner.os }}-${{ hashFiles('.github/openclaw-sdk/package.json', '.github/openclaw-sdk/package-lock.json') }}
       - name: Install the oldest OpenClaw the plugin declares (public npm, no install scripts)
         if: steps.sdk.outputs.cache-hit != 'true'
         run: npm ci --prefix .github/openclaw-sdk --ignore-scripts --no-audit --no-fund

@@ -661,7 +661,7 @@ Red tests:
 24. The `/backend` claim warning (F9), the one test, as described under "Routing and commands (H3)": through `startAccount` with the genui-host claim stubs, in CI.
 25. Mirror timeout (R3 A-9): with `host.mirror === "hang"`, after 10 s of mock time the turn ends with one `run_failed` "…wasn't sent to Hermes.", one `warn` `hermes mirror timed out`, and one `warn` turn-end line `outcome=mirror_timeout`, `run=-`, tokens `null`; the fake server got no POST, nothing is parked, the `runs` entry is `settled`, and the FIFO's next message in that conversation runs.
 
-Guards: `genui-golden`, `prerun-error`, `hub-session`, `presentations` and the sync 01 tests. New check: `backend-passthrough`; run with `YOROZU_OPENCLAW_SDK=$HOME/openclaw`, it must pass; without it, it is skipped, as in CI.
+Guards: `genui-golden`, `prerun-error`, `hub-session`, `presentations` and the sync 01 tests. New check: `backend-passthrough`; run with `YOROZU_OPENCLAW_SDK=$HOME/openclaw`, it must pass; without it, it is skipped. CI sets it.
 
 ### Recordings feed back (H2; operator steps 8–11)
 
