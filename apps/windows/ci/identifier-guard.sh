@@ -16,7 +16,7 @@ updates='SUFeedUR[L]|appcas[t]'
 scan_identifiers "$swift_service|$updates" -- . ':!ci/attach-beta.test.sh' ':!core/src/import_macos.rs'
 scan_identifiers "$swift_service|SUFeedUR[L]" -- ci/attach-beta.test.sh
 scan_identifiers "$updates" -- core/src/import_macos.rs
-scan_identifiers 'SWIFT_KEYCHAIN_SERVIC[E]|MacKeychainReader::productio[n]|Importer::productio[n]' -- core/tests conformance app/src-tauri/tests
+scan_identifiers 'SWIFT_KEYCHAIN_SERVIC[E]|(^|[^[:alnum:]_])productio[n][[:space:]]*\(' -- conformance ':(glob)**/test/**' ':(glob)**/tests/**' ':(glob)**/*.test.*'
 
 matches=$(git grep -nE "$swift_service" -- core/src/import_macos.rs || true)
 if [[ -n "$matches" ]]; then

@@ -1218,7 +1218,12 @@ async fn confirm_link_behind_stalled_destination_wrap() -> StalledWrap {
         |_| {},
     );
     let importer = Importer::new(Arc::new(reader)).with_timeout(Duration::from_millis(200));
-    let task = tokio::spawn(driver.with_macos_importer(importer).run());
+    let task = tokio::spawn(
+        driver
+            .with_locale(yorozu_core::i18n::Locale::En)
+            .with_macos_importer(importer)
+            .run(),
+    );
     handle.command(Command::ImportPairing).unwrap();
     tokio::time::timeout(Duration::from_secs(1), started)
         .await
@@ -1232,6 +1237,11 @@ async fn confirm_link_behind_stalled_destination_wrap() -> StalledWrap {
         matches!(handle.snapshot().pairing, PairingView::Unpaired)
     })
     .await;
+    handle.unsent().await.unwrap();
+    assert_eq!(
+        handle.snapshot().notice.as_ref().map(|n| n.text.as_str()),
+        Some("Timed out waiting for Keychain access. If a macOS Keychain dialog is still open, dismiss it before retrying the import or pairing as a new device.")
+    );
     let room = b64([20; 32]);
     handle
         .command(Command::SubmitLink(format!(
@@ -2094,4 +2104,12 @@ async fn tombstone_suppresses_the_launch_offer_and_survives_skip_and_denial() {
     assert_eq!(load_marker_record(&dir), Some(marker));
     launched.quit().await;
     let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn integration_constructor_refuses_a_non_test_service() {
+    assert!(
+        std::panic::catch_unwind(|| MacKeychainReader::new("synthetic.non-test-service")).is_err()
+    );
+    let _ = MacKeychainReader::new(format!("{TEST_SERVICE_PREFIX}{}", uuid::Uuid::new_v4()));
 }
