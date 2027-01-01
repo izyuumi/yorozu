@@ -1688,6 +1688,67 @@ fn failed_download_checkpoint_retries_from_the_last_commit() {
 }
 
 #[test]
+fn failed_download_commit_preserves_the_last_checkpoint() {
+    use yorozu_core::transfer::LEDGER_INTERVAL_MS;
+
+    let dir = TempDir::new("download-commit");
+    let mut m = Machine::new(dir.path());
+    m.step(
+        Event::SessionOpened {
+            attachments: true,
+            resumable: true,
+            media_max_bytes: DEFAULT_MAX_BYTES,
+        },
+        0,
+    );
+    let attachment = Attachment {
+        id: FILE_ID.into(),
+        name: "notes.bin".into(),
+        mime: "application/octet-stream".into(),
+        size: CHUNK_BYTES as u64 + 1,
+        failure: None,
+        uploaded: None,
+    };
+    let chunk = |index, bytes: &[u8]| {
+        Event::Chunk(Chunk {
+            attachment_id: FILE_ID.into(),
+            index,
+            count: 2,
+            data: encode_chunk_data(bytes).unwrap(),
+        })
+    };
+    m.step(Event::Fetch(attachment.clone()), 0);
+    let now = LEDGER_INTERVAL_MS;
+    m.step(chunk(0, &vec![7; CHUNK_BYTES]), now);
+    let folder = m.attachment_dir(FILE_ID).unwrap();
+    let ledger = folder.join(DOWNLOAD_LEDGER_FILE);
+    let committed = fs::read(&ledger).unwrap();
+    let destination = folder.join(&attachment.name);
+    fs::create_dir(&destination).unwrap();
+    let failed = m.step(chunk(1, &[8]), now + 1);
+    assert!(matches!(failed.as_slice(), [
+        Effect::Failed { attachment_id: Some(id), error: TransferError::Io(_) }
+    ] if id == FILE_ID));
+    assert!(matches!(m.views()[0].status, TransferStatus::Failed { .. }));
+    assert!(folder.join(DOWNLOAD_PART_FILE).is_file());
+    assert_eq!(fs::read(&ledger).unwrap(), committed);
+
+    fs::remove_dir(&destination).unwrap();
+    let retry = m.step(Event::Fetch(attachment), now + 2);
+    assert!(matches!(
+        retry.as_slice(),
+        [Effect::Send(Envelope::Download(Download { index: 1, .. }))]
+    ));
+    let done = m.step(chunk(1, &[8]), now + 3);
+    assert!(matches!(done.as_slice(), [Effect::Completed { .. }]));
+    assert!(!ledger.exists());
+    assert_eq!(
+        fs::read(destination).unwrap(),
+        [vec![7; CHUNK_BYTES], vec![8]].concat()
+    );
+}
+
+#[test]
 fn machine_ack_timeout_pauses_and_persists_ledgers() {
     let dir = TempDir::new("timeout");
     let mut m = Machine::new(dir.path()).with_ack_timeout_ms(ACK_TIMEOUT_MS);
