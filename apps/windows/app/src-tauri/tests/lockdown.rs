@@ -2,6 +2,7 @@ use std::fs;
 use std::path::Path;
 
 use serde_json::{json, Value};
+use tauri::utils::{acl::capability::Capability, platform::Target};
 use tauri::Url;
 use yorozu_windows_lib::allowed_navigation;
 
@@ -25,6 +26,7 @@ fn permissions_are_exact() {
     let capability = json_file("capabilities/default.json");
     assert_eq!(capability["windows"], json!(["main"]));
     assert!(capability.get("remote").is_none(), "no remote origins");
+    assert!(capability.get("platforms").is_none());
     let want = [
         "core:event:allow-listen",
         "core:event:allow-unlisten",
@@ -36,8 +38,6 @@ fn permissions_are_exact() {
         "allow-cancel-pairing",
         "allow-forget-pairing",
         "allow-pair-again",
-        "allow-import-pairing",
-        "allow-skip-import",
         "allow-pair-with-this-mac",
         "allow-retry-connection",
         "allow-open-conversation",
@@ -77,12 +77,23 @@ fn permissions_are_exact() {
         "allow-remove-downloads",
     ];
     assert_eq!(capability["permissions"], json!(want.as_slice()));
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
+
+    let import: Capability =
+        serde_json::from_value(json_file("capabilities/macos-import.json")).unwrap();
+    assert_eq!(import.windows, ["main"]);
+    assert!(import.webviews.is_empty());
+    assert!(import.local && import.remote.is_none());
+    assert_eq!(import.platforms, Some(vec![Target::MacOS]));
+    assert!(import.is_active(&Target::MacOS));
+    assert!(!import.is_active(&Target::Windows));
+    assert!(!import.is_active(&Target::Linux));
     assert_eq!(
-        fs::read_dir(dir).unwrap().count(),
-        1,
-        "one capability file, so the settings window gets no commands and no snapshot"
+        json!(import.permissions),
+        json!(["allow-import-pairing", "allow-skip-import"])
     );
+
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
 }
 
 #[test]
