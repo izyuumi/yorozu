@@ -100,7 +100,7 @@ pub fn request_identifier(conv_id: &str) -> String {
 
 pub fn format_title_for(locale: Locale, title: &str) -> String {
     let source = if title.trim().is_empty() {
-        i18n::lookup(locale, "New conversation")
+        i18n::untitled_notification(locale)
     } else {
         title
     };
@@ -356,8 +356,8 @@ mod tests {
 
     #[test]
     fn title_and_body_formatting_match_push_swift() {
-        assert_eq!(format_title_for(Locale::En, ""), "New conversation");
-        assert_eq!(format_title_for(Locale::En, "   \t "), "New conversation");
+        assert_eq!(format_title_for(Locale::En, ""), "New Conversation");
+        assert_eq!(format_title_for(Locale::En, "   \t "), "New Conversation");
         assert_eq!(format_title_for(Locale::Ja, ""), "新しい会話");
         let long_title = "語".repeat(95);
         assert_eq!(format_title(&long_title).chars().count(), MAX_TITLE_CHARS);

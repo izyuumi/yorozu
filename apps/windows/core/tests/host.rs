@@ -510,8 +510,7 @@ mod driver {
             Box::pin(std::future::pending())
         }
     }
-    #[tokio::test]
-    async fn launch_reports_failed_cleanup_of_a_mismatched_liveness_file() {
+    fn mismatched_liveness_fixture() -> (std::path::PathBuf, Vec<u8>) {
         let dir = dir();
         let mut pairing = record();
         pairing.secret = None;
@@ -520,16 +519,15 @@ mod driver {
         FileStore::new(&dir, Box::new(PlainProtector))
             .save(&pairing)
             .unwrap();
-        std::fs::write(
-            dir.join("liveness.json"),
-            br#"{"pairing":"a-different-account","errors":{},"notices":{}}"#,
-        )
-        .unwrap();
-        let blocked = dir.join("liveness.json.tmp");
-        std::fs::create_dir_all(&blocked).unwrap();
+        let bytes = br#"{"pairing":"a-different-account","errors":{},"notices":{}}"#.to_vec();
+        std::fs::write(dir.join("liveness.json"), &bytes).unwrap();
+        (dir, bytes)
+    }
+
+    async fn launch_notices(dir: &std::path::Path) -> Vec<String> {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let (handle, driver) = Driver::new(
-            Arc::new(FakePlatform(dir.clone())),
+            Arc::new(FakePlatform(dir.to_path_buf())),
             Box::new(PlainProtector),
             Options::default(),
             "test",
@@ -552,8 +550,80 @@ mod driver {
         .unwrap();
         handle.command(Command::Quit).unwrap();
         task.await.unwrap();
+        notices
+    }
+
+    #[tokio::test]
+    async fn launch_quarantines_mismatched_liveness_without_touching_tmp() {
+        let (dir, bytes) = mismatched_liveness_fixture();
+        let blocked = dir.join("liveness.json.tmp");
+        std::fs::create_dir_all(&blocked).unwrap();
+        let notices = launch_notices(&dir).await;
         assert!(blocked.is_dir());
         assert!(!dir.join("liveness.json").exists());
+        let quarantined: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("liveness.quarantine-")
+            })
+            .map(|entry| std::fs::read(entry.path().join("liveness.json")).unwrap())
+            .collect();
+        assert_eq!(quarantined, vec![bytes]);
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(notices.is_empty());
+    }
+
+    #[cfg(any(unix, windows))]
+    #[tokio::test]
+    async fn launch_reports_failed_quarantine_of_a_mismatched_liveness_file() {
+        let (dir, bytes) = mismatched_liveness_fixture();
+        let active = dir.join("liveness.json");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if std::process::Command::new("id")
+                .arg("-u")
+                .output()
+                .unwrap()
+                .stdout
+                == b"0\n"
+            {
+                eprintln!("skipping permission fixture as root");
+                std::fs::remove_dir_all(dir).unwrap();
+                return;
+            }
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        }
+        #[cfg(windows)]
+        let lock = {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0x1 | 0x2)
+                .open(&active)
+                .unwrap()
+        };
+
+        let notices = launch_notices(&dir).await;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        #[cfg(windows)]
+        drop(lock);
+
+        assert_eq!(std::fs::read(&active).unwrap(), bytes);
+        assert!(!std::fs::read_dir(&dir).unwrap().any(|entry| entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("liveness.quarantine-")));
         std::fs::remove_dir_all(dir).unwrap();
         assert_eq!(notices, vec![liveness::LOAD_FAILED]);
     }

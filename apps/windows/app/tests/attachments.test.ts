@@ -168,6 +168,39 @@ test("attachmentDisplayState covers remote, transferring, failed, unsupported an
   assert.equal(failed.canDownload, true);
 });
 
+test("a paused download offers a retry only when attachment transfers are supported", () => {
+  const att = { id: "file", name: "report.txt", mime: "text/plain", size: 3072 };
+  const paused = {
+    attachmentId: att.id, name: att.name, mime: att.mime, size: att.size,
+    direction: "download", status: { state: "paused" }, doneChunks: 1, totalChunks: 2, progress: 0.5,
+  } as const;
+  const ready = attachmentDisplayState(att, paused, false, true, enLabels);
+  assert.equal(ready.canDownload, true);
+  assert.equal(ready.canOpen, false);
+  assert.equal(ready.detail, "3 KB · Paused 50% · Click to try again.");
+  const unsupported = attachmentDisplayState(att, paused, false, false, enLabels);
+  assert.equal(unsupported.canDownload, false);
+  assert.equal(unsupported.canSaveAs, false);
+});
+
+test("a completed download with known missing local bytes offers download again, not Open", () => {
+  const att = { id: "file", name: "report.pdf", mime: "application/pdf", size: 3072 };
+  const completed = {
+    attachmentId: att.id, name: att.name, mime: att.mime, size: att.size,
+    direction: "download", status: { state: "completed" }, doneChunks: 1, totalChunks: 1, progress: 1,
+  } as const;
+  for (const local of [undefined, true]) {
+    assert.equal(attachmentDisplayState(att, completed, local, false).canOpen, true);
+  }
+  const missing = attachmentDisplayState(att, completed, false, true);
+  assert.equal(missing.canOpen, false);
+  assert.equal(missing.canDownload, true);
+  assert.equal(missing.canSaveAs, true);
+  const unsupported = attachmentDisplayState(att, completed, false, false);
+  assert.equal(unsupported.canOpen, false);
+  assert.equal(unsupported.canSaveAs, false);
+});
+
 test("extractPastedFiles accepts files from either clipboard list and keeps styled text as text", () => {
   const pdf = { name: "report.pdf", type: "application/pdf", size: 42 };
   assert.deepEqual(extractPastedFiles({ files: [pdf] }), [pdf]);

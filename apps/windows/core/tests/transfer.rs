@@ -1403,6 +1403,67 @@ fn machine_capability_gating_old_host_sees_no_change() {
 }
 
 #[test]
+fn fetching_a_paused_download_retries_its_missing_chunk_without_reconnecting() {
+    let dir = TempDir::new("retry-paused-download");
+    let attachment = Attachment {
+        id: FILE_ID.into(),
+        name: "report.txt".into(),
+        mime: "text/plain".into(),
+        size: CHUNK_BYTES as u64 + 1,
+        failure: None,
+        uploaded: None,
+    };
+    let request = |index| {
+        Effect::Send(Envelope::Download(Download {
+            attachment_id: FILE_ID.into(),
+            index,
+        }))
+    };
+    let mut m = Machine::new(dir.path()).with_ack_timeout_ms(100);
+    m.step(
+        Event::SessionOpened {
+            attachments: true,
+            resumable: true,
+            media_max_bytes: DEFAULT_MAX_BYTES,
+        },
+        0,
+    );
+    assert_eq!(
+        m.step(Event::Fetch(attachment.clone()), 10),
+        vec![request(0)]
+    );
+    let first = Chunk {
+        attachment_id: FILE_ID.into(),
+        index: 0,
+        count: 2,
+        data: encode_chunk_data(&vec![b'x'; CHUNK_BYTES]).unwrap(),
+    };
+    assert_eq!(m.step(Event::Chunk(first), 20), vec![request(1)]);
+    let mut other = attachment.clone();
+    other.id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee".into();
+    assert!(m.step(Event::Fetch(attachment.clone()), 30).is_empty());
+    assert!(m.step(Event::Fetch(other.clone()), 35).is_empty());
+    assert!(m.step(Event::Tick, 120).is_empty());
+    assert_eq!(m.views()[0].status, TransferStatus::Paused);
+    assert!(m.step(Event::Fetch(other.clone()), 125).is_empty());
+    assert_eq!(m.views()[1].status, TransferStatus::Queued);
+    assert_eq!(m.step(Event::Fetch(attachment), 130), vec![request(1)]);
+    let effects = m.step(
+        Event::Chunk(Chunk {
+            attachment_id: FILE_ID.into(),
+            index: 1,
+            count: 2,
+            data: encode_chunk_data(b"y").unwrap(),
+        }),
+        140,
+    );
+    assert!(effects.contains(&Effect::Send(Envelope::Download(Download {
+        attachment_id: other.id,
+        index: 0,
+    }))));
+}
+
+#[test]
 fn machine_resumable_download_out_of_order_relaunch_and_errors() {
     let dir = TempDir::new("resume-dl");
     let data = pattern_bytes(4 * CHUNK_BYTES + 77);
@@ -1685,6 +1746,67 @@ fn failed_download_checkpoint_retries_from_the_last_commit() {
             .collect();
         assert_eq!(requested, [1, 2]);
     }
+}
+
+#[test]
+fn failed_download_commit_preserves_the_last_checkpoint() {
+    use yorozu_core::transfer::LEDGER_INTERVAL_MS;
+
+    let dir = TempDir::new("download-commit");
+    let mut m = Machine::new(dir.path());
+    m.step(
+        Event::SessionOpened {
+            attachments: true,
+            resumable: true,
+            media_max_bytes: DEFAULT_MAX_BYTES,
+        },
+        0,
+    );
+    let attachment = Attachment {
+        id: FILE_ID.into(),
+        name: "notes.bin".into(),
+        mime: "application/octet-stream".into(),
+        size: CHUNK_BYTES as u64 + 1,
+        failure: None,
+        uploaded: None,
+    };
+    let chunk = |index, bytes: &[u8]| {
+        Event::Chunk(Chunk {
+            attachment_id: FILE_ID.into(),
+            index,
+            count: 2,
+            data: encode_chunk_data(bytes).unwrap(),
+        })
+    };
+    m.step(Event::Fetch(attachment.clone()), 0);
+    let now = LEDGER_INTERVAL_MS;
+    m.step(chunk(0, &vec![7; CHUNK_BYTES]), now);
+    let folder = m.attachment_dir(FILE_ID).unwrap();
+    let ledger = folder.join(DOWNLOAD_LEDGER_FILE);
+    let committed = fs::read(&ledger).unwrap();
+    let destination = folder.join(&attachment.name);
+    fs::create_dir(&destination).unwrap();
+    let failed = m.step(chunk(1, &[8]), now + 1);
+    assert!(matches!(failed.as_slice(), [
+        Effect::Failed { attachment_id: Some(id), error: TransferError::Io(_) }
+    ] if id == FILE_ID));
+    assert!(matches!(m.views()[0].status, TransferStatus::Failed { .. }));
+    assert!(folder.join(DOWNLOAD_PART_FILE).is_file());
+    assert_eq!(fs::read(&ledger).unwrap(), committed);
+
+    fs::remove_dir(&destination).unwrap();
+    let retry = m.step(Event::Fetch(attachment), now + 2);
+    assert!(matches!(
+        retry.as_slice(),
+        [Effect::Send(Envelope::Download(Download { index: 1, .. }))]
+    ));
+    let done = m.step(chunk(1, &[8]), now + 3);
+    assert!(matches!(done.as_slice(), [Effect::Completed { .. }]));
+    assert!(!ledger.exists());
+    assert_eq!(
+        fs::read(destination).unwrap(),
+        [vec![7; CHUNK_BYTES], vec![8]].concat()
+    );
 }
 
 #[test]

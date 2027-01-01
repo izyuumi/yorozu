@@ -261,6 +261,13 @@ fn resolve_template(locale: Locale, key: &str, count: Option<f64>) -> &str {
     }
 }
 
+pub fn untitled_notification(locale: Locale) -> &'static str {
+    match locale {
+        Locale::En => "New Conversation",
+        _ => lookup(locale, "New conversation"),
+    }
+}
+
 pub fn lookup(locale: Locale, key: &str) -> &str {
     resolve_template(locale, key, None)
 }

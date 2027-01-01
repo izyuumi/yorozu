@@ -3,7 +3,7 @@ use crate::{
     i18n::{self, Arg, Locale},
     model::{self, Attachment},
     outbox,
-    store::write_synced,
+    store::{atomic_replace, write_synced},
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -100,6 +100,12 @@ pub struct UserPayload {
     pub text: String,
     pub attachments: Vec<Attachment>,
     pub reply_to: Option<ReplyTo>,
+}
+
+impl UserPayload {
+    fn has_resend_content(&self) -> bool {
+        !self.text.trim().is_empty() || self.attachments.iter().any(|a| a.failure.is_none())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -359,7 +365,7 @@ struct PersistedLiveness {
     #[serde(default)]
     errors: HashMap<String, Vec<FailedRow>>,
     #[serde(default)]
-    notices: HashMap<String, String>,
+    conversation_notices: HashMap<String, HashMap<String, String>>,
 }
 
 pub struct Machine {
@@ -371,7 +377,7 @@ pub struct Machine {
     host_capabilities: Option<Vec<String>>,
     turns: HashMap<String, ConvTurn>,
     errors: HashMap<String, Vec<FailedRow>>,
-    notices: HashMap<String, String>,
+    conversation_notices: HashMap<String, HashMap<String, String>>,
     read_up_to: HashMap<String, i64>,
     seen_user_ids: HashMap<String, HashSet<String>>,
     user_order: HashMap<(String, String), u64>,
@@ -396,7 +402,7 @@ impl Machine {
             host_capabilities: None,
             turns: HashMap::new(),
             errors: HashMap::new(),
-            notices: HashMap::new(),
+            conversation_notices: HashMap::new(),
             read_up_to: HashMap::new(),
             seen_user_ids: HashMap::new(),
             user_order: HashMap::new(),
@@ -414,7 +420,7 @@ impl Machine {
         self.host_capabilities = None;
         self.turns.clear();
         self.errors.clear();
-        self.notices.clear();
+        self.conversation_notices.clear();
         self.read_up_to.clear();
         self.seen_user_ids.clear();
         self.user_order.clear();
@@ -469,8 +475,11 @@ impl Machine {
         self.errors(conv_id).iter().find(|r| r.id == target)
     }
 
-    pub fn notice(&self, message_id: &str) -> Option<&str> {
-        self.notices.get(message_id).map(String::as_str)
+    pub fn notice(&self, conv_id: &str, message_id: &str) -> Option<&str> {
+        self.conversation_notices
+            .get(conv_id)?
+            .get(message_id)
+            .map(String::as_str)
     }
 
     pub fn needs_attention(&self, conv_id: &str) -> bool {
@@ -800,7 +809,9 @@ impl Machine {
         self.seen_user_ids.remove(conv_id);
         self.user_order.retain(|(c, _), _| c != conv_id);
         self.payloads.retain(|(c, _), _| c != conv_id);
-        self.errors.remove(conv_id).is_some()
+        let removed_errors = self.errors.remove(conv_id).is_some();
+        let removed_notices = self.conversation_notices.remove(conv_id).is_some();
+        removed_errors || removed_notices
     }
 
     pub fn forget_message(&mut self, conv_id: &str, message_id: &str) -> bool {
@@ -888,7 +899,7 @@ impl Machine {
             return false;
         }
         self.find_original_payload(conv_id, original_message_id, open_items, outbox_rows)
-            .is_some()
+            .is_some_and(|payload| payload.has_resend_content())
     }
 
     pub fn prepare_resend(
@@ -909,15 +920,15 @@ impl Machine {
             return ResendOutcome::Ignored;
         };
 
+        if !original.has_resend_content() {
+            return ResendOutcome::Ignored;
+        }
         let kept: Vec<Attachment> = original
             .attachments
             .iter()
             .filter(|a| a.failure.is_none())
             .cloned()
             .collect();
-        if original.text.trim().is_empty() && kept.is_empty() {
-            return ResendOutcome::Ignored;
-        }
 
         let derived = resend_id(original_message_id);
         let mut collapsed = false;
@@ -950,19 +961,25 @@ impl Machine {
 
         let dropped = original.attachments.len().saturating_sub(kept.len());
         if dropped == 1 {
-            self.notices.insert(
-                derived.clone(),
-                i18n::lookup(self.locale, "1 attachment wasn’t resent").to_owned(),
-            );
+            self.conversation_notices
+                .entry(conv_id.to_owned())
+                .or_default()
+                .insert(
+                    derived.clone(),
+                    i18n::lookup(self.locale, "1 attachment wasn’t resent").to_owned(),
+                );
         } else if dropped > 1 {
-            self.notices.insert(
-                derived.clone(),
-                i18n::format(
-                    self.locale,
-                    "%lld attachments weren’t resent",
-                    &[Arg::from(dropped)],
-                ),
-            );
+            self.conversation_notices
+                .entry(conv_id.to_owned())
+                .or_default()
+                .insert(
+                    derived.clone(),
+                    i18n::format(
+                        self.locale,
+                        "%lld attachments weren’t resent",
+                        &[Arg::from(dropped)],
+                    ),
+                );
         }
 
         let wire_files: Vec<Attachment> = kept.iter().filter_map(Attachment::to_wire).collect();
@@ -1001,7 +1018,7 @@ impl Machine {
             .into_iter()
             .map(|mut item| {
                 if item.kind == "user" && item.notice.is_none() {
-                    item.notice = self.notice(&item.id).map(str::to_owned);
+                    item.notice = self.notice(conv_id, &item.id).map(str::to_owned);
                 }
                 item
             })
@@ -1067,7 +1084,7 @@ impl Machine {
     }
 
     pub fn load_file(&mut self, dir: &Path, pairing: &str) -> io::Result<()> {
-        let bytes = match fs::read(dir.join(LIVENESS_FILE)) {
+        let bytes = match Self::read_file(dir) {
             Ok(bytes) => bytes,
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(err) => return Err(err),
@@ -1075,29 +1092,67 @@ impl Machine {
         let persisted = serde_json::from_slice::<PersistedLiveness>(&bytes)
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
         if persisted.pairing != pairing {
-            return Self::wipe_file(dir);
+            return Self::quarantine_file(dir);
         }
         self.errors = persisted.errors;
-        self.notices = persisted.notices;
+        self.conversation_notices = persisted.conversation_notices;
         Ok(())
     }
 
     pub fn save_file(&self, dir: &Path, pairing: &str) -> io::Result<()> {
-        if self.errors.is_empty() && self.notices.is_empty() {
+        match Self::read_file(dir) {
+            Ok(bytes) => {
+                if serde_json::from_slice::<PersistedLiveness>(&bytes)
+                    .map_or(true, |saved| saved.pairing != pairing)
+                {
+                    Self::quarantine_file(dir)?;
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+        if self.errors.is_empty() && self.conversation_notices.is_empty() {
             return Self::wipe_file(dir);
         }
         let persisted = PersistedLiveness {
             pairing: pairing.to_owned(),
             errors: self.errors.clone(),
-            notices: self.notices.clone(),
+            conversation_notices: self.conversation_notices.clone(),
         };
         let data = serde_json::to_vec(&persisted)?;
         fs::create_dir_all(dir)?;
         let tmp = dir.join(LIVENESS_TMP);
         let target = dir.join(LIVENESS_FILE);
-        let result = write_synced(&tmp, &data).and_then(|()| replace_file(&tmp, &target));
+        let result = write_synced(&tmp, &data).and_then(|()| atomic_replace(&tmp, &target));
         if result.is_err() {
             let _ = fs::remove_file(&tmp);
+        }
+        result
+    }
+
+    fn read_file(dir: &Path) -> io::Result<Vec<u8>> {
+        let path = dir.join(LIVENESS_FILE);
+        if !fs::symlink_metadata(&path)?.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid liveness file",
+            ));
+        }
+        fs::read(path)
+    }
+
+    fn quarantine_file(dir: &Path) -> io::Result<()> {
+        let quarantine = dir.join(format!("liveness.quarantine-{}", uuid::Uuid::new_v4()));
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&quarantine)?;
+        let result = fs::rename(dir.join(LIVENESS_FILE), quarantine.join(LIVENESS_FILE));
+        if result.is_err() {
+            let _ = fs::remove_dir(&quarantine);
         }
         result
     }
@@ -1289,12 +1344,4 @@ fn with_refused(attachments: &[Attachment], cached: Option<&UserPayload>) -> Vec
         .flat_map(|p| &p.attachments)
         .filter(|a| a.failure.is_some() && attachments.iter().all(|b| b.id != a.id));
     attachments.iter().chain(refused).cloned().collect()
-}
-
-fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
-    #[cfg(windows)]
-    if to.exists() {
-        let _ = fs::remove_file(to);
-    }
-    fs::rename(from, to)
 }
