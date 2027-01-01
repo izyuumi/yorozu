@@ -3373,6 +3373,16 @@ mod desktop_tests {
     #[tokio::test]
     async fn first_open_clears_unread_even_when_the_live_cursor_has_the_same_timestamp() {
         let (handle, mut driver) = driver();
+        let (tx, mut dismissed) = mpsc::unbounded_channel();
+        driver.notify = Arc::new(move |event| {
+            if let Notification::Read {
+                conv_id,
+                read_up_to: Some(ts),
+            } = event
+            {
+                tx.send((conv_id, ts)).unwrap();
+            }
+        });
         driver.focus(true);
         driver.read_event(reads::Event::SessionOpened);
         driver.sync_event(sync::Event::SessionOpened(false));
@@ -3385,6 +3395,7 @@ mod desktop_tests {
         reply(&mut driver, B, "b2", 20);
         let pending = driver.reads.pending().last().unwrap();
         assert_eq!((pending.ts, pending.unread), (20, true));
+        assert!(dismissed.is_empty());
 
         driver.execute(Effect::Chat(Envelope::History(crate::events::History {
             request_id: None,
@@ -3396,14 +3407,19 @@ mod desktop_tests {
         driver.publish();
         let pending = driver.reads.pending().last().unwrap();
         assert_eq!((pending.ts, pending.unread), (20, false));
+        assert_eq!(dismissed.try_recv().unwrap(), (B.into(), 20));
+        assert!(dismissed.is_empty());
         assert_eq!(handle.unread(), 0);
 
         cursor(&mut driver, B, "b2", 20, true);
         assert_eq!(handle.unread(), 0);
         assert_eq!(driver.reads.pending().len(), 1);
+        assert!(dismissed.is_empty());
         cursor(&mut driver, B, "b2", 20, false);
         assert_eq!(handle.unread(), 0);
         assert!(driver.reads.pending().is_empty());
+        assert_eq!(dismissed.try_recv().unwrap(), (B.into(), 20));
+        assert!(dismissed.is_empty());
     }
 
     #[tokio::test]
