@@ -359,7 +359,7 @@ struct PersistedLiveness {
     #[serde(default)]
     errors: HashMap<String, Vec<FailedRow>>,
     #[serde(default)]
-    notices: HashMap<String, String>,
+    conversation_notices: HashMap<String, HashMap<String, String>>,
 }
 
 pub struct Machine {
@@ -371,7 +371,7 @@ pub struct Machine {
     host_capabilities: Option<Vec<String>>,
     turns: HashMap<String, ConvTurn>,
     errors: HashMap<String, Vec<FailedRow>>,
-    notices: HashMap<String, String>,
+    conversation_notices: HashMap<String, HashMap<String, String>>,
     read_up_to: HashMap<String, i64>,
     seen_user_ids: HashMap<String, HashSet<String>>,
     user_order: HashMap<(String, String), u64>,
@@ -396,7 +396,7 @@ impl Machine {
             host_capabilities: None,
             turns: HashMap::new(),
             errors: HashMap::new(),
-            notices: HashMap::new(),
+            conversation_notices: HashMap::new(),
             read_up_to: HashMap::new(),
             seen_user_ids: HashMap::new(),
             user_order: HashMap::new(),
@@ -414,7 +414,7 @@ impl Machine {
         self.host_capabilities = None;
         self.turns.clear();
         self.errors.clear();
-        self.notices.clear();
+        self.conversation_notices.clear();
         self.read_up_to.clear();
         self.seen_user_ids.clear();
         self.user_order.clear();
@@ -469,8 +469,11 @@ impl Machine {
         self.errors(conv_id).iter().find(|r| r.id == target)
     }
 
-    pub fn notice(&self, message_id: &str) -> Option<&str> {
-        self.notices.get(message_id).map(String::as_str)
+    pub fn notice(&self, conv_id: &str, message_id: &str) -> Option<&str> {
+        self.conversation_notices
+            .get(conv_id)?
+            .get(message_id)
+            .map(String::as_str)
     }
 
     pub fn needs_attention(&self, conv_id: &str) -> bool {
@@ -950,19 +953,25 @@ impl Machine {
 
         let dropped = original.attachments.len().saturating_sub(kept.len());
         if dropped == 1 {
-            self.notices.insert(
-                derived.clone(),
-                i18n::lookup(self.locale, "1 attachment wasn’t resent").to_owned(),
-            );
+            self.conversation_notices
+                .entry(conv_id.to_owned())
+                .or_default()
+                .insert(
+                    derived.clone(),
+                    i18n::lookup(self.locale, "1 attachment wasn’t resent").to_owned(),
+                );
         } else if dropped > 1 {
-            self.notices.insert(
-                derived.clone(),
-                i18n::format(
-                    self.locale,
-                    "%lld attachments weren’t resent",
-                    &[Arg::from(dropped)],
-                ),
-            );
+            self.conversation_notices
+                .entry(conv_id.to_owned())
+                .or_default()
+                .insert(
+                    derived.clone(),
+                    i18n::format(
+                        self.locale,
+                        "%lld attachments weren’t resent",
+                        &[Arg::from(dropped)],
+                    ),
+                );
         }
 
         let wire_files: Vec<Attachment> = kept.iter().filter_map(Attachment::to_wire).collect();
@@ -1001,7 +1010,7 @@ impl Machine {
             .into_iter()
             .map(|mut item| {
                 if item.kind == "user" && item.notice.is_none() {
-                    item.notice = self.notice(&item.id).map(str::to_owned);
+                    item.notice = self.notice(conv_id, &item.id).map(str::to_owned);
                 }
                 item
             })
@@ -1078,18 +1087,18 @@ impl Machine {
             return Self::wipe_file(dir);
         }
         self.errors = persisted.errors;
-        self.notices = persisted.notices;
+        self.conversation_notices = persisted.conversation_notices;
         Ok(())
     }
 
     pub fn save_file(&self, dir: &Path, pairing: &str) -> io::Result<()> {
-        if self.errors.is_empty() && self.notices.is_empty() {
+        if self.errors.is_empty() && self.conversation_notices.is_empty() {
             return Self::wipe_file(dir);
         }
         let persisted = PersistedLiveness {
             pairing: pairing.to_owned(),
             errors: self.errors.clone(),
-            notices: self.notices.clone(),
+            conversation_notices: self.conversation_notices.clone(),
         };
         let data = serde_json::to_vec(&persisted)?;
         fs::create_dir_all(dir)?;

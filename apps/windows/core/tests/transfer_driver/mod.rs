@@ -1352,7 +1352,7 @@ fn interrupt_and_resend(
     assert_eq!(message.message_id, derived);
     assert_eq!(wire_ids(&message), [keep]);
     assert_eq!(
-        driver.liveness.notice(&derived),
+        driver.liveness.notice(FILES_CONV, &derived),
         Some("1 attachment wasn’t resent")
     );
     let wire = sent_message(&drain(rx, host), &derived);
