@@ -1,0 +1,18 @@
+data: {"type":"RUN_STARTED","threadId":"t1","runId":"r1"}
+
+data: {"type":"ACTIVITY_SNAPSHOT","messageId":"act1","activityType":"PLAN","content":{"steps":["read"]}}
+
+data: {"type":"ACTIVITY_DELTA","messageId":"act1","activityType":"PLAN","patch":[{"op":"add","path":"/steps/-","value":"write"}]}
+
+data: {"type":"ACTIVITY_SNAPSHOT","messageId":"act1","activityType":"PLAN","content":{"steps":[]},"replace":false}
+
+data: {"type":"ACTIVITY_DELTA","messageId":"unknown","activityType":"PLAN","patch":[]}
+
+data: {"type":"TEXT_MESSAGE_START","messageId":"m1"}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"m1","delta":"Planned."}
+
+data: {"type":"TEXT_MESSAGE_END","messageId":"m1"}
+
+data: {"type":"RUN_FINISHED","threadId":"t1","runId":"r1"}
+

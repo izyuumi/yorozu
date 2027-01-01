@@ -1,0 +1,10 @@
+data: {"type":"RUN_STARTED","threadId":"t1","runId":"r0"}
+
+data: {"type":"TEXT_MESSAGE_START","messageId":"old1"}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"old1","delta":"An earlier answer."}
+
+data: {"type":"TEXT_MESSAGE_END","messageId":"old1"}
+
+data: {"type":"RUN_FINISHED","threadId":"t1","runId":"r0","result":"historical result"}
+

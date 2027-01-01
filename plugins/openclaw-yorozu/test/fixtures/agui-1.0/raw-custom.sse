@@ -1,0 +1,14 @@
+data: {"type":"RUN_STARTED","threadId":"t1","runId":"r1","rawEvent":{"type":"on_chain_start","interrupt":true}}
+
+data: {"type":"RAW","event":{"type":"on_chat_model_stream","data":"ignored"},"source":"langgraph"}
+
+data: {"type":"CUSTOM","name":"on_interrupt","value":{"question":"approve?"}}
+
+data: {"type":"TEXT_MESSAGE_START","messageId":"m1","rawEvent":{"resume":"yes"}}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"m1","delta":"No behaviour from raw events.","timestamp":1765000000000}
+
+data: {"type":"TEXT_MESSAGE_END","messageId":"m1"}
+
+data: {"type":"RUN_FINISHED","threadId":"t1","runId":"r1"}
+

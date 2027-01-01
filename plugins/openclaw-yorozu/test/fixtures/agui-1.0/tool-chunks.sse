@@ -1,0 +1,16 @@
+data: {"type":"RUN_STARTED","threadId":"t1","runId":"r1"}
+
+data: {"type":"TOOL_CALL_CHUNK","toolCallId":"c1","toolCallName":"calc","parentMessageId":"a1","delta":"{\"a\":"}
+
+data: {"type":"TOOL_CALL_CHUNK","delta":"1}"}
+
+data: {"type":"TOOL_CALL_CHUNK","toolCallId":"c2","toolCallName":"calc","parentMessageId":"a1","delta":"{\"a\":2}"}
+
+data: {"type":"TOOL_CALL_RESULT","messageId":"tr1","toolCallId":"c1","content":[{"type":"text","text":"1"}]}
+
+data: {"type":"TOOL_CALL_RESULT","messageId":"tr2","toolCallId":"c2","content":"2"}
+
+data: {"type":"TEXT_MESSAGE_CHUNK","messageId":"m1","delta":"Both computed."}
+
+data: {"type":"RUN_FINISHED","threadId":"t1","runId":"r1"}
+
