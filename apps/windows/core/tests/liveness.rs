@@ -792,6 +792,54 @@ fn failed_save_returns_an_error_and_keeps_rows_in_memory() {
     let _ = std::fs::remove_file(&dir);
 }
 
+#[cfg(windows)]
+#[test]
+fn locked_staging_file_does_not_discard_the_last_saved_transcript() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+    let mut m = Machine::with_locale(Locale::En);
+    let old = chat_error(Some(CONV), Some(MSG), "bad_request", "old", None, None);
+    assert!(m.on_error(CONV, &old, 2_000));
+    let dir = temp_dir();
+    m.save_file(&dir, "k").unwrap();
+    let file = dir.join("liveness.json");
+    let contents = std::fs::read(&file).unwrap();
+
+    let staging = std::fs::OpenOptions::new()
+        .create_new(true)
+        .read(true)
+        .write(true)
+        .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE).0)
+        .open(dir.join("liveness.json.tmp"))
+        .unwrap();
+    let new = chat_error(
+        Some(CONV_OTHER),
+        Some(MSG),
+        "bad_request",
+        "new",
+        None,
+        None,
+    );
+    assert!(m.on_error(CONV_OTHER, &new, 3_000));
+    let attempted = m.save_file(&dir, "k");
+    let staged_size = staging.metadata().unwrap().len();
+    drop(staging);
+
+    assert!(staged_size > 0);
+    assert!(attempted.is_err());
+    assert_eq!(std::fs::read(&file).unwrap(), contents);
+    let mut reloaded = Machine::with_locale(Locale::En);
+    reloaded.load_file(&dir, "k").unwrap();
+    assert!(reloaded.error_row(CONV, MSG).is_some());
+    assert!(reloaded.error_row(CONV_OTHER, MSG).is_none());
+
+    m.save_file(&dir, "k").unwrap();
+    reloaded.load_file(&dir, "k").unwrap();
+    assert!(reloaded.error_row(CONV_OTHER, MSG).is_some());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn load_reports_unreadable_data_but_not_a_missing_file() {
     let dir = temp_dir();

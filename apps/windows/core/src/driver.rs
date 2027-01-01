@@ -314,10 +314,8 @@ enum PendingHandshake {
 
 fn pairing_key(record: &crate::store::Pairing) -> String {
     use sha2::{Digest, Sha256};
-    Sha256::digest(format!("{}\n{}", record.room, record.host_key).as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    let digest = Sha256::digest(format!("{}\n{}", record.room, record.host_key).as_bytes());
+    format!("{digest:x}")
 }
 
 fn host_sign_in_id(host_key: &str) -> String {

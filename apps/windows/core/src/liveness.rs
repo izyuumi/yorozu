@@ -3,7 +3,7 @@ use crate::{
     i18n::{self, Arg, Locale},
     model::{self, Attachment},
     outbox,
-    store::write_synced,
+    store::{atomic_replace, write_synced},
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -1095,7 +1095,7 @@ impl Machine {
         fs::create_dir_all(dir)?;
         let tmp = dir.join(LIVENESS_TMP);
         let target = dir.join(LIVENESS_FILE);
-        let result = write_synced(&tmp, &data).and_then(|()| replace_file(&tmp, &target));
+        let result = write_synced(&tmp, &data).and_then(|()| atomic_replace(&tmp, &target));
         if result.is_err() {
             let _ = fs::remove_file(&tmp);
         }
@@ -1289,12 +1289,4 @@ fn with_refused(attachments: &[Attachment], cached: Option<&UserPayload>) -> Vec
         .flat_map(|p| &p.attachments)
         .filter(|a| a.failure.is_some() && attachments.iter().all(|b| b.id != a.id));
     attachments.iter().chain(refused).cloned().collect()
-}
-
-fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
-    #[cfg(windows)]
-    if to.exists() {
-        let _ = fs::remove_file(to);
-    }
-    fs::rename(from, to)
 }
