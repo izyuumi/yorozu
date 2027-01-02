@@ -1,6 +1,3 @@
-• Uma Atividade ao Vivo na Tela Bloqueada e na Dynamic Island acompanha as respostas em andamento, as gravações de voz e as aprovações pendentes.
-• Novos widgets e controles para a Central de Controle, além de um botão na Tela Bloqueada para começar a perguntar na hora.
-• Agora dá para escolher o modelo de entrada de voz e guardar suas próprias palavras em um dicionário para a entrada de voz.
-• O Yorozu agora se conecta direto ao Gateway por Wi-Fi ou Tailscale quando possível e, se não der, usa o relay. Os Ajustes mostram qual conexão está em uso.
-• O Yorozu para Mac pode se emparelhar com o Gateway do mesmo Mac, sem digitar nenhum código.
-• Mesmo depois de uma longa pausa, seus dispositivos se reconectam sozinhos, sem precisar emparelhar de novo.
+Conversas, Automações e Downloads agora ficam na barra de abas, inclusive nas duas telas do iPhone Duo. A nova página Downloads reúne em um só lugar os arquivos que seu agente enviou.
+
+Esta atualização também adiciona seções para as conversas, mostra de qual dos seus dispositivos cada mensagem foi enviada, permite ver e controlar a tela do seu Mac a partir de uma conversa ao tocar na solicitação e mantém o indicador de digitação estável enquanto seu agente trabalha.

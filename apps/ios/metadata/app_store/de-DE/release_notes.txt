@@ -1,6 +1,3 @@
-• Eine Live-Aktivität auf dem Sperrbildschirm und in der Dynamic Island zeigt laufende Antworten, Sprachaufnahmen und Freigaben, die noch eine Bestätigung brauchen.
-• Neue Widgets und Steuerelemente für das Kontrollzentrum, dazu eine Taste auf dem Sperrbildschirm, um sofort eine Frage zu stellen.
-• Das Modell für die Spracheingabe ist jetzt wählbar, und eigene Begriffe lassen sich in einem Wörterbuch für die Spracheingabe sichern.
-• Yorozu verbindet sich jetzt nach Möglichkeit direkt per WLAN oder Tailscale mit dem Gateway, sonst über das Relay. Die Einstellungen zeigen, welche Verbindung gerade genutzt wird.
-• Yorozu für Mac lässt sich ohne Code mit dem Gateway auf demselben Mac koppeln.
-• Auch nach einer längeren Pause verbinden sich die Geräte von selbst wieder, ohne erneutes Koppeln.
+Chats, Automationen und Downloads befinden sich jetzt in der Tab-Leiste, auch auf beiden Displays des iPhone Duo. Die neue Seite „Downloads“ zeigt alle Dateien, die dein Agent gesendet hat, an einem Ort.
+
+Außerdem neu: Abschnitte für Chats, die Anzeige, von welchem deiner Geräte jede Nachricht stammt, und die Möglichkeit, den Bildschirm deines Mac aus einem Chat heraus zu sehen und zu steuern, wenn du auf die Anfrage tippst. Die Tippanzeige bleibt jetzt stabil, während dein Agent arbeitet.
