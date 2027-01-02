@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.20.0
+
+### Features
+
+- **plugin:** agent tool offers a remote session in the current conversation (#1147)
+- **ios:** use tabs on iPhone Duo when open (#1146)
+- **mac:** show downloads and automations in split panes (#1145)
+- **mac:** minimal Mail-style chat sidebar (#1143)
+- **mac:** bundle remote-control host in-process in Yorozu.app (#1142)
+- **mac:** install Sparkle updates when the agent is idle (#1133)
+- **plugin:** rolling attachment budget for earlier turns (#1130)
+- drag agent files out and add a Downloads page (#1131)
+- add thread sections and device attribution (#1129)
+- on-demand Mac remote screen and input session (#1120) (#1122)
+
+### Fixes
+
+- **release:** retry Mac DMG creation after hdiutil failures (#1144)
+- stabilize typing indicator across plugin and Swift client (#1141)
+
 ## 0.19.0
 
 ### Features
